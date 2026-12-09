@@ -1,0 +1,59 @@
+# A source pod is lost on the tick the pair's deadline elapses. Both halves are
+# stamped Failed as they would be anyway, the source abandons the surge on the
+# next pass, and the reset source, short a member while the roll waits on
+# its retry schedule, is rebuilt on its own revision by the restart pass.
+scenario: gang-target-deadline-with-source-loss
+arrows:
+  - T-empty-gang-surge-target
+  - T-gangtarget-deadline
+  - T-failedgangtarget-cleanup-failed
+  - T-failedgangcleanup-done
+cells:
+  - instance/Update/GangSurgeTarget/pod.deleted[source]/boundary@T-gangtarget-deadline
+intentional: >-
+  a gang short of a member while the roll is held on its target by its
+  retry schedule is rebuilt on the revision it runs rather than left down
+  until the schedule or an operator moves the roll
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is announced before its first member, and both members are created
+  - tick: 5
+    note: the source worker disappears as the deadline elapses; both halves of the pair are stamped Failed with their operations preserved
+    events:
+      - timer.operationDeadline: {slack: 1s}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 6
+    note: the source reads its own Failed on this surge and abandons it, claiming the marker as a cleanup
+  - tick: 7
+    note: the retired members are gone, so the marker is removed, the short source is reset Ready and the retired revision's block is recorded
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+  - tick: 8
+    note: the reset source is short a member and off a target the roll is held on by its retry schedule, so the restart pass rebuilds it on the revision it runs instead of leaving it to the roll

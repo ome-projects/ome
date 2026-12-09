@@ -1,0 +1,157 @@
+scenario: gen-runtime-edits-three-three-rolling-refused-at-last
+cells:
+  - revision/Settled/runtime.editRefused/before
+  - run/Open/ir.converged/before
+intentional: 3 engine and 3 decoder in one rollingUpdate group. The runtime write names a missing accelerator class
+  at the last moment. The webhook refuses it and nothing of the service changes while the operation in flight finishes.
+initial:
+  service:
+    runtime: {name: runtime-a, image: 'registry.example.com/runtime:v1'}
+    containerName: ome-container
+    components:
+      engine:
+        replicas: 3
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+      decoder:
+        replicas: 3
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+    groups:
+      - components:
+          - engine
+          - decoder
+        rollingUpdate: {}
+  replicas:
+    engine: {nodeName: node-engine, terminationGracePeriodSeconds: 60}
+    decoder: {nodeName: node-decoder, terminationGracePeriodSeconds: 60}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: A settled service serves version 1 on the runtime's image.
+  - tick: 2
+    note: 'The operator pushes both sides: an annotation of each pod template changes, which is version 2.'
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {release: two}, decoder: {release: two}}}
+  - tick: 3
+    note: The run opens and records the plan; no replacement starts before that.
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: OME starts draining engine Instance 0.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+  - tick: 5
+    note: The old engine pod has left. Its replacement takes the same Instance.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 6
+    note: The new pod of engine Instance 0 is Ready and its old one is gone; it stands on the new revision.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 7
+    note: OME starts draining decoder Instance 0.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: decoder, index: 0}
+  - tick: 8
+    note: The old decoder pod has left. Its replacement takes the same Instance.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 9
+    note: The new pod of decoder Instance 0 is Ready and its old one is gone; it stands on the new revision.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 10
+    note: OME starts draining engine Instance 1.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 1}
+  - tick: 11
+    note: The old engine pod has left. Its replacement takes the same Instance.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 12
+    note: The new pod of engine Instance 1 is Ready and its old one is gone; it stands on the new revision.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 13
+    note: OME starts draining decoder Instance 1.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: decoder, index: 1}
+  - tick: 14
+    note: The old decoder pod has left. Its replacement takes the same Instance.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 15
+    note: The new pod of decoder Instance 1 is Ready and its old one is gone; it stands on the new revision.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 16
+    note: OME starts draining engine Instance 2.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 2}
+  - tick: 17
+    note: The old engine pod has left. Its replacement takes the same Instance.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 18
+    note: The new pod of engine Instance 2 is Ready and its old one is gone; it stands on the new revision.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 19
+    note: One Instance is still off version 2. The operator names an accelerator class that does not exist. The
+      webhook refuses the write.
+    events:
+      - clock.advance: 2s
+      - runtime.editRefused: {image: 'registry.example.com/runtime:v1', reason: 'unknown accelerator classes referenced
+            in AcceleratorRequirements: [runtime-a-no-such-class]'}
+  - tick: 20
+    note: OME starts draining decoder Instance 2.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: decoder, index: 2}
+  - tick: 21
+    note: The old decoder pod has left. Its replacement takes the same Instance.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 22
+    note: The new pod of decoder Instance 2 is Ready and its old one is gone; it stands on the new revision.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 23
+    note: Every pushed replica promotes its current revision; the run closes Completed.
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 24
+    note: A quiet pass after the promotion changes nothing.
+    events:
+      - clock.advance: 5s

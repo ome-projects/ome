@@ -1,0 +1,25 @@
+# Rule for the instance-machine cells below: how an Instance the roll's
+# partition holds is rebuilt from nothing. The hold is the canary step's
+# projected partition or the user's own rollingUpdate partition alike, and
+# a held Instance that lost every pod, a held attempt's among them, comes
+# back on the revision it ran: the roll may not take a held Instance, and
+# the roll target's retry record paces attempts at the target, not the
+# restoration of the revision the Instance serves. A first materialization
+# renders the target under the user's own partition; under a canary step's
+# projected partition it joins the step's stable side
+# (instance-canary-step-hold.yaml).
+#
+# Selectors match the cells files exactly: an empty variants, windows or
+# transition matches all of them.
+history:
+  # --- cells-noop.yaml ---
+  - {state: Pending, event: spec.partition, variants: [], windows: [], transition: "", decision: "roll hold rule: an Instance the roll's partition holds, rebuilt from nothing, keeps the revision it ran, whichever partition holds it"}
+
+  # --- cells-failed.yaml ---
+  - {state: Failed, event: spec.partition, variants: [], windows: [], transition: "", decision: "roll hold rule: an Instance the roll's partition holds, rebuilt from nothing, keeps the revision it ran, whichever partition holds it"}
+
+  # --- the two held-attempt states ---
+  - {state: Update/Parked, event: spec.partition, variants: [], windows: [], transition: "", decision: "roll hold rule: a held attempt's Instance the roll's partition holds, rebuilt from nothing, keeps the revision it ran, whichever partition holds it"}
+  - {state: Update/Parked, event: pod.deleted, variants: [source], windows: [before], transition: "", decision: "roll hold rule: a held attempt's Instance the roll's partition holds is rebuilt at once on the revision it ran when no pod is left; the target's retry record does not pace it"}
+  - {state: Failed/Parked, event: spec.partition, variants: [], windows: [], transition: "", decision: "roll hold rule: a held attempt's Instance the roll's partition holds, rebuilt from nothing, keeps the revision it ran, whichever partition holds it"}
+  - {state: Failed/Parked, event: pod.deleted, variants: [source], windows: [before], transition: "", decision: "roll hold rule: a held attempt's Instance the roll's partition holds is rebuilt at once on the revision it ran when no pod is left; the target's retry record does not pace it"}

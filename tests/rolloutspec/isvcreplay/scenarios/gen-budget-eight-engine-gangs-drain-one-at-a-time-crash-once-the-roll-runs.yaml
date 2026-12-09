@@ -1,0 +1,299 @@
+scenario: gen-budget-eight-engine-gangs-drain-one-at-a-time-crash-once-the-roll-runs
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  8 engine Instances each run one leader and one worker.
+  The operator pushes version 2 by changing the engine pod annotation with maxUnavailable 10% and no surge.
+  While the first replacements are starting, the live image of the old leader at index 7 changes.
+  The kubelet cannot start its runner because the image has no shell.
+  The worker keeps its image until the replica drains the gang.
+  The replica rebuilds the old Instances on version 2.
+  Each replacement reports Ready at least 15 seconds after creation.
+initial:
+  service:
+    containerName: ome-container
+    runtime: {image: registry.example.com/runtime:v1, schedulerName: example-scheduler}
+    components:
+      engine:
+        replicas: 8
+        workers: 1
+        annotations: {ome.io/deploymentMode: OMENative}
+        restartPolicy: "None"
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: "10%"}}
+        image: registry.example.com/runtime:v1
+  replicas:
+    engine:
+      podNodes:
+        svc-a-engine-0-leader-0: [node-0-leader, node-0-leader]
+        svc-a-engine-0-worker-0: [node-0-worker, node-0-worker]
+        svc-a-engine-1-leader-0: [node-1-leader, node-1-leader]
+        svc-a-engine-1-worker-0: [node-1-worker, node-1-worker]
+        svc-a-engine-2-leader-0: [node-2-leader, node-2-leader]
+        svc-a-engine-2-worker-0: [node-2-worker, node-2-worker]
+        svc-a-engine-3-leader-0: [node-3-leader, node-3-leader]
+        svc-a-engine-3-worker-0: [node-3-worker, node-3-worker]
+        svc-a-engine-4-leader-0: [node-4-leader, node-4-leader]
+        svc-a-engine-4-worker-0: [node-4-worker, node-4-worker]
+        svc-a-engine-5-leader-0: [node-5-leader, node-5-leader]
+        svc-a-engine-5-worker-0: [node-5-worker, node-5-worker]
+        svc-a-engine-6-leader-0: [node-6-leader, node-6-leader]
+        svc-a-engine-6-worker-0: [node-6-worker, node-6-worker]
+        svc-a-engine-7-leader-0: [node-7-leader, node-7-leader]
+        svc-a-engine-7-worker-0: [node-7-worker, node-7-worker]
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service; eight engine gangs serve version 1"
+  - tick: 2
+    note: "version 2 is pushed on the engine by writing the annotation alone"
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {"perm.test/rev": "v2"}}}
+  - tick: 3
+    note: "the pass reads the push with no group to coordinate it; no run opens"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "the replica starts draining the old pods"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+  - tick: 5
+    note: "the API reports the old pods gone after the replica requested their deletion"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 6
+    note: "the replica creates the replacement pods"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 7
+    note: "the pod of engine gang 7 is broken on version 1 and serves nothing; the roll's first replacements still start"
+    events:
+      - clock.advance: 5s
+      - pod.image: {component: engine, index: 7, uid: svc-a-engine-7-leader-0-uid, image: registry.example.com/runtime:no-shell}
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, runner: leader, ordinal: 0}
+      - pod.canaryRestarted: {component: engine, index: 7, runner: leader, ordinal: 0, waiting: CrashLoopBackOff, reason: StartError, exitMessage: 'exec: "sh": executable file not found in $PATH'}
+  - tick: 8
+    note: "the replacements still start, 15 seconds after creation they report Ready"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "the replacement of engine gang 0 reports Ready on version 2 and the gang serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 10
+    note: "the replica starts draining the old pods"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 7}
+  - tick: 11
+    note: "the API reports the old pods gone after the replica requested their deletion"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+  - tick: 12
+    note: "the replica creates the replacement pods"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 13
+    note: "the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "the replacements still start, 15 seconds after creation they report Ready"
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "the replacement of engine gang 7 reports Ready on version 2 and the gang serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 16
+    note: "the replica starts draining the old pods"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 1}
+  - tick: 17
+    note: "the API reports the old pods gone after the replica requested their deletion"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+  - tick: 18
+    note: "the replica creates the replacement pods"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 19
+    note: "the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: "the replacements still start, 15 seconds after creation they report Ready"
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: "the replacement of engine gang 1 reports Ready on version 2 and the gang serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 22
+    note: "the replica starts draining the old pods"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 2}
+  - tick: 23
+    note: "the API reports the old pods gone after the replica requested their deletion"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+  - tick: 24
+    note: "the replica creates the replacement pods"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 25
+    note: "the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 26
+    note: "the replacements still start, 15 seconds after creation they report Ready"
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: "the replacement of engine gang 2 reports Ready on version 2 and the gang serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 28
+    note: "the replica starts draining the old pods"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 3}
+  - tick: 29
+    note: "the API reports the old pods gone after the replica requested their deletion"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+  - tick: 30
+    note: "the replica creates the replacement pods"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 31
+    note: "the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 32
+    note: "the replacements still start, 15 seconds after creation they report Ready"
+    events:
+      - clock.advance: 5s
+  - tick: 33
+    note: "the replacement of engine gang 3 reports Ready on version 2 and the gang serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 34
+    note: "the replica starts draining the old pods"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 4}
+  - tick: 35
+    note: "the API reports the old pods gone after the replica requested their deletion"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+  - tick: 36
+    note: "the replica creates the replacement pods"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 37
+    note: "the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 38
+    note: "the replacements still start, 15 seconds after creation they report Ready"
+    events:
+      - clock.advance: 5s
+  - tick: 39
+    note: "the replacement of engine gang 4 reports Ready on version 2 and the gang serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 40
+    note: "the replica starts draining the old pods"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 5}
+  - tick: 41
+    note: "the API reports the old pods gone after the replica requested their deletion"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+  - tick: 42
+    note: "the replica creates the replacement pods"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 43
+    note: "the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 44
+    note: "the replacements still start, 15 seconds after creation they report Ready"
+    events:
+      - clock.advance: 5s
+  - tick: 45
+    note: "the replacement of engine gang 5 reports Ready on version 2 and the gang serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 46
+    note: "the replica starts draining the old pods"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 6}
+  - tick: 47
+    note: "the API reports the old pods gone after the replica requested their deletion"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 6, gone: true}
+  - tick: 48
+    note: "the replica creates the replacement pods"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 49
+    note: "the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 50
+    note: "the replacements still start, 15 seconds after creation they report Ready"
+    events:
+      - clock.advance: 5s
+  - tick: 51
+    note: "the replacement of engine gang 6 reports Ready on version 2 and the gang serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 52
+    note: "the engine converges"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 53
+    note: "a quiet pass on the settled service"
+    events:
+      - clock.advance: 5s

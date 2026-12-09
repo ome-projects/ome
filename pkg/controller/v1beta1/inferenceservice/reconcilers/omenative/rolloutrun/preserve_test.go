@@ -83,6 +83,8 @@ func TestRepeatedCloseKeepsTheNextRollout(t *testing.T) {
 // A conflict rebase of a parked pass onto a live object that pinned a run
 // in the meantime keeps the live run: a copy with no run state has the
 // zero clock, so any pin is newer.
+//
+// Cells: run/Parked/api.conflict/before
 func TestPreserveNewerRunKeepsALivePinOverAParkedCopy(t *testing.T) {
 	parked := &v1beta1.InferenceServiceStatus{Rollout: &v1beta1.RolloutStatus{Groups: []v1beta1.RolloutGroupResolution{{Index: 0}}}}
 	opened := metav1.NewTime(time.Unix(2000, 0))

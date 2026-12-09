@@ -1,0 +1,183 @@
+# Twenty-four single-pod engine Instances are pushed to version 2 in one blueGreen group
+# that names no budget, so the group's fill of a quarter paces it: 6 engine at a time. A
+# blueGreen group builds each batch's replacements beside the old pods and retires the
+# old pods once the new ones serve. The run opened at the push closes once, Completed,
+# with every Instance of the pushed sides on version 2 serving. The Instance walks
+# beside this one carry the strategy and the Component's own budget; this walk carries
+# the group's policy over the whole service.
+scenario: twenty-four-engines-blue-green-group-push
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/budget.surgeExhausted/before
+intentional: >-
+  a plain push under a blueGreen group that names no budget rolls at the
+  group's fill of a quarter; the run opens once and closes Completed with
+  every Instance of the pushed sides on version 2 serving
+initial:
+  service:
+    components:
+      engine: {replicas: 24, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 24 engine pods serve version 1; the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on the engine template; the replica spec moves and the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: a quiet pass after the promotion changes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The new pods of Instances 0 to 2 are created beside the old, which keep serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 5
+    note: "The new pods of Instances 0 to 2 are Ready and serve; the new pods of Instances 3 and 4 are created beside the old, which keep serving"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 6
+    note: "The old pods of Instances 0 to 2 are gone; they stand on version 2; the new pods of Instances 3 and 4 are Ready and serve; the new pod of Instance 5 is created beside the old, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 7
+    note: "The new pods of Instances 6 and 7 are created beside the old, which keep serving; the old pods of Instances 3 and 4 are gone; they stand on version 2; the new pod of Instance 5 is Ready and serves"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+  - tick: 8
+    note: "The new pods of Instances 6 and 7 are Ready and serve; the new pods of Instances 8 and 9 are created beside the old, which keep serving; the old pod of Instance 5 is gone; it stands on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.surgePodCreated: {component: engine, index: 8}
+      - member.surgePodCreated: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 9
+    note: "The old pods of Instances 6 and 7 are gone; they stand on version 2; the new pods of Instances 8 and 9 are Ready and serve; the new pod of Instance 10 is created beside the old, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 8}
+  - tick: 10
+    note: "The new pods of Instances 11 and 12 are created beside the old, which keep serving; the old pods of Instances 8 and 9 are gone; they stand on version 2; the new pod of Instance 10 is Ready and serves"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.surgePodCreated: {component: engine, index: 12}
+  - tick: 11
+    note: "The new pods of Instances 11 and 12 are Ready and serve; the new pods of Instances 13 and 14 are created beside the old, which keep serving; the old pod of Instance 10 is gone; it stands on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.surgePodCreated: {component: engine, index: 13}
+      - member.surgePodCreated: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 11}
+  - tick: 12
+    note: "The old pods of Instances 11 and 12 are gone; they stand on version 2; the new pod of Instance 15 is created beside the old, which keeps serving; the new pods of Instances 13 and 14 are Ready and serve"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 12}
+      - member.surgePodCreated: {component: engine, index: 15}
+      - member.readyOnTarget: {component: engine, index: 14}
+      - member.readyOnTarget: {component: engine, index: 13}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 13
+    note: "The new pods of Instances 16 and 17 are created beside the old, which keep serving; the old pods of Instances 13 and 14 are gone; they stand on version 2; the new pod of Instance 15 is Ready and serves"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 16}
+      - member.oldPodsGone: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 13}
+      - member.readyOnTarget: {component: engine, index: 15}
+      - member.surgePodCreated: {component: engine, index: 17}
+  - tick: 14
+    note: "The new pods of Instances 18 and 19 are created beside the old, which keep serving; the old pod of Instance 15 is gone; it stands on version 2; the new pods of Instances 16 and 17 are Ready and serve"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 18}
+      - member.oldPodsGone: {component: engine, index: 15}
+      - member.readyOnTarget: {component: engine, index: 17}
+      - member.surgePodCreated: {component: engine, index: 19}
+      - member.readyOnTarget: {component: engine, index: 16}
+  - tick: 15
+    note: "The new pod of Instance 20 is created beside the old, which keeps serving; the new pods of Instances 18 and 19 are Ready and serve; the old pods of Instances 16 and 17 are gone; they stand on version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 20}
+      - member.readyOnTarget: {component: engine, index: 19}
+      - member.oldPodsGone: {component: engine, index: 17}
+      - member.readyOnTarget: {component: engine, index: 18}
+      - member.oldPodsGone: {component: engine, index: 16}
+  - tick: 16
+    note: "The old pods of Instances 18 and 19 are gone; they stand on version 2; the new pods of Instances 21 and 22 are created beside the old, which keep serving; the new pod of Instance 20 is Ready and serves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 19}
+      - member.surgePodCreated: {component: engine, index: 21}
+      - member.oldPodsGone: {component: engine, index: 18}
+      - member.readyOnTarget: {component: engine, index: 20}
+      - member.surgePodCreated: {component: engine, index: 22}
+  - tick: 17
+    note: "The old pod of Instance 20 is gone; it stands on version 2; the new pods of Instances 21 and 22 are Ready and serve; the new pod of Instance 23 is created beside the old, which keeps serving"
+    events:
+      - clock.advance: 5s
+
+      - member.oldPodsGone: {component: engine, index: 20}
+      - member.readyOnTarget: {component: engine, index: 22}
+      - member.surgePodCreated: {component: engine, index: 23}
+      - member.readyOnTarget: {component: engine, index: 21}
+  - tick: 18
+    note: "The old pods of Instances 21 and 22 are gone; they stand on version 2; the new pod of Instance 23 is Ready and serves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 22}
+      - member.oldPodsGone: {component: engine, index: 21}
+      - member.readyOnTarget: {component: engine, index: 23}
+  - tick: 19
+    note: "The old pod of Instance 23 is gone; it stands on version 2"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 23}
+  - tick: 20
+    note: "Nothing changes while the replacements start"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 21
+    note: "a quiet pass after the promotion changes nothing"
+    events:
+      - clock.advance: 5s

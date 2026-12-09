@@ -1,0 +1,93 @@
+scenario: gen-node-faults-fifteen-at-rest-engine-first
+cells:
+  - coordination/Idle/member.surgePodCreated/before
+  - coordination/Idle/member.readyOnTarget/before
+intentional: >-
+  15 prefill and 15 decode Instances serve version 1.
+  The replicas report the loss of 3 decode pods and 3 prefill pods on one node.
+  The walk supplies their replacement pods. The service stays on version 1 while the replacements start serving.
+initial:
+  service:
+    components:
+      engine:
+        replicas: 15
+        image: registry.example.com/runtime:v1
+        updateStrategy:
+          type: RecreatePod
+          rollingUpdate:
+            maxSurge: 0
+            maxUnavailable: 10%
+        restartPolicy: RecreateInstanceOnPodRestart
+      decoder:
+        replicas: 15
+        image: registry.example.com/decode:v1
+        updateStrategy:
+          type: RecreatePod
+          rollingUpdate:
+            maxSurge: 0
+            maxUnavailable: 10%
+        restartPolicy: RecreateInstanceOnPodRestart
+    groups:
+    - components:
+      - engine
+      - decoder
+      rollingUpdate: {}
+      maintainRatio:
+        tolerance: 20
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 15m}
+timeline:
+  - tick: 1
+    note: 15 prefill and 15 decode Instances serve version 1.
+  - tick: 2
+    note: The pods on the deleted node disappear from the service.
+    events:
+      - clock.advance: 5s
+      - pod.stableGone: {component: engine, index: 12, gone: true}
+      - pod.stableGone: {component: engine, index: 13, gone: true}
+      - pod.stableGone: {component: engine, index: 14, gone: true}
+      - pod.stableGone: {component: decoder, index: 12, gone: true}
+      - pod.stableGone: {component: decoder, index: 13, gone: true}
+      - pod.stableGone: {component: decoder, index: 14, gone: true}
+      - ir.stale: {component: engine, lag: status}
+      - ir.stale: {component: decoder, lag: status}
+  - tick: 3
+    note: The service sees replacement pods starting on version 1.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 12, ordinal: 0}
+      - member.recovered: {component: engine, index: 12}
+      - member.surgePodCreated: {component: engine, index: 13, ordinal: 0}
+      - member.recovered: {component: engine, index: 13}
+      - member.surgePodCreated: {component: engine, index: 14, ordinal: 0}
+      - member.recovered: {component: engine, index: 14}
+      - member.surgePodCreated: {component: decoder, index: 12, ordinal: 0}
+      - member.recovered: {component: decoder, index: 12}
+      - member.surgePodCreated: {component: decoder, index: 13, ordinal: 0}
+      - member.recovered: {component: decoder, index: 13}
+      - member.surgePodCreated: {component: decoder, index: 14, ordinal: 0}
+      - member.recovered: {component: decoder, index: 14}
+  - tick: 4
+    note: The replacements for engine serve version 1.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 12}
+      - member.readyOnTarget: {component: engine, index: 13}
+      - member.oldPodsGone: {component: engine, index: 13}
+      - member.readyOnTarget: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 14}
+  - tick: 5
+    note: The replacements for decoder serve version 1.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 12}
+      - member.oldPodsGone: {component: decoder, index: 12}
+      - member.readyOnTarget: {component: decoder, index: 13}
+      - member.oldPodsGone: {component: decoder, index: 13}
+      - member.readyOnTarget: {component: decoder, index: 14}
+      - member.oldPodsGone: {component: decoder, index: 14}
+  - tick: 6
+    note: 15 prefill and 15 decode Instances serve version 1 again.
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

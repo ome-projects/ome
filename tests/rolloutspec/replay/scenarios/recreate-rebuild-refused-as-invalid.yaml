@@ -1,0 +1,47 @@
+# A recreate whose old pod is gone when a validating refusal answers the
+# rebuild create. The attempt is ended on the pass that issued the create,
+# the revision is charged on its retry block, and the Instance is left with
+# no pod until the block comes due.
+scenario: recreate-rebuild-refused-as-invalid
+arrows:
+  - T-ready-recreate
+  - T-failed-retry-recreate
+cells:
+  - instance/Update/Drain/api.invalid/before
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the pod becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the pod template changes, so the rollout opens a recreate and takes the pod out of the serving gate
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the pod leaves rotation, so the drain deletes it
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the old pod is gone and a validating refusal is set up for the next pod create, so the rebuild is refused as invalid and the attempt is ended on the pass that issued it
+    events:
+      - api.invalid: {}
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the pass after the write reads the failed attempt, and the Instance has no pod until the block comes due
+  - tick: 7
+    note: the block comes due, so a fresh attempt rebuilds the Instance at the target
+    events:
+      - timer.retryAt: {slack: 1s}

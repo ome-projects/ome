@@ -1,0 +1,65 @@
+scenario: gen-events-refusals-two-engines-two-decoders-stay-ready
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  Two engines and two decoders already serve their current revision.
+  Across fifty seconds of resyncs, all four stay Ready and keep their pods.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines and two decoders records no run; the first pass writes the per-revision Services and the status once
+  - tick: 2
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 3
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 4
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 5
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 6
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 7
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 8
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 9
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 10
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 11
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

@@ -1,0 +1,57 @@
+scenario: rollback-then-stable-revision-collected
+cells:
+  - canary/RollingBack/stable.crMissing/before
+  - run/Open/canary.parked/before
+intentional: >-
+  the operator rolls back a serving split and the revert starts draining;
+  the stable revision's ControllerRevision then passes to another controller
+  while the revert is still in flight. The pass that sees it go still reads
+  the revert draining; the pass after finds no retained revision it controls
+  for the stable hash, stops the unit at Failed with the stable revision missing
+  and emits the warning, and the run stays on record while stopped
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit arms at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator rolls back; the executor records the rejection and the revert starts draining
+    events:
+      - clock.advance: 1m
+      - verb.rollback[stableServes]
+  - tick: 6
+    note: the stable revision's ControllerRevision passes to another controller while the revert is still draining; this pass still reads the revert draining
+    events:
+      - clock.advance: 1m
+      - stable.crMissing: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 7
+    note: the next pass finds no retained revision it controls for the stable hash; it parks the unit Failed with the stable revision missing, emits the warning and spends the request
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the park holds and the run stays pinned on it
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

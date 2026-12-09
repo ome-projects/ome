@@ -1,0 +1,71 @@
+scenario: prefill-decode-canary-decoder-replica-projected-again-under-the-first-step
+cells:
+  - revision/Pinned/Stable/replica.reprojected/before
+  - canary/Serving/Manual/replica.reprojected[secondary]/before
+  - canary/Staging/capacity.reached[primary]/before
+intentional: >-
+  the reference shape of 12 prefill beside 8 decode under one manual canary
+  whose first step stages 2 engines and 1 decoder on version 2 at 10 percent
+  of the traffic. While the step holds, the decoder's replica is deleted and
+  projected again. The projection creates the new decoder replica pointed at
+  the decoder's stable revision, version 1, beside the step's partition of 7,
+  and the dispatch keeps that target until every decoder Instance runs
+  version 1; the engine's replica is untouched. While no decoder serves
+  version 2 the unit's canary path is broken, so both members' shares rest on
+  version 1; once the step stages decoder 7 on version 2 again both members
+  read 10 percent on version 2: the decoder fleet comes back on the stable
+  side and the step keeps its share on both sides
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; twelve prefill pods and eight decode pods serve version 1 and the unit reads Stable with no run
+  - tick: 2
+    note: version 2 is pushed on both templates
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2 beside version 1 as the stable; the record starts at step 0 and the step's partitions, 10 engines and 7 decoders held, are projected
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: 2 engines and 1 decoder are Ready on version 2; the split serves 10 percent on version 2 on both members under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the decoder's replica is deleted and its pods leave; the decoder revisions stay with the service; the pass projects a new decoder replica pointed at the decoder's version 1 revision beside the step's partition of 7
+    events:
+      - clock.advance: 1m
+      - replica.reprojected: {component: decoder}
+  - tick: 6
+    note: the new decoder replica publishes eight Instances being built toward version 1, none of which has run a revision; the dispatch keeps the target; no decoder serves version 2, so the unit's canary path is broken and the engine's 10 percent rests on version 1 too; the decoder's own split still names both revisions' Services, deleted with the pods the tick before, since a split with nothing serving on either side stands as written
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the eight decoders are Ready on version 1 and serve it; every decoder Instance has run a revision, so the dispatch clears the target and the step's partition holds decoders 0 to 6 where they run
+    events:
+      - clock.advance: 1m
+      - ir.converged: {component: decoder}
+  - tick: 8
+    note: the step stages decoder 7 on version 2 again; both members read 10 percent on version 2 and 90 on version 1 as before the deletion
+    events:
+      - clock.advance: 1m
+      - capacity.reached: {component: decoder}
+  - tick: 9
+    note: a later pass changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

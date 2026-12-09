@@ -1,0 +1,108 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=0 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@0fe9d3c2 1:Ready@0fe9d3c2]
+tick=1 note a settled service of two engines behind two routers outside the unit; the unit reads Stable with no run
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=disabled
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-engine-rev-f332566b stage=dispatch
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=1 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=engine nil
+tick=1 service create name=svc-a-router-rev-0fe9d3c2 stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=1 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=none
+tick=1 pass result=none
+tick=2 note the ConfigMap key one stable engine pod (Instance 0) reads is kept away, so the pod waits on it and leaves rotation; the Instance reads not Ready on version 1; nothing rolls, so the unit stays Stable
+tick=2 apply pod.stableGone component=engine index=0 now=t+0s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=1 serving=1 updated=2 updatedReady=1 rows=[0:Restarting@f332566b 1:Ready@f332566b]
+tick=2 pass cache=live generation=1
+tick=2 run outcome=none policies=disabled
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=2 traffic component=engine nil
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=2 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note the template changes; the pushed revision reads the same key
+tick=3 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+0s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=2 ready=1 serving=1 updated=0 updatedReady=0 rows=[0:Restarting@f332566b 1:Ready@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 run outcome=none requeueAfter=10s policies=disabled
+tick=3 run active=nil
+tick=3 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=3 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=3 ir patch name=svc-a-router stage=project parentGen=1→2
+tick=3 dispatch unit=engine state=Idle phase=Stable record=nil requeue=after:10s
+tick=3 traffic component=engine nil
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=3 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=after:10s
+tick=4 note the run opens with the unit recorded at version 2; the record starts at step 0, which holds 1 Instance of each member on version 1 and stages the rest, whose pods wait on the key and never become Ready
+tick=4 apply ctrl.resync now=t+0s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=1 serving=1 updated=0 updatedReady=0 rows=[0:Restarting@f332566b 1:Ready@f332566b]
+tick=4 pass cache=live generation=2
+tick=4 event Normal RolloutRunOpened run svc-a-38a22e297fa2 opened (rp1:71e322742fbb)
+tick=4 run outcome=opened stateChanged=true requeueAfter=10s policies=disabled
+tick=4 run active id=svc-a-38a22e297fa2 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:2800649eb013]
+tick=4 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=4 bind unit=engine record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s} phase=Pending
+tick=4 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=4 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} requeue=after:10s
+tick=4 traffic component=engine nil
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Pending
+tick=4 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=4 flush which=final result=written statusWrites=1 run=same groups=none
+tick=4 pass result=after:10s
+tick=5 note a minute in, the capacity wait holds with its clock; the stable side is one pod short and the staged pods still wait
+tick=5 apply clock.advance by=1m0s now=t+1m0s
+tick=5 apply ctrl.resync now=t+1m0s
+tick=5 pass cache=live generation=2
+tick=5 run outcome=none policies=disabled
+tick=5 run active id=svc-a-38a22e297fa2 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:2800649eb013]
+tick=5 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=5 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} requeue=after:10s
+tick=5 traffic component=engine nil
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Pending
+tick=5 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=after:10s
+tick=6 note the wait outlives the ten-minute ready timeout; the unit stops Failed with the reason CapacityTimeout, nothing rolls back, and the stable revision keeps serving on the pods it has left
+tick=6 apply timer.readyTimeout deadline=t+10m0s now=t+10m1s now=t+10m1s
+tick=6 pass cache=live generation=2
+tick=6 run outcome=none policies=disabled
+tick=6 run active id=svc-a-38a22e297fa2 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:2800649eb013]
+tick=6 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=6 event Warning CanaryRollHeld engine canary stopped at step 0 (CapacityTimeout): the roll is held where it stands, engine 0 of 2 Instances on revision 46e64ada, and the traffic split stays as written; a rollback (ome.io/rollout-rollback), a resume (ome.io/rollout-resume) or a new revision ends the hold
+tick=6 dispatch unit=engine state=Failed phase=Failed record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s failed=CapacityTimeout@t+10m1s} requeue=after:1m0s
+tick=6 traffic component=engine nil
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Failed
+tick=6 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=6 flush which=final result=written statusWrites=1 run=same groups=none
+tick=6 pass result=after:1m0s
+tick=7 note a minute later the stop stands
+tick=7 apply clock.advance by=1m0s now=t+11m1s
+tick=7 apply ctrl.resync now=t+11m1s
+tick=7 pass cache=live generation=2
+tick=7 run outcome=none policies=disabled
+tick=7 run active id=svc-a-38a22e297fa2 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:2800649eb013]
+tick=7 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=7 ir patch name=svc-a-engine stage=project partition=1→2 generation=2→3
+tick=7 dispatch unit=engine state=Failed phase=Failed record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s failed=CapacityTimeout@t+10m1s} requeue=after:1m0s
+tick=7 traffic component=engine nil
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Failed
+tick=7 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=after:1m0s

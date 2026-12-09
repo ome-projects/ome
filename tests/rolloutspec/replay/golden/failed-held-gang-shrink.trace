@@ -1,0 +1,22 @@
+tick=1 note the gang is parked at Failed behind a Held target with its three members still present
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold gate=Held target=svc-a-engine-9e849dab reason=update to svc-a-engine-9e849dab held after 1 failed attempt(s): ImagePullBackOff; Instance 0 on revision svc-a-engine-9e849dab not serving
+tick=1 pass result=after:5s
+tick=2 note the gang narrows by a worker, which mints a new revision the hold does not deny; the roll claims a replacement gang of the new width at index 1
+tick=2 apply spec.gangWidth[shrink] workers=1 generation=1 now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-9e849dab targetRevision=svc-a-engine-72a34684 readySince=nil op=op#1{type=Update step=Surge target=svc-a-engine-72a34684 strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-72a34684 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-72a34684 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 gang surge to revision svc-a-engine-72a34684 (surge-index=1)
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the replacement's PodGroup is announced and its two members are created at the new revision, while the parked set stands
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 podgroup create name=svc-a-engine-1
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-9e849dab targetRevision=svc-a-engine-72a34684 readySince=nil op=op#1{type=Update step=Surge target=svc-a-engine-72a34684 waiting=SourceUnrouted strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=SourceUnrouted message=SourceUnrouted: source pod svc-a-engine-0-leader-0 is out of the routed Service while its surge replacement is not serving yet; the surge did not take it out} precondition=ok
+tick=3 row=1 write no-op precondition=no-change
+tick=3 pod create name=svc-a-engine-1-leader-0 revision=72a34684 incarnation=1 ordinal=0
+tick=3 pod create name=svc-a-engine-1-worker-0 revision=72a34684 incarnation=1 ordinal=0
+tick=3 hold cleared
+tick=3 pass result=after:5s

@@ -1,0 +1,127 @@
+scenario: four-instances-surge-pushed-to-a-crash-mid-surge-once-set-back-while-held
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/SurgeDrain/pod.containersNotReady[target]/before
+  - instance/Update/SurgeDrain/pod.containerRestart/before
+  - instance/Update/SurgeDrain/spec.revision/before
+intentional: >-
+  four single-pod Instances under SurgeThenDrain, maxSurge 1, maxUnavailable
+  0: version 2 is pushed, and the runner of the push's first pod is stopped
+  once by hand after it turned Ready and served; a replacement is surged
+  beside the old pod and the old pod drains once the replacement serves; the
+  replacement of Instance 0 turns Ready on version 2 and the engine takes the
+  old pod out of rotation and deletes it; while the old pod is still
+  terminating the replacement's runner is stopped: the pod stops passing
+  readiness and leaves rotation; the old pod is gone one pass later, and the
+  engine does not promote a replacement that is not Ready, so the surge stays
+  open and Instance 0 serves nothing; the kubelet restarts the runner and
+  counts the restart, which the engine acts on only for a Ready Instance;
+  version 1 is set back as soon as the restart shows, and the engine changes
+  nothing, because the old pod is gone and the surge waits for its
+  replacement; when the restarted runner passes readiness again the engine
+  finishes that surge and promotes the pod on version 2, the version just
+  taken back, and then surges Instance 0 back onto version 1 and removes the
+  pod of version 2; the fault stops the runner the moment the pod is Ready, so
+  on a cluster the stop can land before the old pod is gone, which is the
+  order this walk stages; nothing of version 2 is created after the set-back;
+  every Instance ends Ready and serving on version 1 with no pod of version 2
+  left, the live pods never exceed the ceiling, and nothing is held or left
+  mid-operation
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "all four Instances serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; the break is put on its first pod by hand, once"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the first pod of version 2 reports Ready and enters rotation"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 4
+    note: "the pod of Instance 0 leaves rotation"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the runner of the replacement pod is stopped once while the old pod of Instance 0 is still terminating: the pod stops passing readiness and leaves rotation, and the kubelet has not counted the restart yet"
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 6
+    note: "the pod of Instance 0 on version 1 is gone; the replacement is not Ready, so the engine does not promote it and the surge stays open"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "the kubelet has restarted the runner and counts the restart; the engine acts on a restart only for a Ready Instance, so nothing moves"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+  - tick: 8
+    note: "version 1 is set back as soon as the restart shows; the surge still waits for its replacement to serve, so the pass changes nothing"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 9
+    note: "the restarted runner reports Ready again and the pod re-enters rotation: the engine finishes the surge it had left open and promotes the pod on version 2, the version just taken back"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 10
+    note: "no event: the pass opens the update of Instance 0 toward version 1 and creates its surge pod"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the replacement of Instance 0 comes up on version 1: its pod reports Ready and enters rotation"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0}}
+      - endpoint.rotationIn[target]: {pod: {index: 0}}
+  - tick: 12
+    note: "the pod of Instance 0 leaves rotation"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 13
+    note: "the pod of Instance 0 on version 2 is gone"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 14
+    note: "a quiet pass; nothing is left to drive"
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,111 @@
+scenario: push-back-to-the-stable-during-a-canary-revert-reopens-the-run-every-pass
+cells:
+  - run/Open/spec.revision[revert]/before
+  - run/Open/canary.rolledBack[inFlight]/before
+  - revision/Pinned/Stable/run.retarget[backToStableDuringRevert]/before
+  - revision/Pinned/Stable/run.close[completed]/before
+  - canary/Serving/Manual/verb.rollback[stableServes]/before
+  - canary/RollingBack/pass.resync/before
+  - canary/RollingBack/target.new[backToStable]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+intentional: >-
+  eight engines under a four-step manual canary; three engines are Ready on
+  version 2 at the second gate when the operator rolls back, so the three
+  drain back toward version 1. While they still run version 2 the operator
+  sets the template back to version 1. The run that presented version 2
+  closes as replaced and a fresh run opens with version 1 as the engine's
+  target and its stable revision; the bind leaves the reverting record
+  alone and the three engines keep draining under the fresh run. The name
+  is the loop this lock refuses: the fresh run stays open while any engine
+  still runs version 2, closes Completed once every engine is back on
+  version 1 and the unit reads RolledBack, and no later pass opens or
+  adopts a run
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {}}
+            - {capacity: "30%", traffic: 30, pause: {}}
+            - {capacity: "60%", traffic: 60, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines; the unit has no record and reads Stable
+  - tick: 2
+    note: version 2 is pushed
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with version 1 as the stable; the bind starts the unit at step 0, which holds seven engines on version 1
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: one engine is Ready on version 2; the split serves at 10 percent under the first manual gate
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes; the record advances to step 1, which waits for three engines on version 2
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: a current pass projects step 1's partition onto the replica
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: three engines are Ready on version 2; the split serves at 30 percent under the second manual gate
+    events:
+      - clock.advance: 1m
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the operator rolls back; the rejection is recorded, the replica is pointed at version 1, traffic rests on version 1 and the unit reads RollingBack while three engines still run version 2
+    events:
+      - clock.advance: 1m
+      - verb.rollback[stableServes]
+  - tick: 9
+    note: the operator sets the template back to version 1 while the three engines still run version 2
+    events:
+      - clock.advance: 1m
+      - member.rollback: {component: engine}
+  - tick: 10
+    note: "the pass reads the target on version 1 with three engines trailing: the run that presented version 2 closes as replaced and a fresh run opens toward version 1, whose bind leaves the reverting record alone"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: "the fresh run stays open: three engines still run version 2 and the unit reads RollingBack"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 12
+    note: the run is still open, with nothing closed and nothing adopted
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: the run is still open
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 14
+    note: "the three engines are back on version 1 and the unit reads RolledBack; the run layer, which decides before the dispatch, read the revert still draining and keeps the run open one more pass"
+    events:
+      - clock.advance: 1m
+      - capacity.reached: {component: engine}
+      - ctrl.resync
+  - tick: 15
+    note: "the run closes Completed once: every engine runs version 1 and the unit holds its rejection of version 2"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 16
+    note: a later pass opens and adopts nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

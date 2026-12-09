@@ -1,0 +1,98 @@
+scenario: two-prefill-two-decode-canary-every-status-write-refused-once-until-stable
+cells:
+  - run/Open/api.conflict/before
+  - run/NoRun/api.conflict/boundary@T-norun-open
+  - run/Open/api.conflict/boundary@T-open-complete
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/boundary@T-staging-serve-timed
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/boundary@T-servt-advance-final
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  two prefill and two decode Instances in one canary group, with a router
+  of two outside it, under a two-step canary with a twenty-second pause
+  while another writer keeps changing the service's metadata from the push
+  until the canary is Stable: every status write of the run, the open, the
+  first step's split, the advance, the cutover, the done mark, the
+  completion and the close, is refused once with a conflict and rebased
+  onto the live object in the same pass. The step index moves once and
+  never goes back, the canary never reads Failed; it walks to Stable at the
+  pace of an undisturbed run, each Instance of both members rolled once,
+  the routers untouched, and the run closes Completed
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two prefill and two decode Instances in one canary group, with a router of two outside it; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit; the projection records the new generation and the open waits one pass
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2 and the unit starts at the first step, which holds one Instance of each member on version 1 and stages one; the boundary write that carries the open is refused once and rebased onto the live object
+    events:
+      - ctrl.resync
+      - api.conflict: {write: 1}
+  - tick: 4
+    note: the staged Instance of each member is Ready; the split serves at 50 percent on both members and the 20-second pause starts, while the routers stay where they are; the status write of the pass is refused once and rebased onto the live object
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - api.conflict: {write: 1}
+  - tick: 5
+    note: ten seconds into the pause the step holds and nothing is written
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 6
+    note: the pause has elapsed, so the unit advances to the final step; the status write that carries the advance is refused once and rebased onto the live object, and the step index moves once
+    events:
+      - clock.advance: 11s
+      - ctrl.resync
+      - api.conflict: {write: 1}
+  - tick: 7
+    note: the final step keeps one Instance of each member on version 1 and its capacity already stands, so 100 percent shifts onto version 2 on both members and the held Instances drain with no window; the status write of the pass is refused once and rebased onto the live object
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - api.conflict: {write: 1}
+  - tick: 8
+    note: the done mark is set at step two; the unit keeps Promoting until the held Instances have rolled; the status write of the pass is refused once and rebased onto the live object
+    events:
+      - ctrl.resync
+      - api.conflict: {write: 1}
+  - tick: 9
+    note: All instances serve version 2. OME records the promoted revisions and completes the canary. The API refuses the first status write and OME retries it.
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+      - api.conflict: {write: 1}
+  - tick: 10
+    note: OME closes the run as Completed. The API refuses the first status write and OME retries it.
+    events:
+      - ctrl.resync
+      - api.conflict: {write: 1}
+  - tick: 11
+    note: The pass publishes the closed run and the stable service status.
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 12
+    note: A resync finds the service stable.
+    events:
+      - ctrl.resync

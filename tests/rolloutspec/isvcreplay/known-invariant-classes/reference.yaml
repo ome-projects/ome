@@ -1,0 +1,134 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I2/traffic-to-dark-revision[previous,no-pods]"
+    scenarios:
+      - reference-engines-alone-one-alone-push
+      - reference-engines-alone-one-alone-runtime-edit
+      - reference-engines-inplace-one-with-one-router-push
+      - reference-engines-inplace-one-with-one-router-rollback-after-the-last-batch
+      - reference-engines-inplace-one-with-one-router-rollback-as-the-last-batch-turns-ready
+      - reference-engines-inplace-one-with-one-router-rollback-before-the-first-new-pod-is-ready
+      - reference-engines-inplace-one-with-one-router-runtime-edit
+      - reference-engines-inplace-one-with-one-router-runtime-edit-the-router-rolls-after-the-engine
+      - reference-engines-inplace-one-with-one-router-runtime-edit-the-router-rolls-before-the-engine
+      - reference-engines-inplace-one-with-one-router-runtime-edit-the-router-rolls-beside-the-engine
+      - reference-engines-plain-drain10-sixteen-with-one-router-runtime-edit
+      - reference-engines-plain-drain100-gang-one-one-with-three-routers-push
+      - reference-engines-plain-drain100-gang-one-one-with-three-routers-rollback-after-the-last-batch
+      - reference-engines-plain-drain100-gang-one-one-with-three-routers-rollback-as-the-last-batch-turns-ready
+      - reference-engines-plain-drain100-gang-one-one-with-three-routers-rollback-before-the-first-new-pod-is-ready
+      - reference-engines-plain-drain100-gang-one-one-with-three-routers-runtime-edit
+      - reference-engines-plain-drain100-gangs-twenty-five-with-five-routers-push
+      - reference-engines-plain-drain100-gangs-twenty-five-with-five-routers-rollback-after-the-roll-one-by-one
+      - reference-engines-plain-drain100-gangs-twenty-five-with-five-routers-rollback-as-the-first-instance-serves-one-by-one
+      - reference-engines-plain-drain100-gangs-twenty-five-with-five-routers-rollback-as-the-first-new-pod-is-listed-one-by-one
+      - reference-engines-plain-drain100-gangs-twenty-five-with-five-routers-runtime-edit
+      - reference-engines-plain-drain100-router-surge100-six-with-ten-routers-push
+      - reference-engines-plain-drain100-router-surge100-six-with-ten-routers-rollback-after-the-roll-one-by-one
+      - reference-engines-plain-drain100-router-surge100-six-with-ten-routers-rollback-as-the-first-instance-serves-one-by-one
+      - reference-engines-plain-drain100-router-surge100-six-with-ten-routers-rollback-as-the-first-new-pod-is-listed-one-by-one
+      - reference-engines-plain-drain100-router-surge100-six-with-ten-routers-runtime-edit
+      - reference-engines-plain-drain100-six-with-ten-routers-push
+      - reference-engines-plain-drain100-six-with-ten-routers-rollback-after-the-roll-one-by-one
+      - reference-engines-plain-drain100-six-with-ten-routers-rollback-as-the-first-instance-serves-one-by-one
+      - reference-engines-plain-drain100-six-with-ten-routers-rollback-as-the-first-new-pod-is-listed-one-by-one
+      - reference-engines-plain-drain100-six-with-ten-routers-runtime-edit
+      - reference-engines-plain-surge100-gangs-ten-with-four-routers-push
+      - reference-engines-plain-surge100-gangs-ten-with-four-routers-runtime-edit
+      - reference-engines-wide-gang-one-with-one-router-push
+      - reference-engines-wide-gang-one-with-one-router-rollback-after-the-last-batch
+      - reference-engines-wide-gang-one-with-one-router-rollback-as-the-last-batch-turns-ready
+      - reference-engines-wide-gang-one-with-one-router-rollback-before-the-first-new-pod-is-ready
+      - reference-engines-wide-gang-one-with-one-router-runtime-edit
+      - reference-prefill-decode-bluegreen-ratio-drain100-one-one-one-with-one-router-push
+      - reference-prefill-decode-bluegreen-ratio-drain100-one-one-one-with-one-router-rollback-at-the-first-new-pod
+      - reference-prefill-decode-bluegreen-ratio-drain100-one-one-one-with-one-router-runtime-edit
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-push
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-after-the-roll-one-by-one
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-both-sides-as-their-first-instances-serve
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-both-sides-at-their-first-new-pods
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-decode-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-decode-ahead-at-its-first-new-pod
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-prefill-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-prefill-ahead-at-its-first-new-pod
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-runtime-edit
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-push
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-after-the-roll-one-by-one
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-both-sides-as-their-first-instances-serve
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-both-sides-at-their-first-new-pods
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-decode-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-decode-ahead-at-its-first-new-pod
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-prefill-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-prefill-ahead-at-its-first-new-pod
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-runtime-edit
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-push
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-after-the-roll-one-by-one
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-both-sides-as-their-first-instances-serve
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-both-sides-at-their-first-new-pods
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-decode-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-decode-ahead-at-its-first-new-pod
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-prefill-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-prefill-ahead-at-its-first-new-pod
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-runtime-edit
+      - reference-prefill-decode-plain-surge100-six-four-with-four-routers-push
+      - reference-prefill-decode-plain-surge100-six-four-with-four-routers-runtime-edit
+      - reference-prefill-decode-plain-surge100-small-two-two-with-four-routers-push
+      - reference-prefill-decode-plain-surge100-small-two-two-with-four-routers-runtime-edit
+      - reference-prefill-decode-wide-gangs-6to2-six-two-with-one-router-runtime-edit
+      - reference-prefill-decode-wide-gangs-three-three-with-one-router-runtime-edit
+  - class: "I2/traffic-to-dark-revision[previous,pods-not-serving]"
+    scenarios:
+      - reference-engines-inplace-one-with-one-router-rollback-before-the-first-new-pod-is-ready
+      - reference-engines-plain-drain100-gang-one-one-with-three-routers-rollback-before-the-first-new-pod-is-ready
+      - reference-engines-plain-drain100-gangs-twenty-five-with-five-routers-rollback-as-the-first-instance-serves-one-by-one
+      - reference-engines-plain-drain100-gangs-twenty-five-with-five-routers-rollback-as-the-first-new-pod-is-listed-one-by-one
+      - reference-engines-plain-drain100-router-surge100-six-with-ten-routers-rollback-as-the-first-instance-serves-one-by-one
+      - reference-engines-plain-drain100-router-surge100-six-with-ten-routers-rollback-as-the-first-new-pod-is-listed-one-by-one
+      - reference-engines-plain-drain100-six-with-ten-routers-rollback-as-the-first-instance-serves-one-by-one
+      - reference-engines-plain-drain100-six-with-ten-routers-rollback-as-the-first-new-pod-is-listed-one-by-one
+      - reference-engines-wide-gang-one-with-one-router-rollback-before-the-first-new-pod-is-ready
+      - reference-prefill-decode-bluegreen-ratio-drain100-one-one-one-with-one-router-rollback-at-the-first-new-pod
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-both-sides-at-their-first-new-pods
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-decode-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-decode-ahead-at-its-first-new-pod
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-prefill-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-prefill-ahead-at-its-first-new-pod
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-both-sides-as-their-first-instances-serve
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-both-sides-at-their-first-new-pods
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-decode-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-decode-ahead-at-its-first-new-pod
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-prefill-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-prefill-ahead-at-its-first-new-pod
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-both-sides-as-their-first-instances-serve
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-both-sides-at-their-first-new-pods
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-decode-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-decode-ahead-at-its-first-new-pod
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-prefill-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-prefill-ahead-at-its-first-new-pod
+  - class: "P/version-off-the-line[new,engine]"
+    scenarios:
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-prefill-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-prefill-ahead-as-its-first-instance-serves
+  - class: "P/version-off-the-line[old,decoder]"
+    scenarios:
+      - reference-prefill-decode-plain-drain100-ten-two-with-two-routers-rollback-prefill-ahead-as-its-first-instance-serves
+      - reference-prefill-decode-plain-drain100-wide-thirteen-eleven-with-one-router-rollback-prefill-ahead-as-its-first-instance-serves
+  - class: "P/version-off-the-line[old,engine]"
+    scenarios:
+      - reference-prefill-decode-wide-gangs-6to2-six-two-with-one-router-push
+      - reference-prefill-decode-wide-gangs-6to2-six-two-with-one-router-runtime-edit

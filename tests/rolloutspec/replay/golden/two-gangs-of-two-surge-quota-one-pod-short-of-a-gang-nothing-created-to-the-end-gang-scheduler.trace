@@ -1,0 +1,67 @@
+tick=1 note The two gangs serve version 1 under a quota that admits 5 pods.
+tick=1 apply clock.advance by=15s now=t+15s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The operator pushes version 2. The engine opens a surge for gang 0 and claims index 2 for its replacement gang.
+tick=2 apply clock.advance by=5s now=t+20s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+20s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-4925ac8e readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-4925ac8e strategy=SurgeThenDrain surgeIndex=2 started=t+20s lastProgressAt=t+20s deadline=t+30m20s} precondition=ok
+tick=2 row=2 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-4925ac8e readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-4925ac8e started=t+20s lastProgressAt=t+20s deadline=t+30m20s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 gang surge to revision svc-a-engine-4925ac8e (surge-index=2)
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note The engine reads the quota before it creates the gang: the quota leaves room for 1 pod and the gang needs 2. So it creates no pod and records the refusal on the replacement's row.
+tick=3 apply clock.advance by=1s now=t+21s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 podgroup create name=svc-a-engine-2
+tick=3 row=2 write no-op precondition=no-change
+tick=3 quota pods used=4 hard=5
+tick=3 row=2 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-4925ac8e readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-4925ac8e started=t+20s lastProgressAt=t+20s deadline=t+30m20s} precondition=ok
+tick=3 event Normal InstanceQuotaBlocked OMENative component=engine instance=2 waiting on capacity for all 2 members: quota replay-quota leaves room for 1 pods, the 2 members need 2
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-4925ac8e readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-4925ac8e strategy=SurgeThenDrain surgeIndex=2 started=t+20s lastProgressAt=t+20s deadline=nil} precondition=ok
+tick=3 row=2 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-4925ac8e readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-4925ac8e started=t+20s lastProgressAt=t+20s deadline=nil} precondition=ok
+tick=4 note The row of the replacement gang at index 2 now names the wait QuotaExceeded.
+tick=4 apply clock.advance by=1s now=t+22s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=2 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-4925ac8e readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-4925ac8e waiting=QuotaExceeded started=t+20s lastProgressAt=t+20s deadline=nil} precondition=ok
+tick=4 row=2 write no-op precondition=no-change
+tick=4 quota pods used=4 hard=5
+tick=4 row=2 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note 30 s after the wait was named, the walk calls the engine with nothing new from the cluster. The engine writes nothing, and the wait stands.
+tick=5 apply clock.advance by=30s now=t+52s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 quota pods used=4 hard=5
+tick=5 row=2 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note 60 s after the wait was named, the walk calls the engine with nothing new from the cluster. The engine writes nothing, and the wait stands.
+tick=6 apply clock.advance by=30s now=t+1m22s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 quota pods used=4 hard=5
+tick=6 row=2 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note 90 s after the wait was named, the walk calls the engine with nothing new from the cluster. The engine writes nothing, and the wait stands.
+tick=7 apply clock.advance by=30s now=t+1m52s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 quota pods used=4 hard=5
+tick=7 row=2 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s

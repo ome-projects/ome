@@ -1,0 +1,102 @@
+scenario: surge-four-instances-max-surge-fifty-percent
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Ready/spec.revision/before
+  - instance/Update/Surge/pod.ready[target]/boundary@T-surge-target-ready
+  - instance/Update/SurgeDrain/endpoint.rotationOut[source]/before
+  - instance/Update/SurgeDrain/pod.deleted[source]/boundary@T-surgedrain-promote
+intentional: >-
+  four single-pod Instances roll under SurgeThenDrain with maxSurge 50 percent
+  and maxUnavailable 0; 4 x 50 / 100 is 2 exactly and nothing is rounded, so a
+  push builds two replacement Instances at a time and holds the rest, each
+  source draining once its replacement serves; the fleet never exceeds 6
+  Instances' worth of live pods and never drops below 4 serving; every Instance
+  ends on version 2 serving and nothing is held
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "50%"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "four Instances serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; the surge budget of 2 admits replacements for Instances 0 and 1 and holds the rest"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the replacements of Instances 0 and 1 report Ready and enter rotation, so the sources leave the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 4
+    note: "the source pods of Instances 0 and 1 leave rotation, so the drains converge and the sources are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 5
+    note: "the source pods of Instances 0 and 1 are gone, so Instances 0 and 1 promote onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 6
+    note: "the budget is free again; the surge budget of 2 admits replacements for Instances 2 and 3"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the replacements of Instances 2 and 3 report Ready and enter rotation, so the sources leave the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 8
+    note: "the source pods of Instances 2 and 3 leave rotation, so the drains converge and the sources are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 9
+    note: "the source pods of Instances 2 and 3 are gone, so Instances 2 and 3 promote onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 10
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "a quiet pass; every Instance serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

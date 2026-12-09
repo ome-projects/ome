@@ -1,0 +1,140 @@
+scenario: prefill-decode-recreate-per-component-with-pairing-protocol
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.converged/before
+  - coordination/Surging/member.surgePodCreated/boundary@T-surging-waiting
+  - coordination/Waiting/member.converged/boundary@T-waiting-idle
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+intentional: >-
+  the PerComponent roll with spec.rollout.pairingProtocol set on the
+  service; the push changes both images and keeps the protocol, so every
+  revision carries the same token, the pairing gates see no cohort
+  transition and this trace reads like the PerComponent scenario
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: 3}
+    pairingProtocol: pair-v2
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; six prefill pods and two decode pods serve version 1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and pins the plan; no replacement starts before the pin
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the first batch starts, three prefill pods and one decode pod at once; each replaced Instance stops serving until its new pod is Ready
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: the old pods of the first batch are being deleted; three old prefill pods and one old decode pod still serve
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: the new pods of the first batch are created and starting
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: new decode pod 0 is Ready one tick after its create; the decode side serves two again while every new prefill pod is still starting
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder}
+  - tick: 8
+    note: the decode budget is free, so old decode pod 1 stops serving; from here no old decode pod serves and no new prefill pod is Ready
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 9
+    note: old decode pod 1 is being deleted; the decode side serves one new pod and the prefill side serves three old pods
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: new decode pod 1 is created and starting
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: new decode pod 1 is Ready; both decode pods are on version 2 and the decode side converges
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.converged: {component: decoder}
+  - tick: 12
+    note: the first prefill batch is still starting; the decode side is fully on version 2
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: forty seconds after their create, new prefill pods 0, 1 and 2 are Ready; the first working pair of version 2 exists from here
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+  - tick: 15
+    note: the prefill budget is free, so old prefill pods 3, 4 and 5 stop serving and the first batch's old pods are gone
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine}
+  - tick: 16
+    note: the second prefill batch is starting; three new prefill pods serve version 2
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: new prefill pods 3, 4 and 5 are Ready; every Instance of both sides is on version 2 and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 25
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,46 @@
+scenario: prefill-decode-two-two-no-group-decoder-instance-zero-failed-engine-scaled-up-to-three
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  a service with no rollout group whose decoder's Instance 0 is broken by a
+  crash at every start while the operator scales the engine from 2 to 3: the
+  engine is the negative control of the decoder's break, the scale is its only
+  change, a run opens for the new engine Instance alone and closes Completed
+  once it is Ready, nothing rotates or surges on the decoder, the decoder's
+  Instance 0 serves again once the repair rebuilt it or the cause is removed,
+  and every row settles Ready with no operation open
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service with no rollout group; two engines, two decoders, two routers serve version 1
+  - tick: 2
+    note: "the decoder's Instance 0 crashes at every start: its row reads Failed naming CrashLoopBackOff; the engine is untouched"
+    events:
+      - member.failed: {component: decoder, index: 0, reason: CrashLoopBackOff}
+  - tick: 3
+    note: "once the status reports the decoder's Instance 0 broken the operator scales the engine from 2 to 3; the break is the decoder's and not the scale's to take, and nothing rotates or surges on the decoder"
+    events:
+      - spec.replicas[up]: {component: engine, to: 3}
+  - tick: 4
+    note: "the new engine Instance 2's pod is created on the running revision; a run opens for the new Instance's revision pair, the running revision its target and its stable, and the group stays Idle"
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 5
+    note: the new engine pod is Ready on the running revision and the Instance promotes; the run closes Completed and three engines serve
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 6
+    note: "the decoder's Instance 0 serves again on its running revision, rebuilt by the repair or serving again once the cause is removed; the decoder's other Instances kept their pods throughout"
+    events:
+      - member.recovered: {component: decoder, index: 0}
+  - tick: 7
+    note: "a resync after the scale changes nothing: every row Ready with no operation open and no run open"
+    events:
+      - ctrl.resync

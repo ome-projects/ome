@@ -1,0 +1,274 @@
+tick=0 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-320b2c2c observedGeneration=1 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@320b2c2c 1:Ready@320b2c2c 2:Ready@320b2c2c 3:Ready@320b2c2c 4:Ready@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Ready@320b2c2c]
+tick=1 note a settled service; eight engine Instances serve version 1
+tick=1 pass cache=live generation=1
+tick=1 service create name=svc-a-engine-rev-320b2c2c stage=coordination
+tick=1 service create name=svc-a-engine-rev-320b2c2c-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=320b2c2c latest=320b2c2c previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note version 2 is pushed on the engine by writing the annotation alone; in the same window engine Instance 7 is broken on version 1 and serves nothing
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.templateAnnotations components=engine generation=2 now=t+5s
+tick=2 apply pod.image pod=svc-a-engine-7-default-0 image=registry.example.com/runtime:no-shell now=t+5s
+tick=2 apply member.capacityLost[oldRevision] component=engine instance=7 revision=registry.example.com/runtime:v1 pods=1 now=t+5s
+tick=2 apply pod.canaryRestarted component=engine index=7 revision=registry.example.com/runtime:v1 waiting=CrashLoopBackOff now=t+5s
+tick=2 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-320b2c2c observedGeneration=1 replicas=8 ready=7 serving=7 updated=8 updatedReady=7 rows=[0:Ready@320b2c2c 1:Ready@320b2c2c 2:Ready@320b2c2c 3:Ready@320b2c2c 4:Ready@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Restarting@320b2c2c]
+tick=2 pass cache=live generation=2
+tick=2 ir patch name=svc-a-engine stage=project parentGen=1→2 generation=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=320b2c2c latest=320b2c2c previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note the pass reads the push with no group to coordinate it; no run opens
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=7 serving=7 updated=0 updatedReady=0 rows=[0:Ready@320b2c2c 1:Ready@320b2c2c 2:Ready@320b2c2c 3:Ready@320b2c2c 4:Ready@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Restarting@320b2c2c]
+tick=3 pass cache=live generation=2
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=320b2c2c latest=320b2c2c previous=nil phase=nil
+tick=3 flush which=final result=written statusWrites=1 run=same groups=none
+tick=3 pass result=none
+tick=4 note the replica starts draining the old pods
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply member.recreateStarted component=engine index=7 revision=registry.example.com/runtime:v1 now=t+15s
+tick=4 apply member.recreateStarted component=engine index=0 revision=registry.example.com/runtime:v1 now=t+15s
+tick=4 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=7 serving=6 updated=0 updatedReady=0 rows=[0:Updating@320b2c2c 1:Ready@320b2c2c 2:Ready@320b2c2c 3:Ready@320b2c2c 4:Ready@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Updating@320b2c2c]
+tick=4 pass cache=live generation=2
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=320b2c2c latest=320b2c2c previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note the API reports the old pods gone after the replica requested their deletion
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 apply member.capacityLost[oldRevision] component=engine instance=7 revision=registry.example.com/runtime:v1 pods=1 gone now=t+20s
+tick=5 apply member.capacityLost[oldRevision] component=engine instance=0 revision=registry.example.com/runtime:v1 pods=1 gone now=t+20s
+tick=5 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=6 serving=6 updated=0 updatedReady=0 rows=[0:Updating@320b2c2c 1:Ready@320b2c2c 2:Ready@320b2c2c 3:Ready@320b2c2c 4:Ready@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Updating@320b2c2c]
+tick=5 pass cache=live generation=2
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=320b2c2c latest=320b2c2c previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none
+tick=6 note the replica creates the replacement pods
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+25s
+tick=6 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+25s
+tick=6 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=6 serving=6 updated=0 updatedReady=0 rows=[0:Updating@320b2c2c 1:Ready@320b2c2c 2:Ready@320b2c2c 3:Ready@320b2c2c 4:Ready@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Updating@320b2c2c]
+tick=6 pass cache=live generation=2
+tick=6 service create name=svc-a-engine-rev-9d499980 stage=coordination
+tick=6 service create name=svc-a-engine-rev-9d499980-headless stage=coordination
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=320b2c2c latest=320b2c2c previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none
+tick=7 note the replacements start
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 pass cache=live generation=2
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=320b2c2c latest=320b2c2c previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none
+tick=8 note the replacements still start, 15 seconds after creation they report Ready
+tick=8 apply clock.advance by=5s now=t+35s
+tick=8 pass cache=live generation=2
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=320b2c2c latest=320b2c2c previous=nil phase=nil
+tick=8 flush which=final result=short-circuit
+tick=8 pass result=none
+tick=9 note the replacements of engine Instances 7 and 0 report Ready on version 2 and the Instances serve again
+tick=9 apply clock.advance by=5s now=t+40s
+tick=9 apply member.readyOnTarget component=engine pods=1 now=t+40s
+tick=9 apply member.oldPodsGone component=engine instance=7 removed=0 now=t+40s
+tick=9 apply member.readyOnTarget component=engine pods=1 now=t+40s
+tick=9 apply member.oldPodsGone component=engine instance=0 removed=0 now=t+40s
+tick=9 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=8 serving=8 updated=2 updatedReady=2 rows=[0:Ready@9d499980 1:Ready@320b2c2c 2:Ready@320b2c2c 3:Ready@320b2c2c 4:Ready@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Ready@9d499980]
+tick=9 pass cache=live generation=2
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=9 flush which=final result=written statusWrites=1 run=same groups=none
+tick=9 pass result=none
+tick=10 note the replica starts draining the old pods
+tick=10 apply clock.advance by=5s now=t+45s
+tick=10 apply member.recreateStarted component=engine index=1 revision=registry.example.com/runtime:v1 now=t+45s
+tick=10 apply member.recreateStarted component=engine index=2 revision=registry.example.com/runtime:v1 now=t+45s
+tick=10 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=8 serving=6 updated=2 updatedReady=2 rows=[0:Ready@9d499980 1:Updating@320b2c2c 2:Updating@320b2c2c 3:Ready@320b2c2c 4:Ready@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Ready@9d499980]
+tick=10 pass cache=live generation=2
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=10 flush which=final result=written statusWrites=1 run=same groups=none
+tick=10 pass result=none
+tick=11 note the API reports the old pods gone after the replica requested their deletion
+tick=11 apply clock.advance by=5s now=t+50s
+tick=11 apply member.capacityLost[oldRevision] component=engine instance=1 revision=registry.example.com/runtime:v1 pods=1 gone now=t+50s
+tick=11 apply member.capacityLost[oldRevision] component=engine instance=2 revision=registry.example.com/runtime:v1 pods=1 gone now=t+50s
+tick=11 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=6 serving=6 updated=2 updatedReady=2 rows=[0:Ready@9d499980 1:Updating@320b2c2c 2:Updating@320b2c2c 3:Ready@320b2c2c 4:Ready@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Ready@9d499980]
+tick=11 pass cache=live generation=2
+tick=11 coordination conditions RolloutCoordinationReady=absent
+tick=11 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=11 flush which=final result=short-circuit
+tick=11 pass result=none
+tick=12 note the replica creates the replacement pods
+tick=12 apply clock.advance by=5s now=t+55s
+tick=12 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+55s
+tick=12 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+55s
+tick=12 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=6 serving=6 updated=2 updatedReady=2 rows=[0:Ready@9d499980 1:Updating@320b2c2c 2:Updating@320b2c2c 3:Ready@320b2c2c 4:Ready@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Ready@9d499980]
+tick=12 pass cache=live generation=2
+tick=12 coordination conditions RolloutCoordinationReady=absent
+tick=12 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=12 flush which=final result=short-circuit
+tick=12 pass result=none
+tick=13 note the replacements start
+tick=13 apply clock.advance by=5s now=t+1m0s
+tick=13 pass cache=live generation=2
+tick=13 coordination conditions RolloutCoordinationReady=absent
+tick=13 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=13 flush which=final result=short-circuit
+tick=13 pass result=none
+tick=14 note the replacements still start, 15 seconds after creation they report Ready
+tick=14 apply clock.advance by=5s now=t+1m5s
+tick=14 pass cache=live generation=2
+tick=14 coordination conditions RolloutCoordinationReady=absent
+tick=14 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=14 flush which=final result=short-circuit
+tick=14 pass result=none
+tick=15 note the replacements of engine Instances 1 and 2 report Ready on version 2 and the Instances serve again
+tick=15 apply clock.advance by=5s now=t+1m10s
+tick=15 apply member.readyOnTarget component=engine pods=1 now=t+1m10s
+tick=15 apply member.oldPodsGone component=engine instance=1 removed=0 now=t+1m10s
+tick=15 apply member.readyOnTarget component=engine pods=1 now=t+1m10s
+tick=15 apply member.oldPodsGone component=engine instance=2 removed=0 now=t+1m10s
+tick=15 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=8 serving=8 updated=4 updatedReady=4 rows=[0:Ready@9d499980 1:Ready@9d499980 2:Ready@9d499980 3:Ready@320b2c2c 4:Ready@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Ready@9d499980]
+tick=15 pass cache=live generation=2
+tick=15 coordination conditions RolloutCoordinationReady=absent
+tick=15 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=15 flush which=final result=written statusWrites=1 run=same groups=none
+tick=15 pass result=none
+tick=16 note the replica starts draining the old pods
+tick=16 apply clock.advance by=5s now=t+1m15s
+tick=16 apply member.recreateStarted component=engine index=3 revision=registry.example.com/runtime:v1 now=t+1m15s
+tick=16 apply member.recreateStarted component=engine index=4 revision=registry.example.com/runtime:v1 now=t+1m15s
+tick=16 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=8 serving=6 updated=4 updatedReady=4 rows=[0:Ready@9d499980 1:Ready@9d499980 2:Ready@9d499980 3:Updating@320b2c2c 4:Updating@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Ready@9d499980]
+tick=16 pass cache=live generation=2
+tick=16 coordination conditions RolloutCoordinationReady=absent
+tick=16 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=16 flush which=final result=written statusWrites=1 run=same groups=none
+tick=16 pass result=none
+tick=17 note the API reports the old pods gone after the replica requested their deletion
+tick=17 apply clock.advance by=5s now=t+1m20s
+tick=17 apply member.capacityLost[oldRevision] component=engine instance=3 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m20s
+tick=17 apply member.capacityLost[oldRevision] component=engine instance=4 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m20s
+tick=17 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=6 serving=6 updated=4 updatedReady=4 rows=[0:Ready@9d499980 1:Ready@9d499980 2:Ready@9d499980 3:Updating@320b2c2c 4:Updating@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Ready@9d499980]
+tick=17 pass cache=live generation=2
+tick=17 coordination conditions RolloutCoordinationReady=absent
+tick=17 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=17 flush which=final result=short-circuit
+tick=17 pass result=none
+tick=18 note the replica creates the replacement pods
+tick=18 apply clock.advance by=5s now=t+1m25s
+tick=18 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+1m25s
+tick=18 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+1m25s
+tick=18 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=6 serving=6 updated=4 updatedReady=4 rows=[0:Ready@9d499980 1:Ready@9d499980 2:Ready@9d499980 3:Updating@320b2c2c 4:Updating@320b2c2c 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Ready@9d499980]
+tick=18 pass cache=live generation=2
+tick=18 coordination conditions RolloutCoordinationReady=absent
+tick=18 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=18 flush which=final result=short-circuit
+tick=18 pass result=none
+tick=19 note the replacements start
+tick=19 apply clock.advance by=5s now=t+1m30s
+tick=19 pass cache=live generation=2
+tick=19 coordination conditions RolloutCoordinationReady=absent
+tick=19 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=19 flush which=final result=short-circuit
+tick=19 pass result=none
+tick=20 note the replacements still start, 15 seconds after creation they report Ready
+tick=20 apply clock.advance by=5s now=t+1m35s
+tick=20 pass cache=live generation=2
+tick=20 coordination conditions RolloutCoordinationReady=absent
+tick=20 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=20 flush which=final result=short-circuit
+tick=20 pass result=none
+tick=21 note the replacements of engine Instances 3 and 4 report Ready on version 2 and the Instances serve again
+tick=21 apply clock.advance by=5s now=t+1m40s
+tick=21 apply member.readyOnTarget component=engine pods=1 now=t+1m40s
+tick=21 apply member.oldPodsGone component=engine instance=3 removed=0 now=t+1m40s
+tick=21 apply member.readyOnTarget component=engine pods=1 now=t+1m40s
+tick=21 apply member.oldPodsGone component=engine instance=4 removed=0 now=t+1m40s
+tick=21 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=8 serving=8 updated=6 updatedReady=6 rows=[0:Ready@9d499980 1:Ready@9d499980 2:Ready@9d499980 3:Ready@9d499980 4:Ready@9d499980 5:Ready@320b2c2c 6:Ready@320b2c2c 7:Ready@9d499980]
+tick=21 pass cache=live generation=2
+tick=21 coordination conditions RolloutCoordinationReady=absent
+tick=21 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=21 flush which=final result=written statusWrites=1 run=same groups=none
+tick=21 pass result=none
+tick=22 note the replica starts draining the old pods
+tick=22 apply clock.advance by=5s now=t+1m45s
+tick=22 apply member.recreateStarted component=engine index=5 revision=registry.example.com/runtime:v1 now=t+1m45s
+tick=22 apply member.recreateStarted component=engine index=6 revision=registry.example.com/runtime:v1 now=t+1m45s
+tick=22 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=8 serving=6 updated=6 updatedReady=6 rows=[0:Ready@9d499980 1:Ready@9d499980 2:Ready@9d499980 3:Ready@9d499980 4:Ready@9d499980 5:Updating@320b2c2c 6:Updating@320b2c2c 7:Ready@9d499980]
+tick=22 pass cache=live generation=2
+tick=22 coordination conditions RolloutCoordinationReady=absent
+tick=22 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=22 flush which=final result=written statusWrites=1 run=same groups=none
+tick=22 pass result=none
+tick=23 note the API reports the old pods gone after the replica requested their deletion
+tick=23 apply clock.advance by=5s now=t+1m50s
+tick=23 apply member.capacityLost[oldRevision] component=engine instance=5 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m50s
+tick=23 apply member.capacityLost[oldRevision] component=engine instance=6 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m50s
+tick=23 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=6 serving=6 updated=6 updatedReady=6 rows=[0:Ready@9d499980 1:Ready@9d499980 2:Ready@9d499980 3:Ready@9d499980 4:Ready@9d499980 5:Updating@320b2c2c 6:Updating@320b2c2c 7:Ready@9d499980]
+tick=23 pass cache=live generation=2
+tick=23 service delete name=svc-a-engine-rev-320b2c2c stage=coordination
+tick=23 service delete name=svc-a-engine-rev-320b2c2c-headless stage=coordination
+tick=23 coordination conditions RolloutCoordinationReady=absent
+tick=23 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=23 flush which=final result=short-circuit
+tick=23 pass result=none
+tick=24 note the replica creates the replacement pods
+tick=24 apply clock.advance by=5s now=t+1m55s
+tick=24 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+1m55s
+tick=24 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+1m55s
+tick=24 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=6 serving=6 updated=6 updatedReady=6 rows=[0:Ready@9d499980 1:Ready@9d499980 2:Ready@9d499980 3:Ready@9d499980 4:Ready@9d499980 5:Updating@320b2c2c 6:Updating@320b2c2c 7:Ready@9d499980]
+tick=24 pass cache=live generation=2
+tick=24 coordination conditions RolloutCoordinationReady=absent
+tick=24 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=24 flush which=final result=short-circuit
+tick=24 pass result=none
+tick=25 note the replacements start
+tick=25 apply clock.advance by=5s now=t+2m0s
+tick=25 pass cache=live generation=2
+tick=25 coordination conditions RolloutCoordinationReady=absent
+tick=25 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=25 flush which=final result=short-circuit
+tick=25 pass result=none
+tick=26 note the replacements still start, 15 seconds after creation they report Ready
+tick=26 apply clock.advance by=5s now=t+2m5s
+tick=26 pass cache=live generation=2
+tick=26 coordination conditions RolloutCoordinationReady=absent
+tick=26 revisions component=engine ready=9d499980 latest=320b2c2c previous=nil phase=nil
+tick=26 flush which=final result=short-circuit
+tick=26 pass result=none
+tick=27 note the replacements of engine Instances 5 and 6 report Ready on version 2 and the Instances serve again
+tick=27 apply clock.advance by=5s now=t+2m10s
+tick=27 apply member.readyOnTarget component=engine pods=1 now=t+2m10s
+tick=27 apply member.oldPodsGone component=engine instance=5 removed=0 now=t+2m10s
+tick=27 apply member.readyOnTarget component=engine pods=1 now=t+2m10s
+tick=27 apply member.oldPodsGone component=engine instance=6 removed=0 now=t+2m10s
+tick=27 publish component=engine current=svc-a-engine-320b2c2c update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@9d499980 1:Ready@9d499980 2:Ready@9d499980 3:Ready@9d499980 4:Ready@9d499980 5:Ready@9d499980 6:Ready@9d499980 7:Ready@9d499980]
+tick=27 pass cache=live generation=2
+tick=27 coordination conditions RolloutCoordinationReady=absent
+tick=27 revisions component=engine ready=9d499980 latest=9d499980 previous=320b2c2c phase=nil
+tick=27 flush which=final result=written statusWrites=1 run=same groups=none
+tick=27 pass result=none
+tick=28 note the engine converges
+tick=28 apply clock.advance by=5s now=t+2m15s
+tick=28 apply member.converged component=engine revision=registry.example.com/runtime:v1 now=t+2m15s
+tick=28 publish component=engine current=svc-a-engine-9d499980 update=svc-a-engine-9d499980 observedGeneration=2 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@9d499980 1:Ready@9d499980 2:Ready@9d499980 3:Ready@9d499980 4:Ready@9d499980 5:Ready@9d499980 6:Ready@9d499980 7:Ready@9d499980]
+tick=28 pass cache=live generation=2
+tick=28 coordination conditions RolloutCoordinationReady=absent
+tick=28 revisions component=engine ready=9d499980 latest=9d499980 previous=320b2c2c phase=nil
+tick=28 flush which=final result=short-circuit
+tick=28 pass result=none
+tick=29 note a quiet pass on the settled service
+tick=29 apply clock.advance by=5s now=t+2m20s
+tick=29 pass cache=live generation=2
+tick=29 coordination conditions RolloutCoordinationReady=absent
+tick=29 revisions component=engine ready=9d499980 latest=9d499980 previous=320b2c2c phase=nil
+tick=29 flush which=final result=short-circuit
+tick=29 pass result=none

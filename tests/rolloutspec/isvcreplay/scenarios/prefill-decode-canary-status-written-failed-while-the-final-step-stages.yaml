@@ -1,0 +1,80 @@
+scenario: prefill-decode-canary-status-written-failed-while-the-final-step-stages
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/pass.resync/before
+  - canary/Staging/Final/record.legacy[failedPhaseNoMarker]/before
+  - canary/Failed/pass.resync/before
+  - run/Open/canary.failed/before
+intentional: >-
+  four engines and four decoders under a two-step manual canary: the operator
+  promotes past the first step and the final step is staging, with one Instance
+  of each member on version 2 and the held split keeping the 10 percent of the
+  step before, when a writer outside the controller sets the engine's phase to
+  Failed with the record's failure reason empty; the next pass reads the phase
+  alone as the stop, records the reason PhaseWritten and reports the hold once with CanaryRollHeld and holds the roll where it stands: the Instances the
+  staging had started keep whatever revision they run, the held split stays as
+  written, and the run stays open
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of four engines and four decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds three Instances of each member on version 1 and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instance is Ready on version 2 first; the engine's is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instance is Ready; the split serves at 10 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: the operator promotes; the record advances to the final step, which keeps one Instance of each member on version 1
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 7
+    note: the final step's partition is projected and two more Instances of each member start rolling; the step waits on its capacity, and the held split keeps the 10 percent of the step before on the canary pods that serve
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: a minute later a writer outside the controller sets the engine's phase to Failed with the record's failure reason empty; the pass reads the phase as the stop, projects each member's whole count as its partition and waits for the replicas' status to follow that write
+    events:
+      - clock.advance: 1m
+      - record.legacy[failedPhaseNoMarker]: {component: engine}
+  - tick: 9
+    note: both replicas' status is fresh again; the first pass that runs the hold records the reason PhaseWritten, reports it once with CanaryRollHeld and leaves the split as it stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: both replicas' status is fresh again; the stop stands at the cadence of a stopped unit with the split as the pass before the write left it, and the run stays open
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: five minutes later nothing has changed; the stop stands and no run closes
+    events:
+      - clock.advance: 5m
+      - ctrl.resync

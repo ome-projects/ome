@@ -1,0 +1,119 @@
+scenario: pd-router-eight-engine-push-six-step-rolled-back-at-step-4
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/pass.resync/before
+  - canary/Serving/Timed/capacity.reached[secondary]/before
+  - canary/Serving/Timed/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  eight engines and eight decoders, behind two routers that roll in the same
+  group as the unit's primary under a six-step timed canary (5, 10, 25, 50, 75
+  and 100 percent, 20-second pauses); the engine alone is pushed; the operator
+  rolls back while step 4 serves; the rejected pods drain, the unit reads
+  RolledBack and the run closes RolledBack; the stable revision serves every
+  Instance at the end and the rejected revision is recorded
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          steps:
+            - {capacity: "5%", traffic: 5, pause: {duration: 20s}}
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "25%", traffic: 25, pause: {duration: 20s}}
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "75%", traffic: 75, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines and eight decoders, behind two routers that roll in the same group as the unit's primary; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 7 Instances of the engine on the stable revision and stages the rest at 5 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (1 of the engine on version 2); the split serves at 5 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the pause elapsed; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the next pass projects step 1's partition, which keeps 7 Instances of the engine on the stable revision; the step's capacity already stands from the step before, so the split serves at 10 percent at once and the 20-second pause starts
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the capacity count confirms step 1 (1 of the engine on version 2); the split stays at 10 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the pause elapsed; the record advances to step 2
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 9
+    note: the next pass projects step 2's partition, which keeps 6 Instances of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: step 2's staged Instances are Ready (2 of the engine on version 2); the split serves at 25 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: the pause elapsed; the record advances to step 3
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 12
+    note: the next pass projects step 3's partition, which keeps 4 Instances of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: step 3's staged Instances are Ready (4 of the engine on version 2); the split serves at 50 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 14
+    note: the pause elapsed; the record advances to step 4
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 15
+    note: the next pass projects step 4's partition, which keeps 2 Instances of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: step 4's staged Instances are Ready (6 of the engine on version 2); the split serves at 75 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 17
+    note: the operator rolls back while the split serves; the rejection is recorded, the split goes back to the stable revision and the rejected pods drain
+    events:
+      - clock.advance: 10s
+      - verb.rollback[stableServes]
+  - tick: 18
+    note: the rejected pods are gone and the rows stand on the stable revision; the dispatch still reads the revert draining
+    events:
+      - pod.rejectedGone: {component: engine}
+  - tick: 19
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run
+    events:
+      - ctrl.resync
+  - tick: 20
+    note: the run closes RolledBack; the rejected revision is recorded and the stable revision serves everything
+    events:
+      - ctrl.resync

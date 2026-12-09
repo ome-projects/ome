@@ -1,0 +1,111 @@
+scenario: eight-engines-canary-pod-term-in-startup-wait-exits-clean
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/pod.canaryRestarted[primary]/before
+  - canary/Failed/pass.resync/before
+  - run/Open/canary.failed/before
+  - canary/Failed/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  Eight engines serve version 1. OME replaces the pod of Instance 7 with
+  version 2. TERM ends its first run ten seconds after it serves.
+  Its restarted shell receives TERM ten seconds into startup and exits with
+  code 0. OME stops the canary after the second death and sends all traffic
+  to the seven stable pods. The operator rolls back. The run closes after
+  the rejected pod leaves.
+initial:
+  service:
+    containerName: ome-container
+    components:
+      engine:
+        replicas: 8
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}
+    groups:
+      - components: [engine]
+        canary:
+          readyTimeout: "90s"
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  replicas:
+    engine: {nodeName: node-a}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: Eight engines serve version 1.
+  - tick: 2
+    note: The operator pushes version 2.
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: OME opens the run. The first step leaves seven Instances on version 1.
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: OME starts replacing the pod of Instance 7 and takes the old pod out of service.
+    events:
+      - member.recreateStarted: {component: engine, index: 7}
+  - tick: 5
+    note: The old pod leaves before its replacement takes its name.
+    events:
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+  - tick: 6
+    note: The replacement runs on its assigned node and waits for its probe.
+    events:
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 7
+    note: The runner passes its probe after fifteen seconds. The serving gate is still closed.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 7, containersOnly: true}
+  - tick: 8
+    note: The serving gate opens and the ready pod can join its Service.
+    events:
+      - member.readyOnTarget: {component: engine, index: 7}
+  - tick: 9
+    note: The replica publishes version 2 as the running revision for Instance 7.
+    events:
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 10
+    note: The runner receives TERM after serving for 10 seconds. The kubelet restarts it at once on the same pod.
+    events:
+      - clock.advance: 10s
+      - pod.canaryRestarted[primary]: {component: engine, index: 7, reason: Completed, exitCode: 0, ready: false}
+  - tick: 11
+    note: Ten seconds into its next run, while the runner still waits for its readiness probe, TERM reaches it again and its shell exits 0. The kubelet backs the pod off. OME stops the canary.
+    events:
+      - clock.advance: 10s
+      - pod.canaryRestarted[primary]: {component: engine, index: 7, waiting: CrashLoopBackOff, reason: Completed, exitCode: 0, ready: false}
+  - tick: 12
+    note: The stop holds while the replica receives its new partition.
+    events:
+      - clock.advance: 1s
+      - ctrl.resync
+  - tick: 13
+    note: The seven stable pods take all traffic while the canary waits to restart.
+    events:
+      - clock.advance: 1s
+      - ctrl.resync
+  - tick: 14
+    note: The operator rolls back before the kubelet starts the canary again.
+    events:
+      - clock.advance: 1s
+      - verb.rollback[stableServes]
+  - tick: 15
+    note: The rejected pod leaves. Seven pods still serve version 1.
+    events:
+      - clock.advance: 1s
+      - member.capacityLost[newRevision]: {component: engine, index: 7, gone: true}
+  - tick: 16
+    note: The canary reports RolledBack after the rejected pod leaves.
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: The run closes RolledBack. The seven stable pods keep all traffic.
+    events:
+      - ctrl.resync

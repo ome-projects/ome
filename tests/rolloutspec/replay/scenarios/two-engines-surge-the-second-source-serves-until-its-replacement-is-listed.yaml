@@ -1,0 +1,62 @@
+# Two engines on version 1 under SurgeThenDrain with a surge budget of two
+# and no availability window, the chart's default. Both replacements are
+# created on the push. The first comes up Ready and the routed Service of
+# version 2 lists it, so its source leaves rotation at once. The second
+# comes up Ready while that Service does not list it yet: its source keeps
+# serving until the listing lands, and leaves rotation on that pass.
+scenario: two-engines-surge-the-second-source-serves-until-its-replacement-is-listed
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Update/Surge/pod.ready[target]/before
+  - instance/Update/Surge/endpoint.rotationIn[target]/boundary@T-surge-target-ready
+  - instance/Update/SurgeDrain/endpoint.rotationOut[source]/before
+initial:
+  spec:
+    replicas: 2
+    strategy: SurgeThenDrain
+    maxSurge: "2"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: cold start, both engines are created
+  - tick: 2
+    note: both sources become Ready and enter rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 1, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 3
+    note: the template moves to version 2; the surge budget admits both engines, so each gets a replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: engine 0's replacement is Ready and the routed Service of version 2 lists it, so engine 0 moves to the drain and its source leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: engine 1's replacement is Ready but the Service of version 2 does not list it yet, so engine 1 stays at the surge step with its source serving
+    events:
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 6
+    note: the Service lists engine 1's replacement, so engine 1 moves to the drain and its source leaves the serving gate
+    events:
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 7
+    note: both sources leave the routed Service, so both are deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 8
+    note: both sources are gone and both surges promote
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}

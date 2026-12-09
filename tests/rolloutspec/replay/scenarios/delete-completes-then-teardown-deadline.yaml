@@ -1,0 +1,46 @@
+# The owner is deleted with a serving Instance, whose retirement runs to
+# its end before the teardown deadline elapses: the pod leaves rotation, is
+# deleted, and its row is removed on the observation that finds the pod
+# gone. The deadline then elapses on an owner that carries no row. The
+# release finds nothing to purge beyond the owner itself, and the slot the
+# completion emptied is left as it was.
+scenario: delete-completes-then-teardown-deadline
+arrows:
+  - T-ready-teardown
+  - T-delete-done
+cells:
+  - instance/Delete/Drain/timer.teardownDeadline/after@T-delete-done
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+    teardownDeadline: 10m
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+timeline:
+  - tick: 1
+    note: the owner's deletion is observed inside its deadline, so the planned index set is empty and the Instance is admitted into a Delete operation
+    events:
+      - spec.teardown[deleted]: {}
+  - tick: 2
+    note: the pod leaves rotation, so the wave deletes it
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the pod is gone, which is the ordinary completion, and the row leaves the owner's status
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 4
+    note: the teardown deadline elapses on an owner that carries no row; the release warns, lifts the finalizer and purges nothing but the owner
+    events:
+      - timer.teardownDeadline: {slack: 1s}
+  - tick: 5
+    note: a late pass finds no owner left to act on

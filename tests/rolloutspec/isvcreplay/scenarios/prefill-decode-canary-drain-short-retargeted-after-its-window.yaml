@@ -1,0 +1,103 @@
+scenario: prefill-decode-canary-drain-short-retargeted-after-its-window
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/capacity.dropped[secondary]/before
+  - canary/Draining/ShortInWindow/timer.drainElapsed/before
+  - canary/Draining/ShortElapsed/target.new[runOpen]/before
+  - canary/Staging/pass.resync/before
+  - run/Open/spec.revision[new]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Manual/pass.resync/before
+intentional: >-
+  two engines and two decoders under a two-step manual canary whose final
+  step is ungated with a five-minute window: a minute into the window the
+  decoder's canary pod leaves readiness and 100 percent moves back onto the
+  held version 1 Instances; the window elapses with the capacity still short
+  and the release waits; version 3 is then pushed on both members: the run
+  closes and a fresh run opens toward version 3 with version 1 carried as
+  the stable, the bind resets the record to step 0 toward version 3, and the
+  first step toward version 3 serves at 10 percent under its manual pause
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 300
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of two engines and two decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds one Instance of each member on version 1 and stages the other
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instance is Ready on version 2 first; the engine's is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instance is Ready; the split serves at 10 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: the operator promotes; the record advances to the final step, whose capacity already stands on both members since the final step keeps one Instance of each member
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 7
+    note: 100 percent shifts onto version 2 on both members; the held version 1 Instances drain through the window
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: a minute into the window the decoder's canary pod leaves readiness; the wait is clocked and 100 percent moves back onto the held version 1 Instances of both members
+    events:
+      - clock.advance: 1m
+      - capacity.dropped: {component: decoder, index: 1}
+  - tick: 9
+    note: the window elapsed while the capacity is still short; the release waits for the capacity with the stable Instances still held
+    events:
+      - clock.advance: 5m
+      - ctrl.resync
+  - tick: 10
+    note: version 3 is pushed on both members; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v3}
+  - tick: 11
+    note: the run closes and a fresh run opens toward version 3 with version 1 carried as the stable; the bind resets the record to step 0 toward version 3, so the drain ends and the step waits for its capacity
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 12
+    note: step 0's partition toward version 3 is projected; the Instance of each member that ran version 2 is the one above it and starts rolling
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: the engine's staged Instance is Ready on version 3 first; the decoder's is still coming up
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 14
+    note: the decoder's staged Instance is Ready on version 3; the split serves at 10 percent on both members with version 1 as the stable side
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 15
+    note: a minute later the manual step holds
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

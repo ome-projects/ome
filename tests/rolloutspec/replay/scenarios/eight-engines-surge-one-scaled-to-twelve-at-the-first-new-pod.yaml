@@ -1,0 +1,327 @@
+scenario: eight-engines-surge-one-scaled-to-twelve-at-the-first-new-pod
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Empty/spec.replicasUp/boundary@T-empty-create
+intentional: >-
+  Eight single-pod Instances serve version 1 under SurgeThenDrain with
+  maxSurge 1 and maxUnavailable 0. Version 2 is pushed. The engine builds a
+  replacement pod for one Instance at a time, and deletes the old pod once the
+  replacement serves. One second after the engine creates the first pod of
+  version 2, before it is placed, the operator raises the Instance count from
+  eight to twelve. The engine creates Instances 8 to 11 at once, on version 2,
+  and the roll goes on beside them. The walk ends with twelve Instances on
+  version 2 and no operation open. No more than 13 Instances' worth of pods
+  live at once, and at least eight Instances serve throughout. No Instance
+  starts toward version 2 twice. The clock is the walk's own choice, not a
+  cluster's. A pod is placed 5 s after it is created, its containers are ready
+  10 s after it, and it reports Ready 15 s after it. A deleted pod is gone 5 s
+  later.
+initial:
+  spec:
+    replicas: 8
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 4, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 5, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 6, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-7}
+timeline:
+  - tick: 1
+    note: "Eight single-pod Instances serve version 1, and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Version 2 is pushed. The engine starts to move Instance 0 to version 2. The engine creates the replacement pod of Instance 0 on version 2. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "One second after the engine creates the first pod of version 2, the operator raises the Instance count from eight to twelve. The engine opens Instances 8 to 11. The engine creates the new pods of Instances 8 to 11 on version 2. It records the event InstanceCreated."
+    events:
+      - clock.advance: 1s
+      - spec.replicasUp: {to: 12}
+  - tick: 4
+    note: "The scheduler places the replacement pod of Instance 0."
+    events:
+      - clock.advance: 4s
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}, message: node-0-1}
+  - tick: 5
+    note: "The containers of the replacement pod of Instance 0 are ready. The scheduler places the new pods of Instances 8 to 11. The engine opens the serving gate of the replacement pod of Instance 0."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.scheduled[source]: {pod: {index: 8, ordinal: 0}, message: node-8}
+      - pod.scheduled[source]: {pod: {index: 9, ordinal: 0}, message: node-9}
+      - pod.scheduled[source]: {pod: {index: 10, ordinal: 0}, message: node-10}
+      - pod.scheduled[source]: {pod: {index: 11, ordinal: 0}, message: node-11}
+  - tick: 6
+    note: "The replacement pod of Instance 0 reports Ready and enters rotation. The containers of the new pods of Instances 8 to 11 are ready. The engine takes the old pod of Instance 0 out of the serving gate. The engine opens the serving gate of the new pods of Instances 8 to 11."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.containersReady[source]: {pod: {index: 8, ordinal: 0}}
+      - pod.containersReady[source]: {pod: {index: 9, ordinal: 0}}
+      - pod.containersReady[source]: {pod: {index: 10, ordinal: 0}}
+      - pod.containersReady[source]: {pod: {index: 11, ordinal: 0}}
+  - tick: 7
+    note: "The new pods of Instances 8 to 11 report Ready and enter rotation. The old pod of Instance 0 leaves rotation. The engine deletes the old pod of Instance 0. The engine marks Instances 8 to 11 Ready on version 2. It records the event InstanceReady."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 8, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 8, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 9, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 9, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 10, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 10, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 11, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 11, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 8
+    note: "The old pod of Instance 0 is gone. The engine marks Instance 0 Ready on version 2. It records the event RecreateUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 9
+    note: "The engine starts to move Instance 1 to version 2. The engine creates the replacement pod of Instance 1 on version 2. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "The scheduler places the replacement pod of Instance 1."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 1, ordinal: 1}, message: node-1-1}
+  - tick: 11
+    note: "The containers of the replacement pod of Instance 1 are ready. The engine opens the serving gate of the replacement pod of Instance 1."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 12
+    note: "The replacement pod of Instance 1 reports Ready and enters rotation. The engine takes the old pod of Instance 1 out of the serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 13
+    note: "The old pod of Instance 1 leaves rotation. The engine deletes the old pod of Instance 1."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 14
+    note: "The old pod of Instance 1 is gone. The engine marks Instance 1 Ready on version 2. It records the event RecreateUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 15
+    note: "The engine starts to move Instance 2 to version 2. The engine creates the replacement pod of Instance 2 on version 2. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "The scheduler places the replacement pod of Instance 2."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 2, ordinal: 1}, message: node-2-1}
+  - tick: 17
+    note: "The containers of the replacement pod of Instance 2 are ready. The engine opens the serving gate of the replacement pod of Instance 2."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 18
+    note: "The replacement pod of Instance 2 reports Ready and enters rotation. The engine takes the old pod of Instance 2 out of the serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 19
+    note: "The old pod of Instance 2 leaves rotation. The engine deletes the old pod of Instance 2."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 20
+    note: "The old pod of Instance 2 is gone. The engine marks Instance 2 Ready on version 2. It records the event RecreateUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 21
+    note: "The engine starts to move Instance 3 to version 2. The engine creates the replacement pod of Instance 3 on version 2. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    note: "The scheduler places the replacement pod of Instance 3."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 3, ordinal: 1}, message: node-3-1}
+  - tick: 23
+    note: "The containers of the replacement pod of Instance 3 are ready. The engine opens the serving gate of the replacement pod of Instance 3."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 24
+    note: "The replacement pod of Instance 3 reports Ready and enters rotation. The engine takes the old pod of Instance 3 out of the serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 25
+    note: "The old pod of Instance 3 leaves rotation. The engine deletes the old pod of Instance 3."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 26
+    note: "The old pod of Instance 3 is gone. The engine marks Instance 3 Ready on version 2. It records the event RecreateUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 27
+    note: "The engine starts to move Instance 4 to version 2. The engine creates the replacement pod of Instance 4 on version 2. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    note: "The scheduler places the replacement pod of Instance 4."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 4, ordinal: 1}, message: node-4-1}
+  - tick: 29
+    note: "The containers of the replacement pod of Instance 4 are ready. The engine opens the serving gate of the replacement pod of Instance 4."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 4, ordinal: 1}}
+  - tick: 30
+    note: "The replacement pod of Instance 4 reports Ready and enters rotation. The engine takes the old pod of Instance 4 out of the serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 4, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 4, ordinal: 1}}
+  - tick: 31
+    note: "The old pod of Instance 4 leaves rotation. The engine deletes the old pod of Instance 4."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 32
+    note: "The old pod of Instance 4 is gone. The engine marks Instance 4 Ready on version 2. It records the event RecreateUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 33
+    note: "The engine starts to move Instance 5 to version 2. The engine creates the replacement pod of Instance 5 on version 2. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+  - tick: 34
+    note: "The scheduler places the replacement pod of Instance 5."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 5, ordinal: 1}, message: node-5-1}
+  - tick: 35
+    note: "The containers of the replacement pod of Instance 5 are ready. The engine opens the serving gate of the replacement pod of Instance 5."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 5, ordinal: 1}}
+  - tick: 36
+    note: "The replacement pod of Instance 5 reports Ready and enters rotation. The engine takes the old pod of Instance 5 out of the serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 5, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 5, ordinal: 1}}
+  - tick: 37
+    note: "The old pod of Instance 5 leaves rotation. The engine deletes the old pod of Instance 5."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 38
+    note: "The old pod of Instance 5 is gone. The engine marks Instance 5 Ready on version 2. It records the event RecreateUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 39
+    note: "The engine starts to move Instance 6 to version 2. The engine creates the replacement pod of Instance 6 on version 2. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+  - tick: 40
+    note: "The scheduler places the replacement pod of Instance 6."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 6, ordinal: 1}, message: node-6-1}
+  - tick: 41
+    note: "The containers of the replacement pod of Instance 6 are ready. The engine opens the serving gate of the replacement pod of Instance 6."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 6, ordinal: 1}}
+  - tick: 42
+    note: "The replacement pod of Instance 6 reports Ready and enters rotation. The engine takes the old pod of Instance 6 out of the serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 6, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 6, ordinal: 1}}
+  - tick: 43
+    note: "The old pod of Instance 6 leaves rotation. The engine deletes the old pod of Instance 6."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 44
+    note: "The old pod of Instance 6 is gone. The engine marks Instance 6 Ready on version 2. It records the event RecreateUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 45
+    note: "The engine starts to move Instance 7 to version 2. The engine creates the replacement pod of Instance 7 on version 2. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+  - tick: 46
+    note: "The scheduler places the replacement pod of Instance 7."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 7, ordinal: 1}, message: node-7-1}
+  - tick: 47
+    note: "The containers of the replacement pod of Instance 7 are ready. The engine opens the serving gate of the replacement pod of Instance 7."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 48
+    note: "The replacement pod of Instance 7 reports Ready and enters rotation. The engine takes the old pod of Instance 7 out of the serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 7, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 49
+    note: "The old pod of Instance 7 leaves rotation. The engine deletes the old pod of Instance 7."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 50
+    note: "The old pod of Instance 7 is gone. The engine marks Instance 7 Ready on version 2. It records the event RecreateUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 51
+    note: "Nothing changes."
+    events:
+      - clock.advance: 5s
+  - tick: 52
+    note: "A last pass changes nothing: twelve Instances serve version 2 and no operation is open."
+    events:
+      - clock.advance: 5s

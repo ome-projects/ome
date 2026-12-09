@@ -1,0 +1,140 @@
+scenario: reference-engines-plain-drain100-gangs-twenty-five-with-five-routers-push
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  a reference shape seen whole: 25 engine Instances drain-first at
+  maxUnavailable 100%, 5 router Instances surging at maxSurge 10%; version 2
+  is pushed on the engine template; every engine Instance ends on it serving
+  and the routers keep their template; no side falls below its serving minimum
+  and no side runs more pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 25, image: registry.example.com/runtime:v1}
+      router: {replicas: 5, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 25 engine, 5 router pods serve version 1
+  - tick: 2
+    note: version 2 is pushed on the engine template
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: engine Instances 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 and 24 are taken down, their replacements starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[newRevision]: {component: engine, index: 1, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[newRevision]: {component: engine, index: 2, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.capacityLost[newRevision]: {component: engine, index: 3, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.capacityLost[newRevision]: {component: engine, index: 4, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.capacityLost[newRevision]: {component: engine, index: 5, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.capacityLost[newRevision]: {component: engine, index: 6, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.capacityLost[newRevision]: {component: engine, index: 7, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.capacityLost[newRevision]: {component: engine, index: 8, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 8}
+      - member.capacityLost[newRevision]: {component: engine, index: 9, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 9}
+      - member.capacityLost[newRevision]: {component: engine, index: 10, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.capacityLost[newRevision]: {component: engine, index: 11, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 11}
+      - member.capacityLost[newRevision]: {component: engine, index: 12, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 12}
+      - member.capacityLost[newRevision]: {component: engine, index: 13, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 13}
+      - member.capacityLost[newRevision]: {component: engine, index: 14, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 14}
+      - member.capacityLost[newRevision]: {component: engine, index: 15, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 15}
+      - member.capacityLost[newRevision]: {component: engine, index: 16, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 16}
+      - member.capacityLost[newRevision]: {component: engine, index: 17, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 17}
+      - member.capacityLost[newRevision]: {component: engine, index: 18, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 18}
+      - member.capacityLost[newRevision]: {component: engine, index: 19, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 19}
+      - member.capacityLost[newRevision]: {component: engine, index: 20, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 20}
+      - member.capacityLost[newRevision]: {component: engine, index: 21, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 21}
+      - member.capacityLost[newRevision]: {component: engine, index: 22, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 22}
+      - member.capacityLost[newRevision]: {component: engine, index: 23, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 23}
+      - member.capacityLost[newRevision]: {component: engine, index: 24, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 24}
+  - tick: 4
+    note: the new pods of engine Instances 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23 and 24 are Ready and the old ones are gone; each stands on the new revision
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 12}
+      - member.readyOnTarget: {component: engine, index: 13}
+      - member.oldPodsGone: {component: engine, index: 13}
+      - member.readyOnTarget: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 14}
+      - member.readyOnTarget: {component: engine, index: 15}
+      - member.oldPodsGone: {component: engine, index: 15}
+      - member.readyOnTarget: {component: engine, index: 16}
+      - member.oldPodsGone: {component: engine, index: 16}
+      - member.readyOnTarget: {component: engine, index: 17}
+      - member.oldPodsGone: {component: engine, index: 17}
+      - member.readyOnTarget: {component: engine, index: 18}
+      - member.oldPodsGone: {component: engine, index: 18}
+      - member.readyOnTarget: {component: engine, index: 19}
+      - member.oldPodsGone: {component: engine, index: 19}
+      - member.readyOnTarget: {component: engine, index: 20}
+      - member.oldPodsGone: {component: engine, index: 20}
+      - member.readyOnTarget: {component: engine, index: 21}
+      - member.oldPodsGone: {component: engine, index: 21}
+      - member.readyOnTarget: {component: engine, index: 22}
+      - member.oldPodsGone: {component: engine, index: 22}
+      - member.readyOnTarget: {component: engine, index: 23}
+      - member.oldPodsGone: {component: engine, index: 23}
+      - member.readyOnTarget: {component: engine, index: 24}
+      - member.oldPodsGone: {component: engine, index: 24}
+  - tick: 5
+    note: every engine Instance is on the new revision and the engine side converges
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 6
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

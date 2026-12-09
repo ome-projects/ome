@@ -1,0 +1,35 @@
+tick=1 note two gangs have served version 1 for two minutes; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the runner of the leader pod of gang 0 dies and the kubelet starts it again under the same pod; under RecreateInstanceOnPodRestart a runner restart after Ready rebuilds the Instance at once, and the status reports it broken
+tick=2 apply pod.containerRestart pod=svc-a-engine-0-leader-0 container=ome-container reason=Error now=t+2m0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-f21a855c readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-0-leader-0 container ome-container restarted after Ready: Error (exit 1) started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod svc-a-engine-0-leader-0 container ome-container restarted after Ready: Error (exit 1) (incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=2 pass result=after:5s
+tick=3 note the operator scales from 2 to 1: the plan keeps the serving Instances and drops the broken one first, so the broken Instance 0 goes; the wave retires them, replacing Instance 0's repair with a Delete
+tick=3 apply spec.replicasDown replicas=1 generation=1 now=t+2m0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=0 write incarnation=2 phase=Deleting runningRevision=svc-a-engine-f21a855c readySince=t+0s op=op#2{type=Delete step=Drain started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=3 pass result=requeue
+tick=4 note every retired pod is gone and the retired rows leave the status; the survivors kept their pods throughout
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+2m0s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+2m0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=0 remove incarnation=2 phase=Deleting runningRevision=svc-a-engine-f21a855c readySince=t+0s op=op#2{type=Delete step=Drain started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=4 pass result=requeue
+tick=5 note a quiet pass: one gang serve, nothing is mid-operation, nothing surged and nothing was rebuilt
+tick=5 apply clock.advance by=5s now=t+2m5s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 hold cleared
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pass result=none

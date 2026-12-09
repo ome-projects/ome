@@ -1,0 +1,40 @@
+scenario: new-service-run-closes-once-its-pods-serve
+cells:
+  - revision/Empty/run.open[stableUnknown]/before
+  - revision/Pinned/NoStable/write.coordRolledOut/before
+  - revision/Pinned/NoStable/write.coordReady/before
+  - revision/Pinned/NoStable/replica.currentPromoted[roll]/before
+  - revision/Pinned/NoStable/run.close[completed]/before
+intentional: >-
+  a new service whose two engines are still coming up: the replica has no
+  current revision yet, so the first run opens with version 1 as the
+  target and no stable revision, since there is nothing to roll back to;
+  the first record lands under the run once one revision has Ready pods,
+  and the run closes Completed when the replica promotes its current
+  revision, leaving the record level with it
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s}
+  replicas:
+    engine: {current: none}
+timeline:
+  - tick: 1
+    note: the replica publishes no current revision and two Pending Instances; the run opens with version 1 as the target and no stable revision, and no record is written because no pod is Ready
+  - tick: 2
+    note: both pods are Ready and the Instances stand Ready on version 1; the first record lands under the run, which stays open until the replica promotes its current revision
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 3
+    note: the replica promotes its current revision; the run closes Completed and the record is level with it
+    events:
+      - replica.currentPromoted: {component: engine}
+  - tick: 4
+    note: a resync changes nothing
+    events:
+      - ctrl.resync

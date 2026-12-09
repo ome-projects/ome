@@ -1,0 +1,72 @@
+tick=1 note Two gangs of a leader and one worker have served version 1 for 15 s. The cluster has room for 4 pods, and the two gangs hold them all. Nothing rolls.
+tick=1 apply clock.advance by=15s now=t+15s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note 5 s later the operator pushes version 2 by pod annotation. A competing gang of 2 pods waits in the scheduler's queue, because no place is free. It is created as the push lands. The engine starts gang 0 toward version 2 and takes its 2 pods out of rotation.
+tick=2 apply clock.advance by=5s now=t+20s
+tick=2 apply spec.revision annotations=[perm.test/rev:v2] generation=1 now=t+20s
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-b1562ef4 targetRevision=svc-a-engine-b2e66f07 readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-b2e66f07 reason=revision svc-a-engine-b1562ef4 -> svc-a-engine-b2e66f07 strategy=RecreatePod started=t+20s lastProgressAt=t+20s deadline=t+30m20s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-b1562ef4 -> svc-a-engine-b2e66f07, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note 1 s later the version 1 leader of gang 0 leaves the endpoints. The engine deletes the 2 version 1 pods of gang 0.
+tick=3 apply clock.advance by=1s now=t+21s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-leader-0 now=t+21s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=3 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note 2 s later the 2 version 1 pods of gang 0 are gone. The competing gang of 2 pods was waiting in the scheduler's queue, and it takes the room they leave. The engine creates the 2 version 2 pods of gang 0.
+tick=4 apply clock.advance by=2s now=t+23s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+23s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+23s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-leader-0 revision=b2e66f07 incarnation=2 ordinal=0
+tick=4 pod create name=svc-a-engine-0-worker-0 revision=b2e66f07 incarnation=2 ordinal=0
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note 1 s later the scheduler finds no node for one version 2 worker of gang 0. The competing gang holds the room it needs. The leader of that gang has no answer yet. The engine writes the wait on the row of gang 0: reason Unschedulable, and the worker is the pod it names. It stops the ready deadline of the try while the gang waits. Gang 1 serves version 1, and the engine deletes nothing to make room.
+tick=5 apply clock.advance by=1s now=t+24s
+tick=5 apply pod.unschedulable[source] pod=svc-a-engine-0-worker-0 now=t+24s
+tick=5 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-b1562ef4 targetRevision=svc-a-engine-b2e66f07 readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-b2e66f07 reason=revision svc-a-engine-b1562ef4 -> svc-a-engine-b2e66f07 waiting=Unschedulable strategy=RecreatePod started=t+20s lastProgressAt=t+20s deadline=t+30m20s} lastFailure={pod=svc-a-engine-0-worker-0 reason=Unschedulable} precondition=ok
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=5 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-b1562ef4 targetRevision=svc-a-engine-b2e66f07 readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-b2e66f07 reason=revision svc-a-engine-b1562ef4 -> svc-a-engine-b2e66f07 waiting=Unschedulable strategy=RecreatePod started=t+20s lastProgressAt=t+20s deadline=nil} lastFailure={pod=svc-a-engine-0-worker-0 reason=Unschedulable} precondition=ok
+tick=6 note 1 s later the scheduler finds no node for the other 1 version 2 pods of gang 0. The engine keeps the wait and now names the leader as the pod with no node.
+tick=6 apply clock.advance by=1s now=t+25s
+tick=6 apply pod.unschedulable[source] pod=svc-a-engine-0-leader-0 now=t+25s
+tick=6 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-b1562ef4 targetRevision=svc-a-engine-b2e66f07 readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-b2e66f07 reason=revision svc-a-engine-b1562ef4 -> svc-a-engine-b2e66f07 waiting=Unschedulable strategy=RecreatePod started=t+20s lastProgressAt=t+20s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note 29 s later the engine passes again with nothing new from the cluster. The wait has shown for 30 s. The engine writes nothing. Gang 0 still waits, and no pod is deleted or created. Gang 1 serves version 1.
+tick=7 apply clock.advance by=29s now=t+54s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note 30 s later the engine passes again with nothing new from the cluster. The wait has shown for 60 s. The engine writes nothing. Gang 0 still waits, and no pod is deleted or created. Gang 1 serves version 1.
+tick=8 apply clock.advance by=30s now=t+1m24s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note 30 s later the engine passes again with nothing new from the cluster. The wait has shown for 90 s. The engine writes nothing. Gang 0 still waits, and no pod is deleted or created. Gang 1 serves version 1.
+tick=9 apply clock.advance by=30s now=t+1m54s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note Twenty seconds after the hold ends, the same pods still wait or serve.
+tick=10 apply clock.advance by=20s now=t+2m14s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 row=0 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 pass result=after:5s

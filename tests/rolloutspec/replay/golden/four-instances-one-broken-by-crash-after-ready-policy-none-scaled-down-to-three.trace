@@ -1,0 +1,43 @@
+tick=1 note four Instances have served version 1 for two minutes; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the runner of the pod of Instance 0 dies and the kubelet starts it again under the same pod; one restart is not a crash of the revision, so the policy rebuilds nothing
+tick=2 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+2m0s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 row=3 write no-op precondition=no-change
+tick=2 pass result=none
+tick=3 note the runner dies again and again; the kubelet backs off and leaves the pod in CrashLoopBackOff between its restarts, out of the endpoints; the pod is two minutes old, past the grace a pod gets to come up, so the crash-loop repair opens a Restart on Instance 0 at once, deleting its pod set to rebuild it, and the status reports the Instance broken
+tick=3 apply clock.advance by=10s now=t+2m10s
+tick=3 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+2m10s
+tick=3 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+2m10s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+2m10s
+tick=3 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-0-default-0 wedged in CrashLoopBackOff past the stuck-pod grace started=t+2m10s lastProgressAt=t+2m10s deadline=t+32m10s} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=3 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod svc-a-engine-0-default-0 wedged in CrashLoopBackOff past the stuck-pod grace (incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=3 pod delete name=svc-a-engine-0-default-0 grace=default uidPrecondition=set
+tick=3 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component surge budget 1 exhausted; Instance 0 on revision svc-a-engine-8aa14b8b not serving
+tick=3 pass result=after:5s
+tick=4 note the operator scales from 4 to 3: the plan keeps the serving Instances and drops the broken one first, so the broken Instance 0 goes; the wave retires them, replacing Instance 0's repair with a Delete
+tick=4 apply spec.replicasDown replicas=3 generation=1 now=t+2m10s
+tick=4 row=0 write incarnation=2 phase=Deleting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#2{type=Delete step=Drain started=t+2m10s lastProgressAt=t+2m10s deadline=t+32m10s} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=4 pass result=requeue
+tick=5 note every retired pod is gone and the retired rows leave the status; the survivors kept their pods throughout
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+2m10s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=0 remove incarnation=2 phase=Deleting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#2{type=Delete step=Drain started=t+2m10s lastProgressAt=t+2m10s deadline=t+32m10s} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=5 pass result=requeue
+tick=6 note a quiet pass: three Instances serve, nothing is mid-operation, nothing surged and nothing was rebuilt
+tick=6 apply clock.advance by=5s now=t+2m15s
+tick=6 hold cleared
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=3 write no-op precondition=no-change
+tick=6 pass result=none

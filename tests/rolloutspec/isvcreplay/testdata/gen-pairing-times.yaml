@@ -1,0 +1,6 @@
+startup: 40s
+hold: 240s
+stable: 5s
+statusGrace: 10s
+rollBase: 180s
+rollPerPod: 100s

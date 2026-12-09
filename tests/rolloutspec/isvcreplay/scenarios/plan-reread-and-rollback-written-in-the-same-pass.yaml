@@ -1,0 +1,68 @@
+scenario: plan-reread-and-rollback-written-in-the-same-pass
+cells:
+  - run/RepinPending/canary.rolledBack[inFlight]/before
+  - run/RepinPending/verb.repin[unchanged]/boundary@T-repin-noop
+  - run/Open/canary.rolledBack[inFlight]/before
+  - run/Open/canary.rolledBack[settled]/before
+  - run/RejectedSticky/ctrl.resync/before
+intentional: >-
+  four engines under a two-step manual canary. With the first step serving
+  half the Instances, the operator writes the plan-reread annotation and the
+  rollback in the same pass: the run layer reads the plan-reread verb first, finds the
+  fresh render equal to the recorded plan, removes the annotation and returns, and
+  the canary executor of the same pass records the rejection and starts
+  the revert. The revert drains under the open run, the run closes RolledBack
+  two passes later and the engine's target, still version 2, is read as a
+  hold from then on
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: two of the four Instances serve version 2; the split serves at 50% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the plan-reread verb and the rollback are written in the same pass; the run layer removes the plan-reread verb as a cleanup and the executor records the rejection and starts the revert
+    events:
+      - clock.advance: 1m
+      - verb.repin[unchanged]
+      - verb.rollback[stableServes]
+  - tick: 6
+    note: the rejected pods are gone and the rows stand on version 1; the dispatch still reads the revert draining
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 7
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run open
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the run closes RolledBack; the engine still targets version 2, which is now a hold
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: a resync under the hold opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

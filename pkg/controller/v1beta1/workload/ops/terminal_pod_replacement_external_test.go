@@ -82,6 +82,8 @@ func listPods(t *testing.T, c client.Client, ns string) []corev1.Pod {
 // The Create attempt owns the recycle of a dead occupant of one of its
 // target names: the delete lands this pass and the name is rebuilt on
 // the next.
+//
+// Cells: instance/Create/CreatePods/pod.phaseTerminal[Failed]/before
 func TestCreate_RecyclesTerminalPodThenRecreates(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -153,6 +155,8 @@ func TestCreate_RecyclesTerminalPodThenRecreates(t *testing.T) {
 // target name and never runs again. The second half pins the re-observed
 // terminal phase inside the same attempt — the ladder paces it, so the
 // pass defers instead of recycling twice.
+//
+// Cells: instance/Create/CreatePods/pod.phaseTerminal[Succeeded]/before, instance/Create/CreatePods/pod.phaseTerminal[Succeeded]/after@T-create-recycle-terminal
 func TestCreate_RecyclesSucceededTerminalPod(t *testing.T) {
 	resetExpectations(t)
 	clk := clocktesting.NewFakeClock(time.Now().Truncate(time.Second))
@@ -203,12 +207,16 @@ func TestCreate_RecyclesSucceededTerminalPod(t *testing.T) {
 
 // Restart Phase B recycles a Succeeded new-incarnation pod like a Failed
 // one: the attempt keeps its bumped incarnation and rebuilds the name.
+//
+// Cells: instance/Restart/Drain/pod.phaseTerminal[Succeeded]/before
 func TestRestart_RecyclesSucceededNewIncarnationPod(t *testing.T) {
 	assertRestartRecyclesDeadPod(t, succeededPod)
 }
 
 // An evicted pod is a terminal pod with the Evicted reason, so Restart's
 // rebuild reaps and recreates it at the same bumped incarnation.
+//
+// Cells: instance/Restart/Drain/pod.evicted/before
 func TestRestart_RecyclesEvictedNewIncarnationPod(t *testing.T) {
 	assertRestartRecyclesDeadPod(t, evictedPod)
 }
@@ -265,6 +273,8 @@ func assertRestartRecyclesDeadPod(t *testing.T, kill func(*corev1.Pod) *corev1.P
 // A Failed row with no preserved operation is a fresh start for Create:
 // the dead pods holding the index's names are recycled and the row is
 // committed as a new Create attempt.
+//
+// Cells: instance/Failed/pod.phaseTerminal[Failed]/before, instance/Failed/pod.phaseTerminal[Succeeded]/before
 func TestCreate_FreshStartRecyclesTerminalPodOnFailedRow(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -329,6 +339,8 @@ func creatingStatusWithRecycles(n int32, lastProgress, deadline time.Time) v1bet
 // Repeated recycles within one attempt follow the update retry ladder:
 // initialDelay × multiplier^(n-1), capped at maxDelay, measured from the
 // previous recycle.
+//
+// Cells: instance/Create/CreatePods/pod.phaseTerminal[Failed]/after@T-create-recycle-terminal
 func TestCreate_RecyclePacedByRetryLadder(t *testing.T) {
 	policy := &workload.RetryPolicy{MaxAttempts: 5, InitialDelay: 20 * time.Second, MaxDelay: time.Minute, Multiplier: 2}
 	cases := []struct {
@@ -384,6 +396,8 @@ func TestCreate_RecyclePacedByRetryLadder(t *testing.T) {
 
 // Without a configured policy there is no ladder: the recycle happens on
 // the next pass regardless of how many came before.
+//
+// Cells: instance/Create/CreatePods/pod.phaseTerminal[Failed]/before
 func TestCreate_RecycleWithoutPolicyIsImmediate(t *testing.T) {
 	resetExpectations(t)
 	clk := clocktesting.NewFakeClock(time.Now())
@@ -406,6 +420,8 @@ func TestCreate_RecycleWithoutPolicyIsImmediate(t *testing.T) {
 
 // Past the attempt's deadline nothing is recycled: escalation owns the
 // attempt from there.
+//
+// Cells: instance/Create/CreatePods/pod.phaseTerminal[Failed]/before
 func TestCreate_RecycleRefusedPastDeadline(t *testing.T) {
 	resetExpectations(t)
 	clk := clocktesting.NewFakeClock(time.Now())
@@ -429,6 +445,8 @@ func TestCreate_RecycleRefusedPastDeadline(t *testing.T) {
 // A gang whose every member died is total loss and Create's to rebuild: all
 // dead members are deleted in one pass and recreated together on the next,
 // at the same incarnation.
+//
+// Cells: instance/Create/CreatePods/pod.phaseTerminal[Failed]/before
 func TestCreate_RecyclesWholeTerminalGangTogether(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -474,6 +492,8 @@ func TestCreate_RecyclesWholeTerminalGangTogether(t *testing.T) {
 
 // Restart Phase B: a new-incarnation member that died is recycled and
 // recreated at the same bumped incarnation within the same attempt.
+//
+// Cells: instance/Restart/Drain/pod.phaseTerminal[Failed]/before
 func TestRestart_RecyclesTerminalNewIncarnationPod(t *testing.T) {
 	resetExpectations(t)
 	isvc, ir := isvcReadyAtIncarnation("llama-70b", "prod", 1)
@@ -528,6 +548,8 @@ func TestRestart_RecyclesTerminalNewIncarnationPod(t *testing.T) {
 // occupying its stable name must be cleared regardless — the group's
 // phase is derived from its members, so the name cannot be rebuilt
 // around one, and nothing else in the pass would remove it.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[PhaseFailed]/before
 func TestCreate_TerminalMemberRecycledWhileGangBlocked(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -562,6 +584,8 @@ func TestCreate_TerminalMemberRecycledWhileGangBlocked(t *testing.T) {
 // writes no phase: the Create attempt owns the row now, and the failure
 // this phase reports is already on LastFailure. The row must not fall
 // back to Failed because the same dead object is seen again.
+//
+// Cells: instance/Failed/pod.phaseTerminal[Failed]/boundary@T-failed-recycle-rebuild, instance/Failed/pod.phaseTerminal[Failed]/after@T-failed-recycle-rebuild, instance/Failed/pod.phaseTerminal[Succeeded]/boundary@T-failed-recycle-rebuild, instance/Failed/pod.phaseTerminal[Succeeded]/after@T-failed-recycle-rebuild
 func TestCreate_TerminalPodReobservedAfterTheFreshStartWritesNoPhase(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -629,6 +653,8 @@ func TestCreate_TerminalPodReobservedAfterTheFreshStartWritesNoPhase(t *testing.
 // observed again lands on a row that still reads Restarting at the same
 // step — the pass either paces the next recycle on the ladder or finds
 // the delete it already issued is enough.
+//
+// Cells: instance/Restart/Drain/pod.phaseTerminal[Failed]/boundary@T-restart-recycle-terminal, instance/Restart/Drain/pod.phaseTerminal[Failed]/after@T-restart-recycle-terminal, instance/Restart/Drain/pod.phaseTerminal[Succeeded]/boundary@T-restart-recycle-terminal, instance/Restart/Drain/pod.phaseTerminal[Succeeded]/after@T-restart-recycle-terminal
 func TestRestart_TerminalPodReobservedKeepsPhaseAndStep(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -733,6 +759,7 @@ func gangInstancePlan(size int) workload.InstancePlan {
 	return inst
 }
 
+// Cells: instance/Ready/pod.phaseTerminal[Failed]/before, instance/Ready/pod.phaseTerminal[Succeeded]/before
 func TestDetectRestartTrigger_TerminalPodsAreAbsent(t *testing.T) {
 	plan := workload.ComponentPlan{Component: workload.ComponentEngine, RestartPolicy: workload.RestartPolicyRecreateInstance}
 	createOwned := workload.InstanceStatus{
@@ -802,6 +829,8 @@ func TestDetectRestartTrigger_TerminalPodsAreAbsent(t *testing.T) {
 // desired with a survivor and the member-loss rebuild fires. A single-pod
 // Pending row has no survivor to drain, but it still records the revision
 // it ran, so the pod-count repair rebuilds it at that revision.
+//
+// Cells: instance/Pending/pod.phaseTerminal[Failed]/before, instance/Pending/pod.phaseTerminal[Succeeded]/before
 func TestDetectRestartTrigger_PendingRowWithTerminalMember(t *testing.T) {
 	plan := workload.ComponentPlan{Component: workload.ComponentEngine, RestartPolicy: workload.RestartPolicyRecreateInstance}
 	pending := func(podCount int32) workload.InstanceStatus {
@@ -845,6 +874,8 @@ func TestDetectRestartTrigger_PendingRowWithTerminalMember(t *testing.T) {
 // A pod that died at admission is a missing target: Create commits the
 // Instance as Creating for it. No live pod can appear while the dead one
 // still occupies the stable name.
+//
+// Cells: instance/Create/CreatePods/pod.phaseTerminal[Failed]/before
 func TestCreate_TerminalPodIsMissing(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -881,6 +912,8 @@ func TestCreate_TerminalPodIsMissing(t *testing.T) {
 // Restart Phase B/C: a new-incarnation pod that died is a missing target,
 // never a Ready one — even when it still carries a stale ContainersReady
 // condition. The Instance stays Restarting instead of promoting.
+//
+// Cells: instance/Restart/Drain/pod.phaseTerminal[Failed]/before
 func TestRestart_TerminalNewIncarnationPodIsNotPromoted(t *testing.T) {
 	resetExpectations(t)
 	isvc, ir := isvcReadyAtIncarnation("llama-70b", "prod", 1)

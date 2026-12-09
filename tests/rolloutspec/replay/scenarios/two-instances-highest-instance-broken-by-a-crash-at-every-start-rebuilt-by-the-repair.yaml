@@ -1,0 +1,59 @@
+scenario: two-instances-highest-instance-broken-by-a-crash-at-every-start-rebuilt-by-the-repair
+cells:
+  - instance/Ready/pod.containerRestart/before
+intentional: >-
+  two Instances serve version 1 under restart policy None and the pod of
+  Instance 1 is broken by a crash at every start: the repair rebuilds Instance
+  1 whole, every pod new, Ready and serving on the revision it ran, while the
+  other Instances keep their pods; nothing rotates and nothing surges
+initial:
+  spec:
+    replicas: 2
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+    migrationMode: Auto
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+timeline:
+  - tick: 1
+    note: two Instances have served version 1 for two minutes; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the pod of Instance 1 is pointed at an image with no shell: the kubelet replaces the runner, which exits at once, tries again and backs off, so the pod sits in CrashLoopBackOff and leaves the endpoints; it serves nothing; the pod is two minutes old, past the grace a pod gets to come up, so the crash-loop repair opens a Restart at once"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 1}, message: Error}
+      - pod.containerRestart: {pod: {index: 1}, message: Error}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 1}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 3
+    note: the broken set of Instance 1 is gone, so the repair creates it again
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 4
+    note: the rebuilt set reports Ready and enters rotation, so the repair completes and Instance 1 serves again
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 5
+    note: a pass that writes nothing; two Instances serve version 1 and nothing is held
+    events:
+      - clock.advance: 5s

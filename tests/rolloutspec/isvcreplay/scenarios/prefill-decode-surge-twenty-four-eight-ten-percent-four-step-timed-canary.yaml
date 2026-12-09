@@ -1,0 +1,108 @@
+scenario: prefill-decode-surge-twenty-four-eight-ten-percent-four-step-timed-canary
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  a reference prefill/decode pair: 24 prefill and 8 decode single-pod
+  Instances, both sides surging under SurgeThenDrain with maxSurge 10% and
+  maxUnavailable 10% (3 prefill and 1 decode at a time); version 2 is pushed
+  on both templates under one canary group over the pair with a four-step
+  timed plan (10%, 30%, 60%, 100%, a 20 second wait at each step); each step's
+  capacity stands on both members before its wait starts, the last step shifts
+  all the traffic and releases the held Instances, and the run closes
+  Completed with every Instance of both sides on version 2; no side falls
+  below its serving minimum and no side runs more pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 24, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; 24 prefill and 8 decode pods serve version 1 and the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit to version 2; the pass that first sees the new generation projects the replicas and waits
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which stages 3 prefill (partition 21) and 1 decode (partition 7) and holds the rest on the version they run
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's Instances are Ready on both members (3 prefill, 1 decode); the split serves at 10 percent and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the wait elapsed; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the projection writes step 1's partitions (21 and 7) onto the replicas; the step waits for its capacity
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: step 1's Instances are Ready on both members (8 prefill, 3 decode); the split serves at 30 percent and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 8
+    note: the wait elapsed; the record advances to step 2
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 9
+    note: the projection writes step 2's partitions (16 and 5) onto the replicas; the step waits for its capacity
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: step 2's Instances are Ready on both members (15 prefill, 5 decode); the split serves at 60 percent and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 11
+    note: the wait elapsed; the record advances to the final step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 12
+    note: 100 percent shifts onto version 2; the drain runs its single pass with the held Instances behind the gate
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the drain is over; the unit reads Done while the held Instances still roll
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 14
+    note: the released Instances rolled; every Instance of both members stands on version 2 and partition 0 is projected
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 15
+    note: both replicas promote their current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: the run closes Completed on the Stable unit and the converged replicas
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 17
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

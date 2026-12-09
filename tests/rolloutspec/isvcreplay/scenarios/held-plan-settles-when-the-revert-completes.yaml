@@ -1,0 +1,91 @@
+scenario: held-plan-settles-when-the-revert-completes
+cells:
+  - run/Open/spec.planEdit[inlineBody]/before
+  - run/Open/verb.rollback/before
+  - run/NoRun/ctrl.runLost/before
+  - run/Parked/canary.rolledBack[inFlight]/before
+  - run/Parked/canary.rolledBack[settled]/before
+  - run/RejectedSticky/ctrl.resync/before
+  - revision/Behind/read.rollbackStable[canaryRecord]/before
+  - revision/Behind/write.canaryRolledBack/before
+  - revision/Settled/read.rollbackStable[canaryRecord]/before
+intentional: >-
+  two engines under an inline canary, one serving version 2 at the first
+  step. The inline body is edited to sample a metric through a provider
+  the cluster does not bind, which the run reports as drift. The operator
+  rolls back and the revert starts draining; then the run's record is
+  lost. The pass finds the revert in flight with no run, but the edited
+  body cannot be planned, so it holds with RolloutPlanReady False
+  ProviderUnbound. An inline body still executes without a run, so the
+  revert goes on: the rejected pod leaves, the unit reads RolledBack, and
+  the next pass ends the hold, since the engine's target on the rejected
+  revision is a hold and not work; RolloutPlanReady reads True NoActiveRun
+  with no run on file
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the inline body is edited to sample a metric through a provider the cluster does not bind; the recorded plan continues and drift is reported
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                prometheus: {providerRef: {name: unbound}}
+                steps:
+                  - {capacity: "50%", traffic: 10, pause: {}, analysis: {interval: 1m, failureLimit: 3, metrics: [{name: err, query: q, operator: LTE, threshold: "0.05"}]}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 6
+    note: the operator rolls back; the executor records the rejection and the revert starts draining under the run
+    events:
+      - clock.advance: 1m
+      - verb.rollback
+  - tick: 7
+    note: the run's record is lost while the revert drains; the pass finds the revert in flight but the edited body cannot be planned, so it holds with RolloutPlanReady False ProviderUnbound
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 8
+    note: the rejected pod is gone and the rows stand on version 1; the revert still reads in flight, so the pass tries to take it over again and holds again
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 9
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: the engine's target on the rejected revision is a hold and not work, so the hold on the plan ends with no run on file; RolloutPlanReady reads True NoActiveRun
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: a later pass re-reads the hold and opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

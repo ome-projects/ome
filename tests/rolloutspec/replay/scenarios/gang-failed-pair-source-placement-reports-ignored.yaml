@@ -1,0 +1,86 @@
+# A gang whose repair never placed its rebuilt members fails on the repair's
+# deadline with the Restart kept, and a corrective revision opens a surge
+# from that source. The surge's own deadline then elapses with the
+# replacement still booting, so both halves of the pair fail with their
+# operations kept and the failed replacement is retired. The scheduler's
+# reports about the source members land on the failed replacement and on
+# its retirement: nothing reads them on either row, a row nobody owns
+# records no hold, and the retirement ends on its members disappearing.
+scenario: gang-failed-pair-source-placement-reports-ignored
+arrows:
+  - T-ready-restart
+  - T-restart-deadline
+  - T-failedrepair-corrective-surge
+  - T-empty-gang-surge-target
+  - T-gangtarget-deadline
+  - T-failedgangtarget-cleanup-failed
+  - T-failedgangsurge-reset
+cells:
+  - instance/Failed/GangSurgeTarget/pod.unschedulable[source]/boundary@T-failedgangtarget-cleanup-failed
+  - instance/Failed/GangSurgeTargetCleanup/pod.scheduled[source]/before
+  - instance/Failed/GangSurge/pod.unschedulable[source]/before
+  - instance/Failed/GangSurge/pod.scheduled[source]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the worker is lost, so the repair opens a Restart over the gang and takes the surviving leader out of serving
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 4
+    note: the leader leaves rotation, so the drain deletes it
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: the old leader is gone, so both members are rebuilt under a new incarnation; neither is bound to a node
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: the rebuilt members are still unplaced when the repair's deadline elapses, so the row fails with its Restart kept
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 7
+    note: a corrective revision lands; the row is off the roll target, so the roll replaces the kept Restart with a fresh surge and claims index 1 for the replacement gang
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 8
+    note: the replacement's PodGroup is announced before its first member, and both members are created
+  - tick: 9
+    note: the replacement is still not Ready when the surge's deadline elapses, so both halves of the pair fail with their operations kept
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 10
+    note: the scheduler reports it cannot place the source's rebuilt worker as the pass claims the retirement and deletes the replacement's members; a row nobody owns records no hold, and the report is read by nobody
+    events:
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker}}
+  - tick: 11
+    note: the source's worker is bound at last while the retired members are on their way out; nothing reads the binding on either row
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0}
+  - tick: 12
+    note: the retired members are gone, so the replacement's row is removed and the source is reset Ready on its running revision without its pods being consulted
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+  - tick: 13
+    note: the reset source is a Ready row short of the roll target, so the roll opens a fresh surge from it

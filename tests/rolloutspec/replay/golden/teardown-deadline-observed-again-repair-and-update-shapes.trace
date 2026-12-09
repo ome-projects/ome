@@ -1,0 +1,17 @@
+tick=1 note the owner was deleted and its teardown deadline has elapsed before this pass observes either, so the release runs ahead of any pass and every row goes with the owner, whatever operation it carried
+tick=1 apply spec.teardown[deleted] teardown=true now=t+0s
+tick=1 apply timer.teardownDeadline to=t+10m1s now=t+10m1s
+tick=1 event Warning TeardownDeadlineExceeded teardown deadline 10m exceeded (6 owned pod(s) observed; selector: parent="svc-a", component="engine"); releasing the teardown finalizer to background GC
+tick=1 row=0 remove incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb readySince=nil op=nil precondition=ok
+tick=1 row=1 remove incarnation=2 phase=Restarting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Restart step=Drain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=2 remove incarnation=2 phase=Failed runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#2{type=Restart step=Drain started=t+0s lastProgressAt=t+0s deadline=nil} precondition=ok
+tick=1 row=3 remove incarnation=2 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=nil op=op#3{type=Update step=Drain target=svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=nil} precondition=ok
+tick=1 row=4 remove incarnation=2 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=nil op=op#4{type=Update step=Parked target=svc-a-engine-6f8b1e6c waiting=RetryBlock strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=nil} precondition=ok
+tick=1 row=5 remove incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=nil op=op#5{type=Update step=Parked target=svc-a-engine-6f8b1e6c waiting=RetryBlock strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 retryblock target=svc-a-engine-6f8b1e6c remove {state=Backoff attempts=1 nextRetryAt=t+1h30m0s reason=DeadlineExceeded}→nil
+tick=1 owner deleted rows=6
+tick=1 pass result=none
+tick=2 note the deadline is observed again on an owner that is gone; the finalizer was removed once, no row is left in any shape, and nothing reconciles
+tick=2 apply timer.teardownDeadline to=t+10m1s now=t+10m1s
+tick=2 owner gone; nothing reconciles
+tick=2 pass result=none

@@ -1,0 +1,90 @@
+scenario: manual-canary-closes-under-a-final-step-scale-down
+cells:
+  - run/Open/canary.completed/before
+  - run/Closed/ir.converged/before
+intentional: >-
+  a manual canary on four engines is promoted to its final step, and the
+  operator scales the engine down to three while that step waits for its
+  capacity. The replica controller's planner removes an Instance the push has
+  not moved, so both canary Instances stay. The smaller fleet already holds
+  the final step's capacity: two Instances on version 2 beside one stable
+  Instance held through the window. The unit reads Stable once every Instance
+  stands on the target, the replica promotes its current revision only on a
+  later pass, and the run closes Completed once and is followed by no run
+  toward the same revision; the closed-run reading of the invariant gate
+  watches the passes after the close for a run toward the same revision or a
+  traffic move with the spec unchanged, and finds none
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of four engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit arms at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the two staged Instances are Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes; the record advances to the final step and waits on its capacity
+    events:
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: the final step holds one stable Instance through the window and asks for the other three on version 2; the replica's partition moves from 2 to 1 and the step waits for its capacity
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 7
+    note: the operator scales the engine down to three while the final step waits; the planner removes Instance 1, the higher of the two Instances the push has not moved, and keeps both canary Instances; the replica has yet to answer the new count, so the step still waits
+    events:
+      - spec.replicas[down]: {component: engine, to: 3}
+      - ctrl.resync
+  - tick: 8
+    note: two Instances on version 2 beside the one held stable Instance are the final step's capacity on the smaller fleet; 100% shifts onto version 2 and the window starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 9
+    note: the window elapsed with the capacity Ready; the sentinel is set and partition 0 projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 10
+    note: the released Instance rolled; every Instance stands on the target while the replica still names the old revision as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 11
+    note: the replica promotes its current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the run layer reads the Stable unit with the replica's current revision on the target and closes the run Completed
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: a further pass after the close opens nothing
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the converged reading on the closed run changes nothing
+    events:
+      - member.converged: {component: engine}
+  - tick: 15
+    note: a resync after the promotion; the service reads Closed with one run on record
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

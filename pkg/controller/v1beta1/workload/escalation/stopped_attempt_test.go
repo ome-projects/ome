@@ -101,6 +101,8 @@ func followParked(t *testing.T, input workloadtypes.ReconcileInput, target *apps
 // the row read before, so a runner restarting in place inside the grace
 // moves nothing. A row whose attempt is not parked is left alone, as is a
 // row the scale-down wave holds back.
+//
+// Cells: instance/Failed/pod.servingOn[source]/before, instance/Failed/pod.containersReady[source]/before, instance/Update/Parked/pod.containersNotReady[source]/before, instance/Update/Parked/pod.runningNotReady[source]/before, instance/Update/Parked/pod.waiting[CrashLoopBackOff]/before, instance/Update/Parked/pod.deleted[source]/before
 func TestFollowParkedAttempts_PhaseFollowsThePodSet(t *testing.T) {
 	now := time.Now()
 	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: parkedTarget}}
@@ -165,6 +167,8 @@ func TestFollowParkedAttempts_PhaseFollowsThePodSet(t *testing.T) {
 // in rotation inside the stuck-pod grace, is one reading across the whole
 // cycle: no status write, however many times it restarts. The set unready
 // past the grace is the one move to Failed, and serving again the one back.
+//
+// Cells: instance/Update/Parked/pod.containersNotReady[source]/before, instance/Update/Parked/pod.runningNotReady[source]/before, instance/Failed/pod.containersReady[source]/before
 func TestFollowParkedAttempts_RestartInsideTheGraceMovesNothing(t *testing.T) {
 	now := time.Now()
 	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: parkedTarget}}
@@ -207,6 +211,8 @@ func TestFollowParkedAttempts_RestartInsideTheGraceMovesNothing(t *testing.T) {
 // The wait a parked attempt names follows the ladder of the revision its
 // next attempt is at: the hold while that ladder holds, the ladder while
 // it denies a start, and otherwise the wait the update pass last named.
+//
+// Cells: instance/Update/Parked/gate.deny[Held]/before, instance/Update/Parked/gate.deny[RetryBlock]/before, instance/Update/Parked/gate.deny[Budget]/before
 func TestFollowParkedAttempts_WaitFollowsTheLadder(t *testing.T) {
 	now := time.Now()
 	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: parkedTarget}}

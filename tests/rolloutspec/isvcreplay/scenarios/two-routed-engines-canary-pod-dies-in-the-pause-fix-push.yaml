@@ -1,0 +1,166 @@
+scenario: two-routed-engines-canary-pod-dies-in-the-pause-fix-push
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/pod.canaryCrashed[primary]/before
+  - canary/Failed/pass.resync/before
+  - run/Open/canary.failed/before
+  - canary/Failed/target.new[runOpen]/before
+  - run/Open/spec.revision[new]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  two engines behind two routers outside the unit under a four-step canary
+  (10, 30, 60 and 100 percent, 20-second pauses, a ninety-second ready
+  timeout): version 2 is pushed and its first engine pod (Instance 1) comes up
+  Ready; the pod serves ten seconds and dies, again and again, inside the
+  first 20-second pause: a canary pod that served and keeps dying is the
+  canary's reading of the revision, so the pass stops the unit Failed at step
+  0 before any count is read and the split returns to version 1; the stable
+  revision keeps serving every Instance the broken revision had not replaced
+  and no traffic names version 2 at the stop; the operator pushes version 3
+  without the broken runner: the run toward version 2 closes, a fresh run
+  opens toward version 3 with version 1 carried as the stable, the record
+  starts again at step 0 with the stop cleared, and the canary stages, serves,
+  waits and completes on version 3 with every Instance serving it
+initial:
+  service:
+    containerName: ome-container
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          readyTimeout: "90s"
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: "a settled service of two engines behind two routers outside the unit; the unit reads Stable with no run"
+  - tick: 2
+    note: "the template changes: version 2; the pushed engine revision passes readiness and exits later, every time the kubelet starts it again"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens toward version 2; the record starts at step 0, which holds 1 Instance of each member on version 1 and stages the rest"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: The engine runner on Instance 1 starts and waits for its readiness probe.
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.dropped: {component: engine, index: 1}
+  - tick: 5
+    note: The runner passes its readiness probe after 15 seconds.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 6
+    note: The runner exits after serving for 10 seconds. The kubelet restarts it at once on the same pod.
+    events:
+      - clock.advance: 10s
+      - pod.canaryRestarted[primary]: {component: engine, index: 1, ready: false}
+  - tick: 7
+    note: Ten seconds into its next run, the runner still waits for its readiness probe.
+    events:
+      - clock.advance: 10s
+  - tick: 8
+    note: The restarted runner passes its readiness probe after 15 seconds.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 9
+    note: The runner exits again after serving for 10 seconds. OME stops the canary.
+    events:
+      - clock.advance: 10s
+      - pod.canaryCrashed[primary]: {component: engine, index: 1}
+  - tick: 10
+    note: "the stop holds the roll where it stands; the pass projects each member's whole count as its partition and the dispatch waits for the replicas' status to follow that write"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: "a minute later the stop stands; the stable revision serves every Instance the broken revision had not replaced and no traffic names version 2"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 12
+    note: "the operator pushes version 3, the fix without the broken runner; the pass that first sees it waits for the projection"
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 13
+    note: "the run toward version 2 closes and a fresh run opens toward version 3 with version 1 as the stable; the record starts again at step 0 and the stop is cleared"
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: "the staged Instances are Ready; the split serves at 10 percent and the first 20-second pause starts"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 15
+    note: "the pause has elapsed, so the unit advances to the second step"
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 16
+    note: "the next pass projects the second step's partition, which keeps 1 Instance of each member on version 1; the staged Instances are still coming up"
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: "the second step's Instances are Ready on version 3; the split serves at 30 percent and the second pause starts"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 18
+    note: "the pause has elapsed, so the unit advances to the third step"
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 19
+    note: "the next pass projects the third step's partition, which keeps 0 Instances of each member on version 1; the staged Instances are still coming up"
+    events:
+      - ctrl.resync
+  - tick: 20
+    note: "the third step's Instances are Ready on version 3; the split serves at 60 percent and the third pause starts"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 21
+    note: "the pause has elapsed, so the unit advances to the final step"
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 22
+    note: "the next pass projects the final step's partition, which keeps one Instance of each member on version 1 until the cutover; the released Instances are still coming up"
+    events:
+      - ctrl.resync
+  - tick: 23
+    note: "the final step's capacity is Ready; 100 percent shifts onto version 3"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 24
+    note: "with no drain window the next pass sets the done step, which releases the kept Instance; the projection follows on the pass after"
+    events:
+      - ctrl.resync
+  - tick: 25
+    note: "the released Instances rolled and the pass projects partition 0; every Instance stands on version 3 while the replicas still name version 1 as current"
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 26
+    note: "every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable"
+    events:
+      - ctrl.resync
+  - tick: 27
+    note: "the replicas promote their current revision; the run closes Completed"
+    events:
+      - member.converged: {component: engine}
+  - tick: 28
+    note: "a resync a minute after the close opens nothing"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

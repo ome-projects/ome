@@ -1,0 +1,82 @@
+scenario: push-one-pass-after-the-cutover-keeps-the-record
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - canary/Done/target.new[runOpen]/before
+  - run/Open/spec.revision[newOverAFinishedRoll]/before
+  - revision/Pinned/Stable/write.canaryReady/before
+  - revision/Pinned/Stable/write.canaryPromoted/before
+  - revision/Pinned/Stable/canary.cutoverCleared/before
+  - revision/Pinned/Stable/run.close[completed]/before
+  - revision/Pinned/Stable/canary.armed/before
+intentional: >-
+  Two engines serve version 2 and the service records the cutover. A push to version 3
+  arrives before the run closes. OME closes the finished run as Completed. The next
+  run reads version 2 as its fallback and the service keeps version 1 as previous.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with version 1 as the stable revision and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged engine is Ready on version 2; the split serves at 10 percent under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes; the record advances to the final step
+    events:
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: 100 percent shifts onto version 2; the held stable engine drains through the window
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the drain window ends and OME finishes the last traffic step
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 8
+    note: OME lowers the partition to zero while the last version 1 Instance still serves
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the last engine moves to version 2. The service still sees replica status from the previous generation
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - ir.stale: {component: engine, lag: generation}
+  - tick: 10
+    note: the replica promotes version 2 and the cutover lands under the open run; the record moves to version 2 with version 1 as previous and the unit reads Stable, which the run layer closes on in its next pass
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: version 3 is pushed in the pass after the cutover, before the run layer closes on the Stable unit; the pass that first sees the new generation waits for the projection
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 12
+    note: the finished run closes as Completed. Version 2 stays recorded
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the run toward version 3 opens with version 2 as its fallback
+    events:
+      - ctrl.resync

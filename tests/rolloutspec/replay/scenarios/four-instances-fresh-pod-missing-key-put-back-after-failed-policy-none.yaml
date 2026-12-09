@@ -1,0 +1,104 @@
+scenario: four-instances-fresh-pod-missing-key-put-back-after-failed-policy-none
+cells:
+  - instance/Ready/timer.retryAt/boundary@T-ready-crashloop-restart
+  - instance/Restart/Drain/timer.stuckPodGrace/before
+  - instance/Failed/Repair/pod.ready[source]/boundary@T-failedrepair-resume
+intentional: >-
+  Four Instances serve version 1 under restart policy None. They turned Ready
+  five seconds ago when the ConfigMap key the runner of the pod of Instance 3
+  reads is removed and the runner restarted, so it waits in
+  CreateContainerConfigError. Nothing is rebuilt inside the pod's first minute.
+  At that minute OME counts one failed attempt on the version's retry record and
+  waits one more minute. The retry record is the count of failed starts OME
+  keeps per version. Then the repair rebuilds Instance 3 and the new set waits
+  on the same key until its grace runs out. The row reads Failed with its
+  Restart kept. The key is put back once the row reads Failed. The kubelet
+  starts the runner, the kept Restart completes and Instance 3 is Ready again.
+  OME keeps the retry record until the rebuilt Instance 3 has served for one
+  minute. Five seconds into that minute, OME schedules the check in 55 seconds.
+  At that check OME removes the record.
+  The other Instances keep their pods, no new revision
+  appears and nothing surges.
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+    migrationMode: Auto
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "Four Instances serve version 1 under restart policy None. Their pods are fifteen seconds old and have just turned Ready. Nothing rolls. The Component gives a Restart ninety seconds."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The ConfigMap key the runner of the pod of Instance 3 reads is removed and the runner is restarted. Its next start waits in CreateContainerConfigError and the pod leaves the endpoints. The pod is twenty seconds old, inside the one-minute grace a pod gets to come up, and this policy rebuilds nothing on a restart. The row stays Ready and records the runner's exit."
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 3}, message: "couldn't find key value in ConfigMap"}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 3
+    note: "The key stays away. Forty seconds on, the pod is one minute old and still waits. A pod held past its grace so soon after Ready reads as a failed start of this version. OME counts one failed attempt on this version's retry record and sets the next attempt one minute out. The retry record is the count of failed starts OME keeps per version. Nothing is rebuilt yet."
+    events:
+      - clock.advance: 40s
+  - tick: 4
+    note: "At the retry time the repair opens a Restart on Instance 3 and deletes the pod."
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 5
+    note: "The broken pod is gone and the repair creates it again. The key is still away."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 6
+    note: "The rebuilt pod's runner waits in CreateContainerConfigError too."
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 3}, message: "couldn't find key value in ConfigMap"}
+  - tick: 7
+    note: "The key stays away. One minute after the rebuilt pod was created its grace runs out, well inside the ninety seconds the Restart has. The attempt stops with CreateContainerConfigError recorded and the row of Instance 3 reads Failed. The Restart stays on the row."
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 8
+    note: "Five seconds on, the key is put back, once the row reads Failed. The pod has not started yet. The pass records in an event that the repair waits for the workload's configuration."
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "Twenty seconds on, the kubelet's own retry has started the runner and the rebuilt pod passes readiness. The Restart kept on the Failed row completes and Instance 3 serves again."
+    events:
+      - clock.advance: 20s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 10
+    note: "Five seconds after recovery, OME clears the hold and schedules a check in 55 seconds. The retry record still lists one attempt."
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "At the scheduled check, Instance 3 has served for one minute. OME removes the retry record."
+    events:
+      - clock.advance: 55s
+  - tick: 12
+    note: "A pass that writes nothing. Four Instances serve version 1 and nothing is held."
+    events:
+      - clock.advance: 5s

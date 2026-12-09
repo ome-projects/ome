@@ -1,0 +1,60 @@
+# Three Instances serve and the operator lowers the count to one. Both
+# retired Instances leave the serving gate; the second's pod leaves
+# rotation first and is deleted. The manager restarts while that pod is
+# still Terminating and the first retired pod is still draining, and waits
+# 60s for the leader Lease. The new manager's first pass reads the wave
+# back from the two retired rows: it issues no second delete for the pod
+# already on its way out and keeps waiting for the other to leave rotation.
+scenario: manager-restart-scale-down-wave-between-the-drain-and-the-delete
+arrows:
+  - T-ready-scaledown
+  - T-delete-done
+cells:
+  - instance/Delete/Drain/ctrl.crash/before
+intentional: >-
+  a retired row's Delete operation and the pods' own state are all the wave
+  needs; the new manager's record of pending deletes is empty and it
+  re-issues nothing, because the pod already on its way out is visible as
+  such
+initial:
+  spec:
+    replicas: 3
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+timeline:
+  - tick: 1
+    note: "the operator lowers the count to one, so both retired Instances are admitted into Delete operations and leave the serving gate"
+    events:
+      - spec.replicasDown: {to: 1}
+  - tick: 2
+    note: "the pod of Instance 2 leaves rotation, so the wave deletes it; the pod of Instance 1 is still draining"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 3
+    note: "the manager restarts while the deleted pod is still Terminating and the other retired pod still drains; the new manager waits 60s for the leader Lease, reads the wave back from the rows, issues no second delete and keeps waiting"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 4
+    note: "the pod of Instance 1 leaves rotation, so the wave deletes it too"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 5
+    note: "both retired pods are gone, so both rows leave the owner's status"
+    events:
+      - pod.deleted[source]: {pod: {index: 2}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 6
+    note: "one Ready Instance remains and the pass has nothing to do"

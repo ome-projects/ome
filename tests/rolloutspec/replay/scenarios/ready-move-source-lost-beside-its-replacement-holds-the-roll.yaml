@@ -1,0 +1,105 @@
+# Four engines serve. One moves and loses its source pod while its replacement starts.
+# The group waits for that engine before admitting another drain.
+scenario: ready-move-source-lost-beside-its-replacement-holds-the-roll
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-deadline
+  - T-failedmigratetarget-expired
+  - T-delete-done
+  - T-failed-corrective-recreate
+  - T-drain-ready
+  - T-ready-recreate
+cells:
+  - instance/Migrate/CreateSurge/pod.deleted[source]/before
+  - instance/Failed/MigrateTarget/spec.revision/before
+  - instance/Ready/gate.deny[Budget]/before
+intentional: >-
+  Four engines serve. Engine 1 loses its source pod while its replacement waits for a node.
+  The group counts one outage until engine 1 can serve again.
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 10m
+    groupMaxUnavailable: "1"
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: All four engines serve version 1 on separate nodes.
+  - tick: 2
+    note: The operator moves engine 1 off node-1. OME creates its replacement at index 4 on version 1.
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 1, fromNode: node-1, reason: NodeDrain}
+  - tick: 3
+    note: The scheduler cannot place the replacement. OME records the wait and pauses both move deadlines.
+    events:
+      - clock.advance: 5s
+      - pod.unschedulable[target]: {pod: {index: 4}}
+  - tick: 4
+    note: The replacement remains unschedulable beyond the grace period. OME marks it Failed while the original pod still serves.
+    events:
+      - clock.advance: 11m
+  - tick: 5
+    note: Engine 1 loses its only serving pod. The other three engines stay in rotation.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 6
+    note: The operator requests version 2. The move still owns engine 1 and no serving engine starts an update.
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 7
+    note: OME continues the move and starts no updates.
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: The move times out. OME marks engine 1 Failed, keeps its earlier Ready time and releases the replacement row.
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 9
+    note: OME starts retiring the extra row at index 4.
+  - tick: 10
+    note: OME requests deletion of the extra pod.
+  - tick: 11
+    note: The extra pod is gone. OME removes its row.
+    events:
+      - pod.deleted[source]: {pod: {index: 4}}
+  - tick: 12
+    note: OME rebuilds engine 1 on version 2. Replacing an engine that is already down takes no serving pod offline.
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: Engine 1 binds to node-4 and serves version 2.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-4}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 14
+    note: The published count still shows engine 1 down. The group holds engine 0 for one more pass.
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: The published count includes engine 1. OME admits engine 0 and takes its old pod out of service.
+    events:
+      - clock.advance: 5s

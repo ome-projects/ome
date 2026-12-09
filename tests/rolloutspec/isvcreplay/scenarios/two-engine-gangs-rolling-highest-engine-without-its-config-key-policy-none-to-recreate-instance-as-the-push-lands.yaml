@@ -1,0 +1,102 @@
+scenario: two-engine-gangs-rolling-highest-engine-without-its-config-key-policy-none-to-recreate-instance-as-the-push-lands
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 engine gangs of a leader and one worker serve version 1 under one
+  rollingUpdate group that lists the engine alone. The engine rolls under
+  SurgeThenDrain with maxSurge 1 and maxUnavailable 0 and the restart policy
+  None. On the settled service the ConfigMap key the engine's runner reads is
+  removed and the runner of the highest gang restarted, so the pod waits on
+  the key and serves nothing. The pod is younger than the grace of one minute
+  that a pod gets to come up, so no repair is open when the push lands.
+  Version 2 is pushed on the engine five seconds after the break shows, and
+  the operator sets the engine's restart policy to
+  RecreateInstanceOnPodRestart right after the push. The edit is read one pass
+  after the push. Intent: the pass carries the policy to the engine's replica
+  and to no other, and the edit changes no step of the roll. The replacement
+  gang waits on the same key. When its grace ends gang 1 and its replacement
+  row read Failed, and the group reads Failed. The engine tears the
+  replacement down, gives the surge up and opens a repair of the old gang. The
+  rebuilt gang waits on the key until the Instance ready timeout, gang 1 reads
+  Failed again, and the run stays open. Nothing of version 2 serves, and the
+  live spec carries RecreateInstanceOnPodRestart. The stand-in holds one pod
+  for each gang. The rows follow the Instance walks named
+  two-gangs-broken-<break>-policy-none-to-recreate-instance-as-the-push-lands.
+  The stand-in cannot build a pod on the running version. So gang 1 reads
+  Pending where a cluster shows the gang that the repair built again on
+  version 1 while the push waited in its backoff. A cluster can read six
+  orders of this break, the push and the edit, and two for a pod that only
+  fails its readiness probe. The Instance lane walks each, and this lane walks
+  four: the push with no repair open or with the broken pod deleted by the
+  repair, with the edit read a pass later or in the pass of the push.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, restartPolicy: None, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 2 engine gangs serve version 1 and nothing rolls."
+    events:
+      - clock.advance: 20s
+  - tick: 2
+    note: "The ConfigMap key the engine's runner reads is removed and the runner of the highest gang restarted. The pod waits on the key and serves nothing."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1}
+  - tick: 3
+    note: "Version 2 is pushed on the engine five seconds after the break showed."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "The operator sets the engine's restart policy from None to RecreateInstanceOnPodRestart right after the push. The pass carries the policy to the engine's replica and to no other. The run waits one more pass for the replica to observe the edit."
+    events:
+      - clock.advance: 5s
+      - spec.restartPolicy: {component: engine, policy: RecreateInstanceOnPodRestart}
+  - tick: 5
+    note: "The run opens and records the plan."
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: "The engine surges a replacement for the broken gang 1 first. Its pod waits on the missing key."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1, replacement: 2}
+  - tick: 7
+    note: "The grace of the replacement gang ends with its leader still waiting. Gang 1 and its replacement row read Failed with the reason CreateContainerConfigError, and no retry record is written yet."
+    events:
+      - clock.advance: 1m
+      - member.failed: {component: engine, index: 1, reason: CreateContainerConfigError, unrecorded: true}
+      - member.failed: {component: engine, index: 2, reason: CreateContainerConfigError, unrecorded: true}
+  - tick: 8
+    note: "The failed replacement gang is being torn down."
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "The replacement gang is gone, so the engine gives the surge up. Gang 1 reads as a settled gang whose pod serves nothing, and the retry record counts one failed attempt."
+    events:
+      - clock.advance: 5s
+      - member.surgeFailed: {component: engine, index: 1, reason: CreateContainerConfigError}
+  - tick: 10
+    note: "The old leader of gang 1 still waits on the key and is older than the grace, so the engine opens a repair and deletes the old gang."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+  - tick: 11
+    note: "The backoff of the push has ended, and the repair builds gang 1 on version 2. Its leader waits on the missing key."
+    events:
+      - clock.advance: 1m1s
+      - member.surgePodCreated: {component: engine, index: 1, ordinal: 0}
+  - tick: 12
+    note: "The repair reaches the Instance ready timeout with its pod still waiting. Gang 1 reads Failed with the reason CreateContainerConfigError."
+    events:
+      - clock.advance: 1m26s
+      - member.failed: {component: engine, index: 1, reason: CreateContainerConfigError}
+  - tick: 13
+    note: "A quiet pass. Nothing of version 2 serves."
+    events:
+      - clock.advance: 5s

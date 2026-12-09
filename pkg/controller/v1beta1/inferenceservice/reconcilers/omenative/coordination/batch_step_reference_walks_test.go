@@ -1198,6 +1198,8 @@ var pdPlainWalks = map[string]string{
 // prefill's; without them each side on its own step, so the side with the
 // smaller count finishes first and the other walks on alone. A plan change
 // moves the recorded walks.
+//
+// Cells: coordination/Surging/ratio.batchWait[firstSide]/before, coordination/Surging/ratio.batchWait[previousBatch]/before, coordination/ScalingDown/ratio.batchWait[firstSide]/before, coordination/ScalingDown/ratio.batchWait[previousBatch]/before, coordination/Shifting/ratio.batchWait[firstSide]/before, coordination/Shifting/ratio.batchWait[previousBatch]/before
 func TestEvaluateUpdateGate_ReferenceShapesWalkTheirPlans(t *testing.T) {
 	t.Parallel()
 	for _, shape := range pdShapes {
@@ -1229,6 +1231,8 @@ func TestEvaluateUpdateGate_ReferenceShapesWalkTheirPlans(t *testing.T) {
 // each update path, with and without the chart's settings, plain and with
 // one fault at one moment, and fails where the engine contradicts its own
 // rule. OME_PD_WALK_HUNT=full fires every fault after every round.
+//
+// Cells: coordination/Surging/ratio.batchWait[firstSide]/before, coordination/Surging/ratio.batchWait[previousBatch]/before, coordination/Waiting/ratio.batchWait[firstSide]/before, coordination/Waiting/ratio.batchWait[previousBatch]/before, coordination/ScalingDown/ratio.batchWait[firstSide]/before, coordination/ScalingDown/ratio.batchWait[previousBatch]/before, coordination/Shifting/ratio.batchWait[firstSide]/before, coordination/Shifting/ratio.batchWait[previousBatch]/before
 func TestEvaluateUpdateGate_ReferenceShapesWalkEveryPathUnderOneFault(t *testing.T) {
 	t.Parallel()
 	full := os.Getenv("OME_PD_WALK_HUNT") == "full"

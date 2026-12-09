@@ -1,0 +1,123 @@
+tick=1 note both Instances are steady, each on its one serving pod
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the pod template changes; one replacement at a time, so Instance 0 surges and Instance 1 waits
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the replacement is serving and in rotation, so the step advances and the source leaves the serving gate
+tick=3 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+0s
+tick=3 apply endpoint.rotationIn[target] pod=svc-a-engine-0-default-1 now=t+0s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod status-patch name=svc-a-engine-0-default-1 serving=absent→True
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=SurgeDrain target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the replacement crashes before the source's drain converges; it served before, so the grace runs from the regression
+tick=4 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff now=t+0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the grace elapses on the crashed replacement; the first attempt ends, counted on the schedule, while the source pod still stands
+tick=5 apply timer.stuckPodGrace to=t+1m1s now=t+1m1s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 retryblock target=svc-a-engine-6f8b1e6c persist nil→{state=Backoff attempts=1 nextRetryAt=t+2m1s reason=CrashLoopBackOff}
+tick=5 pod status-patch name=svc-a-engine-0-default-0 serving=False→True
+tick=5 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff container=main message=back-off 5m0s restarting failed container} precondition=ok
+tick=5 warn instanceFailed index=0 pod=nil reason=CrashLoopBackOff: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=5 pass result=after:5s
+tick=6 note the schedule's first wait passes; the second attempt opens and removes the replacement the first one died on
+tick=6 apply timer.retryAt to=t+2m2s now=t+2m2s
+tick=6 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=6 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+2m2s lastProgressAt=t+2m2s deadline=t+32m2s} lastFailure={pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff container=main message=back-off 5m0s restarting failed container} precondition=ok
+tick=6 retryblock target=svc-a-engine-6f8b1e6c persist {state=Backoff attempts=1 nextRetryAt=t+2m1s reason=CrashLoopBackOff}→{state=RetryInProgress attempts=1 nextRetryAt=t+2m1s reason=CrashLoopBackOff}
+tick=6 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=6 pod delete name=svc-a-engine-0-default-1 grace=default
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the crashed replacement is gone, so the second attempt builds its own
+tick=7 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+2m2s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the second replacement is serving and in rotation, so the step advances again
+tick=8 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+2m2s
+tick=8 apply endpoint.rotationIn[target] pod=svc-a-engine-0-default-1 now=t+2m2s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod status-patch name=svc-a-engine-0-default-1 serving=absent→True
+tick=8 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=SurgeDrain target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+2m2s lastProgressAt=t+2m2s deadline=t+32m2s} lastFailure={pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff container=main message=back-off 5m0s restarting failed container} precondition=ok
+tick=8 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the second replacement crashes the same way
+tick=9 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff now=t+2m2s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note the grace elapses again; the second attempt ends and the schedule counts two
+tick=10 apply timer.stuckPodGrace to=t+3m3s now=t+3m3s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 row=0 write no-op precondition=no-change
+tick=10 retryblock target=svc-a-engine-6f8b1e6c persist {state=RetryInProgress attempts=1 nextRetryAt=t+2m1s reason=CrashLoopBackOff}→{state=Backoff attempts=2 nextRetryAt=t+5m3s reason=CrashLoopBackOff}
+tick=10 pod status-patch name=svc-a-engine-0-default-0 serving=False→True
+tick=10 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff container=main message=back-off 5m0s restarting failed container} precondition=ok
+tick=10 pass result=after:5s
+tick=11 note the schedule's second wait passes; the third attempt opens and removes the second replacement
+tick=11 apply timer.retryAt to=t+5m4s now=t+5m4s
+tick=11 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=11 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#3{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+5m4s lastProgressAt=t+5m4s deadline=t+35m4s} lastFailure={pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff container=main message=back-off 5m0s restarting failed container} precondition=ok
+tick=11 retryblock target=svc-a-engine-6f8b1e6c persist {state=Backoff attempts=2 nextRetryAt=t+5m3s reason=CrashLoopBackOff}→{state=RetryInProgress attempts=2 nextRetryAt=t+5m3s reason=CrashLoopBackOff}
+tick=11 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=11 pod delete name=svc-a-engine-0-default-1 grace=default
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note the second replacement is gone, so the third attempt builds its own
+tick=12 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+5m4s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note the third replacement is serving and in rotation, so the step advances a third time
+tick=13 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+5m4s
+tick=13 apply endpoint.rotationIn[target] pod=svc-a-engine-0-default-1 now=t+5m4s
+tick=13 row=0 write no-op precondition=no-change
+tick=13 pod status-patch name=svc-a-engine-0-default-1 serving=absent→True
+tick=13 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#3{type=Update step=SurgeDrain target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+5m4s lastProgressAt=t+5m4s deadline=t+35m4s} lastFailure={pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff container=main message=back-off 5m0s restarting failed container} precondition=ok
+tick=13 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note the third replacement crashes the same way
+tick=14 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff now=t+5m4s
+tick=14 row=0 write no-op precondition=no-change
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 note the grace elapses a third time; the attempt ends and the schedule holds version 2 after three attempts
+tick=15 apply timer.stuckPodGrace to=t+6m5s now=t+6m5s
+tick=15 row=0 write no-op precondition=no-change
+tick=15 hold cleared
+tick=15 row=0 write no-op precondition=no-change
+tick=15 retryblock target=svc-a-engine-6f8b1e6c persist {state=RetryInProgress attempts=2 nextRetryAt=t+5m3s reason=CrashLoopBackOff}→{state=Held attempts=3 reason=CrashLoopBackOff}
+tick=15 warn retryHeld target=svc-a-engine-6f8b1e6c attempts=3 reason=CrashLoopBackOff
+tick=15 pod status-patch name=svc-a-engine-0-default-0 serving=False→True
+tick=15 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff container=main message=back-off 5m0s restarting failed container} precondition=ok
+tick=15 pass result=after:5s
+tick=16 note a pass with nothing changed; the held revision admits no attempt and Instance 1 never started
+tick=16 hold gate=Held target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c held after 3 failed attempt(s): CrashLoopBackOff
+tick=16 row=1 write no-op precondition=no-change
+tick=16 pass result=after:5s
+tick=17 note half an hour passes under the hold; nothing moves
+tick=17 apply clock.advance by=30m0s now=t+36m5s
+tick=17 hold gate=Held target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c held after 3 failed attempt(s): CrashLoopBackOff
+tick=17 row=1 write no-op precondition=no-change
+tick=17 pass result=after:5s

@@ -1,0 +1,62 @@
+scenario: prefill-decode-two-two-two-routers-no-group-scale-up-pod-preempted-reopen
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  two engines and two decoders behind two routers with no rollout group serve
+  version 1. The lane models single-pod Instances, so each engine and decoder
+  Instance here stands for a gang of a leader and one worker. The operator
+  scales the engine from two to three. Five seconds later, as the pod of the new
+  Instance is bound, the scheduler preempts the leader of engine Instance 0 for
+  a higher-priority pod, and every node is closed to the service. Intent: the
+  new Instance 2 comes up, since its pod was bound before the nodes closed. The
+  engine rebuilds Instance 0, and its new pod waits with reason Unschedulable.
+  Nothing that serves is taken down to make room. Twenty seconds after the wait
+  first shows, the nodes open again and the pod is placed. The decoders and the
+  routers keep every pod and never stand above their count, no run opens, and
+  the engine ends with three Instances Ready.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: two engines and two decoders behind two routers serve version 1. No group is declared and no run is open."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The operator scales the engine from two to three."
+    events:
+      - clock.advance: 5s
+      - spec.replicas[up]: {component: engine, to: 3}
+  - tick: 3
+    note: "The engine builds the new Instance 2: a pod, not yet Ready. Five seconds after the scale, as that pod is bound, the scheduler preempts the leader of engine Instance 0 for a higher-priority pod, and it is gone. Instance 0 stops serving. From this moment every node is closed to the service's pods."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 4
+    note: "The engine rebuilds Instance 0 on its running revision, and the scheduler finds no node for the new pod. Instance 0 waits with reason Unschedulable. The pod of the new Instance 2, bound before the nodes closed, is Ready on version 1."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, waiting: Unschedulable}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 5
+    note: "Fifteen seconds on, the nodes are still closed and the wait stands with its reason. Two engines serve and the decoders and the routers hold every pod."
+    events:
+      - clock.advance: 15s
+      - ctrl.resync
+  - tick: 6
+    note: "Twenty seconds after the wait first showed, the nodes open again. The pod of Instance 0 is placed and reports Ready on version 1, and all three engines serve."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 7
+    note: "A resync on the settled service changes nothing. The decoders hold their count and the routers still hold the pods they started with."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

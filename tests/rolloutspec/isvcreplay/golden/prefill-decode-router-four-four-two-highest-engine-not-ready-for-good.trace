@@ -1,0 +1,57 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b]
+tick=0 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-f332566b observedGeneration=1 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b]
+tick=0 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@0fe9d3c2 1:Ready@0fe9d3c2]
+tick=1 note a settled service; four prefill, four decode and two router single-pod Instances serve version 1; no rollout group stands in front of them
+tick=1 pass cache=live generation=1
+tick=1 event Normal ConsiderCoordinationGroup InferenceService has 3 OMENative Components ([engine decoder router]) but no spec.rollout.coordination block declared; consider adding a coord group to define rollout behavior across them
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2 stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note two minutes pass; nothing moves
+tick=2 apply clock.advance by=2m0s now=t+2m0s
+tick=2 pass cache=live generation=1
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note the pod of engine Instance 3 stops passing its readiness probe while it keeps running, so it leaves rotation and its row reports the drop; nothing is rebuilt or surged
+tick=3 apply clock.advance by=5s now=t+2m5s
+tick=3 apply member.capacityLost[oldRevision] component=engine instance=3 revision=registry.example.com/runtime:v1 pods=1 now=t+2m5s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=4 ready=3 serving=3 updated=4 updatedReady=3 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Restarting@f332566b]
+tick=3 pass cache=live generation=1
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note a minute on, a resync finds the same picture: no run opens with no group, the decoder and the routers hold their pods and engine Instance 3 is still out of rotation
+tick=4 apply clock.advance by=1m0s now=t+3m5s
+tick=4 apply ctrl.resync now=t+3m5s
+tick=4 pass cache=live generation=1
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note a quiet pass; the switch still stands, engine Instance 3 serves nothing and the other engine Instances serve version 1
+tick=5 apply clock.advance by=5s now=t+3m10s
+tick=5 pass cache=live generation=1
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none

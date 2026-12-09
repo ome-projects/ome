@@ -1,0 +1,78 @@
+# Four single-pod Instances serve on v1 under RecreatePod maxUnavailable 1
+# and restart policy None, with no pod grace configured. The runner of
+# Instance 0 crashes at every start and sits in CrashLoopBackOff, so no
+# repair opens and the Instance stays down. A canary step then holds three
+# Instances on v1 and releases Instance 3 onto v2. Instance 0 is one
+# Instance down already, so the split's rebuild of Instance 3 is denied by
+# the unavailability budget and its pod stays in rotation. Once Instance 0
+# serves again the split starts and the budget admits it.
+scenario: ready-held-broken-instance-holds-the-split
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/gate.deny[Budget]/before
+  - instance/Ready/spec.partition/before
+intentional: >-
+  a stable Instance that is down, a canary step's held Instance included,
+  counts against the unavailability budget like any Instance that is down,
+  so the step's first split waits for it to serve instead of taking a
+  second Instance down
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: cold start on v1 materializes four Instances
+  - tick: 2
+    note: every pod becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 3
+    note: the runner of the first Instance crashes at every start and the pod leaves rotation; with no grace configured and restart policy None no repair opens
+    events:
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: a canary step holds three Instances on v1 and moves the template to v2; the fourth Instance is released, but the first is one Instance down already, so its start is denied by the unavailability budget and its pod stays in rotation
+    events:
+      - spec.partition: {to: 3}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the split still waits on the first Instance; nothing changed in the cluster
+  - tick: 6
+    note: the first Instance's runner is Ready again and its pod re-enters rotation, so every Instance serves and the budget admits the split
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the released source leaves rotation, so its rebuild may start
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 8
+    note: the released source is gone and the fourth Instance is rebuilt on v2
+    events:
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 9
+    note: the rebuilt pod reports Ready and enters rotation, so the fourth Instance is Ready on v2 and the step's split is complete
+    events:
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}

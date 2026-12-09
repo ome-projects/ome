@@ -399,6 +399,8 @@ func TestRepinCASAndClamp(t *testing.T) {
 // restart it; a unit short of its end is placed at the last step its
 // recorded weight reached and then clamped, with the pre-step hold armed
 // when the clamped step would raise traffic.
+//
+// Cells: run/RepinPending/canary.completed/before, run/RepinPending/canary.progress/before
 func TestARepinReadsARewrittenStepBeforeTheClamp(t *testing.T) {
 	repin := func(t *testing.T, phase v1beta1.RolloutPhase, weight int32, next *v1beta1.GroupCanary) *v1beta1.CanaryStatus {
 		t.Helper()
@@ -1131,6 +1133,7 @@ func TestRetargetKeepsUnmovedComponentStableKnown(t *testing.T) {
 // A known pinned stable is carried through a retarget for a Component that
 // stayed on its pinned revision as much as for one that moved; the fresh run
 // resolves a stable afresh only where the pin recorded none.
+// Cells: revision/Pinned/Stable/run.retarget[unmoved]/before, revision/Pinned/Disagrees/run.retarget[unmoved]/before
 func TestRetargetCarriesAKnownStableForAnUnmovedComponent(t *testing.T) {
 	isvc := isvcFixture(v1beta1.RolloutGroup{})
 	isvc.Spec.Router = &v1beta1.RouterSpec{}
@@ -1722,6 +1725,8 @@ func TestMidLadderRefCanaryIsAdopted(t *testing.T) {
 // equal to the canary hash, under an inline or a referenced plan, with or
 // without a closed run on file. A drain at 100% given the same write is
 // read at its last step, still in flight, and is adopted.
+//
+// Cells: run/Closed/ctrl.runLost/before, run/NoRun/ctrl.runLost/before
 func TestAFinishedCanaryWithANegativeStepOpensNoRun(t *testing.T) {
 	rewritten := func(stable string) *v1beta1.CanaryStatus {
 		return &v1beta1.CanaryStatus{CanaryRevisionHash: hashOf(t, newRev), StableRevisionHash: stable, CurrentStep: -1, ObservedTrafficWeight: 100}
@@ -1825,6 +1830,8 @@ func finishedCanaryRun(t *testing.T, group v1beta1.RolloutGroup, primary v1beta1
 // member's current revision reaches the pin, closes Completed once, and the
 // pass after opens nothing. Both shapes: the lagging member is the primary
 // itself, or a secondary beside a primary that never moved.
+//
+// Cells: run/Open/canary.completed/before, run/Open/ir.converged/before, run/Closed/ir.converged/before
 func TestACompletedCanaryWaitsForTheMemberToPromoteItsCurrentRevision(t *testing.T) {
 	type shape struct {
 		isvc     func(t *testing.T) *v1beta1.InferenceService
@@ -1886,6 +1893,8 @@ func updatedIR(name, current, target string, replicas int32) *v1beta1.InferenceR
 // on: a member whose target moves to a third revision before its replica
 // promoted the second is a retarget, so the run closes Superseded and a
 // fresh run opens toward the third revision in the same pass.
+//
+// Cells: run/Open/spec.revision[new]/before
 func TestACompletedCanaryWhoseMemberMovesOnClosesSuperseded(t *testing.T) {
 	const decoderThirdRev = "llm-a-decoder-ffffffff"
 	isvc := finishedCanaryRun(t, pdCanaryGroup(), v1beta1.EngineComponent, oldRev,
@@ -2210,6 +2219,7 @@ func TestAdoptingRunKeepsRecordsOnlyForTheUnitInFlight(t *testing.T) {
 	}
 }
 
+// Cells: revision/Empty/run.open[stableFromCurrentOffPin]/before, revision/Empty/run.open[stableFromSettledCurrent]/before, revision/Empty/run.open[stableFromCurrentFallback]/before, revision/Empty/run.open[stableFromCanaryRecord]/before, revision/Empty/run.open[stableUnknown]/before, revision/Empty/read.pinStable[none]/before, revision/Settled/run.open[stableFromLatestRolledout]/before, revision/Settled/read.pinStable[latestRolledout]/before
 func TestComponentStableRevision(t *testing.T) {
 	withRecord := func() *v1beta1.InferenceService {
 		isvc := isvcFixture(v1beta1.RolloutGroup{
@@ -2574,6 +2584,8 @@ func requireTarget(t *testing.T, targets []v1beta1.RolloutRunTarget, comp v1beta
 // revision it runs, stays open while the engine rolls, and closes Completed
 // once the engine's pair agrees with its record and every Instance is updated,
 // the decoder never having moved.
+//
+// Cells: run/NoRun/spec.revision[new]/before, run/Open/ir.converged/before
 func TestOneMemberChangeOpensARunThatPinsTheOtherAtItsOwnRevision(t *testing.T) {
 	isvc := isvcFixture(pdRollingGroup())
 	settledDecoder := decoderIR(decoderRev, decoderRev, 2, 2)
@@ -2606,6 +2618,8 @@ func TestOneMemberChangeOpensARunThatPinsTheOtherAtItsOwnRevision(t *testing.T) 
 // the same pass: the engine keeps its in-flight target and its stable, the
 // decoder is recorded at its new target with the revision it runs as stable,
 // and the fresh run closes only when both rest on their records.
+//
+// Cells: run/Open/spec.revision[new]/before, run/Open/ir.converged/before
 func TestASecondMemberChangeMidRollKeepsTheFirstMembersTarget(t *testing.T) {
 	isvc := isvcFixture(pdRollingGroup())
 	if out := pass(t, isvc, divergedIR(oldRev, newRev), decoderIR(decoderRev, decoderRev, 2, 2)); !out.Opened {
@@ -3354,6 +3368,7 @@ func engineRecord(isvc *v1beta1.InferenceService) v1beta1.ComponentStatusSpec {
 	return isvc.Status.Components[v1beta1.EngineComponent]
 }
 
+// Cells: run/Open/coord.staged/before, run/Open/coord.staged/after@T-open-staged, revision/Pinned/Stable/run.close[completed]/before, revision/Pinned/Stable/run.close[completed]/after@T-pinned-close-completed, revision/Pinned/NoStable/run.close[completed]/before, revision/Pinned/NoStable/run.close[completed]/after@T-nostable-close
 func TestACloseOnAPartitionRestRecordsTheRevisionMostInstancesRun(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -3659,6 +3674,7 @@ func TestRunCompletesWithOnlyAHeadlessService(t *testing.T) {
 	}
 }
 
+// Cells: run/Open/ir.converged/before, revision/Pinned/Stable/run.close[completed]/before
 func TestACloseOnAConvergedMemberLeavesTheRecordToCoordination(t *testing.T) {
 	isvc := isvcFixture(inlineBlueGreen())
 	isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
@@ -3843,6 +3859,7 @@ func engineRows(onStable int) []workloadtypes.InstanceStatus {
 // for the engine stays open until all eight run version 1 and the unit
 // reads the revert complete, then closes Completed once, and no later pass
 // opens or adopts a run.
+// Cells: revision/Pinned/Stable/run.retarget[backToStableDuringRevert]/before, revision/Pinned/Stable/run.close[completed]/before
 func TestAPushBackToTheStableDuringARevertKeepsTheRunOpenUntilEveryInstanceLands(t *testing.T) {
 	isvc := pushedBackDuringRevertISVC(t)
 	run := isvc.Status.Rollout.ActiveRun.RunID
@@ -4146,6 +4163,8 @@ func openPairRun(t *testing.T) *v1beta1.InferenceService {
 // A ratio rule edited while the run is open leaves the run as it is: the
 // same run, the plan it recorded, and no drift, since the rule is read from
 // the spec by the coordination gates and is not plan content.
+//
+// Cells: run/Open/spec.planEdit[pacing]/before
 func TestARatioRuleEditKeepsTheRunAndReadsInSync(t *testing.T) {
 	isvc := openPairRun(t)
 	id := isvc.Status.Rollout.ActiveRun.RunID
@@ -4182,6 +4201,8 @@ func TestARatioRuleEditKeepsTheRunAndReadsInSync(t *testing.T) {
 // recorded revisions, reported as drift with the removed-group warning;
 // the run closes Completed once, when both members rest on them, and the
 // pass after opens nothing.
+//
+// Cells: run/Open/spec.planEdit[allGroupsRemoved]/before, run/Open/ir.converged/before
 func TestARunWhoseRollingGroupLeftTheSpecClosesOnceBothSidesConverge(t *testing.T) {
 	isvc := openPairRun(t)
 	id := isvc.Status.Rollout.ActiveRun.RunID
@@ -4223,6 +4244,8 @@ func TestARunWhoseRollingGroupLeftTheSpecClosesOnceBothSidesConverge(t *testing.
 // it is and reads no drift: the budgets are read from the spec by the
 // coordination gates. A change of the group's progression kind is still
 // drift: the recorded kind runs to the end of the run.
+//
+// Cells: run/Open/spec.planEdit[pacing]/before, run/Open/spec.planEdit[inlineBody]/before
 func TestAGroupBudgetEditKeepsTheRunAndAProgressionChangeIsDrift(t *testing.T) {
 	isvc := openPairRun(t)
 	id := isvc.Status.Rollout.ActiveRun.RunID
@@ -4308,6 +4331,8 @@ func revisionHashOf(name string) string {
 // Staged group before the decoder converged would reopen on the decoder's
 // trailing Instance every pass, two status writes and two events each,
 // until the Instance served.
+//
+// Cells: run/Open/coord.staged/before
 func TestAStagedGroupExcusesOnlyTheMemberRestingAtItsPartition(t *testing.T) {
 	decoderRev := "llm-a-decoder-bbbbbbbb"
 	decoder := irFixture(decoderRev, decoderRev)
@@ -4347,6 +4372,8 @@ func TestAStagedGroupExcusesOnlyTheMemberRestingAtItsPartition(t *testing.T) {
 // record is removed: the Staged group excuses only the member resting at
 // its partition, so no pass closes on the group and opens again on the
 // decoder's revisions.
+//
+// Cells: run/Open/coord.staged/before
 func TestAStagedGroupDoesNotExcuseAMemberWhoseRecordKeepsItsCurrentRevisionBehind(t *testing.T) {
 	oldDecoderRev, newDecoderRev := "llm-a-decoder-aaaaaaaa", "llm-a-decoder-bbbbbbbb"
 	decoder := irFixture(oldDecoderRev, newDecoderRev)
@@ -4392,6 +4419,8 @@ func TestAStagedGroupDoesNotExcuseAMemberWhoseRecordKeepsItsCurrentRevisionBehin
 // converged replica, a coordination phase, the rollback verb and the
 // executor parking the unit for want of its stable revision all leave the
 // service with no run and RolloutPlanReady True NoActiveRun.
+//
+// Cells: run/RejectedSticky/spec.revision[revert]/before, run/RejectedSticky/spec.planEdit[inlineBody]/before, run/RejectedSticky/policy.changed/before, run/RejectedSticky/policy.unresolved[notFound]/before, run/RejectedSticky/policy.resolved/before, run/RejectedSticky/ir.missing/before, run/RejectedSticky/ir.converged/before, run/RejectedSticky/coord.staged/before, run/RejectedSticky/coord.settled/before, run/RejectedSticky/verb.rollback/before, run/RejectedSticky/canary.parked/before
 func TestAStandingHoldOpensNothing(t *testing.T) {
 	held := func() *v1beta1.InferenceReplica { return divergedIR(oldRev, newRev) }
 	refHeld := func(t *testing.T) *v1beta1.InferenceService {
@@ -4545,6 +4574,8 @@ func rolledBackRunOnFile(t *testing.T) *v1beta1.RolloutStatus {
 // run record; with no run record on file (a status written by a controller
 // without the run model) it is rebuilt from the observed targets, with the
 // same reading.
+//
+// Cells: run/Closed/spec.revision[rejected]/before, run/Closed/spec.revision[rejected]/after@T-closed-hold
 func TestTheRejectedRevisionPushedAgainAfterTheHoldEndedIsHeldAgain(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -4589,6 +4620,8 @@ func TestTheRejectedRevisionPushedAgainAfterTheHoldEndedIsHeldAgain(t *testing.T
 // annotation is removed. The run layer then reads a settled hold with
 // nothing to roll, on this pass and the next: no run opens, nothing is
 // adopted.
+//
+// Cells: run/Closed/canary.resumed/before
 func TestARefusedResumeAfterTheHoldEndedOpensNothing(t *testing.T) {
 	isvc := rejectedISVC(t, v1beta1.RolloutPhaseRolledBack)
 	isvc.Status.Rollout = rolledBackRunOnFile(t)
@@ -4686,6 +4719,8 @@ func rejectedRecord(t *testing.T) *v1beta1.CanaryStatus {
 // group off Staged and opens nothing. Clearing the partition is the spec
 // change that makes the held Instance a roll to do, and the next pass opens
 // over it.
+//
+// Cells: run/NoRun/coord.staged/before, run/Closed/coord.staged/before, run/NoRun/ir.staged[grouped]/before, run/Closed/ir.staged[grouped]/before
 func TestAStagedGroupOpensNoRun(t *testing.T) {
 	staged := stagedIR
 	// The same rows once the partition is cleared: the held Instance trails
@@ -4824,6 +4859,8 @@ func editEngineAfterRead(edit func(*v1beta1.InferenceReplica)) func(*Inputs) {
 // else moved (a target back on the running revision, a plan edit, a
 // reference resolving or not, a missing or converged replica, a coordination
 // phase, a rollback verb).
+//
+// Cells: run/NoRun/spec.revision[revert]/before, run/NoRun/spec.planEdit[inlineBody]/before, run/NoRun/policy.unresolved[notFound]/before, run/NoRun/policy.resolved/before, run/NoRun/ir.missing/before, run/NoRun/ir.converged/before, run/NoRun/coord.staged/before, run/NoRun/coord.settled/before, run/NoRun/verb.rollback/before, run/Closed/spec.revision[revert]/before, run/Closed/spec.planEdit[inlineBody]/before, run/Closed/policy.unresolved[notFound]/before, run/Closed/policy.resolved/before, run/Closed/ir.missing/before, run/Closed/ir.converged/before, run/Closed/coord.staged/before, run/Closed/coord.settled/before, run/Closed/verb.rollback/before
 func TestNoRunLeavesASettledServiceAlone(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -4957,6 +4994,8 @@ func TestNoRunLeavesASettledServiceAlone(t *testing.T) {
 // with the closed record untouched. The same record with its cutover still
 // rolling (the unit Promoting) is a canary short of its last step: its open
 // is attempted and held on the missing reference until a body resolves.
+//
+// Cells: run/Closed/policy.unresolved[notFound]/before
 func TestAFinishedCanaryIgnoresALostPolicy(t *testing.T) {
 	finished := func(t *testing.T, phase v1beta1.RolloutPhase) *v1beta1.InferenceService {
 		t.Helper()
@@ -4994,6 +5033,8 @@ func TestAFinishedCanaryIgnoresALostPolicy(t *testing.T) {
 // A replica whose status trails its generation, or whose projection trails
 // the service's, describes an older workload: with no run pinned the pass
 // decides nothing, writes no condition and comes back in ten seconds.
+//
+// Cells: run/NoRun/ir.stale/before, run/Closed/ir.stale/before, run/RejectedSticky/ir.stale/before
 func TestNoRunWaitsOnAStaleReplica(t *testing.T) {
 	stale := func(t *testing.T) *v1beta1.InferenceReplica {
 		ir := divergedIR(oldRev, newRev)
@@ -5036,6 +5077,8 @@ func TestNoRunWaitsOnAStaleReplica(t *testing.T) {
 // one exception is the first pass after a close, which replaces the close's
 // RolloutPlanReady message ("last run closed ...") with the settled one
 // ("no rollout in progress") and so re-stamps the condition once.
+//
+// Cells: run/NoRun/ctrl.resync/before, run/Closed/ctrl.resync/before
 func TestNoRunResyncWritesNothing(t *testing.T) {
 	for _, closed := range []bool{false, true} {
 		isvc := isvcFixture(inlineCanary())
@@ -5069,6 +5112,8 @@ func TestNoRunResyncWritesNothing(t *testing.T) {
 // through the pass that opens the next run; the first pass under that run
 // renders to exactly the pinned digests and removes it as cleanup, with no
 // re-stamp of the pin.
+//
+// Cells: run/NoRun/verb.repin[matching]/before, run/Parked/verb.repin[matching]/before, run/Closed/verb.repin[matching]/before, run/RejectedSticky/verb.repin[matching]/before
 func TestARepinWrittenWithNoRunWaitsForTheNextRun(t *testing.T) {
 	cases := []struct {
 		name string
@@ -5151,6 +5196,8 @@ func TestARepinWrittenWithNoRunWaitsForTheNextRun(t *testing.T) {
 // Every opener pins once: the pass after an open, a straggler open, an
 // adoption or a park that lifted finds the pin it wrote and reports no new
 // boundary.
+//
+// Cells: run/NoRun/spec.revision[new]/after@T-norun-open, run/NoRun/ir.straggling/after@T-norun-straggle, run/NoRun/ctrl.runLost/after@T-norun-adopt, run/Parked/policy.resolved/after@T-parked-open, run/Closed/spec.revision[new]/after@T-closed-open, run/Closed/ir.straggling/after@T-closed-straggle, run/Closed/ctrl.runLost/after@T-closed-adopt, run/Closed/canary.rolledBack[inFlight]/after@T-closed-adopt-revert, run/RejectedSticky/ir.straggling/before, run/RejectedSticky/ir.straggling/after@T-rejected-straggle, run/RejectedSticky/canary.resumed/after@T-rejected-resume
 func TestASecondPassFindsThePinTheFirstOneWrote(t *testing.T) {
 	closedRecord := func(isvc *v1beta1.InferenceService) *v1beta1.InferenceService {
 		isvc.Status.Rollout = &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{Outcome: v1beta1.RolloutRunCompleted}}
@@ -5298,6 +5345,8 @@ func requireNoRunAfter(t *testing.T, isvc *v1beta1.InferenceService, objects ...
 // between that read and the flush is invisible to the pass, which pins what
 // it read; the next pass sees the move against the pin and retargets, closing
 // the run Superseded and opening a fresh one at the moved target.
+//
+// Cells: run/NoRun/spec.revision[new]/boundary@T-norun-open, run/Closed/spec.revision[new]/boundary@T-closed-open, run/RejectedSticky/spec.revision[new]/boundary@T-rejected-open, run/Open/spec.revision[new]/boundary@T-open-retarget, run/Adopted/spec.revision[new]/boundary@T-adopted-retarget
 func TestATargetThatMovesAfterTheReadIsTheNextPassesRetarget(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -5394,6 +5443,8 @@ func parkedOnMissingPolicy(t *testing.T) *v1beta1.InferenceService {
 // and parks again, whatever else moved: a further target, trailing
 // Instances, a coordination phase, a verb the run layer does not read. The
 // park lifts, pinning the newest target, once the plan renders.
+//
+// Cells: run/Parked/spec.revision[new]/before, run/Parked/ir.straggling/before, run/Parked/coord.settled/before, run/Parked/verb.repin[matching]/before, run/Parked/verb.rollback/before
 func TestParkedReattemptsTheOpenEveryPass(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -5468,6 +5519,8 @@ func TestParkedReattemptsTheOpenEveryPass(t *testing.T) {
 // an inline body added to the unresolvable reference, a changed member
 // list, or a reshaped group list that renders, opens the run; the edited
 // body is what gets recorded.
+//
+// Cells: run/Parked/spec.planEdit[inlineBody]/before, run/Parked/spec.planEdit[groupShape]/before
 func TestParkedPlanEditIsComposedOnTheNextPass(t *testing.T) {
 	t.Run("inlineBody", func(t *testing.T) {
 		isvc := parkedOnMissingPolicy(t)
@@ -5517,6 +5570,8 @@ func TestParkedPlanEditIsComposedOnTheNextPass(t *testing.T) {
 // A referenced body that still resolves and changes while another reference
 // keeps the plan parked is composed again on the next pass, which parks for
 // the same reason and writes nothing.
+//
+// Cells: run/Parked/policy.changed/before
 func TestParkedIgnoresAnEditToAPolicyThatStillResolves(t *testing.T) {
 	isvc := isvcFixture(refCanary(policyName))
 	isvc.Spec.Rollout.Groups = append(isvc.Spec.Rollout.Groups, v1beta1.RolloutGroup{
@@ -5549,6 +5604,8 @@ func TestParkedIgnoresAnEditToAPolicyThatStillResolves(t *testing.T) {
 // or a revert that settled on its hold. The pass then settles
 // RolloutPlanReady True NoActiveRun with no pin, keeping whatever record
 // stood.
+//
+// Cells: run/Parked/spec.revision[revert]/before, run/Parked/spec.revision[rejected]/before, run/Parked/ir.missing/before, run/Parked/ir.converged/before, run/Parked/coord.staged/before, run/Parked/canary.rolledBack[settled]/before
 func TestParkSettlesWhenNothingDivergesAnyMore(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -5643,6 +5700,8 @@ func TestParkSettlesWhenNothingDivergesAnyMore(t *testing.T) {
 // touched: the park condition keeps reading False with its reason although
 // nothing is parked any more, and the plan gate holds no one since no member
 // is grouped.
+//
+// Cells: run/Parked/spec.planEdit[allGroupsRemoved]/before
 func TestRemovingEveryGroupLeavesTheParkConditionStanding(t *testing.T) {
 	isvc := parkedOnMissingPolicy(t)
 	isvc.Spec.Rollout = nil
@@ -5661,6 +5720,8 @@ func TestRemovingEveryGroupLeavesTheParkConditionStanding(t *testing.T) {
 // A parked plan makes no open decision on a replica whose status trails its
 // spec: the pass requeues in ten seconds and leaves the park condition as it
 // was.
+//
+// Cells: run/Parked/ir.stale/before
 func TestParkedWaitsOnAStaleReplica(t *testing.T) {
 	isvc := parkedOnMissingPolicy(t)
 	before := isvc.Status.DeepCopy()
@@ -5680,6 +5741,8 @@ func TestParkedWaitsOnAStaleReplica(t *testing.T) {
 // found short of its end, which is adopted once the plan composes. A record
 // whose rejection was cleared reads as a divergence again and parks the same
 // way.
+//
+// Cells: run/Parked/canary.rolledBack[inFlight]/before, run/Parked/ctrl.runLost/before, run/Parked/canary.resumed/before
 func TestParkedAdoptionIsReattemptedUntilThePlanComposes(t *testing.T) {
 	t.Run("canary.rolledBack[inFlight]", func(t *testing.T) {
 		isvc := isvcFixture(refCanary(policyName))
@@ -5763,6 +5826,8 @@ func unboundProviderCanary() v1beta1.RolloutGroup {
 // run opens, RolloutPlanReady reads True NoActiveRun, the pass after writes
 // nothing, and the service reads RejectedSticky. A different target is work
 // again: its open is attempted and parks on the unbound provider.
+//
+// Cells: run/Parked/canary.parked/before, run/Parked/canary.parked/after@T-parked-park
 func TestAParkedPlanSettlesOnceItsUnitParkedForWantOfAStableRevision(t *testing.T) {
 	isvc := isvcFixture(unboundProviderCanary())
 	isvc.Status.Rollout = &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{
@@ -5794,6 +5859,8 @@ func TestAParkedPlanSettlesOnceItsUnitParkedForWantOfAStableRevision(t *testing.
 // A parked pass with nothing changed composes the plan again, parks for the
 // same reason, writes nothing and emits nothing; the one-minute requeue is
 // re-armed.
+//
+// Cells: run/Parked/ctrl.resync/before
 func TestParkedResyncRewritesNothing(t *testing.T) {
 	isvc := isvcFixture(refCanary(policyName))
 	first, events := passWith(t, isvc, func(in *Inputs) { in.Now = time.Unix(1000, 0) }, divergedIR(oldRev, newRev))
@@ -5840,6 +5907,8 @@ func TestAPlanHeldForAMissingPolicyOpensOnceThePolicyExists(t *testing.T) {
 // so the cutover lands under an open run and the close is recorded once the
 // unit reads Stable with its replica promoted: the last run on file reads
 // Completed and RolloutPlanReady names it.
+//
+// Cells: run/NoRun/ctrl.runLost/before, run/Adopted/canary.completed/before
 func TestARunLostPastTheLastStepIsAdoptedAndClosesWithTheCutover(t *testing.T) {
 	isvc := isvcFixture(inlineCanary())
 	setEngineUnit(isvc, v1beta1.RolloutPhasePromoting, &v1beta1.CanaryStatus{
@@ -5882,6 +5951,8 @@ func TestARunLostPastTheLastStepIsAdoptedAndClosesWithTheCutover(t *testing.T) {
 // with no last run, and the record stands as the unit's done mark. The
 // phase a later write left on it does not matter: a finished unit whose
 // phase an outside writer set to Failed is still finished.
+//
+// Cells: run/NoRun/canary.completed/before
 func TestACanaryThatCompletedWithNoRunOnFileOpensNothing(t *testing.T) {
 	for name, phase := range map[string]v1beta1.RolloutPhase{"reading Stable": v1beta1.RolloutPhaseStable, "written Failed from outside": v1beta1.RolloutPhaseFailed} {
 		t.Run(name, func(t *testing.T) {
@@ -5975,6 +6046,8 @@ func hasEvent(events []string, reason string) bool {
 // ladder short of its end, a unit parked Failed, a unit re-armed by the
 // resume verb, an Idle coordination group, the rollback verb (the
 // executor's), and a pass with nothing changed.
+//
+// Cells: run/Open/spec.planEdit[groupShape]/before, run/Open/spec.planEdit[allGroupsRemoved]/before, run/Open/ir.missing/before, run/Open/canary.progress/before, run/Open/canary.failed/before, run/Open/canary.resumed/before, run/Open/coord.settled/before, run/Open/verb.rollback/before, run/Open/ctrl.resync/before, run/Adopted/spec.planEdit[inlineBody]/before, run/Adopted/spec.planEdit[groupShape]/before, run/Adopted/spec.planEdit[allGroupsRemoved]/before, run/Adopted/ir.missing/before, run/Adopted/canary.progress/before, run/Adopted/canary.failed/before, run/Adopted/canary.parked/before, run/Adopted/canary.resumed/before, run/Adopted/coord.settled/before, run/Adopted/verb.rollback/before, run/Adopted/ctrl.resync/before
 func TestAPinnedRunContinuesOnItsPin(t *testing.T) {
 	type story struct {
 		name string
@@ -6139,6 +6212,8 @@ func TestAPinnedRunContinuesOnItsPin(t *testing.T) {
 // it still reaches its end: Completed once its unit finishes, RolledBack
 // once its unit's revert settles, and Superseded when a recorded member
 // retargets. No run opens after the close, since nothing is declared.
+//
+// Cells: run/Open/canary.completed/before, run/Open/canary.rolledBack[settled]/before, run/Open/spec.revision[new]/before, run/Adopted/canary.completed/before, run/Adopted/canary.rolledBack[settled]/before, run/Adopted/spec.revision[new]/before
 func TestARunWhoseGroupsLeftTheSpecStillCloses(t *testing.T) {
 	type story struct {
 		name    string
@@ -6207,6 +6282,8 @@ func TestARunWhoseGroupsLeftTheSpecStillCloses(t *testing.T) {
 
 // A run whose groups left the spec before its unit ever armed closes
 // Completed once every recorded member rests on the recorded revision.
+//
+// Cells: run/Open/ir.converged/before
 func TestARunWhoseGroupsLeftTheSpecClosesOnceItsRecordedMembersConverge(t *testing.T) {
 	isvc, ir := openInlineCanary(t)
 	pass(t, isvc, ir)
@@ -6227,6 +6304,8 @@ func TestARunWhoseGroupsLeftTheSpecClosesOnceItsRecordedMembersConverge(t *testi
 // A referenced body that changes, stops resolving or resolves again while
 // its run is pinned never parks the run: the pin keeps executing and
 // RolloutPlanDrift reports the live render against the pinned one.
+//
+// Cells: run/Open/policy.changed/before, run/Open/policy.unresolved[notFound]/before, run/Open/policy.resolved/before, run/Adopted/policy.changed/before, run/Adopted/policy.unresolved[notFound]/before, run/Adopted/policy.resolved/before
 func TestAPinnedRunReportsPolicyDriftAndKeepsExecuting(t *testing.T) {
 	for _, adopted := range []bool{false, true} {
 		name := "Open"
@@ -6271,6 +6350,8 @@ func TestAPinnedRunReportsPolicyDriftAndKeepsExecuting(t *testing.T) {
 // A member whose observed target lands on the revision its own unit rolled
 // back is a hold, not a retarget: the retarget check skips it and the run
 // continues on its pin.
+//
+// Cells: run/Open/spec.revision[rejected]/before, run/Adopted/spec.revision[rejected]/before
 func TestATargetOnItsUnitsRejectedRevisionIsAHoldUnderAPinnedRun(t *testing.T) {
 	for _, adopted := range []bool{false, true} {
 		name := "Open"
@@ -6315,6 +6396,8 @@ func TestATargetOnItsUnitsRejectedRevisionIsAHoldUnderAPinnedRun(t *testing.T) {
 // partition, and the passes after the close read a member whose rows rest
 // at the shape its partition asks for as no pending work, so no run opens
 // again and the record of the close stands until the spec changes.
+//
+// Cells: run/Open/coord.staged/before, run/Open/coord.staged/after@T-open-staged, run/Adopted/coord.staged/before, run/Adopted/coord.staged/after@T-adopted-staged
 func TestAStagedGroupClosesAPinnedRun(t *testing.T) {
 	t.Run("Open", func(t *testing.T) {
 		isvc := isvcFixture(inlineBlueGreen())
@@ -6382,6 +6465,8 @@ func requireClosedRunStands(t *testing.T, isvc *v1beta1.InferenceService, object
 // the plan is replaced under the same RunID with PinnedAt advanced and the
 // unit's step clamped into the new ladder. The consuming pass reads the
 // annotation's latest value, so a rewrite before it runs is what applies.
+//
+// Cells: run/Adopted/verb.repin[matching]/before, run/Open/verb.repin[matching]/after@T-open-repin
 func TestARepinOnAnAdoptedRunKeepsItsIdentity(t *testing.T) {
 	isvc, ir := adoptInlineCanary(t)
 	run := requirePinned(t, isvc)
@@ -6412,6 +6497,8 @@ func TestARepinOnAnAdoptedRunKeepsItsIdentity(t *testing.T) {
 // adoption) with the unit's ladder restarted by the bind; a revert that
 // leaves Instances trailing opens the fresh run toward the restored
 // revision. The pass after finds the fresh pin as it is.
+//
+// Cells: run/Adopted/spec.revision[new]/before, run/Adopted/spec.revision[revert]/before, run/Open/spec.revision[revert]/after@T-open-retarget, run/Adopted/spec.revision[new]/after@T-adopted-retarget, run/Adopted/spec.revision[revert]/after@T-adopted-retarget
 func TestAPinnedRunRetargetsAndTheNextPassFindsTheFreshPin(t *testing.T) {
 	moves := map[string]func(t *testing.T) (*v1beta1.InferenceReplica, string){
 		"new": func(t *testing.T) (*v1beta1.InferenceReplica, string) {
@@ -6454,6 +6541,8 @@ func TestAPinnedRunRetargetsAndTheNextPassFindsTheFreshPin(t *testing.T) {
 // pinned past the done sentinel, and a replica whose status trails its spec
 // defers the judgement for ten seconds. After the close a pass finds the
 // record and opens nothing.
+//
+// Cells: run/Adopted/ir.converged/before, run/Adopted/ir.converged/after@T-adopted-complete, run/Adopted/ir.straggling/before, run/Adopted/ir.stale/before, run/Adopted/canary.completed/after@T-adopted-canary-complete
 func TestAnAdoptedRunClosesOnceItsUnitIsDone(t *testing.T) {
 	isvc, _ := adoptInlineCanary(t)
 	id := isvc.Status.Rollout.ActiveRun.RunID
@@ -6495,6 +6584,8 @@ func TestAnAdoptedRunClosesOnceItsUnitIsDone(t *testing.T) {
 // A closed run stays closed: the pass after a Completed close (by
 // convergence or by the unit's completion) or a RolledBack close finds the
 // record, opens nothing and leaves it untouched.
+//
+// Cells: run/Open/ir.converged/after@T-open-complete, run/Open/canary.completed/after@T-open-canary-complete, run/Open/canary.rolledBack[settled]/after@T-open-rolledback
 func TestAClosedRunStaysClosedOnTheNextPass(t *testing.T) {
 	cases := map[string]func(t *testing.T) (*v1beta1.InferenceService, []runtime.Object){
 		"ir.converged": func(t *testing.T) (*v1beta1.InferenceService, []runtime.Object) {
@@ -6542,6 +6633,8 @@ func TestAClosedRunStaysClosedOnTheNextPass(t *testing.T) {
 // whose replica has not settled leaves it with no rolled-out revision and
 // is recorded once it does. Either way the closed run's record carries the
 // member with no stable revision.
+//
+// Cells: revision/Pinned/NoStable/run.close[rolledBack]/before, revision/Pinned/NoStable/run.close[rolledBack]/after@T-nostable-close-rolledback
 func TestARolledBackCloseKeepsAStableLessMembersRecordAsTheDispatchLeftIt(t *testing.T) {
 	const decoderRev = "llm-a-decoder-dddddddd"
 	const decoderRecord = "llm-a-decoder-rev-dddddddd"
@@ -6716,6 +6809,8 @@ func requireClosed(t *testing.T, isvc *v1beta1.InferenceService, outcome v1beta1
 // does a run adopted around the engine's canary. The next pass finds
 // nothing to roll, and the decoder's own push then opens the decoder
 // group's run.
+//
+// Cells: run/Open/spec.modeSwitch[lastMember]/before, run/Adopted/spec.modeSwitch[lastMember]/before, revision/Pinned/Stable/write.modeSwitch/before, revision/Pinned/NoStable/write.modeSwitch/before, revision/Pinned/Disagrees/write.modeSwitch/before
 func TestARunClosesOnceItsOnlyMemberLeftTheMode(t *testing.T) {
 	const unretainedRev = "llm-a-engine-0badc0de"
 	firstRollout := func() *v1beta1.InferenceReplica {
@@ -6831,6 +6926,8 @@ func TestARunClosesOnceItsOnlyMemberLeftTheMode(t *testing.T) {
 // its replica, still being deleted with a projection generation behind the
 // service, holds no pass. Once the engine converges the run closes
 // Completed.
+//
+// Cells: run/Open/spec.modeSwitch[otherMembersRemain]/before, run/Adopted/spec.modeSwitch[otherMembersRemain]/before
 func TestARunIsDecidedOnTheMembersThatStayedInTheMode(t *testing.T) {
 	for name, start := range pairStarts {
 		t.Run(name, func(t *testing.T) {
@@ -6864,6 +6961,8 @@ func TestARunIsDecidedOnTheMembersThatStayedInTheMode(t *testing.T) {
 // spec names now, and the decoder, in no recorded group any more, is no
 // longer read: the run closes Completed once the engine converges, and the
 // decoder's divergence, in no group, opens nothing.
+//
+// Cells: run/Open/spec.planEdit[membersChanged]/before, run/Adopted/spec.planEdit[membersChanged]/before, run/RepinPending/verb.repin[matching]/before
 func TestAMemberSwapUnderAnUnchangedBodyIsDriftAndAPlanRereadTakesIt(t *testing.T) {
 	for name, start := range pairStarts {
 		t.Run(name, func(t *testing.T) {
@@ -6921,6 +7020,8 @@ func TestAMemberSwapUnderAnUnchangedBodyIsDriftAndAPlanRereadTakesIt(t *testing.
 // nothing about the run: the same run id, the recorded body executing, and
 // the drift condition naming the newer policy until the next open composes
 // it.
+//
+// Cells: run/Open/policy.changed/before
 func TestAnOpenRunKeepsItsRecordedPlanWhenThePolicyBodyChanges(t *testing.T) {
 	isvc, ir := openRefCanary(t, false)
 	id := isvc.Status.Rollout.ActiveRun.RunID
@@ -6943,6 +7044,8 @@ func TestAnOpenRunKeepsItsRecordedPlanWhenThePolicyBodyChanges(t *testing.T) {
 // record and decides nothing. A retarget whose plan no longer composes
 // closes the same way: the outcome reports the boundary beside the hold,
 // and the event says the plan for the new target does not compose.
+//
+// Cells: run/Open/spec.revision[revert]/before, run/Open/spec.revision[revert]/after@T-open-revert-settle, run/Open/spec.revision[new]/before
 func TestACloseWithNoFreshRunReportsItsBoundary(t *testing.T) {
 	t.Run("a revert with nothing trailing", func(t *testing.T) {
 		isvc := isvcFixture(inlineBlueGreen())
@@ -6997,6 +7100,8 @@ func TestACloseWithNoFreshRunReportsItsBoundary(t *testing.T) {
 // another, and the executor ends it on the same pass. The same record found
 // with no run on file opens nothing either. A record toward the revision
 // the member still targets is in flight and is taken over.
+//
+// Cells: run/Open/spec.revision[revert]/before, run/Open/spec.revision[revert]/after@T-open-revert-settle, run/NoRun/ctrl.runLost/before, run/Closed/ctrl.runLost/before
 func TestARevertBeforeAnyInstanceMovedOpensNoRunOverItsRecord(t *testing.T) {
 	recordToward := func(t *testing.T, targetID string) *v1beta1.CanaryStatus {
 		t.Helper()
@@ -7071,6 +7176,8 @@ func askPlanReread(t *testing.T, isvc *v1beta1.InferenceService, objects ...runt
 // digests agree and the condition names no edit nobody made. A plan
 // reread asked for with nothing edited is pure cleanup and leaves the
 // same reading.
+//
+// Cells: run/Open/ctrl.resync/before
 func TestASequentialPlanWithNoBodiesReadsInSyncWhileNothingIsEdited(t *testing.T) {
 	isvc := sequentialChainISVC()
 	replicas := sequentialChainReplicas()
@@ -7101,6 +7208,8 @@ func TestASequentialPlanWithNoBodiesReadsInSyncWhileNothingIsEdited(t *testing.T
 // still on its recorded plan, the reread replaces the plan under the same
 // run id with the new body and the drift reads InSync, and the pass after
 // reads nothing new.
+//
+// Cells: run/Open/spec.planEdit[inlineBody]/before
 func TestASequentialPlanWithNoBodiesReadsAnEditedBodyAsDriftUntilTheReread(t *testing.T) {
 	isvc := sequentialChainISVC()
 	replicas := sequentialChainReplicas()
@@ -7145,6 +7254,8 @@ func TestASequentialPlanWithNoBodiesReadsAnEditedBodyAsDriftUntilTheReread(t *te
 // A member still in the OMENative mode whose replica is missing keeps the
 // run open: the projector recreates the replica, and only a member that
 // left the mode is read as departed.
+//
+// Cells: run/Open/ir.missing/before
 func TestAMissingReplicaOfAMemberStillInTheModeKeepsTheRunOpen(t *testing.T) {
 	isvc, _ := openInlineCanary(t)
 	id := requirePinned(t, isvc).RunID
@@ -7369,6 +7480,8 @@ func twoEnginesServingAtPush() *v1beta1.InferenceReplica {
 // missing replica, a unit that finished, rolled back, failed, parked or was
 // re-armed, a staged or idle group, a rollback verb) is judged on the pass
 // after, against the repinned plan.
+//
+// Cells: run/RepinPending/spec.revision[new]/before, run/RepinPending/spec.planEdit[inlineBody]/before, run/RepinPending/ir.stale/before, run/RepinPending/ir.missing/before, run/RepinPending/ir.converged/before, run/RepinPending/ir.straggling/before, run/RepinPending/canary.rolledBack[settled]/before, run/RepinPending/canary.failed/before, run/RepinPending/canary.parked/before, run/RepinPending/canary.resumed/before, run/RepinPending/coord.staged/before, run/RepinPending/coord.settled/before, run/RepinPending/verb.rollback/before, run/RepinPending/ctrl.resync/before
 func TestTheRepinVerbIsConsumedBeforeTheRunIsJudged(t *testing.T) {
 	type story struct {
 		name string
@@ -7575,6 +7688,8 @@ func TestTheRepinVerbIsConsumedBeforeTheRunIsJudged(t *testing.T) {
 // A repin whose fresh render equals the pinned digests is pure cleanup: the
 // annotation is removed, nothing is re-stamped and no state change is
 // claimed; the next pass has nothing left to read.
+//
+// Cells: run/RepinPending/verb.repin[unchanged]/before, run/RepinPending/verb.repin[unchanged]/after@T-repin-noop
 func TestAnUnchangedRepinIsPureCleanup(t *testing.T) {
 	isvc, ir := openInlineCanary(t)
 	before := isvc.Status.DeepCopy()
@@ -7599,6 +7714,8 @@ func TestAnUnchangedRepinIsPureCleanup(t *testing.T) {
 // is unchanged, no state change is claimed and the annotation is removed so
 // a rejected repin never retries; the next pass has nothing left to read
 // and reports the drift as usual.
+//
+// Cells: run/RepinPending/verb.repin[unrenderable]/before, run/RepinPending/verb.repin[unrenderable]/after@T-repin-unrenderable, run/RepinPending/verb.repin[mismatched]/after@T-repin-reject, run/RepinPending/policy.unresolved[notFound]/before
 func TestARefusedRepinIsConsumedWithoutTouchingThePin(t *testing.T) {
 	refusals := map[string]func(t *testing.T) (*v1beta1.InferenceService, []runtime.Object){
 		"unrenderable": func(t *testing.T) (*v1beta1.InferenceService, []runtime.Object) {
@@ -7651,6 +7768,8 @@ func TestARefusedRepinIsConsumedWithoutTouchingThePin(t *testing.T) {
 // Superseded in the pass that reads it: the annotation is removed, the plan
 // conditions read NoActiveRun and InSync, and the passes after find nothing
 // open and open nothing, since nothing is declared.
+//
+// Cells: run/RepinPending/verb.repin[emptyPlan]/before, run/RepinPending/verb.repin[emptyPlan]/after@T-repin-close
 func TestARepinToTheEmptyPlanClosesTheRun(t *testing.T) {
 	isvc, ir := openInlineCanary(t)
 	isvc.Spec.Rollout = nil
@@ -7679,6 +7798,8 @@ func TestARepinToTheEmptyPlanClosesTheRun(t *testing.T) {
 
 // A reference that resolves again, with a new body, is what the next pass
 // renders and pins when the annotation names now or that render's digest.
+//
+// Cells: run/RepinPending/policy.resolved/before
 func TestARepinPinsTheBodyThatResolvesAgain(t *testing.T) {
 	isvc, ir := openRefCanary(t, false)
 	id := isvc.Status.Rollout.ActiveRun.RunID
@@ -7733,6 +7854,8 @@ func setUnitRecord(isvc *v1beta1.InferenceService, c v1beta1.ComponentType, phas
 // percent step are both held before the raise; a router sitting the run out
 // under a two-step list does not make an engine at the third step of its
 // four-step list read as finished.
+//
+// Cells: run/RepinPending/verb.repin[matching]/before
 func TestAPlanReloadClampsEachCanaryUnitAgainstItsOwnList(t *testing.T) {
 	router, engine := v1beta1.RouterComponent, v1beta1.EngineComponent
 	type want struct {

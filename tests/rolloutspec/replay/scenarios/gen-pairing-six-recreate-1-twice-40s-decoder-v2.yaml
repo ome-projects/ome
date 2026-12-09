@@ -1,0 +1,731 @@
+scenario: gen-pairing-six-recreate-1-twice-40s-decoder-v2
+intentional: The decode side receives two protocol changes while six pods rebuild.
+  The walk removes ready pod 0 while OME rebuilds pod 1. Four Instances then serve.
+arrows:
+- T-ready-recreate
+- T-drain-ready
+cells:
+- instance/Ready/spec.revision/boundary@T-ready-recreate
+- instance/Update/Drain/endpoint.rotationOut[source]/before
+- instance/Update/Drain/pod.containersReady[source]/before
+- instance/Update/Drain/pod.ready[source]/before
+- instance/Update/Drain/endpoint.rotationIn[source]/before
+- instance/Update/Drain/pod.deleted[source]/boundary@T-drain-ready
+initial:
+  spec:
+    component: decoder
+    replicas: 6
+    strategy: RecreatePod
+    maxSurge: '0'
+    maxUnavailable: '1'
+    image: registry.example.com/runtime:v1
+    env:
+      TEST_STARTUP_DELAY: '40'
+    instanceReadyTimeout: 30m
+    pairingProtocol: pair-v1
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: 25%
+    stuckPodGrace: 1m
+    updateRetry:
+      maxAttempts: 3
+      initialDelay: 1m
+      maxDelay: 30m
+      multiplier: 2
+  rows:
+  - index: 0
+    phase: Ready
+    runningRevision: current
+    readySince: 0s
+  - index: 1
+    phase: Ready
+    runningRevision: current
+    readySince: 0s
+  - index: 2
+    phase: Ready
+    runningRevision: current
+    readySince: 0s
+  - index: 3
+    phase: Ready
+    runningRevision: current
+    readySince: 0s
+  - index: 4
+    phase: Ready
+    runningRevision: current
+    readySince: 0s
+  - index: 5
+    phase: Ready
+    runningRevision: current
+    readySince: 0s
+  pods:
+  - index: 0
+    node: node-0
+    ready: true
+    serving: true
+    routed: true
+  - index: 1
+    node: node-1
+    ready: true
+    serving: true
+    routed: true
+  - index: 2
+    node: node-2
+    ready: true
+    serving: true
+    routed: true
+  - index: 3
+    node: node-3
+    ready: true
+    serving: true
+    routed: true
+  - index: 4
+    node: node-4
+    ready: true
+    serving: true
+    routed: true
+  - index: 5
+    node: node-5
+    ready: true
+    serving: true
+    routed: true
+timeline:
+- tick: 1
+  note: The starting pods take traffic.
+- tick: 2
+  note: The new protocol reaches the replica.
+  events:
+  - clock.advance: 5s
+  - spec.pairingProtocol:
+      protocol: pair-v2
+- tick: 3
+  note: Pod 0 leaves rotation.
+  events:
+  - clock.advance: 5s
+  - endpoint.rotationOut[source]:
+      pod:
+        index: 0
+- tick: 4
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 5
+  note: Pod 0 is gone.
+  events:
+  - clock.advance: 5s
+  - pod.deleted[source]:
+      pod:
+        index: 0
+- tick: 6
+  note: The scheduler assigns pod 0 to its node.
+  events:
+  - clock.advance: 5s
+  - pod.scheduled[source]:
+      pod:
+        index: 0
+- tick: 7
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 8
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 9
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 10
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 11
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 12
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 13
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 14
+  note: The replacement for pod 0 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady[source]:
+      pod:
+        index: 0
+      runningFor: 40s
+- tick: 15
+  note: The replacement for pod 0 is Ready; the replacement for pod 0 enters rotation.
+  events:
+  - clock.advance: 5s
+  - pod.ready[source]:
+      pod:
+        index: 0
+  - endpoint.rotationIn[source]:
+      pod:
+        index: 0
+- tick: 16
+  note: The new protocol pair-v3 reaches the replica.
+  events:
+  - clock.advance: 5s
+  - spec.pairingProtocol:
+      protocol: pair-v3
+- tick: 17
+  note: Pod 0 leaves rotation.
+  events:
+  - clock.advance: 5s
+  - endpoint.rotationOut[source]:
+      pod:
+        index: 0
+- tick: 18
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 19
+  note: Pod 0 is gone.
+  events:
+  - clock.advance: 5s
+  - pod.deleted[source]:
+      pod:
+        index: 0
+- tick: 20
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 21
+  note: The scheduler assigns pod 0 to its node.
+  events:
+  - pod.scheduled[source]:
+      pod:
+        index: 0
+  - clock.advance: 5s
+- tick: 22
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 23
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 24
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 25
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 26
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 27
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 28
+  note: The replacement for pod 0 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady[source]:
+      pod:
+        index: 0
+      runningFor: 40s
+- tick: 29
+  note: The replacement for pod 0 is Ready; the replacement for pod 0 enters rotation.
+  events:
+  - clock.advance: 5s
+  - pod.ready[source]:
+      pod:
+        index: 0
+  - endpoint.rotationIn[source]:
+      pod:
+        index: 0
+- tick: 30
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 31
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 32
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 33
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 34
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 35
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 36
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 37
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 38
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 39
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 40
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 41
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 42
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 43
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 44
+  note: Pod 1 leaves rotation.
+  events:
+  - clock.advance: 5s
+  - endpoint.rotationOut[source]:
+      pod:
+        index: 1
+- tick: 45
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 46
+  note: Pod 1 is gone.
+  events:
+  - clock.advance: 5s
+  - pod.deleted[source]:
+      pod:
+        index: 1
+- tick: 47
+  note: The scheduler assigns pod 1 to its node.
+  events:
+  - clock.advance: 5s
+  - pod.scheduled[source]:
+      pod:
+        index: 1
+- tick: 48
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 49
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 50
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 51
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 52
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 53
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 54
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 55
+  note: The replacement for pod 1 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady[source]:
+      pod:
+        index: 1
+      runningFor: 40s
+- tick: 56
+  note: The replacement for pod 1 is Ready; the replacement for pod 1 enters rotation.
+  events:
+  - clock.advance: 5s
+  - pod.ready[source]:
+      pod:
+        index: 1
+  - endpoint.rotationIn[source]:
+      pod:
+        index: 1
+- tick: 57
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 58
+  note: Pod 2 leaves rotation.
+  events:
+  - clock.advance: 5s
+  - endpoint.rotationOut[source]:
+      pod:
+        index: 2
+- tick: 59
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 60
+  note: Pod 2 is gone.
+  events:
+  - clock.advance: 5s
+  - pod.deleted[source]:
+      pod:
+        index: 2
+- tick: 61
+  note: The scheduler assigns pod 2 to its node.
+  events:
+  - clock.advance: 5s
+  - pod.scheduled[source]:
+      pod:
+        index: 2
+- tick: 62
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 63
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 64
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 65
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 66
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 67
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 68
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 69
+  note: The replacement for pod 2 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady[source]:
+      pod:
+        index: 2
+      runningFor: 40s
+- tick: 70
+  note: The replacement for pod 2 is Ready; the replacement for pod 2 enters rotation.
+  events:
+  - clock.advance: 5s
+  - pod.ready[source]:
+      pod:
+        index: 2
+  - endpoint.rotationIn[source]:
+      pod:
+        index: 2
+- tick: 71
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 72
+  note: Pod 3 leaves rotation.
+  events:
+  - clock.advance: 5s
+  - endpoint.rotationOut[source]:
+      pod:
+        index: 3
+- tick: 73
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 74
+  note: Pod 3 is gone.
+  events:
+  - clock.advance: 5s
+  - pod.deleted[source]:
+      pod:
+        index: 3
+- tick: 75
+  note: The scheduler assigns pod 3 to its node.
+  events:
+  - clock.advance: 5s
+  - pod.scheduled[source]:
+      pod:
+        index: 3
+- tick: 76
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 77
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 78
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 79
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 80
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 81
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 82
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 83
+  note: The replacement for pod 3 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady[source]:
+      pod:
+        index: 3
+      runningFor: 40s
+- tick: 84
+  note: The replacement for pod 3 is Ready; the replacement for pod 3 enters rotation.
+  events:
+  - clock.advance: 5s
+  - pod.ready[source]:
+      pod:
+        index: 3
+  - endpoint.rotationIn[source]:
+      pod:
+        index: 3
+- tick: 85
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 86
+  note: Pod 4 leaves rotation.
+  events:
+  - clock.advance: 5s
+  - endpoint.rotationOut[source]:
+      pod:
+        index: 4
+- tick: 87
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 88
+  note: Pod 4 is gone.
+  events:
+  - clock.advance: 5s
+  - pod.deleted[source]:
+      pod:
+        index: 4
+- tick: 89
+  note: The scheduler assigns pod 4 to its node.
+  events:
+  - clock.advance: 5s
+  - pod.scheduled[source]:
+      pod:
+        index: 4
+- tick: 90
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 91
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 92
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 93
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 94
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 95
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 96
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 97
+  note: The replacement for pod 4 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady[source]:
+      pod:
+        index: 4
+      runningFor: 40s
+- tick: 98
+  note: The replacement for pod 4 is Ready; the replacement for pod 4 enters rotation.
+  events:
+  - clock.advance: 5s
+  - pod.ready[source]:
+      pod:
+        index: 4
+  - endpoint.rotationIn[source]:
+      pod:
+        index: 4
+- tick: 99
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 100
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 101
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 102
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 103
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 104
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 105
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 106
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 107
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 108
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 109
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 110
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 111
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 112
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 113
+  note: Pod 5 leaves rotation.
+  events:
+  - clock.advance: 5s
+  - endpoint.rotationOut[source]:
+      pod:
+        index: 5
+- tick: 114
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 115
+  note: Pod 5 is gone.
+  events:
+  - clock.advance: 5s
+  - pod.deleted[source]:
+      pod:
+        index: 5
+- tick: 116
+  note: The scheduler assigns pod 5 to its node.
+  events:
+  - clock.advance: 5s
+  - pod.scheduled[source]:
+      pod:
+        index: 5
+- tick: 117
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 118
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 119
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 120
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 121
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 122
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 123
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 124
+  note: The replacement for pod 5 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady[source]:
+      pod:
+        index: 5
+      runningFor: 40s
+- tick: 125
+  note: The replacement for pod 5 is Ready; the replacement for pod 5 enters rotation.
+  events:
+  - clock.advance: 5s
+  - pod.ready[source]:
+      pod:
+        index: 5
+  - endpoint.rotationIn[source]:
+      pod:
+        index: 5
+- tick: 126
+  note: The replica stays on the final revision.
+  events:
+  - clock.advance: 5s

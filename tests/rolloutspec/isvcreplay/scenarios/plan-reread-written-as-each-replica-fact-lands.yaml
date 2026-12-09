@@ -1,0 +1,92 @@
+scenario: plan-reread-written-as-each-replica-fact-lands
+cells:
+  - run/RepinPending/ir.stale/before
+  - run/RepinPending/ir.missing/before
+  - run/RepinPending/ir.straggling/before
+  - run/RepinPending/ir.converged/before
+  - run/RepinPending/verb.repin[unchanged]/boundary@T-repin-noop
+  - run/Open/ir.missing/before
+  - run/Open/ir.straggling/before
+intentional: >-
+  two engines roll under an open blueGreen run while the operator writes
+  the plan-reread annotation four times, each time in the same pass as a fact
+  about the replica: the replica publishing behind its generation, the
+  replica object deleted, the replica promoted with one Instance still
+  trailing, and the replica converged. The run layer reads the verb first
+  and returns: the fresh render equals the recorded plan, so the annotation is
+  removed with no event, and the replica fact is read on the pass after.
+  The close that the convergence allows lands one pass after the plan-reread verb
+  that landed beside it
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service records no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the blueGreen plan
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the plan-reread verb is written in the pass in which the replica publishes behind its generation; the verb is read first and removed, and the stale replica is not decided
+    events:
+      - clock.advance: 1m
+      - verb.repin[unchanged]
+      - ir.stale: {component: engine}
+  - tick: 5
+    note: the replica is fresh again; the run keeps its recorded plan
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 6
+    note: the plan-reread verb is written in the pass in which the replica object is deleted; the verb is read first and removed, and the projector creates the object again with no status
+    events:
+      - clock.advance: 1m
+      - verb.repin[unchanged]
+      - ir.missing: {component: engine}
+  - tick: 7
+    note: the member reads as an empty pair for this pass; the run keeps its recorded plan
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the member publishes its rows again; the run keeps its recorded plan
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the plan-reread verb is written in the pass in which the recreated replica reports one Instance on version 2 and still names no current revision; the verb is read first and removed
+    events:
+      - clock.advance: 1m
+      - verb.repin[unchanged]
+      - ir.straggling: {component: engine, trailing: 1}
+  - tick: 10
+    note: the trailing Instance keeps the run open
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: the plan-reread verb is written in the pass in which the replica converges; the verb is read first and removed, and the close is not decided
+    events:
+      - clock.advance: 1m
+      - verb.repin[unchanged]
+      - ir.converged: {component: engine}
+  - tick: 12
+    note: the next pass decides the close; the run closes Completed
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: a resync after the close changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

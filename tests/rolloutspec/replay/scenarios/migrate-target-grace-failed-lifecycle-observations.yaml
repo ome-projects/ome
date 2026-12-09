@@ -1,0 +1,83 @@
+# The source loses its node while the replacement waits for one. OME resumes the move when the replacement lands.
+# The kubelet stops reporting, and the move expires with the source pod missing.
+scenario: migrate-target-grace-failed-lifecycle-observations
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-failedmigratetarget-placed
+  - T-migratetarget-expired
+  - T-migrate-deadline
+cells:
+  - instance/Failed/MigrateTarget/ctrl.crash/before
+  - instance/Failed/MigrateTarget/pod.nodeLost[NodeGone]/before
+  - instance/Failed/MigrateTarget/pod.scheduled[target]/before
+  - instance/Failed/MigrateTarget/pod.waiting[DeadlineExceeded]/before
+  - instance/Migrate/SurgeTarget/pod.phaseTerminal[Unknown]/before
+  - instance/Migrate/SurgeTarget/pod.terminating[target]/before
+  - instance/Migrate/SurgeTarget/pod.stuckTerminating/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 10m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the scheduler finds the surge no node off node-0, so the scheduler hold is recorded on the surge row and both pair deadlines stop
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1}}
+  - tick: 5
+    note: the hold outlasts the configured grace, so the escalation writes the surge row Failed with its Migrate claim kept while the source keeps serving under its own claim
+    events:
+      - clock.advance: 11m
+  - tick: 6
+    note: The restarted controller reads the open move and waits for a node.
+    events:
+      - ctrl.crash: {}
+  - tick: 7
+    note: The source's node disappears. OME removes the source pod and the replacement keeps waiting.
+    events:
+      - pod.nodeLost[NodeGone]: {pod: {index: 0}}
+  - tick: 8
+    note: OME sees placement and DeadlineExceeded together. It restores Creating. This container wait leaves the move open.
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.waiting[DeadlineExceeded]: {pod: {index: 1}, message: "context deadline exceeded"}
+  - tick: 9
+    note: The kubelet stops reporting the replacement. OME records the unknown node state and checks whether force-deletion is allowed.
+    events:
+      - pod.phaseTerminal[Unknown]: {pod: {index: 1}}
+  - tick: 10
+    note: something else deletes the surge pod, and a pod on its way out is live until it is gone
+    events:
+      - pod.terminating[target]: {pod: {index: 1}}
+  - tick: 11
+    note: the kubelet behind the surge pod stops acknowledging the deletion, and with no force-delete policy the sweep leaves it where it is
+    events:
+      - pod.stuckTerminating: {pod: {index: 1}}
+  - tick: 12
+    note: The move expires after the source has lost its pod. OME releases the replacement and marks the source Failed.
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 13
+    note: the released index is beyond the desired set, so the scale-down pipeline commits Phase Deleting on it
+  - tick: 14
+    note: the drain finds nothing routed on the retired index and skips a pod already on its way out, so nothing is issued and the row waits for it to be gone

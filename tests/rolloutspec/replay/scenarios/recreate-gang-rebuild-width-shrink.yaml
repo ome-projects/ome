@@ -1,0 +1,55 @@
+# A gang is narrowed by one worker in the pass its recreate rebuilds it.
+# The width is a new revision, so the recreate restamps onto it with the
+# Incarnation bumped again; Phase A has already deleted every old pod, so
+# the same pass rebuilds the leader and one worker at the new revision.
+scenario: recreate-gang-rebuild-width-shrink
+arrows:
+  - T-ready-recreate
+  - T-drain-retarget
+  - T-drain-ready
+cells:
+  - instance/Update/Drain/spec.gangWidth[shrink]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 2
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes all three
+  - tick: 2
+    note: every member reports Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the pod template changes and the strategy rebuilds the gang in place of surging
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the leader leaves rotation, so Phase A deletes all three members
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: every member is gone and the gang is narrowed by one worker, which mints a new revision; the recreate restamps onto it with the Incarnation bumped again and rebuilds only the leader and one worker
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - spec.gangWidth[shrink]: {to: 1}
+  - tick: 6
+    note: both members report Ready and the leader enters rotation, so the Instance promotes at the narrower width on the new revision
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}

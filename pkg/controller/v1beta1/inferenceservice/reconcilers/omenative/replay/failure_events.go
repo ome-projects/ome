@@ -32,19 +32,35 @@ func (m *member) checkRecordedAttempt(ev TimelineEvent, row *rowState) error {
 	if ev.Args.Unrecorded || types.IsEnvironmentCausedReason(ev.Args.Reason) {
 		return fmt.Errorf("replay: %s cannot name a recorded attempt for an uncounted failure", ev.Key())
 	}
-	f := m.lastCountedFailure
-	if *number <= 0 || *number != m.failedAttempts || f.number != *number ||
-		(m.heldAttempts > 0 && m.heldAttempts != *number) || f.revision == nil || f.revision != m.target || row.target != f.revision {
+	if !m.countedAttemptOnRevision(*number, row) {
 		return fmt.Errorf("replay: %s has no recorded attempt %d for %s Instance %d on this revision", ev.Key(), *number, m.component, row.index)
 	}
-	if row.index == f.index {
+	failure := m.lastCountedFailure
+	if row.index == failure.index {
 		return fmt.Errorf("replay: %s Instance %d already supplied recorded attempt %d", m.component, row.index, *number)
 	}
-	epoch, open := f.siblings[row.index]
-	if !open || epoch != row.rebuilds || !rowHasOpenAttempt(row) {
+	if !failure.includesOpenSibling(row) {
 		return fmt.Errorf("replay: %s Instance %d has no open attempt on the failed revision", m.component, row.index)
 	}
 	return nil
+}
+
+// The failure count and any retry hold must identify the same attempt on the row's target revision.
+func (member *member) countedAttemptOnRevision(number int32, row *rowState) bool {
+	failure := member.lastCountedFailure
+	if number <= 0 || number != member.failedAttempts || number != failure.number {
+		return false
+	}
+	if member.heldAttempts > 0 && member.heldAttempts != number {
+		return false
+	}
+	return failure.revision != nil && failure.revision == member.target && row.target == failure.revision
+}
+
+// A sibling must still be on the attempt it had open when the first Instance failed.
+func (failure recordedFailure) includesOpenSibling(row *rowState) bool {
+	rebuilds, open := failure.siblings[row.index]
+	return open && rebuilds == row.rebuilds && rowHasOpenAttempt(row)
 }
 
 // Every failed row keeps its reason. Only the first counted failure spends this attempt.
@@ -90,10 +106,9 @@ func (d *driver) observeContainerStartFailure(ctx context.Context, m *member, ro
 	if grace == nil || grace.Duration <= 0 {
 		return fmt.Errorf("replay: %s needs a positive pod failure grace", m.component)
 	}
-	unqualified := fmt.Errorf("replay: %s Instance %d has not waited in %s for %s on this attempt", m.component, row.index, reason, grace.Duration)
-	waiting := p.runner.State.Waiting
-	if !rowHasOpenAttempt(row) || !p.published || p.terminating || p.failedUID != "" || !types.IsTerminalWaiting(waiting) || waiting.Reason != reason {
-		return unqualified
+	waitingError := fmt.Errorf("replay: %s Instance %d has not waited in %s for %s on this attempt", m.component, row.index, reason, grace.Duration)
+	if !p.canReportStartFailure(row, reason) {
+		return waitingError
 	}
 	key := client.ObjectKey{Namespace: d.opts.Namespace, Name: d.podName(m.component, *p)}
 	pod := &corev1.Pod{}
@@ -102,20 +117,35 @@ func (d *driver) observeContainerStartFailure(ctx context.Context, m *member, ro
 	}
 	target := m.revisions[row.target]
 	if pod.UID == "" || target == nil || p.replaces(pod, query.RevisionOf(target).Hash()) {
-		return unqualified
+		return waitingError
 	}
-	var started time.Time
-	if row.surge != nil {
-		started = row.surge.started.Time
-	} else if row.recreate != nil {
-		started = row.recreate.StartedAt.Time
-	}
+	started := row.attemptStartTime()
 	cutoff := d.clock.Now().Add(-grace.Duration)
 	if started.After(cutoff) || !podHasWaitedSince(pod, reason, cutoff) {
-		return unqualified
+		return waitingError
 	}
 	p.failedUID = pod.UID
 	return nil
+}
+
+// A published pod can report its terminal wait once while its attempt is open.
+func (pod *podState) canReportStartFailure(row *rowState, reason string) bool {
+	waiting := pod.runner.State.Waiting
+	if !rowHasOpenAttempt(row) || !pod.published || pod.terminating || pod.failedUID != "" {
+		return false
+	}
+	return types.IsTerminalWaiting(waiting) && waiting.Reason == reason
+}
+
+// A surge supplies its own start time. Other attempts use the recreate start when one exists.
+func (row *rowState) attemptStartTime() time.Time {
+	if row.surge != nil {
+		return row.surge.started.Time
+	}
+	if row.recreate != nil {
+		return row.recreate.StartedAt.Time
+	}
+	return time.Time{}
 }
 
 // Creation and a later loss of container readiness each start a new waiting period.
@@ -211,23 +241,12 @@ func applyFailed(ctx context.Context, d *driver, ev TimelineEvent) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if ev.Args.Index == nil {
-		return "", fmt.Errorf("replay: %s needs the row index", ev.Key())
-	}
-	row := m.row(*ev.Args.Index)
-	if row == nil {
-		return "", fmt.Errorf("replay: %s: no row %d", ev.Key(), *ev.Args.Index)
-	}
-	if err := m.checkRecordedAttempt(ev, row); err != nil {
+	row, err := m.rowForFailure(ev)
+	if err != nil {
 		return "", err
 	}
-	if ev.Args.Unrecorded && row.replacement == nil && row.replaces == nil {
-		return "", uncountedOutsideAGangSurge(ev, m, row)
-	}
-	if m.workers == 0 && row.running != row.target && (m.retryPolicy != nil || ev.Args.RecordedAttempt != nil) {
-		if old := m.podOn(row.index, row.running); old != nil && old.ready && old.serving && !old.terminating {
-			return applySurgeFailed(ctx, d, ev)
-		}
+	if m.isSinglePodSurgeFailure(row, ev.Args.RecordedAttempt) {
+		return applySurgeFailed(ctx, d, ev)
 	}
 	if m.retryPolicy != nil && types.IsTerminalWaitingReason(ev.Args.Reason) {
 		if err := d.observeReplacementFailure(ctx, m, row, ev.Args.Reason); err != nil {
@@ -238,4 +257,35 @@ func applyFailed(ctx context.Context, d *driver, ev TimelineEvent) (string, erro
 	row.recreate = nil
 	detail := fmt.Sprintf("component=%s index=%d phase=%s", m.component, row.index, row.phase)
 	return detail + m.recordFailure(row, row.target, ev.Args, d.clock.Now()), nil
+}
+
+// A failure must name an existing Instance. Either row of a gang surge can defer the count.
+func (member *member) rowForFailure(event TimelineEvent) (*rowState, error) {
+	index := event.Args.Index
+	if index == nil {
+		return nil, fmt.Errorf("replay: %s needs the row index", event.Key())
+	}
+	row := member.row(*index)
+	if row == nil {
+		return nil, fmt.Errorf("replay: %s: no row %d", event.Key(), *index)
+	}
+	if err := member.checkRecordedAttempt(event, row); err != nil {
+		return nil, err
+	}
+	if event.Args.Unrecorded && row.replacement == nil && row.replaces == nil {
+		return nil, uncountedOutsideAGangSurge(event, member, row)
+	}
+	return row, nil
+}
+
+// A single-pod surge can report a retry failure while its original pod still serves.
+func (member *member) isSinglePodSurgeFailure(row *rowState, recordedAttempt *int32) bool {
+	if member.workers != 0 || row.running == row.target {
+		return false
+	}
+	if member.retryPolicy == nil && recordedAttempt == nil {
+		return false
+	}
+	source := member.podOn(row.index, row.running)
+	return source != nil && source.ready && source.serving && !source.terminating
 }

@@ -1,0 +1,132 @@
+scenario: chain-decode-first-two-six-recreate-one-beside-recreate-two-two-routers-plain-push
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Shifting/seq.nextTurn/before
+  - run/Open/ir.converged/before
+intentional: >-
+  2 prefill and 6 decode single-pod Instances beside two routers outside the
+  chain under a Sequential chain, decode then prefill (one single-member
+  blueGreen group per side, in order); the prefill side rebuilds one Instance at
+  a time (maxUnavailable 2, at least 1 serving); the decode side rebuilds two
+  Instances at a time (maxUnavailable 2, at least 4 serving); both templates are
+  pushed to version 2 at once; the chain rolls the first side and holds the
+  second until the first converges; both sides end on version 2 with every
+  Instance serving and the run closed Completed; a drain-first or in-place step
+  is staged as the old pod gone beside its replacement, so such a side peaks at
+  its count and dips one step below it; the stand-in runs no retry schedule or
+  Sequential gate of its own: the scenario stages what the chain admits and the
+  goldens record the pass
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 6, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [decoder]
+        blueGreen: {}
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 2 prefill pods, 6 decode pods and two router pods serve version 1; the single-member groups collapse into one Sequential chain, decode then prefill, first observed Idle
+  - tick: 2
+    note: "version 2 is pushed on the prefill and decode templates at once; the decode side rolls first and the prefill side's change is deferred"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens and records the plan; the chain's first member rolls first"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: decode Instances 0 and 1 taken down, the replacements starting on version 2
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 5
+    note: decode Instances 0 and 1 serve version 2 and the old pods are gone
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 6
+    note: decode Instances 2 and 3 taken down, the replacements starting on version 2
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 2}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 7
+    note: decode Instances 2 and 3 serve version 2 and the old pods are gone
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 8
+    note: decode Instances 4 and 5 taken down, the replacements starting on version 2
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 4, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 4}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 5, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 9
+    note: decode Instances 4 and 5 serve version 2 and the old pods are gone
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 10
+    note: the decode side converges, so the prefill side takes its turn in the chain
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: decoder}
+  - tick: 11
+    note: prefill Instance 0 taken down, the replacement starting on version 2
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 12
+    note: prefill Instance 0 serves version 2 and the old pod is gone
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 13
+    note: prefill Instance 1 taken down, the replacement starting on version 2
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 14
+    note: prefill Instance 1 serves version 2 and the old pod is gone
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 15
+    note: the prefill side converges; every Instance is on version 2 and the run closes Completed
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 16
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

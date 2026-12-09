@@ -1,0 +1,210 @@
+scenario: sequential-next-member-waits-for-the-recorded-finish
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Shifting/member.readyOnTarget/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/SeqAwaiting/member.converged/before
+  - coordination/SeqAwaiting/ctrl.resync/before
+  - coordination/SeqAwaiting/timer.soak/before
+intentional: >-
+  An operator updates 12 engines and 8 decoders together with RecreatePod at 10 percent.
+  The engine rebuilds one instance at a time. Its last instance serves version 2 before
+  its replica publishes the new current revision. With readiness still Unknown, the decoder
+  waits for the group to record the finish and then waits ten minutes before starting.
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        soak: 10m
+      - components: [decoder]
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: 12 engines and 8 decoders serve version 1 in a Sequential chain with a ten-minute wait after the engine
+  - tick: 2
+    note: the operator edits both templates together and the engine rolls first
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan before the engine starts
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "engine round 1: old engine pod 0 stops serving and its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "engine round 2: engine Instance 0 serves version 2 with its old pod gone, and old engine pod 1 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 6
+    note: "engine round 3: engine Instance 1 serves version 2 with its old pod gone, and old engine pod 2 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 7
+    note: "engine round 4: engine Instance 2 serves version 2 with its old pod gone, and old engine pod 3 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 8
+    note: "engine round 5: engine Instance 3 serves version 2 with its old pod gone, and old engine pod 4 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 9
+    note: "engine round 6: engine Instance 4 serves version 2 with its old pod gone, and old engine pod 5 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 10
+    note: "engine round 7: engine Instance 5 serves version 2 with its old pod gone, and old engine pod 6 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 11
+    note: "engine round 8: engine Instance 6 serves version 2 with its old pod gone, and old engine pod 7 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 12
+    note: "engine round 9: engine Instance 7 serves version 2 with its old pod gone, and old engine pod 8 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.surgePodCreated: {component: engine, index: 8}
+  - tick: 13
+    note: "engine round 10: engine Instance 8 serves version 2 with its old pod gone, and old engine pod 9 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.surgePodCreated: {component: engine, index: 9}
+  - tick: 14
+    note: "engine round 11: engine Instance 9 serves version 2 with its old pod gone, and old engine pod 10 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.surgePodCreated: {component: engine, index: 10}
+  - tick: 15
+    note: "engine round 12: engine Instance 10 serves version 2 with its old pod gone, and old engine pod 11 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 16
+    note: all 12 engines serve version 2 while the current revision still names version 1 and readiness is Unknown. The group records the finish on this pass
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 17
+    note: the engine publishes its current revision and the group keeps the same finish time
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 18
+    note: the group still holds the decoder one minute into its wait
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 19
+    note: ten minutes have elapsed since the finish and both gate checks admit the decoder
+    events:
+      - timer.soak: {slack: 1s}
+  - tick: 20
+    note: "decoder round 1: old decoder pod 0 stops serving and its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 21
+    note: "decoder round 2: decoder Instance 0 serves version 2 with its old pod gone, and old decoder pod 1 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 22
+    note: "decoder round 3: decoder Instance 1 serves version 2 with its old pod gone, and old decoder pod 2 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 23
+    note: "decoder round 4: decoder Instance 2 serves version 2 with its old pod gone, and old decoder pod 3 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 24
+    note: "decoder round 5: decoder Instance 3 serves version 2 with its old pod gone, and old decoder pod 4 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 25
+    note: "decoder round 6: decoder Instance 4 serves version 2 with its old pod gone, and old decoder pod 5 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 26
+    note: "decoder round 7: decoder Instance 5 serves version 2 with its old pod gone, and old decoder pod 6 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 27
+    note: "decoder round 8: decoder Instance 6 serves version 2 with its old pod gone, and old decoder pod 7 stops serving as its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 28
+    note: the last decoder serves version 2 and the chain finishes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 29
+    note: the decoder publishes its current revision and the run completes
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: decoder}
+  - tick: 30
+    note: a quiet pass after the close changes nothing
+    events:
+      - clock.advance: 5s

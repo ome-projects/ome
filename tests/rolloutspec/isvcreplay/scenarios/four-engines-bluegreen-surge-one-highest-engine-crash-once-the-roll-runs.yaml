@@ -1,0 +1,122 @@
+scenario: four-engines-bluegreen-surge-one-highest-engine-crash-once-the-roll-runs
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.capacityLost[oldRevision]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.oldPodsGone/boundary@T-surging-shifting
+  - coordination/Shifting/member.surgePodCreated/before
+  - coordination/Shifting/member.readyOnTarget/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/ScalingDown/member.converged/before
+intentional: >-
+  four engine single-pod Instances; the engine is pushed to version 2 under
+  one blueGreen group that lists the engine alone; the engine rolls by surge
+  one Instance at a time (maxSurge 1, maxUnavailable 0), each replacement
+  serving before its old pod leaves; the roll opens on engine Instance 0; one
+  pass later, with that first replacement still starting, the pod of engine
+  Instance 3, the one the roll would reach last, is broken on version 1 and
+  serves nothing from that moment; the broken Instance is off the pushed
+  revision, so the roll owns it: the engine rebuilds it on version 2 ahead of
+  its serving peers, within the engine's own budget of one, and it lands
+  second of four, after the Instance the roll had already taken and ahead of
+  the peers still waiting; the gate probe asks the engine's own update gate
+  about the engine's next start on every tick, and the record shows every
+  start of a serving Instance admitted on the picture the previous tick left;
+  every pushed Instance ends on version 2 serving, the run closes and the
+  group returns to Idle and the live pods never exceed the ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service; four engine single-pod Instances serve version 1"
+  - tick: 2
+    note: "version 2 is pushed on the engine"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens and records the plan; no replacement starts before the record"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "the engine surges a replacement for Instance 0"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "the pod of engine Instance 3 is broken on version 1 and serves nothing; the roll's first replacement is still starting"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3}
+  - tick: 6
+    note: "the engine's replacement of Instance 0 reports Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 7
+    note: "the old pod of engine Instance 0 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 8
+    note: "the engine surges a replacement for Instance 3: the broken Instance, which serves nothing, is taken ahead of the serving ones"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 9
+    note: "the engine's replacement of Instance 3 reports Ready on version 2; the broken Instance serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 10
+    note: "the old pod of engine Instance 3 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 11
+    note: "the engine surges a replacement for Instance 1"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 12
+    note: "the engine's replacement of Instance 1 reports Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 13
+    note: "the old pod of engine Instance 1 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 14
+    note: "the engine surges a replacement for Instance 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 15
+    note: "the engine's replacement of Instance 2 reports Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 16
+    note: "the old pod of engine Instance 2 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 17
+    note: "the engine converges: every Instance serves version 2"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 18
+    note: "a quiet pass on the settled service"
+    events:
+      - clock.advance: 5s

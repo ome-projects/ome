@@ -344,6 +344,8 @@ func checkDrainOfChangingPod(t *testing.T, reader string, teardown bool) {
 // scale-down admits the pushed one, whatever its index. Keeping the
 // pushed row would retire the only sound Instance and land the push by
 // attrition.
+//
+// Cells: instance/Ready/spec.replicasDown/before
 func TestReconcile_ScaleDownRetiresTheReadyRowOnAHeldRevisionFirst(t *testing.T) {
 	const running, pushed = "llama-70b-engine-aaaaaaaa", "llama-70b-engine-bbbbbbbb"
 	scheme := makeScheme(t)
@@ -390,6 +392,8 @@ func TestReconcile_ScaleDownRetiresTheReadyRowOnAHeldRevisionFirst(t *testing.T)
 // leaves Instance 1 in rotation, says so once, and admits it on the pass
 // after Instance 0 serves. The Component never serves less through the
 // scale than the roll alone would leave it.
+//
+// Cells: instance/Ready/spec.replicasDown/before, instance/Update/Drain/spec.replicasDown/before
 func TestReconcile_ScaleDownKeepsAServingInstanceUntilTheRebuiltOneServes(t *testing.T) {
 	const running, pushed = "llama-70b-engine-aaaaaaaa", "llama-70b-engine-bbbbbbbb"
 	scheme := makeScheme(t)
@@ -531,6 +535,7 @@ func (r *listCountingReader) List(ctx context.Context, list client.ObjectList, o
 	return err
 }
 
+// Cells: instance/Update/Drain/spec.pauseTrue/before
 func TestReconcile_PausedCompletesTheOpenRecreate(t *testing.T) {
 	name := "paused-recreate"
 	targetName := name + "-engine-target"
@@ -562,6 +567,8 @@ func TestReconcile_PausedCompletesTheOpenRecreate(t *testing.T) {
 // committed finishes the set it started materializing, while an index
 // that never opened one stays empty until the pause is cleared. Holding
 // a half-built set would leave the Instance with nothing serving.
+//
+// Cells: instance/Create/CreatePods/spec.pauseTrue/before, instance/Empty/spec.pauseTrue/before
 func TestReconcile_PausedCompletesTheCommittedCreate(t *testing.T) {
 	name := "paused-create"
 	targetName := name + "-engine-target"
@@ -604,6 +611,8 @@ func TestReconcile_PausedCompletesTheCommittedCreate(t *testing.T) {
 // fresh one at the new revision, with a new identity, a new deadline and
 // re-rendered pods — and that is the new operation a pause withholds.
 // The retirement runs on the unpause.
+//
+// Cells: instance/Create/CreatePods/spec.pauseTrue/before, instance/Create/CreatePods/spec.unpause/before
 func TestReconcile_PausedLeavesASupersededCreateAlone(t *testing.T) {
 	name := "paused-superseded-create"
 	pinned := name + "-engine-pinned"
@@ -661,6 +670,8 @@ func TestReconcile_PausedLeavesASupersededCreateAlone(t *testing.T) {
 // runs while paused, a committed create finishes the set it started, and
 // repair keeps running unless the pause is frozen. A row with no attempt
 // has nothing to report. Clearing the pause releases the token.
+//
+// Cells: instance/Create/CreatePods/spec.pauseTrue/before
 func TestReconcile_PausedFinishesACreateItWouldNotRetire(t *testing.T) {
 	name := "paused-lost-member"
 	pinned := name + "-engine-pinned"
@@ -746,6 +757,8 @@ func TestReconcile_PausedFinishesACreateItWouldNotRetire(t *testing.T) {
 // TestPause_UnbackedReadyInstanceDemotesToPending: the pod of a converged
 // Instance is deleted while the Component is paused. No pass may recreate it,
 // and the row must fall back to Pending rather than keep claiming Ready.
+//
+// Cells: instance/Ready/pod.deleted[source]/before, instance/Pending/spec.pauseTrue/before, instance/Pending/spec.unpause/before
 func TestPause_UnbackedReadyInstanceDemotesToPending(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	if !h.run(30, func() bool { return h.allReady(1) }) {
@@ -816,6 +829,8 @@ func runHoldEvidence(t *testing.T, input workloadtypes.ReconcileInput, plan work
 // pause reports a decision, so the fact takes the row; the operator sees
 // which constraint has no placement instead of a pause token that hides
 // it.
+//
+// Cells: instance/Update/Surge/pod.unschedulable[target]/before, instance/Update/Surge/spec.pauseTrue/before
 func TestHoldEvidence_PausedRowRecordsTheSchedulerHold(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(pausedUpdate(workloadtypes.WaitingReasonPaused))
@@ -844,6 +859,8 @@ func TestHoldEvidence_PausedRowRecordsTheSchedulerHold(t *testing.T) {
 // operator's placement grace long elapsed. Unpaused that is a terminal,
 // environment-caused failure; paused it is only a hold, because the half
 // that decides repair does not run.
+//
+// Cells: instance/Update/Surge/pod.unschedulable[target]/before, instance/Update/Surge/spec.pauseTrue/before
 func TestHoldEvidence_PausedRowTakesNoRepairAction(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(pausedUpdate(workloadtypes.WaitingReasonPaused))
@@ -873,6 +890,8 @@ func TestHoldEvidence_PausedRowTakesNoRepairAction(t *testing.T) {
 // under a pause too. A hold that outlives the placement that ended it
 // would keep naming a wait that is over, and the row would report it
 // until the operator unpaused.
+//
+// Cells: instance/Update/Surge/pod.scheduled[target]/before, instance/Update/Surge/spec.pauseTrue/before
 func TestHoldEvidence_PausedRowReleasesTheSchedulerHold(t *testing.T) {
 	input, rec := escalationFixture(pausedUpdate(workloadtypes.WaitingReasonUnschedulable))
 
@@ -901,6 +920,8 @@ func TestHoldEvidence_PausedRowReleasesTheSchedulerHold(t *testing.T) {
 // a pause on the same terms. A deterministic name still being collected
 // is a fact about the Instance, so it takes the paused row and parks the
 // clock on the wait that is real.
+//
+// Cells: instance/Update/Drain/gang.podGroup[Terminating]/before, instance/Update/Drain/spec.pauseTrue/before
 func TestHoldEvidence_PausedRowRecordsTheGangHold(t *testing.T) {
 	input, rec := escalationFixture(pausedRecreate(workloadtypes.WaitingReasonPaused))
 	input.Gangs = gangObservations(0, workloadtypes.GangStateTerminating, gangTerminatingMessage)
@@ -923,6 +944,8 @@ func TestHoldEvidence_PausedRowRecordsTheGangHold(t *testing.T) {
 // source is out of rotation keeps that token — first writer wins between
 // authorities that both state something about the Instance, and only the
 // pause is ordered below them.
+//
+// Cells: instance/Update/Surge/pod.unschedulable[target]/before, instance/Update/Surge/spec.pauseTrue/before
 func TestHoldEvidence_PausedRowKeepsTheIncumbentFact(t *testing.T) {
 	now := time.Now()
 	rows := pausedUpdate(workloadtypes.WaitingReasonSourceUnrouted)
@@ -1373,6 +1396,8 @@ func TestCorrectiveRecovery_SinglePod_RollForward(t *testing.T) {
 // delete names. The corrective replacement lands within that bound, the
 // source serves throughout, and the Instance converges on the corrective
 // revision.
+//
+// Cells: instance/Update/Surge/spec.revision/before
 func TestCorrectiveRecovery_SinglePod_StuckSurgeAbandonedOnBoundedGrace(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.podGrace = 10 * time.Minute
@@ -1430,6 +1455,8 @@ func TestCorrectiveRecovery_SinglePod_StuckSurgeAbandonedOnBoundedGrace(t *testi
 // one start is open at a time from then on, the pod count never rises
 // above the 30 that stood when the budget was lowered, and the fix lands
 // on every Instance.
+//
+// Cells: instance/Failed/spec.revision/before, instance/Failed/gate.deny[Budget]/before
 func TestReconcile_SurgeBudgetLoweredUnderKeptFailedReplacements_CorrectedPushLands(t *testing.T) {
 	const replicas = 24
 	const surgeBefore = 6
@@ -1706,6 +1733,8 @@ func TestCorrectiveRecovery_Gang_RollBack_MidWreckage(t *testing.T) {
 // source Ready on v1 with no wreckage, so a target equal to v1 is already
 // met. The dirty timing is covered by
 // TestCorrectiveRecovery_Gang_RollBack_MidWreckage.
+//
+// Cells: instance/Failed/gate.deny[Held]/before
 func TestCorrectiveRecovery_Gang_RollBack_PostHeld(t *testing.T) {
 	h := newRecoveryHarness(t, true)
 	h.driveToReadyOnV1()
@@ -1782,6 +1811,8 @@ func runFailedRowPass(t *testing.T, in workloadtypes.ReconcileInput, plan worklo
 // by work in flight — a wake-up to schedule, a PodGroup to build, a
 // migration to admit. A Failed row has none of those, so changing any of
 // them reaches it with no reader.
+//
+// Cells: instance/Failed/config.changed[requeue]/before, instance/Failed/config.changed[gangScheduleTimeout]/before, instance/Failed/config.changed[audit]/before
 func TestFailedRow_OperatorConfigChangesLeaveItParked(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1819,6 +1850,8 @@ func TestFailedRow_OperatorConfigChangesLeaveItParked(t *testing.T) {
 // was, so the row's target does not move and the pass has nothing new to
 // act on. The hash check is half the claim — without it, a pass that
 // wrote nothing would only mean the edit never reached the renderer.
+//
+// Cells: instance/Failed/spec.annotationOnly/before
 func TestFailedRow_ExcludedAnnotationEditDoesNotRedriveIt(t *testing.T) {
 	in, plan, target, store, removed := failedRowFixture(t)
 	before := &metav1.ObjectMeta{Annotations: map[string]string{"ome.io/base-model-name": "llama-7b"}}
@@ -1847,6 +1880,8 @@ func TestFailedRow_ExcludedAnnotationEditDoesNotRedriveIt(t *testing.T) {
 // revisions nothing targets anymore. However much history it drops, the
 // block holding this row — which is for a live revision — is never a
 // candidate, and the row itself is not written either way.
+//
+// Cells: instance/Failed/config.changed[retryBlockHistoryLimit]/before
 func TestFailedRow_SupersedePruneKeepsTheBlockItWaitsOn(t *testing.T) {
 	in, plan, target, store, removed := failedRowFixture(t)
 	in.ObservedState.RetryBlocks = append(in.ObservedState.RetryBlocks,
@@ -3023,6 +3058,8 @@ func threeInstancePlan() workloadtypes.ComponentPlan {
 // pass must leave its Waiting token and its zeroed deadline exactly as
 // they were, because escalation only reads holds and re-derives them from
 // live evidence.
+//
+// Cells: instance/Ready/api.invalid/before, instance/Update/Surge/timer.operationDeadline/before
 func TestExecuteErroredOpPassStillEscalatesExpiredDeadline(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
@@ -3121,6 +3158,8 @@ func TestExecuteErroredOpPassStillEscalatesExpiredDeadline(t *testing.T) {
 // restart consumes its decision snapshot without another Pod List. The
 // end-of-pass hold and escalation reads still fail before deriving any
 // evidence, so a read failure never invents a stuck pod or stamps Failed.
+//
+// Cells: instance/Ready/api.throttled[ServiceUnavailable]/before, instance/Update/Surge/timer.operationDeadline/before
 func TestExecuteErroredPodReadDoesNotFabricateStuckEvidence(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
@@ -3197,6 +3236,8 @@ func TestExecuteErroredPodReadDoesNotFabricateStuckEvidence(t *testing.T) {
 // while the restart pass fails for another Instance — a terminal
 // AutoRecover directive naming the suspect node, no RetryBlock, and the
 // born-terminal status mirror.
+//
+// Cells: instance/Ready/api.invalid/before, instance/Create/CreatePods/timer.operationDeadline/before
 func TestExecuteErroredSiblingKeepsRelocationFirstTry(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
@@ -3660,6 +3701,8 @@ const opLessRowRevision = "llama-70b-engine-noop0001"
 // therefore reaches nothing: the promote is the Create pass re-deriving
 // the whole set once the pause clears, not any one of these
 // observations.
+//
+// Cells: instance/Pending/pod.ready[source]/before, instance/Pending/pod.servingOn[source]/before, instance/Pending/pod.servingOff[source]/before, instance/Pending/pod.deleted[source]/before
 func TestPendingRow_PodObservationsAreInert(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -3732,6 +3775,8 @@ func (h *recoveryHarness) flipServing(t *testing.T, idx int32, status corev1.Con
 // nothing would only mean the edit never reached the renderer; the
 // paused fixture is the other half, isolating the edit from the
 // lifecycle work an unpaused index would do anyway.
+//
+// Cells: instance/Empty/spec.annotationOnly/before, instance/Pending/spec.annotationOnly/before, instance/Ready/spec.annotationOnly/before
 func TestOpLessRows_ExcludedAnnotationEditStartsNoWork(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -3795,6 +3840,8 @@ func TestOpLessRows_ExcludedAnnotationEditStartsNoWork(t *testing.T) {
 // missing. An index with no status row at all takes the same path a
 // demoted Pending row takes — nothing about the unpause is special to
 // having a row.
+//
+// Cells: instance/Empty/spec.unpause/before
 func TestUnpause_EmptyIndexIsMaterializedLikeAPendingRow(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.desired.Paused = true
@@ -3820,6 +3867,8 @@ func TestUnpause_EmptyIndexIsMaterializedLikeAPendingRow(t *testing.T) {
 // drops the serving count the coordination gate reads — but neither is
 // a per-Instance transition, so the converged row keeps its phase and
 // stays operation-free through both.
+//
+// Cells: instance/Ready/pod.servingOn[source]/before, instance/Ready/pod.servingOff[source]/before
 func TestReadyRow_ServingGateFlipsStampNoTransition(t *testing.T) {
 	for _, serving := range []bool{true, false} {
 		name := "serving off"
@@ -3864,6 +3913,8 @@ func TestReadyRow_ServingGateFlipsStampNoTransition(t *testing.T) {
 // pause is downgraded to a plain one the restart pass repairs the row at
 // the revision it ran, with the incarnation bump, although the Component's
 // target moved on under the freeze.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-demote, instance/Ready/spec.pauseFreeze/before, instance/Pending/spec.pauseFreeze/before, instance/Pending/spec.pauseTrue/before
 func TestPauseFreeze_RecreatePolicyTotalLossDemotesThenRepairs(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	policy := workloadtypes.RestartPolicyRecreateInstance
@@ -3962,6 +4013,8 @@ func (h *recoveryHarness) podSetSignature() string {
 // pod-loss trigger of RecreateInstanceOnPodRestart and the crash-loop
 // repair that belongs to every policy. Once the pause clears the roll
 // replaces the repaired Instance at the new revision as usual.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-restart, instance/Ready/pod.waiting[CrashLoopBackOff]/before, instance/Ready/spec.pauseTrue/before, instance/Restart/Drain/spec.revision/before
 func TestRepair_RebuildsTheRevisionItStamps_UnderPause(t *testing.T) {
 	recreate := workloadtypes.RestartPolicyRecreateInstance
 	none := workloadtypes.RestartPolicyNone
@@ -4012,6 +4065,8 @@ func TestRepair_RebuildsTheRevisionItStamps_UnderPause(t *testing.T) {
 // image under the stable revision's label, inside the stable revision's
 // Service. The partition keeps one Instance on the stable revision while
 // the other exhausts the held target's attempts.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-restart
 func TestRepair_RebuildsTheRevisionItStamps_HeldTarget(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.replicas = 2
@@ -4062,6 +4117,8 @@ func TestRepair_RebuildsTheRevisionItStamps_HeldTarget(t *testing.T) {
 // label instead. It creates nothing, says so once, and the attempt runs to
 // its deadline; from Failed the ordinary roll replaces the Instance at the
 // current revision once the pause clears.
+//
+// Cells: instance/Restart/Drain/api.notFound/before
 func TestRepair_HoldsWhenTheStampedRevisionIsGone(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.recorder = record.NewFakeRecorder(64)
@@ -4201,6 +4258,8 @@ var crashBoundCases = []crashBoundCase{
 
 // OME stops retrying a crashing revision at the attempt limit until a corrected revision arrives.
 // The retry notice gives the short reason and the instance keeps the container's exit details.
+//
+// Cells: instance/Update/Surge/pod.waiting[CrashLoopBackOff]/before, instance/Update/InPlace/pod.waiting[CrashLoopBackOff]/before, instance/Update/Drain/pod.waiting[CrashLoopBackOff]/before
 func TestCrashLoopBound_NewRevisionCrashesAtStart(t *testing.T) {
 	for _, tc := range crashBoundCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4259,6 +4318,8 @@ func TestCrashLoopBound_NewRevisionCrashesAtStart(t *testing.T) {
 // replacement that reports ContainersReady and then dies before it ever
 // serves: the surge never hands off, the attempt is disposed on the crash
 // loop and counted, and the revision is Held at the bound.
+//
+// Cells: instance/Update/Surge/pod.waiting[CrashLoopBackOff]/before
 func TestCrashLoopBound_NewRevisionCrashesAfterReady(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.driveToReadyOnV1()
@@ -4510,6 +4571,8 @@ func (h *recoveryHarness) promotedPodCrashed(rev *appsv1.ControllerRevision) boo
 // Instance's set, a rebuilt set that comes back serving may admit one
 // more start, and nothing is created once the ladder holds. A corrected
 // revision then lands on every Instance.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[Budget]/before, instance/Update/Surge/gate.deny[Budget]/before
 func TestCrashAfterPromotion_RollHoldsAtTheBudget(t *testing.T) {
 	for _, tc := range rollBudgetCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4647,6 +4710,8 @@ func podReadyTransition(pod *corev1.Pod) time.Time {
 // pod that was restarted keeps its identity with the one restart on its
 // record, no row reads Failed, and restart policy None opens no repair
 // for a container the kubelet restarted.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[Budget]/before
 func TestCrashOnceAfterPromotion_RollResumesWhenTheInstanceServesAgain(t *testing.T) {
 	cases := []struct {
 		name            string
@@ -4862,6 +4927,8 @@ func (h *recoveryHarness) rollStartsOn(image string, rev *appsv1.ControllerRevis
 // A pass inside that window names the Instance in a Budget hold, opens no
 // start and drains no source; the first pass past it releases the slot,
 // and the roll lands the revision on every Instance.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[Budget]/before
 func TestCrashOnceAfterPromotion_RebuiltInstanceServesTheWindowBeforeTheRollResumes(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -4956,6 +5023,8 @@ func TestCrashOnceAfterPromotion_RebuiltInstanceServesTheWindowBeforeTheRollResu
 // revision: at most the budget, plus the one start admitted while the
 // promoted pod still looked healthy, is off it, the running revision
 // keeps serving on the rest, and a corrected revision lands everywhere.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[Budget]/before
 func TestCrashAfterPromotion_RebuiltInstanceDiesAgainInsideTheWindow_NothingStarts(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -5049,6 +5118,8 @@ func TestCrashAfterPromotion_RebuiltInstanceDiesAgainInsideTheWindow_NothingStar
 // crashing pod stayed down or came back between its crashes, no pass
 // reports a hold naming such an Instance, and the corrected revision
 // lands on every Instance.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[Budget]/before
 func TestCorrectedPushAfterAHeldCrash_Converges(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -5162,6 +5233,8 @@ func TestCorrectedPushAfterAHeldCrash_Converges(t *testing.T) {
 // an attempt open beside the held roll, and an attempt that merely polls
 // is not forward progress: the hold stays reported through it. Under
 // SurgeThenDrain the withheld drain is the reported hold.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[Budget]/before
 func TestCrashAfterPromotion_TheHoldIsReportedOnEveryPassWhileTheRollWaits(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -5290,6 +5363,7 @@ func (h *recoveryHarness) requireRebuiltSetNotReadAsRestarted(idx int32) {
 	}
 }
 
+// Cells: instance/Ready/pod.nodeLost[NodeNotReady]/before
 func TestNodeLoss_ServingInstanceIsRebuiltElsewhereUnderTheForceDeletePolicy(t *testing.T) {
 	for _, story := range nodeLossStories() {
 		t.Run(story.name, func(t *testing.T) {
@@ -5366,6 +5440,8 @@ func TestNodeLoss_ServingInstanceIsRebuiltElsewhereUnderTheForceDeletePolicy(t *
 // grace zero, and the Instance is rebuilt on a live node by the path that
 // answers a missing pod under its restart policy. The peer on a live node
 // is untouched throughout.
+//
+// Cells: instance/Ready/pod.nodeLost[NodeGone]/before
 func TestNodeLoss_PodsOnADeletedNodeAreFreedAtOnceWithoutAPolicy(t *testing.T) {
 	for _, story := range nodeLossStories() {
 		t.Run(story.name, func(t *testing.T) {
@@ -5411,6 +5487,7 @@ func TestNodeLoss_PodsOnADeletedNodeAreFreedAtOnceWithoutAPolicy(t *testing.T) {
 	}
 }
 
+// Cells: instance/Ready/pod.nodeLost[NodeNotReady]/before
 func TestNodeLoss_WithoutTheForceDeletePolicyTheInstanceWaitsForItsNode(t *testing.T) {
 	for _, story := range nodeLossStories() {
 		t.Run(story.name, func(t *testing.T) {
@@ -5473,6 +5550,7 @@ func (h *recoveryHarness) servingPodsOf(idx int32) int {
 	return n
 }
 
+// Cells: instance/Ready/pod.nodeLost[NodeNotReady]/before
 // TestNodeLoss_ForceDeleteRunsWhileAnotherRepairWaitsOnAdmission: four
 // single-pod Instances on two nodes, the force-delete policy on. The
 // apiserver cannot reach its pod admission webhook. Instance 0's runner
@@ -5626,6 +5704,8 @@ func (h *recoveryHarness) runAllowingPassErrors(max int, pred func() bool, inv f
 // ledger is one object per owner: a write that loses the race to another
 // Component's pass is retried, and one refused past the retries fails the
 // pass only after the whole set is freed.
+//
+// Cells: instance/Ready/pod.nodeLost[NodeNotReady]/before, instance/Restart/Drain/pod.nodeLost[NodeNotReady]/before
 func TestNodeLoss_WholeGangOnTheDeadNodeIsRebuiltElsewhere(t *testing.T) {
 	policy := &workloadtypes.ForceDeletePolicy{
 		NodeUnreachableThreshold: nodeLossThreshold,
@@ -5712,6 +5792,8 @@ func TestNodeLoss_WholeGangOnTheDeadNodeIsRebuiltElsewhere(t *testing.T) {
 // Instance 0 and then Instance 3. The survivors keep the pods they had,
 // nothing is rebuilt, and the rows settle at the new count. Single pod,
 // and gang where the leader is the pod that leaves rotation.
+//
+// Cells: instance/Ready/spec.replicasDown/before
 func TestScaleDown_RemovesTheInstanceThatServesNothingFirst(t *testing.T) {
 	shapes := []struct {
 		name     string
@@ -5832,6 +5914,8 @@ func TestScaleDown_RemovesTheInstanceThatServesNothingFirst(t *testing.T) {
 // highest index. The survivors keep the pods they had, nothing lands on
 // the cordoned node, and the rows settle at the new count. Single pod,
 // and gang where only the worker sits on the cordoned node.
+//
+// Cells: instance/Ready/spec.replicasDown/before
 func TestScaleDown_RemovesTheInstanceOnACordonedNodeFirst(t *testing.T) {
 	shapes := []struct {
 		name     string
@@ -5933,6 +6017,8 @@ func TestScaleDown_RemovesTheInstanceOnACordonedNodeFirst(t *testing.T) {
 // dead node still counts the members that serve; a gang whose leader is
 // on it serves nothing, whatever its workers read, and publishes no
 // serving pod at all.
+//
+// Cells: instance/Ready/pod.nodeLost[NodeNotReady]/before
 func TestNodeLoss_ServingFollowsThePodReadyCondition(t *testing.T) {
 	recreate := workloadtypes.RestartPolicyRecreateInstance
 	none := workloadtypes.RestartPolicyNone
@@ -6048,6 +6134,8 @@ func (h *recoveryHarness) restartEvents() int {
 // kubelet evidence dates the wedge, so no fresh pod change is needed for
 // the repair to open once the freeze is gone. Single pod under
 // RestartPolicy None, the policy whose only repair is the crash-loop one.
+//
+// Cells: instance/Ready/spec.pauseFreeze/before, instance/Ready/pod.waiting[CrashLoopBackOff]/before, instance/Ready/spec.unpause/boundary@T-ready-crashloop-restart
 func TestPauseFreeze_LiftedOverACrashLoop_OpensTheRepairAtOnce(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.recorder = record.NewFakeRecorder(64)
@@ -6095,6 +6183,8 @@ func TestPauseFreeze_LiftedOverACrashLoop_OpensTheRepairAtOnce(t *testing.T) {
 // gang is rebuilt, Ready and serving at its running revision, and lifting
 // the freeze afterwards changes nothing — no second repair, the same
 // incarnation.
+//
+// Cells: instance/Restart/Drain/spec.pauseFreeze/before, instance/Restart/Drain/spec.unpause/before
 func TestPauseFreeze_LandsOnAnOpenGangRestart_TheRepairFinishesUnderIt(t *testing.T) {
 	h := newRecoveryHarness(t, true)
 	h.recorder = record.NewFakeRecorder(64)
@@ -6138,6 +6228,8 @@ func TestPauseFreeze_LandsOnAnOpenGangRestart_TheRepairFinishesUnderIt(t *testin
 // the gang was running, the pushed revision reaches no pod until the
 // unpause, and the unpause rolls the repaired gang to the fix with no
 // second repair of the revision it was running.
+//
+// Cells: instance/Restart/Drain/spec.pauseTrue/before, instance/Restart/Drain/spec.revision/before, instance/Ready/spec.unpause/boundary@T-ready-surge
 func TestPause_LandsOnAnOpenGangRestart_APushDuringTheHoldRollsItAfterTheUnpause(t *testing.T) {
 	h := newRecoveryHarness(t, true)
 	h.recorder = record.NewFakeRecorder(64)
@@ -6195,6 +6287,8 @@ func TestPause_LandsOnAnOpenGangRestart_APushDuringTheHoldRollsItAfterTheUnpause
 // operation open. Every Component runs the same loop, so the story runs
 // for the engine, the decoder and the router, with the kubelet publishing
 // the stopped pod as Succeeded first and with the pod gone at once.
+//
+// Cells: instance/Ready/pod.phaseTerminal[Succeeded]/before, instance/Ready/pod.deleted[source]/before, instance/Create/CreatePods/pod.unschedulable[source]/before, instance/Restart/Drain/pod.unschedulable[source]/before
 func TestPreemptedPod_ReturnsAndSaysWhyUntilPlaced(t *testing.T) {
 	const noRoom = "0/3 nodes are available: 1 node(s) had untolerated taint(s), 2 Insufficient cpu."
 	components := []workloadtypes.ComponentType{workloadtypes.ComponentEngine, workloadtypes.ComponentDecoder, workloadtypes.ComponentRouter}
@@ -6338,6 +6432,8 @@ func TestPreemptedPod_ReturnsAndSaysWhyUntilPlaced(t *testing.T) {
 // The engine and the decoder run four Instances under both restart
 // policies, the router two under the default, all under the service's
 // own SurgeThenDrain budget of one surge and no unavailability.
+//
+// Cells: instance/Ready/pod.deleted[source]/before, instance/Ready/pod.phaseTerminal[Succeeded]/before, instance/Create/CreatePods/pod.unschedulable[source]/before, instance/Restart/Drain/pod.unschedulable[source]/before
 func TestPreemptedPod_SteadyPDService_RebuildsAndSaysWhy(t *testing.T) {
 	const noRoom = "0/3 nodes are available: 3 node(s) had untolerated taint(s). no new claims to deallocate"
 	none, recreate := workloadtypes.RestartPolicyNone, workloadtypes.RestartPolicyRecreateInstance
@@ -6474,6 +6570,8 @@ func TestPreemptedPod_SteadyPDService_RebuildsAndSaysWhy(t *testing.T) {
 // because the broken set serves nothing, the three peers keep the very
 // pods they served through, no pod beyond the replica count ever exists,
 // and nothing is held, escalated or counted on a ladder.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before, instance/Ready/pod.containerRestart/before
 func TestIdleBreak_RepairIsRecordedBeforeTheInstanceReturns(t *testing.T) {
 	for _, policy := range []workloadtypes.RestartPolicy{workloadtypes.RestartPolicyRecreateInstance, workloadtypes.RestartPolicyNone} {
 		t.Run(string(policy), func(t *testing.T) {
@@ -6560,6 +6658,8 @@ func TestIdleBreak_RepairIsRecordedBeforeTheInstanceReturns(t *testing.T) {
 // over a swap that came second, one pod is alive throughout, and the
 // Instance ends Ready and serving on the fixed revision with nothing
 // escalated or counted on a ladder.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-inplace, instance/Ready/pod.containerRestart/boundary@T-ready-inplace, instance/Update/InPlace/pod.waiting[CrashLoopBackOff]/before, instance/Update/InPlace/pod.containerRestart/before
 func TestSingleInstanceInPlaceRoll_BrokenAtTheBump_EndsServingWithNoRepair(t *testing.T) {
 	for _, policy := range []workloadtypes.RestartPolicy{workloadtypes.RestartPolicyNone, workloadtypes.RestartPolicyRecreateInstance} {
 		for _, afterPatch := range []bool{false, true} {
@@ -6694,6 +6794,8 @@ func (h *recoveryHarness) requireServingOnV1(idx int32, before types.UID) {
 // stuck one, and nothing else. Instances 1 and 2 keep the v1 pods they
 // serve through, the serving count never drops below two, and the retry
 // block for the pushed revision stays on the status.
+//
+// Cells: instance/Failed/spec.replicasDown/before
 func TestScaleWhilePushFailed_ScaleDownRemovesTheStuckInstanceFirst(t *testing.T) {
 	h := newFailedPushHarness(t)
 	before := map[int32]types.UID{}
@@ -6751,6 +6853,8 @@ func TestScaleWhilePushFailed_ScaleDownRemovesTheStuckInstanceFirst(t *testing.T
 // rendered from the pushed revision, and at no point are more pods alive
 // than the four replicas plus the surge budget of one. The three v1 pods
 // keep serving until the ladder is spent and the revision is Held.
+//
+// Cells: instance/Failed/spec.replicasUp/before
 func TestScaleWhilePushFailed_ScaleUpStaysUnderTheCeiling(t *testing.T) {
 	h := newFailedPushHarness(t)
 	before := map[int32]types.UID{}
@@ -6807,6 +6911,8 @@ func TestScaleWhilePushFailed_ScaleUpStaysUnderTheCeiling(t *testing.T) {
 
 // Three prefill Instances keep serving while the decoder holds the group.
 // A fourth waits for release without spending a prefill retry.
+//
+// Cells: instance/Empty/spec.replicasUp/before, instance/Empty/gate.deny[Held]/before, instance/Empty/gate.allow/boundary@T-empty-create
 func TestScaleUpWhileTheRollIsHeld_TheNewInstanceWaitsAsAnEmptySlot(t *testing.T) {
 	h := newFailedPushHarness(t)
 	const decoderHeld = "The decoder stopped after 3 failed image pulls."
@@ -6955,6 +7061,8 @@ func newFailedGangSurgeHarness(t *testing.T) *recoveryHarness {
 // the same wave, the wave's record Holds the revision at its bound of one
 // attempt with the pull failure as its reason, no pod is made on the
 // pushed revision after the scale, and no attempt reopens on the survivor.
+//
+// Cells: instance/Failed/spec.replicasDown/before, instance/Update/GangSurgeTarget/spec.replicasDown/before
 func TestScaleWhileGangSurgeFailed_ScaleDownRetiresTheFailedPairFirst(t *testing.T) {
 	h := newFailedGangSurgeHarness(t)
 	source := h.instance(0)
@@ -7096,6 +7204,8 @@ func newGangPushHarness(t *testing.T, ending gangPushEnding) *recoveryHarness {
 // with the pull failure as its reason, the stuck gang's row reads Failed
 // with no attempt in flight, the healthy gang never leaves rotation, and
 // a corrected push converges both gangs.
+//
+// Cells: instance/Update/Drain/pod.waiting[ImagePullBackOff]/before
 func TestGangPush_UnpullableRevisionIsHeldWithinTheLadder(t *testing.T) {
 	for _, ending := range gangPushEndings {
 		t.Run(ending.name, func(t *testing.T) {
@@ -7193,6 +7303,8 @@ var unpullablePushShapes = []unpullablePushShape{
 // with the pull failure as its reason after exactly one pod set per
 // attempt, and the Instance the roll never reached serves throughout
 // through its original pods.
+//
+// Cells: instance/Update/Drain/pod.waiting[ImagePullBackOff]/before, instance/Failed/timer.retryAt/before
 func TestUnpullablePush_ChargesTheLadderWhateverTheInstanceShape(t *testing.T) {
 	for _, shape := range unpullablePushShapes {
 		t.Run(shape.name, func(t *testing.T) {
@@ -7388,6 +7500,8 @@ func (h *recoveryHarness) instancesFullyServing() int {
 // orderings of the one story: the push seen a pass before the move, under
 // no rollout group and paced by a rolling group's gate, and the push and
 // the move seen in the same pass.
+//
+// Cells: instance/Update/Surge/spec.migrateRequest/before, instance/Ready/spec.migrateRequest/before
 func TestMoveRequestedAsAGangPushLands_FollowsTheInstanceAndCompletes(t *testing.T) {
 	const move = "move-under-push"
 	stories := []struct {
@@ -7566,6 +7680,8 @@ func (h *recoveryHarness) requirePeersOn(idx int32, rev *appsv1.ControllerRevisi
 // row's own rebuild is let through. No repair policy, so the Create pass
 // owns the rebuild. SurgeThenDrain with maxSurge one and RecreatePod with
 // maxUnavailable one: the two arms the budget is charged on.
+//
+// Cells: instance/Ready/pod.deleted[source]/before, instance/Ready/gate.deny[Budget]/before
 func TestPodlessRolledRow_RebuiltUnderTheBudgetItHolds(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -7633,6 +7749,8 @@ func TestPodlessRolledRow_RebuiltUnderTheBudgetItHolds(t *testing.T) {
 // from the target's template under the target's revision label: the
 // revision the roll put it on, not the one its peers still run. The roll
 // then lands on all three.
+//
+// Cells: instance/Ready/pod.deleted[source]/before, instance/Ready/gate.deny[Budget]/before
 func TestPodlessRolledRow_RebuiltAtTheTargetMidRoll(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.replicas = 3
@@ -7841,6 +7959,8 @@ func scaleStuckRecreateToTwo(t *testing.T, h *recoveryHarness, untouched func() 
 // the pull failure as its reason; the failed Instance then leaves in place
 // of the serving one the scale retired, no attempt reopens on a survivor,
 // and the status still reports the push that has not landed.
+//
+// Cells: instance/Update/Drain/spec.replicasDown/before, instance/Ready/spec.replicasDown/before
 func TestScaleWhileRecreateAttemptOpen_LastAttemptEndsHeld(t *testing.T) {
 	ladder := &workloadtypes.RetryPolicy{MaxAttempts: 1, InitialDelay: time.Minute, MaxDelay: 30 * time.Minute, Multiplier: 2}
 	h := newStuckRecreateHarness(t, ladder)
@@ -7871,6 +7991,8 @@ func TestScaleWhileRecreateAttemptOpen_LastAttemptEndsHeld(t *testing.T) {
 // ended under the scale counts as one and the survivors are left alone
 // until the backoff the schedule records for it; the next attempt then
 // opens on a survivor, no sooner.
+//
+// Cells: instance/Update/Drain/spec.replicasDown/before, instance/Ready/spec.replicasDown/before
 func TestScaleWhileRecreateAttemptOpen_BelowTheBoundTheNextAttemptWaits(t *testing.T) {
 	h := newStuckRecreateHarness(t, pushRetryLadder)
 	var due, recordedAt time.Time
@@ -7924,6 +8046,8 @@ func TestScaleWhileRecreateAttemptOpen_BelowTheBoundTheNextAttemptWaits(t *testi
 // TestCrashAfterPromotion_WholeGangComponentMovedSaysWhy pins that rule
 // on two leader+worker gangs under RecreatePod maxUnavailable 1 whose
 // pushed leader comes back Ready between its crashes.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestCrashAfterPromotion_WholeGangComponentMovedSaysWhy(t *testing.T) {
 	const replicas = 2
 	h := newRecoveryHarnessFor(t, true, constants.MainContainerName)
@@ -7996,6 +8120,8 @@ func TestCrashAfterPromotion_WholeGangComponentMovedSaysWhy(t *testing.T) {
 // TestCrashAfterPromotion_GangPushStopsAtItsBudgetAndSaysWhy pins that
 // rule on leader+worker gangs under RecreatePod maxUnavailable 1 and
 // under SurgeThenDrain maxSurge 1.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[Budget]/before, instance/Ready/gate.deny[Held]/before
 func TestCrashAfterPromotion_GangPushStopsAtItsBudgetAndSaysWhy(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -8112,6 +8238,8 @@ func TestCrashAfterPromotion_GangPushStopsAtItsBudgetAndSaysWhy(t *testing.T) {
 // TestSteadyStateBreak_IsRepairedAtOnceAndRecordsNothing pins that rule
 // under both restart policies, on a single-pod Instance and on a
 // leader+worker gang.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before, instance/Ready/pod.containerRestart/before
 func TestSteadyStateBreak_IsRepairedAtOnceAndRecordsNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -8204,6 +8332,8 @@ func TestSteadyStateBreak_IsRepairedAtOnceAndRecordsNothing(t *testing.T) {
 // TestCrashOnceAfterPromotion_IsNeverACrashOfTheRevision pins that rule
 // under both restart policies, on single-pod Instances and on
 // leader+worker gangs, under both rolling budgets.
+//
+// Cells: instance/Ready/pod.containerRestart/before
 func TestCrashOnceAfterPromotion_IsNeverACrashOfTheRevision(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -8321,6 +8451,8 @@ func TestCrashOnceAfterPromotion_IsNeverACrashOfTheRevision(t *testing.T) {
 // TestRunnerKilledOnceAfterReady_IsNeverACrashOfTheRevision pins that
 // rule under both restart policies, on a single-pod Instance and on a
 // leader+worker gang.
+//
+// Cells: instance/Ready/pod.containerRestart/before
 func TestRunnerKilledOnceAfterReady_IsNeverACrashOfTheRevision(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -8421,6 +8553,8 @@ func TestRunnerKilledOnceAfterReady_IsNeverACrashOfTheRevision(t *testing.T) {
 
 // TestRepairWaitingOnPlacement_UpdateInFlightKeepsAdvancing pins that
 // rule under both budgets, past the operation deadline.
+//
+// Cells: instance/Update/Surge/pod.containersReady[target]/before
 func TestRepairWaitingOnPlacement_UpdateInFlightKeepsAdvancing(t *testing.T) {
 	const replicas = int32(3)
 	const deadline = 4 * recoveryStepFloor
@@ -8550,6 +8684,8 @@ func TestRepairWaitingOnPlacement_UpdateInFlightKeepsAdvancing(t *testing.T) {
 // window, so no further source leaves rotation; once the pod has held
 // Ready for the window it serves, the floor lifts and the roll lands the
 // revision on every Instance. The pod keeps its identity throughout.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Update/Surge/gate.deny[Budget]/before
 func TestRunnerKilledTwiceAfterPromotion_ServesTheWindowAndTheRollResumes(t *testing.T) {
 	const replicas = int32(4)
 	// No minReadySeconds: the stuck-pod grace alone is the window.
@@ -8679,6 +8815,8 @@ func TestRunnerKilledTwiceAfterPromotion_ServesTheWindowAndTheRollResumes(t *tes
 // TestCrashAfterPromotion_EverySetDiesOnceAfterReady_LadderSaysWhy pins
 // that rule on single-pod Instances and on leader+worker gangs, under
 // SurgeThenDrain maxSurge 1 and RecreatePod maxUnavailable 1.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[Held]/before
 func TestCrashAfterPromotion_EverySetDiesOnceAfterReady_LadderSaysWhy(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -8847,6 +8985,8 @@ func TestCrashAfterPromotion_EverySetDiesOnceAfterReady_LadderSaysWhy(t *testing
 // budget or floor hold as an Instance not serving); the ladder holds
 // after its attempts and nothing is built past the hold, a rebuild the
 // attempt had already opened when the hold landed included.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[RetryBlock]/before, instance/Ready/gate.deny[Held]/before
 func TestCrashAfterPromotion_RebuildReadBeforeTheExitIsPublished_LadderNamesTheRebuiltSet(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -8998,6 +9138,8 @@ func TestCrashAfterPromotion_RebuildReadBeforeTheExitIsPublished_LadderNamesTheR
 // Failed with an InstanceFailed warning while the set is down, no pod is
 // built past the hold, and the seven held Instances never leave the
 // stable revision.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/timer.retryAt/before, instance/Ready/gate.deny[Held]/before
 func TestCrashAfterPromotion_NoReadinessWindowConfigured_RebuiltSetDeathsCountUntilHeld(t *testing.T) {
 	const (
 		replicas = int32(8)
@@ -9096,6 +9238,8 @@ func TestCrashAfterPromotion_NoReadinessWindowConfigured_RebuiltSetDeathsCountUn
 // A promoted pod that dies under load and comes back between restarts:
 // once the ladder holds, the row reads Failed while the pod is down and
 // Ready naming the loop while it serves, and leaves that state on its own.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[Held]/before, instance/Failed/pod.containersReady[source]/before
 func TestCrashLoopAfterPromotion_HeldRowFollowsItsServingPod(t *testing.T) {
 	const (
 		replicas = 4
@@ -9353,6 +9497,8 @@ func (h *recoveryHarness) terminatingPodsOf(idx int32) []*corev1.Pod {
 // no operation open, and the Component counts every Instance as updated.
 // Every pass here runs with a fresh expectations cache, which is all a
 // restarted manager loses between passes.
+//
+// Cells: instance/Update/Surge/spec.revision/before, instance/Update/Surge/ctrl.crash/boundary@T-surge-abandon-superseded
 func TestRollbackOverSurge_ResumedManagerClosesTheAbandonedSurge(t *testing.T) {
 	const replicas = int32(2)
 	h := newRecoveryHarness(t, false)
@@ -9420,6 +9566,8 @@ func TestRollbackOverSurge_ResumedManagerClosesTheAbandonedSurge(t *testing.T) {
 // is not counted updated until the replacement gang is gone and the source
 // is reset. Each pass starts with a fresh expectations cache, as a
 // restarted manager does, and recomputes the rollup from status alone.
+//
+// Cells: instance/Update/Surge/spec.revision/before, instance/Update/GangSurgeTarget/spec.revision/before, instance/Update/Surge/ctrl.crash/boundary@T-surge-abandon-superseded, instance/Update/GangSurgeTarget/ctrl.crash/before
 func TestRollbackOverGangSurge_ResumedManagerKeepsTheRolloutOpenUntilTheReplacementIsGone(t *testing.T) {
 	const replicas = int32(2)
 	h := newRecoveryHarness(t, true)
@@ -9517,6 +9665,8 @@ func (h *recoveryHarness) gangSurgeMarker() *workloadtypes.InstanceStatus {
 // created again and no repair opens on a bumped Instance. A rebuild that
 // has created no pod yet renders the fix; a rebuilt set that exists
 // finishes on the revision it carries and the roll replaces it at the fix.
+//
+// Cells: instance/Ready/spec.policyTuning[restartPolicy]/before, instance/Ready/pod.containerRestart/boundary@T-ready-surge, instance/Restart/Drain/spec.revision/before
 func TestPolicyFlipMidHold_FixLandsWithoutRebuildingTheBrokenRevision(t *testing.T) {
 	cases := []struct {
 		name string
@@ -9872,6 +10022,7 @@ func laterOf(a, b time.Time) time.Time {
 	return a
 }
 
+// Cells: instance/Ready/timer.forceDelete[nodeUnreachable]/before, instance/Ready/timer.forceDelete[overdueSlack]/before, instance/Failed/timer.forceDelete[nodeUnreachable]/before, instance/Failed/timer.forceDelete[overdueSlack]/before, instance/Update/GangSurgeTargetCleanup/timer.forceDelete[nodeUnreachable]/before, instance/Update/GangSurgeTargetCleanup/timer.forceDelete[overdueSlack]/before
 func TestForceDelete_DrainedPodNoOperationWaitsOnIsSweptAtThePolicyBoundary(t *testing.T) {
 	for _, story := range abandonedReplacementStories() {
 		t.Run(story.name, func(t *testing.T) {
@@ -9968,6 +10119,7 @@ func TestForceDelete_DrainedPodNoOperationWaitsOnIsSweptAtThePolicyBoundary(t *t
 	}
 }
 
+// Cells: instance/Ready/timer.forceDelete[nodeUnreachable]/before, instance/Failed/timer.forceDelete[nodeUnreachable]/before
 func TestForceDelete_WithoutThePolicyADrainedPodOnADeadNodeWaitsForItsKubelet(t *testing.T) {
 	for _, story := range abandonedReplacementStories() {
 		if story.nodeDiesBefore {
@@ -10126,6 +10278,8 @@ func drainFakeEvents(rec *record.FakeRecorder) []string {
 // behind the budget; a parked gang whose leader is down serves nothing
 // and is taken first instead
 // (TestCrashLoopAfterPromotion_ParkedGangWithItsLeaderDownIsRebuiltFirst).
+//
+// Cells: instance/Failed/pod.containersReady[source]/before, instance/Failed/spec.revision/before, instance/Ready/gate.deny[Held]/before
 func TestCrashLoopAfterPromotion_ParkedGangFollowsItsSetThroughTheCorrectedRoll(t *testing.T) {
 	const replicas = 2
 	h := newRecoveryHarnessFor(t, true, constants.MainContainerName)
@@ -10209,6 +10363,8 @@ func TestCrashLoopAfterPromotion_ParkedGangFollowsItsSetThroughTheCorrectedRoll(
 // budget. Counting the gang's Ready worker as serving would put the gang's
 // own outage against its rebuild and, under maxUnavailable 1, deny the
 // only start that can end it on every pass.
+//
+// Cells: instance/Failed/spec.revision/before
 func TestCrashLoopAfterPromotion_ParkedGangWithItsLeaderDownIsRebuiltFirst(t *testing.T) {
 	const replicas = 2
 	h := newRecoveryHarnessFor(t, true, constants.MainContainerName)
@@ -10299,6 +10455,8 @@ func TestCrashLoopAfterPromotion_ParkedGangWithItsLeaderDownIsRebuiltFirst(t *te
 // its attempt rebuilds every Instance that crashed on the revision, one
 // rebuild at a time, and the hold that announces the attempt names each
 // of them, so every rebuild is one the status announced before it opened.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[Budget]/before, instance/Ready/gate.deny[Held]/before
 func TestCrashLoopAfterPromotion_TheLadderNamesEveryInstanceItsAttemptRebuilds(t *testing.T) {
 	const replicas = 4
 	h := newRecoveryHarnessFor(t, false, constants.MainContainerName)
@@ -10418,6 +10576,8 @@ func TestCrashLoopAfterPromotion_TheLadderNamesEveryInstanceItsAttemptRebuilds(t
 // Ready, on the crashing revision and naming the gang whose pushed pod
 // restarted: the Budget hold, or the revision's ladder once it has
 // counted the crash, so status says why the roll parked at once.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[Budget]/before, instance/Ready/gate.deny[RetryBlock]/before
 func TestCrashAfterPromotion_FullyRolledGangSaysWhyWithinACadence(t *testing.T) {
 	const replicas = 2
 	h := newRecoveryHarnessFor(t, true, constants.MainContainerName)
@@ -10505,6 +10665,8 @@ func TestCrashAfterPromotion_FullyRolledGangSaysWhyWithinACadence(t *testing.T) 
 // itself. No row parks Failed and no RetryHeld warning is raised before
 // the ladder has spent its attempts; once it has, the row the hold parks
 // reads Failed with an InstanceFailed warning.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/gate.deny[RetryBlock]/before, instance/Ready/gate.deny[Held]/before
 func TestCrashAfterPromotion_FullyRolledGangLadderSaysWhyFromItsFirstRebuild(t *testing.T) {
 	for _, tc := range []struct {
 		strategy workloadtypes.UpdateStrategyType
@@ -10694,6 +10856,8 @@ func unreadyVictimHarnessUnder(t *testing.T, gang bool, policy *workloadtypes.Re
 // roll after it within the budget; no repair opens under either restart
 // policy. RecreatePod and InPlaceIfPossible, under None and
 // RecreateInstanceOnPodRestart.
+//
+// Cells: instance/Ready/pod.runningNotReady[source]/boundary@T-ready-recreate, instance/Ready/pod.runningNotReady[source]/boundary@T-ready-inplace, instance/Ready/pod.containersNotReady[source]/before, instance/Ready/spec.revision/before
 func TestReconcile_UnreadyVictimPastTheWindow_DrainFirstRollTakesItFirst(t *testing.T) {
 	const replicas = 4
 	for _, policy := range unreadyRollPolicies {
@@ -10742,6 +10906,8 @@ func TestReconcile_UnreadyVictimPastTheWindow_DrainFirstRollTakesItFirst(t *test
 // follow within the budget; no repair opens under either restart policy.
 // RecreatePod and InPlaceIfPossible, under None and
 // RecreateInstanceOnPodRestart.
+//
+// Cells: instance/Ready/gate.deny[Plan]/before, instance/Ready/pod.runningNotReady[source]/boundary@T-ready-recreate, instance/Ready/pod.runningNotReady[source]/boundary@T-ready-inplace
 func TestReconcile_UnpinnedPlanHoldsTheDarkInstanceToo(t *testing.T) {
 	const replicas = 4
 	for _, policy := range unreadyRollPolicies {
@@ -10804,6 +10970,8 @@ func TestReconcile_UnpinnedPlanHoldsTheDarkInstanceToo(t *testing.T) {
 // throughout, and the Instance the roll replaced serves again. No repair
 // opens under either restart policy. Standalone and listed in a rollout
 // group, under None and RecreateInstanceOnPodRestart.
+//
+// Cells: instance/Ready/pod.runningNotReady[source]/boundary@T-ready-surge, instance/Update/Surge/spec.revision/before, instance/Ready/spec.revision/before
 func TestRollback_OverAnUnreadyVictimPastTheWindow_SettlesOnTheStartingRevision(t *testing.T) {
 	const replicas = 4
 	for _, policy := range unreadyRollPolicies {
@@ -10873,6 +11041,8 @@ func podUIDsOf(pods []*corev1.Pod) string {
 // attempt is charged to the running revision's ladder and the peers are
 // untouched. Single-pod and gang Instances, under each policy and under
 // the shape's default.
+//
+// Cells: instance/Ready/pod.runningNotReady[source]/before, instance/Ready/pod.containersNotReady[source]/before, instance/Ready/timer.stuckPodGrace/before
 func TestReconcile_IdleInstanceUnreadyPastTheWindow_NoPolicyRebuildsIt(t *testing.T) {
 	const replicas = 3
 	none, recreate := workloadtypes.RestartPolicyNone, workloadtypes.RestartPolicyRecreateInstance
@@ -10936,6 +11106,8 @@ func TestReconcile_IdleInstanceUnreadyPastTheWindow_NoPolicyRebuildsIt(t *testin
 // policy None. Standalone, and listed in a rollout group for the surge
 // strategy, whose gate paces surges alone; a gated drain-first push
 // inside the grace is held by the gate until the pod is dark.
+//
+// Cells: instance/Ready/pod.containersNotReady[source]/before, instance/Ready/spec.revision/boundary@T-ready-surge, instance/Ready/spec.revision/boundary@T-ready-recreate, instance/Ready/spec.revision/boundary@T-ready-inplace
 func TestReconcile_UnreadyVictimInsideTheWindow_RollTakesItFirst(t *testing.T) {
 	const replicas = 4
 	for _, sc := range offTargetStrategies[:3] {
@@ -10963,6 +11135,8 @@ func TestReconcile_UnreadyVictimInsideTheWindow_RollTakesItFirst(t *testing.T) {
 // serving gang is untouched and in rotation, before the leader's grace
 // has run, and the roll settles within its budget with both gangs
 // serving; no repair opens under policy None.
+//
+// Cells: instance/Ready/pod.containersNotReady[source]/before, instance/Ready/spec.revision/boundary@T-ready-recreate, instance/Ready/spec.revision/boundary@T-ready-inplace
 func TestReconcile_UnreadyGangLeaderInsideTheWindow_RollTakesItFirst(t *testing.T) {
 	const replicas = 2
 	for _, sc := range offTargetStrategies[1:3] {
@@ -11032,6 +11206,8 @@ func requireUnreadyVictimRollsFirstInsideTheWindow(t *testing.T, h *recoveryHarn
 // verdict as it publishes a hold. Under SurgeThenDrain maxSurge 1 and
 // RecreatePod maxUnavailable 1, on four engine Instances and on two
 // router Instances, which run the same loop.
+//
+// Cells: instance/Ready/pod.deleted[source]/before, instance/Ready/pod.phaseTerminal[Succeeded]/before, instance/Ready/pod.evicted/before, instance/Ready/gate.deny[Budget]/before
 func TestSteadyService_PodLossHoldClearsOnceTheInstanceServesAgain(t *testing.T) {
 	const repetitions = 3
 	components := []struct {
@@ -11130,6 +11306,8 @@ func TestSteadyService_PodLossHoldClearsOnceTheInstanceServesAgain(t *testing.T)
 // after pass: a converged subject whose ladder gave up on its revision
 // says so rather than reading idle, and the status writer publishes what
 // the pass reports.
+//
+// Cells: instance/Ready/gate.deny[Held]/before
 func TestConvergedSubject_HeldLadderOnItsRevisionIsReportedWithNothingToRun(t *testing.T) {
 	const replicas = int32(4)
 	h := newRecoveryHarness(t, false)
@@ -11232,6 +11410,8 @@ func (h *recoveryHarness) unreadyInsideGraceAt(idx int32, at time.Time) bool {
 // victim's row stays Ready with its serving and ready counts below its
 // pod count while its cause stays. No repair opens under either restart
 // policy, and the capacity floor the fault lowered holds throughout.
+//
+// Cells: instance/Ready/pod.runningNotReady[source]/after@T-ready-surge, instance/Ready/pod.runningNotReady[source]/after@T-ready-recreate, instance/Ready/pod.runningNotReady[source]/after@T-ready-inplace, instance/Ready/pod.runningNotReady[source]/after@T-ready-rollback-surge, instance/Ready/pod.runningNotReady[source]/after@T-ready-rollback-recreate, instance/Ready/pod.runningNotReady[source]/after@T-ready-rollback-inplace, instance/Ready/pod.runningNotReady[source]/boundary@T-ready-surge, instance/Ready/pod.runningNotReady[source]/boundary@T-ready-recreate, instance/Ready/pod.runningNotReady[source]/boundary@T-ready-inplace, instance/Ready/gate.deny[Budget]/before, instance/Update/Surge/gate.deny[Budget]/before, instance/Update/Surge/spec.revision/before, instance/Ready/spec.revision/before
 func TestReconcile_RollOverADarkInstanceOnTheTarget_ReachesItsEndAndTheRollbackLands(t *testing.T) {
 	const replicas = 4
 	for _, policy := range unreadyRollPolicies {
@@ -11307,6 +11487,8 @@ func TestReconcile_RollOverADarkInstanceOnTheTarget_ReachesItsEndAndTheRollbackL
 // nothing costs no capacity, with both peers still serving v1, then on the
 // peers one at a time; nothing rebuilds the crashing revision once the fix is
 // the target and no repair opens on the parked Instance.
+//
+// Cells: instance/Update/Drain/pod.waiting[CrashLoopBackOff]/before, instance/Update/Parked/gate.deny[Held]/before, instance/Update/Parked/spec.revision/before, instance/Failed/spec.revision/before
 func TestOneDownNoSurge_BadPushParksOneInstanceAndTheFixLandsThereFirst(t *testing.T) {
 	const replicas = 3
 	h := offTargetCrashHarness(t, false, workloadtypes.UpdateStrategyRecreatePod, 0, 1, workloadtypes.RestartPolicyNone, replicas)
@@ -11410,6 +11592,8 @@ func TestOneDownNoSurge_BadPushParksOneInstanceAndTheFixLandsThereFirst(t *testi
 // phase keeps following the pods. The next attempt replaces the pods as a
 // fresh recreate, the Instance the roll never reached serves throughout,
 // and a corrected revision lands through the ordinary roll.
+//
+// Cells: instance/Update/Drain/timer.operationDeadline/before, instance/Failed/pod.containersReady[source]/before, instance/Update/Parked/pod.containersNotReady[source]/before, instance/Update/Parked/pod.waiting[CrashLoopBackOff]/before, instance/Update/Parked/gate.deny[Held]/before, instance/Update/Parked/timer.retryAt/before, instance/Failed/timer.retryAt/before
 func TestCrashBeforePromotion_DisposedRollAttemptFollowsItsPods(t *testing.T) {
 	for _, shape := range []struct {
 		name     string
@@ -11678,6 +11862,8 @@ func (h *recoveryHarness) livePodOnRevision(rev *appsv1.ControllerRevision) bool
 // budget, and the roll completes with every Instance serving on the new
 // revision; no repair opens under policy None. Standalone and listed in a
 // rollout group whose gate waives an in-place start.
+//
+// Cells: instance/Ready/pod.runningNotReady[source]/boundary@T-ready-recreate, instance/Ready/spec.revision/boundary@T-ready-recreate, instance/Update/InPlace/timer.stuckPodGrace/before
 func TestReconcile_MetadataPushOverADarkInstance_InPlaceStepRecreatesIt(t *testing.T) {
 	const replicas = 4
 	for _, shape := range []struct {
@@ -11872,6 +12058,8 @@ func (h *recoveryHarness) requireFreshAttemptLands(parkedSet map[string]bool) {
 // parked attempt and reads Failed, no member is marked serving, the
 // ladder keeps its count, and the fresh attempt the ladder admits
 // replaces the set and promotes.
+//
+// Cells: instance/Failed/Parked/pod.containersReady[source]/before, instance/Failed/Parked/pod.ready[source]/before
 func TestParkedRecreate_HealedSetIsNotPromotedByTheCreatePass(t *testing.T) {
 	for _, shape := range []struct {
 		name     string
@@ -11919,6 +12107,8 @@ func TestParkedRecreate_HealedSetIsNotPromotedByTheCreatePass(t *testing.T) {
 // Instance serves on the start; with the cause outliving every pod of the
 // Instance, each fresh set serves and goes dark again, and the row ends
 // Ready with its serving count below its pod count, held behind by nothing.
+//
+// Cells: instance/Ready/pod.runningNotReady[source]/after@T-ready-recreate, instance/Ready/pod.runningNotReady[source]/after@T-ready-rollback-recreate, instance/Ready/spec.revision/before
 func TestRollback_AtTheLastStepOfAMetadataRollOverADarkInstance_Lands(t *testing.T) {
 	const replicas = 4
 	for _, cause := range []struct {
@@ -12089,6 +12279,8 @@ func (h *recoveryHarness) gangHandedOver(surgeIdx int32, pinned string) func() b
 // on its pin: the replacement keeps serving through the rollback, is
 // promoted once the drained source is gone, and the rolled-back target then
 // re-enters with a fresh surge from the promoted gang.
+//
+// Cells: instance/Failed/GangSurgeDrain/spec.rollbackTarget[set]/before
 func TestFailedGangSurgeAtDrainStep_RollbackKeepsTheReplacementAndFinishesTheHandoff(t *testing.T) {
 	h, surgeIdx, replacement := failedGangSurgeAtDrainStep(t)
 	kept := h.gangHandoffKept(surgeIdx, replacement)
@@ -12114,6 +12306,8 @@ func TestFailedGangSurgeAtDrainStep_RollbackKeepsTheReplacementAndFinishesTheHan
 // serving, the handoff finishes under the pinned strategy, and the failed
 // attempt charges no ladder; the edit reaches the Instance at its next
 // attempt.
+//
+// Cells: instance/Failed/GangSurgeDrain/spec.strategy/before
 func TestFailedGangSurgeAtDrainStep_StrategyEditKeepsTheReplacementAndFinishesTheHandoff(t *testing.T) {
 	h, surgeIdx, replacement := failedGangSurgeAtDrainStep(t)
 	kept := h.gangHandoffKept(surgeIdx, replacement)
@@ -12143,6 +12337,8 @@ func TestFailedGangSurgeAtDrainStep_StrategyEditKeepsTheReplacementAndFinishesTh
 // running revision beside the parked leader on the pushed one, the row
 // keeps the parked attempt, and the fresh attempt rebuilds both members
 // at the pushed revision.
+//
+// Cells: instance/Failed/Parked/pod.deleted[source]/before
 func TestParkedRecreate_LostGangMemberIsNotRefilledBesideTheParkedSet(t *testing.T) {
 	h := newParkedRecreateHarness(t, true, nil)
 	parkedSet := podIdentities(h.podsOf(0))
@@ -12172,6 +12368,8 @@ func TestParkedRecreate_LostGangMemberIsNotRefilledBesideTheParkedSet(t *testing
 // the row: the pass that force-deletes the worker rebuilds nothing, the
 // row keeps the parked attempt, and the fresh attempt the ladder admits
 // rebuilds the gang at the pushed revision.
+//
+// Cells: instance/Failed/Parked/pod.terminating[source]/before, instance/Failed/Parked/timer.forceDelete[overdueSlack]/before, instance/Failed/Parked/timer.forceDelete[nodeUnreachable]/before
 func TestParkedRecreate_ForceDeletedMemberIsNotRecreatedInTheSweepsPass(t *testing.T) {
 	h := newParkedRecreateHarness(t, true, func(h *recoveryHarness) {
 		h.useNodes("node-a", "node-b")
@@ -12231,6 +12429,8 @@ func TestParkedRecreate_ForceDeletedMemberIsNotRecreatedInTheSweepsPass(t *testi
 // recycle while a live member remains: no Create attempt opens, nothing
 // is rebuilt at the running revision, and the fresh attempt the ladder
 // admits drains the dead leader with the rest and rebuilds the gang.
+//
+// Cells: instance/Failed/Parked/pod.phaseTerminal[Failed]/before
 func TestParkedRecreate_TerminalMemberDoesNotOpenACreateAttempt(t *testing.T) {
 	h := newParkedRecreateHarness(t, true, nil)
 	parkedSet := podIdentities(h.podsOf(0))
@@ -12323,6 +12523,8 @@ func (h *recoveryHarness) requireFailedSourceUntouched(source *corev1.Pod) {
 // beside the Failed source. A replacement becoming runtime-ready does not
 // rescue a Failed source: the row stays Failed on the running revision,
 // the source alone serves, and the replacement is never marked serving.
+//
+// Cells: instance/Failed/pod.containersReady[target]/before, instance/Failed/pod.ready[target]/before, instance/Update/Surge/pod.ready[target]/after@T-surge-stuckgrace
 func TestHeldSurge_LateReadyReplacementIsNotAdoptedByTheCreatePass(t *testing.T) {
 	h := newHeldSurgeHarness(t)
 	source := h.servingPods()[0]
@@ -12348,6 +12550,8 @@ func TestHeldSurge_LateReadyReplacementIsNotAdoptedByTheCreatePass(t *testing.T)
 // return the row to Ready: it stays Failed with no operation on the
 // running revision while the Held block stands, and only the roll may
 // move it from there.
+//
+// Cells: instance/Failed/pod.terminating[target]/before, instance/Failed/pod.deleted[target]/before
 func TestHeldSurge_SourceLeftAloneStaysFailedWhileTheHoldStands(t *testing.T) {
 	h := newHeldSurgeHarness(t)
 	source := h.servingPods()[0]
@@ -12376,6 +12580,8 @@ func TestHeldSurge_SourceLeftAloneStaysFailedWhileTheHoldStands(t *testing.T) {
 // active ordinal and leaves the terminating alien to the sweep, and nothing
 // touches the serving pod or removes the drained one before the policy
 // boundary.
+//
+// Cells: instance/Failed/spec.revision/before, instance/Failed/pod.terminating[target]/before
 func TestFailedSurgeSource_RolledBackReturnsToReadyWhileItsWreckageTerminates(t *testing.T) {
 	story := abandonedReplacementStory{name: "single pod, the node dies after the drain"}
 	policy := &workloadtypes.ForceDeletePolicy{NodeUnreachableThreshold: abandonedPodThreshold, OverdueSlack: abandonedPodSlack}
@@ -12413,6 +12619,8 @@ func TestFailedSurgeSource_RolledBackReturnsToReadyWhileItsWreckageTerminates(t 
 // The escalation judges an attempt on the observation the pass opened
 // with; a promote the same pass lands from a fresher read wins, and the
 // deadline stamp leaves the promoted row alone.
+//
+// Cells: instance/Update/InPlace/timer.operationDeadline/boundary@T-inplace-ready
 func TestDeadlineOnThePromotePass_InPlaceRowStaysReady(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.retryPolicy = nil
@@ -12448,6 +12656,7 @@ func TestDeadlineOnThePromotePass_InPlaceRowStaysReady(t *testing.T) {
 	}
 }
 
+// Cells: instance/Update/SurgeDrain/timer.operationDeadline/boundary@T-surgedrain-promote
 func TestDeadlineOnThePromotePass_SinglePodSurgeRowStaysReady(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.routed = true
@@ -12494,6 +12703,7 @@ func TestDeadlineOnThePromotePass_SinglePodSurgeRowStaysReady(t *testing.T) {
 	}
 }
 
+// Cells: instance/Create/CreatePods/timer.operationDeadline/boundary@T-create-ready
 func TestDeadlineOnThePromotePass_CreateRowStaysReady(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.lifecycle.InstanceReadyTimeout = &metav1.Duration{Duration: 30 * time.Minute}
@@ -12531,6 +12741,8 @@ func TestDeadlineOnThePromotePass_CreateRowStaysReady(t *testing.T) {
 // endpoint-convergence window before deleting it; a deadline that elapses
 // inside that window, with the replacement Ready and routed, finds the
 // Instance serving and fails nothing.
+//
+// Cells: instance/Update/SurgeDrain/timer.operationDeadline/before
 func TestDeadlineInsideTheSurgeDrainWindow_DoesNotFailTheSurge(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.routed = true
@@ -12588,6 +12800,8 @@ func TestDeadlineInsideTheSurgeDrainWindow_DoesNotFailTheSurge(t *testing.T) {
 // fresh deadline with the retry counted on the operation, without waiting
 // out the ladder's backoff, and the hand-over finishes on the pinned
 // revision.
+//
+// Cells: instance/Update/SurgeDrain/pod.deleted[target]/before, instance/Failed/GangSurgeDrain/pod.deleted[target]/before, instance/Failed/GangSurgeDrain/timer.retryAt/before, instance/Update/GangSurgeTarget/pod.deleted[target]/before
 func TestGangSurgeAfterHandover_ReplacementLostIsRebuiltUnderAFreshDeadlineAndCounted(t *testing.T) {
 	h, surgeIdx := gangSurgeHandedOver(t)
 	before := *h.instance(0).Operation
@@ -12618,6 +12832,8 @@ func TestGangSurgeAfterHandover_ReplacementLostIsRebuiltUnderAFreshDeadlineAndCo
 // loss closes the attempt as a whole loss does and counts it; the surviving
 // member keeps serving; the next pass rebuilds the member at once under a
 // fresh deadline, and the hand-over finishes on the pinned revision.
+//
+// Cells: instance/Update/SurgeDrain/pod.deleted[target]/before, instance/Failed/GangSurgeDrain/pod.deleted[target]/before, instance/Update/GangSurgeTarget/pod.deleted[target]/before
 func TestGangSurgeAfterHandover_LostMemberIsRebuiltUnderAFreshDeadlineAndCounted(t *testing.T) {
 	h, surgeIdx := gangSurgeHandedOver(t)
 	before := *h.instance(0).Operation
@@ -12657,6 +12873,8 @@ func TestGangSurgeAfterHandover_LostMemberIsRebuiltUnderAFreshDeadlineAndCounted
 // the ladder's backoff comes due: the pair ends, the source gang returns to
 // rotation on the starting revision with its drain hold lifted, the marker
 // is removed, and no pod of the withdrawn revision is created again.
+//
+// Cells: instance/Failed/GangSurgeDrain/spec.revision/before, instance/Failed/GangSurgeDrain/timer.retryAt/before
 func TestGangSurgeAfterHandover_ReplacementLostThenRollbackEndsThePairOnTheStartingRevision(t *testing.T) {
 	h, surgeIdx := gangSurgeHandedOver(t)
 	h.losePods(surgeIdx)
@@ -12712,6 +12930,8 @@ func TestGangSurgeAfterHandover_ReplacementLostThenRollbackEndsThePairOnTheStart
 // attempt on the revision it ran, which is the roll target again, and the
 // Create pass rebuilds the gang there without a repair; no pod of the
 // withdrawn revision is created again.
+//
+// Cells: instance/Failed/GangSurgeDrain/spec.revision/before, instance/Failed/GangSurgeDrain/timer.retryAt/before
 func TestGangSurgeAfterHandover_ReplacementLostWithSourceGoneThenRollbackRebuildsAtTheTarget(t *testing.T) {
 	h, surgeIdx := gangSurgeHandedOver(t)
 	sourceGone := func() bool { return len(h.podsOf(0)) == 0 && h.instance(0) != nil && h.instance(0).Operation != nil }
@@ -12766,6 +12986,8 @@ func (h *recoveryHarness) noPodOnRevisionInvariant(rev *appsv1.ControllerRevisio
 // Failed, the recycle is counted once, no wave lands on the pinned
 // revision's ladder, nothing is announced as a rebuilt replacement, and
 // the hand-over finishes with the whole gang on the pinned revision.
+//
+// Cells: instance/Update/SurgeDrain/pod.phaseTerminal[Succeeded]/before, instance/Update/SurgeDrain/pod.deleted[target]/before
 func TestGangSurgeAfterHandover_RecycledMemberIsRecreatedAtOnce(t *testing.T) {
 	for _, runner := range []string{"leader", "worker"} {
 		t.Run(runner, func(t *testing.T) {
@@ -12838,6 +13060,8 @@ func (h *recoveryHarness) deleteExitingClean(pod *corev1.Pod) {
 // the pinned revision: the pair is abandoned, the Instance is marked Failed
 // with no attempt, and nothing is rebuilt until a corrected revision or an
 // operator reset.
+//
+// Cells: instance/Update/SurgeDrain/pod.deleted[target]/before, instance/Failed/GangSurgeDrain/pod.deleted[target]/before
 func TestGangSurgeAfterHandover_ReplacementLostAgainHoldsTheRevisionAndFailsTheInstance(t *testing.T) {
 	h, surgeIdx := gangSurgeHandedOver(t)
 	h.losePods(surgeIdx)
@@ -12897,6 +13121,8 @@ func TestGangSurgeAfterHandover_ReplacementLostAgainHoldsTheRevisionAndFailsTheI
 // a new loss: the ladder shows the one wave the loss counted, the source
 // stays as the loss left it, and the third pass creates the members and
 // re-arms the attempt under a fresh deadline.
+//
+// Cells: instance/Failed/GangSurgeDrain/api.throttled[TooManyRequests]/before, instance/Failed/GangSurgeDrain/pod.deleted[target]/before, instance/Failed/GangSurgeDrain/timer.retryAt/before
 func TestGangSurgeAfterHandover_ThrottledRebuildChargesNoFurtherWave(t *testing.T) {
 	h, surgeIdx := gangSurgeHandedOver(t)
 	before := *h.instance(0).Operation
@@ -12951,6 +13177,8 @@ func TestGangSurgeAfterHandover_ThrottledRebuildChargesNoFurtherWave(t *testing.
 // doubles the capacity asked for and serves nothing. Nor does the name
 // freeing re-drive the attempt: the row stays Failed with its Create
 // kept until the reset mailbox or a corrective revision arrives.
+//
+// Cells: instance/Failed/Create/ctrl.resync/before, instance/Failed/Create/gang.podGroup[Deleted]/before
 func TestGangVerdict_FailedCreateOpensNoSurgeToTheSameRevision(t *testing.T) {
 	h := newRecoveryHarness(t, true)
 	h.useStrategy(workloadtypes.UpdateStrategySurgeThenDrain)
@@ -13005,6 +13233,8 @@ func TestGangVerdict_FailedCreateOpensNoSurgeToTheSameRevision(t *testing.T) {
 // the incarnation where the verdict found it and announces the conflict
 // no second time; the row waits for the reset mailbox or a corrective
 // revision.
+//
+// Cells: instance/Failed/Drain/ctrl.resync/before, instance/Failed/Drain/gang.podGroup[Deleted]/before
 func TestGangVerdict_FailedRecreateIsNotRedrivenOnItsOwn(t *testing.T) {
 	h := newRecoveryHarness(t, true)
 	h.useStrategy(workloadtypes.UpdateStrategyRecreatePod)
@@ -13057,6 +13287,8 @@ func TestGangVerdict_FailedRecreateIsNotRedrivenOnItsOwn(t *testing.T) {
 // kept Create with a recreate at the new revision, no surge, since the
 // row never ran a revision and has no source to keep, and the gang is
 // rebuilt at its own index and promoted on the corrective revision.
+//
+// Cells: instance/Failed/Create/spec.revision/before
 func TestGangVerdict_CorrectiveRevisionResumesTheFailedCreate(t *testing.T) {
 	h := newRecoveryHarness(t, true)
 	h.useStrategy(workloadtypes.UpdateStrategySurgeThenDrain)
@@ -13120,6 +13352,8 @@ func (h *recoveryHarness) noLivePodOnRevision(rev *appsv1.ControllerRevision) fu
 // converges. Nothing is rebuilt at the withdrawn revision: the roll ends,
 // the source returns to rotation on the starting revision with the pod it
 // had, and the row is Ready there.
+//
+// Cells: instance/Update/SurgeDrain/spec.revision/before, instance/Update/SurgeDrain/pod.deleted[target]/before
 func TestSurgeAfterHandover_RollbackThenReplacementLostEndsTheRollOnTheStartingRevision(t *testing.T) {
 	h := surgeHandedOver(t)
 	source, replacement := h.podsOfOnImage(0, goodImage), h.podsOfOnImage(0, fixedImage)
@@ -13160,6 +13394,8 @@ func TestSurgeAfterHandover_RollbackThenReplacementLostEndsTheRollOnTheStartingR
 // ends with the source back in rotation on the starting revision, and the
 // corrected revision rolls from there through the ordinary gates until the
 // Instance serves it; no pod of the withdrawn revision is created again.
+//
+// Cells: instance/Update/SurgeDrain/spec.revision/before, instance/Update/SurgeDrain/pod.deleted[target]/before
 func TestSurgeAfterHandover_CorrectivePushThenReplacementLostRollsToTheCorrectedRevision(t *testing.T) {
 	h := surgeHandedOver(t)
 	replacement := h.podsOfOnImage(0, fixedImage)
@@ -13196,6 +13432,8 @@ func TestSurgeAfterHandover_CorrectivePushThenReplacementLostRollsToTheCorrected
 // re-enters Failed with no attempt on the revision it ran, and the Create
 // pass rebuilds the Instance there without a repair; no pod of the
 // withdrawn revision is created again.
+//
+// Cells: instance/Update/SurgeDrain/pod.deleted[target]/before, instance/Update/SurgeDrain/spec.revision/before
 func TestSurgeAfterHandover_ReplacementLostWithSourceGoneThenRollbackRebuildsAtTheStartingRevision(t *testing.T) {
 	h := surgeHandedOver(t)
 	sourceGone := func() bool {
@@ -13243,6 +13481,8 @@ func TestSurgeAfterHandover_ReplacementLostWithSourceGoneThenRollbackRebuildsAtT
 // current revision the adapter publishes, never reports the rollback done
 // while a row names another revision, and a broken restore does not close
 // and reopen the rollout: the rollup closes at most once and stays closed.
+//
+// Cells: instance/Failed/spec.revision/before, instance/Update/Drain/spec.revision/before
 func TestRollback_OverARebuildThatNeverServed_TheRowFollowsTheSetThatStandsAndTheRolloutClosesOnce(t *testing.T) {
 	const replicas = 2
 	const broken = int32(1)
@@ -13390,6 +13630,8 @@ func (h *recoveryHarness) podAtSlot(idx, ordinal int32) *corev1.Pod {
 // when that fresh pod has waited past its own grace: as many pods as
 // attempts, never the same pod twice, and the revision Holds at the
 // policy's bound with every source still serving.
+//
+// Cells: instance/Failed/timer.retryAt/before, instance/Update/Surge/pod.waiting[ImagePullBackOff]/before
 func TestSurgeRetry_EveryAttemptBuildsItsOwnReplacementAndCountsOnce(t *testing.T) {
 	h := newRecoveryHarnessFor(t, false, constants.MainContainerName)
 	h.replicas = 3
@@ -13525,6 +13767,8 @@ func TestScaleUpWhileTheRollIsHeld_LostPodRetriesWhileNewInstanceWaits(t *testin
 
 // A fourth Instance can start while the decoder brings its batch into
 // service. Each retry replaces its own failed pod and costs no extra slot.
+//
+// Cells: instance/Failed/gate.deny[Budget]/before, instance/Failed/timer.retryAt/before
 func TestSurgeRetry_AnotherInstancesFailedReplacementDoesNotHoldARebuildThatAddsNoPod(t *testing.T) {
 	checkRebuildDuringDecoderWaits(t, 3, checkFourthPrefillRebuild)
 }
@@ -13577,6 +13821,8 @@ func checkFourthPrefillRebuild(t *testing.T, h *recoveryHarness) {
 // replacement holds is no reason to refuse it, exactly as it was none for
 // the rebuild before it. The schedule then runs out and the revision
 // reads Held.
+//
+// Cells: instance/Failed/Parked/timer.retryAt/before, instance/Failed/Parked/gate.deny[Budget]/before
 func TestSurgeRetry_AnotherInstancesFailedReplacementDoesNotHoldTheNextRebuildEither(t *testing.T) {
 	checkRebuildDuringDecoderWaits(t, 4, checkFourthPrefillRebuildsTwice)
 }
@@ -13644,6 +13890,8 @@ func checkFourthPrefillRebuildsTwice(t *testing.T, h *recoveryHarness) {
 // the fleet never serves fewer than 6. Once the replacement passes
 // readiness the surge finishes on the pod it had already created, and the
 // roll ends with Instances 0 to 5 on the new revision.
+//
+// Cells: instance/Update/Surge/spec.replicasDown/before, instance/Ready/spec.replicasDown/before
 func TestSurgeScaleDown_KeepsTheSourceWhoseReplacementIsComingUp(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.atomicStatus = true
@@ -14026,6 +14274,8 @@ func rowsAsTheStatusWriterReadsThem(rows []workloadtypes.InstanceStatus) []workl
 // partition refuses. Once the backoff is due nothing starts, the extra pod
 // stands, and the member's hold names Instance 5, its failed replacement
 // and the exit.
+//
+// Cells: instance/Failed/spec.partition/before, instance/Failed/timer.retryAt/before
 func TestHeldInstance_FailedReplacementTowardTheTargetStaysUnderTheHoldThatNamesIt(t *testing.T) {
 	h := newHeldFailedReplacementHarness(t)
 	replacement := h.extraPodsOf(5)[0]
@@ -14075,6 +14325,8 @@ func TestHeldInstance_FailedReplacementTowardTheTargetStaysUnderTheHoldThatNames
 // serving source, not that extra: the failed replacement is removed under
 // the held Instance, the row returns to Ready on version 1, and the member
 // rests at its staged shape under the partition with nothing to hold on.
+//
+// Cells: instance/Failed/spec.revision/before, instance/Failed/pod.deleted[target]/before
 func TestHeldInstance_FailedReplacementOfALeftRevisionIsRemovedAndTheMemberRests(t *testing.T) {
 	h := newHeldFailedReplacementHarness(t)
 	replacement := h.extraPodsOf(5)[0]
@@ -14255,6 +14507,7 @@ func (h *recoveryHarness) sawEventNaming(reason workloadtypes.EventReason, words
 	return false
 }
 
+// Cells: instance/Restart/Drain/pod.nodeLost[NodeNotReady]/before
 func TestRepairRebuild_PodThatNeverRanOnALostNodeIsRebuiltElsewhereAtTheThreshold(t *testing.T) {
 	h, replacement, lostNode := newLostNodeRebuildHarness(t, false)
 	stoppedAt := h.clk.Now()
@@ -14323,6 +14576,7 @@ func TestRepairRebuild_PodThatNeverRanOnALostNodeIsRebuiltElsewhereAtTheThreshol
 	}
 }
 
+// Cells: instance/Restart/Drain/pod.nodeLost[NodeNotReady]/before
 func TestRepairRebuild_PodThatRanOnALostNodeKeepsWaitingForItsKubelet(t *testing.T) {
 	h, replacement, lostNode := newLostNodeRebuildHarness(t, true)
 	if replacement.Status.Phase != corev1.PodRunning {
@@ -14363,6 +14617,7 @@ func TestRepairRebuild_PodThatRanOnALostNodeKeepsWaitingForItsKubelet(t *testing
 	}
 }
 
+// Cells: instance/Restart/Drain/pod.nodeLost[NodeNotReady]/before
 func TestRepairRebuild_PassBeforeTheThresholdRequeuesAtTheThreshold(t *testing.T) {
 	h, _, lostNode := newLostNodeRebuildHarness(t, false)
 	stoppedAt := h.clk.Now()
@@ -14520,6 +14775,8 @@ func (h *recoveryHarness) idlePassAdvance() time.Duration {
 // the row is written Pending with its revision kept and nothing is rebuilt
 // until the pause clears; under RecreateInstanceOnPodRestart the repair
 // rebuilds the Instance on another node while the pause stands.
+//
+// Cells: instance/Ready/spec.pauseTrue/before, instance/Ready/pod.nodeLost[NodeNotReady]/before, instance/Pending/spec.unpause/boundary@T-pending-create
 func TestNodeLoss_PausedComponentFreesTheLostNodesPods(t *testing.T) {
 	for _, story := range pausedNodeLossPolicies() {
 		t.Run(story.name, func(t *testing.T) {
@@ -14599,6 +14856,8 @@ func TestNodeLoss_PausedComponentFreesTheLostNodesPods(t *testing.T) {
 // itself: no pod renders version 2 while the pause stands, the three
 // Instances on live nodes keep their pods, and a rebuild under the pause
 // stays on version 1. When the pause clears the roll runs to the end.
+//
+// Cells: instance/Ready/spec.pauseTrue/before, instance/Ready/spec.unpause/before
 func TestNodeLoss_PauseStillHoldsTheRollWhileALostNodesPodsAreFreed(t *testing.T) {
 	for _, story := range pausedNodeLossPolicies() {
 		t.Run(story.name, func(t *testing.T) {
@@ -14857,6 +15116,8 @@ func (s *siblingCrashStory) lastHold() string {
 // only when a set the attempt built dies, Instance 0's. The operator's
 // three attempts are therefore three sets the record built and watched
 // die; a death the policy answered on its own spends none of them.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/timer.retryAt/before
 func TestCrashAfterReady_PolicyRebuildOfASiblingDiesUnderTheOpenAttempt_CountsNoAttempt(t *testing.T) {
 	s := newSiblingCrashStory(t)
 
@@ -14908,6 +15169,8 @@ func TestCrashAfterReady_PolicyRebuildOfASiblingDiesUnderTheOpenAttempt_CountsNo
 
 // One of four Instances cannot pull version 2. Scaling down retires it,
 // and the next scale-up can build its replacement on version 2.
+//
+// Cells: instance/Failed/Parked/spec.replicasDown/before, instance/Ready/spec.replicasUp/before
 func TestRetryRecord_HeldRecordOfARetiredInstanceIsRemovedAndAScaleUpBuilds(t *testing.T) {
 	shapes := []struct {
 		name string
@@ -15085,6 +15348,8 @@ func (s *retiredRecordStory) scaleUpBuildsAtThePushedRevision() {
 
 // With one unavailable Instance allowed, two still serve version 1 after
 // scale-down. Their next attempt at version 2 still needs the held record.
+//
+// Cells: instance/Failed/spec.replicasDown/before
 func TestRetryRecord_HeldRecordStandsWhileAnInstanceIsStillOffTheTarget(t *testing.T) {
 	const broken = int32(1)
 	h := offTargetCrashHarness(t, false, workloadtypes.UpdateStrategyRecreatePod, 0, 1, workloadtypes.RestartPolicyRecreateInstance, 4)
@@ -15281,6 +15546,8 @@ func siblingStarted(t *testing.T, h *recoveryHarness, stopped int32) int32 {
 // revision one Instance now serves is not held back by another's failure.
 // On the next pass the stopped attempt starts again, an hour before the
 // record's time, and the roll finishes.
+//
+// Cells: instance/Failed/Parked/timer.retryAt/before, instance/Failed/Parked/ctrl.resync/before
 func TestReconcile_ASiblingsPromoteRemovesTheRecordAndTheStoppedAttemptStartsAgainAtOnce(t *testing.T) {
 	h := retryRecordStory(t, 2)
 	gate := &heldGate{admit: 1}
@@ -15346,6 +15613,8 @@ func TestReconcile_ASiblingsPromoteRemovesTheRecordAndTheStoppedAttemptStartsAga
 // attempt alone and the roll's start waits for it to serve.) Each attempt
 // runs its own course; the first promote removes the record and the roll
 // finishes with four Instances on version 2.
+//
+// Cells: instance/Failed/Parked/timer.retryAt/boundary@T-failedparked-retry, instance/Failed/Parked/spec.replicasUp/before
 func TestReconcile_TheDueRecordOpensTheRollsStartAndAScaleUpsCreateInOnePass(t *testing.T) {
 	h := retryRecordStory(t, 1)
 	rev := h.revFixed.Name
@@ -15534,6 +15803,8 @@ func anyPodOnImage(h *recoveryHarness, idx int32, image string) bool {
 // serves, it holds the one Instance the rollback may take offline, so the
 // Instance that serves version 2 can roll back only after it. The rollback
 // ends with all three Instances serving version 1.
+//
+// Cells: instance/Failed/Parked/spec.revision/before
 func TestRollBack_RebuildsTheInstanceWhoseStoppedReplacementItRemoved(t *testing.T) {
 	h, served, stopped := newStoppedReplacementHarness(t)
 	stoppedV2 := map[string]bool{}
@@ -15614,6 +15885,8 @@ func (h *recoveryHarness) crashReplacement(image string) *corev1.Pod {
 // replacement, and when that one dies too and the schedule holds the
 // revision, the source serves under the hold for as long as it stands.
 // Nothing is rebuilt while the revision holds.
+//
+// Cells: instance/Update/SurgeDrain/pod.waiting[CrashLoopBackOff]/before, instance/Update/SurgeDrain/timer.stuckPodGrace/before, instance/Failed/timer.retryAt/before, instance/Failed/gate.deny[Held]/before
 func TestSurgeAfterTakingOver_AReplacementThatKeepsDyingHandsTheSourceBackAtEveryEnding(t *testing.T) {
 	h := surgeHandedOver(t)
 	h.retryPolicy = &workloadtypes.RetryPolicy{MaxAttempts: 2, InitialDelay: 20 * time.Second, MaxDelay: time.Minute, Multiplier: 2}
@@ -15696,6 +15969,8 @@ func TestSurgeAfterTakingOver_AReplacementThatKeepsDyingHandsTheSourceBackAtEver
 // so the loss holds the revision: the pair ends with the source Failed and
 // no attempt, and the source's members, out of rotation since the
 // takeover, serve again before that write lands.
+//
+// Cells: instance/Update/SurgeDrain/pod.deleted[target]/before, instance/Failed/GangSurgeDrain/pod.deleted[target]/before
 func TestGangSurgeAfterTakingOver_AHeldLossHandsTheStandingSourceBack(t *testing.T) {
 	h, surgeIdx := gangSurgeHandedOver(t)
 	h.retryPolicy = &workloadtypes.RetryPolicy{MaxAttempts: 1, InitialDelay: 20 * time.Second, MaxDelay: time.Minute, Multiplier: 2}

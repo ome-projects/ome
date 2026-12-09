@@ -1,0 +1,66 @@
+# The tick after a broken retired member stamped the surge record Failed, the other
+# member sits Terminating too, the grace is long elapsed and that pod disappears.
+# Nothing is stamped twice, and the retirement completes once the deletes land.
+scenario: gang-cleanup-wedge-member-lost
+arrows:
+  - T-empty-gang-surge-target
+  - T-gangtarget-cleanup-superseded
+  - T-gangcleanup-stuck-failed
+  - T-failedgangcleanup-done
+cells:
+  - instance/Update/GangSurgeTargetCleanup/pod.deleted[target]/after@T-gangcleanup-stuck-failed
+  - instance/Update/GangSurgeTargetCleanup/pod.waiting[CrashLoopBackOff]/after@T-gangcleanup-stuck-failed
+  - instance/Update/GangSurgeTargetCleanup/timer.stuckPodGrace/after@T-gangcleanup-stuck-failed
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is announced before its first member, and both members are created
+  - tick: 5
+    note: quota refuses every delete of the retired members, so the template change claims the cleanup marker without removing its pods
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v3}
+      - api.quotaDenied: {verb: delete, resource: pods, count: 3}
+  - tick: 6
+    note: the retired members are still alive two minutes on, so they are older than the grace
+    events:
+      - clock.advance: 2m
+  - tick: 7
+    note: a member of the retired gang holds a terminal pull failure while its delete is still refused, and the marker is stamped
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 1, runner: worker}, message: "manifest unknown"}
+  - tick: 8
+    note: the grace is long elapsed, the leader crash-loops too and the wedged worker disappears; the already-Failed marker is stamped nothing further, and the leader's delete is admitted
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 1, runner: leader}, message: "back-off restarting failed container"}
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+  - tick: 9
+    note: the retired leader is gone, so the marker is removed and the source is reset Ready on its running revision
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: leader}}

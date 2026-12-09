@@ -1,0 +1,102 @@
+scenario: pd-eight-engine-push-manual-rolled-back-at-the-drain
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  eight engines and eight decoders under a four-step canary (10, 30, 60 and
+  100 percent) with a manual gate at every step but the last; the engine alone
+  is pushed; the operator rolls back while the old revision drains after the
+  last step; the rejected pods drain, the unit reads RolledBack and the run
+  closes RolledBack; the stable revision serves every Instance at the end and
+  the rejected revision is recorded
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {}}
+            - {capacity: "30%", traffic: 30, pause: {}}
+            - {capacity: "60%", traffic: 60, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines and eight decoders; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 7 Instances of the engine on the stable revision and stages the rest at 10 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (1 of the engine on version 2); the split serves at 10 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes the step; the record advances to step 1
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: the next pass projects step 1's partition, which keeps 5 Instances of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: step 1's staged Instances are Ready (3 of the engine on version 2); the split serves at 30 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the operator promotes the step; the record advances to step 2
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 9
+    note: the next pass projects step 2's partition, which keeps 3 Instances of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: step 2's staged Instances are Ready (5 of the engine on version 2); the split serves at 60 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: the operator promotes the step; the record advances to step 3
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 12
+    note: the next pass projects step 3's partition, which keeps 1 Instance of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the last step's capacity stands (7 of the engine on version 2); 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 14
+    note: the operator rolls back while the old revision drains; the rejection is recorded, the split goes back to the stable revision and the rejected pods drain
+    events:
+      - clock.advance: 10s
+      - verb.rollback[stableServes]
+  - tick: 15
+    note: the rejected pods are gone and the rows stand on the stable revision; the dispatch still reads the revert draining
+    events:
+      - pod.rejectedGone: {component: engine}
+  - tick: 16
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: the run closes RolledBack; the rejected revision is recorded and the stable revision serves everything
+    events:
+      - ctrl.resync

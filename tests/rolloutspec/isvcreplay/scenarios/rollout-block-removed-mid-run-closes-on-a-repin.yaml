@@ -1,0 +1,57 @@
+scenario: rollout-block-removed-mid-run-closes-on-a-repin
+cells:
+  - run/RepinPending/verb.repin[emptyPlan]/before
+  - run/RepinPending/verb.repin[emptyPlan]/boundary@T-repin-close
+  - run/Open/spec.planEdit[allGroupsRemoved]/before
+intentional: >-
+  the operator deletes spec.rollout while a manual canary serves its first
+  split, then repins as the drift condition suggests; the empty render
+  closes the run Superseded in the pass that reads the verb and removes the
+  annotation, the unit is dispatched no more, the partition is no longer
+  projected, and the passes after open nothing, since nothing is declared
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit arms at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator deletes spec.rollout; the projection catches up one pass behind the edit, so the run layer waits on it
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[allGroupsRemoved]: {groups: []}
+  - tick: 6
+    note: the run reports the drift and keeps the plan it recorded; the unit still serves its split under the manual pause
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator repins; the empty render closes the run Superseded and removes the annotation before the boundary flush, and the projector drops the partition in the same pass
+    events:
+      - clock.advance: 1m
+      - verb.repin[emptyPlan]
+  - tick: 8
+    note: a resync after the close opens nothing; the unit is not dispatched and no partition holds its Instances any more
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -1,0 +1,48 @@
+tick=1 note all eight Instances serve version 1, each on its own node; nothing moves
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator asks Instance 0 off node-0 while the migration mode is Never; the mode plans no migrate pass, so the request starts nothing, no surge, no record and no event
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.migrateRequest uuid=uid#9 instance=0 fromNode=node-0 now=t+5s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 row=3 write no-op precondition=no-change
+tick=2 row=4 write no-op precondition=no-change
+tick=2 row=5 write no-op precondition=no-change
+tick=2 row=6 write no-op precondition=no-change
+tick=2 row=7 write no-op precondition=no-change
+tick=2 pass result=none
+tick=3 note a quiet pass; every Instance serves where it was and nothing is in flight
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 row=3 write no-op precondition=no-change
+tick=3 row=4 write no-op precondition=no-change
+tick=3 row=5 write no-op precondition=no-change
+tick=3 row=6 write no-op precondition=no-change
+tick=3 row=7 write no-op precondition=no-change
+tick=3 pass result=none
+tick=4 note another quiet pass; nothing is in flight
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 row=5 write no-op precondition=no-change
+tick=4 row=6 write no-op precondition=no-change
+tick=4 row=7 write no-op precondition=no-change
+tick=4 pass result=none

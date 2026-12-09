@@ -1,0 +1,160 @@
+# Four Instances serve on two nodes, two on each. The operator asks the
+# first off node-0, and the move surges a replacement that comes up and
+# takes traffic, so the source leaves rotation and its pod is deleted. The
+# kubelet behind node-0 is gone: the deletion never finishes, the pod stays
+# Terminating past its own deadline, and the third Instance, whose pod sits
+# on the same node, drops out of rotation with it. The move waits on the
+# kubelet and says so. The operator pushes a new revision under a surge
+# budget of one: the roll is not held behind the waiting move; it takes the
+# Instance already out of rotation first, surges its replacement and
+# deletes its old pod, which the lost kubelet leaves Terminating too, so the
+# one surge slot stays with that drain and the two healthy Instances wait
+# behind the budget, not the move, and nothing names their wait. The kubelet returns and removes both
+# pods: the move completes, the third Instance promotes, and the roll takes
+# the two healthy Instances and then the moved one.
+scenario: move-waiting-on-a-lost-kubelet-with-a-second-instance-on-the-node-beside-a-push
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+  - T-migratetarget-promote
+  - T-migrate-complete
+cells:
+  - instance/Migrate/CreateSurge/pod.stuckTerminating/before
+  - instance/Migrate/CreateSurge/spec.revision/before
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: cold start materializes the four Instances
+  - tick: 2
+    note: every pod is bound, two to each node, becomes Ready and enters rotation
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-0}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-1}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 3
+    note: the operator asks the first Instance off node-0, so the move is admitted and its replacement is surged at a free index
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the replacement binds off node-0, reports Ready and enters rotation, so the drive writes its serving gate and waits on its published availability
+    events:
+      - pod.scheduled[target]: {pod: {index: 4}, message: node-2}
+      - pod.ready[target]: {pod: {index: 4}}
+      - endpoint.rotationIn[target]: {pod: {index: 4}}
+  - tick: 5
+    note: the pass reads the replacement available, so the record advances to SurgeReady and Draining and the source leaves the serving gate
+  - tick: 6
+    note: the source leaves rotation, so the drain has converged and its pod is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the kubelet behind node-0 is gone, so the source's deletion never finishes and the third Instance's pod on that node drops out of Ready and out of rotation; the drive skips a pod on its way out and the open delete expectation holds the tail
+    events:
+      - pod.stuckTerminating: {pod: {index: 0}}
+      - pod.nodeLost[NodeNotReady]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 8
+    note: a minute later the source pod is past its own deletion deadline, so the record names the wait on its kubelet with one warning; the pass goes on and finds nothing else to do
+    events:
+      - clock.advance: 1m
+  - tick: 9
+    note: a new revision is pushed while the move waits; the roll takes the Instance out of rotation first and surges its replacement under a surge budget of one, the pair's two rows are left to the move
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 10
+    note: the third Instance's replacement binds on a live node, serves and enters rotation, so its old pod, already out of rotation, is deleted
+    events:
+      - pod.scheduled[target]: {pod: {index: 2, ordinal: 1}, message: node-1}
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 11
+    note: the lost kubelet leaves the third Instance's old pod Terminating too, so its drain cannot finish and the one surge slot stays with it
+    events:
+      - pod.stuckTerminating: {pod: {index: 2, ordinal: 0}}
+  - tick: 12
+    note: a minute later that pod is past its own deadline as well; the two healthy Instances wait behind the surge budget that drain holds, not behind the move, nothing names their wait, and the move still waits on its kubelet
+    events:
+      - clock.advance: 1m
+  - tick: 13
+    note: the kubelet returns and removes the source pod, so the move completes in this pass; the replacement is promoted at its own index on the old revision, the source row is removed and the record closes
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 14
+    note: the kubelet removes the third Instance's old pod too, so it promotes onto the new revision and the surge slot frees
+    events:
+      - pod.deleted[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 15
+    note: with the surge budget free, the second Instance surges its replacement
+  - tick: 16
+    note: the second Instance's replacement binds, serves and enters rotation, so its old pod leaves the serving gate
+    events:
+      - pod.scheduled[target]: {pod: {index: 1, ordinal: 1}, message: node-1}
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 17
+    note: the second Instance's old pod leaves rotation, so it is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 18
+    note: the old pod is gone, so the second Instance promotes onto the new revision
+    events:
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 19
+    note: the surge budget frees, so the fourth Instance surges its replacement
+  - tick: 20
+    note: the fourth Instance's replacement binds, serves and enters rotation, so its old pod leaves the serving gate
+    events:
+      - pod.scheduled[target]: {pod: {index: 3, ordinal: 1}, message: node-1}
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 21
+    note: the fourth Instance's old pod leaves rotation, so it is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 22
+    note: the old pod is gone, so the fourth Instance promotes onto the new revision
+    events:
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 23
+    note: the surge budget frees, so the moved Instance, still on the old revision at its new index, surges its replacement last
+  - tick: 24
+    note: the moved Instance's replacement binds, serves and enters rotation, so its old pod leaves the serving gate
+    events:
+      - pod.scheduled[target]: {pod: {index: 4, ordinal: 1}, message: node-2}
+      - pod.ready[target]: {pod: {index: 4, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 4, ordinal: 1}}
+  - tick: 25
+    note: the moved Instance's old pod leaves rotation, so it is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 26
+    note: the old pod is gone, so the moved Instance promotes and every Instance serves the new revision with nothing in flight
+    events:
+      - pod.deleted[source]: {pod: {index: 4, ordinal: 0}}

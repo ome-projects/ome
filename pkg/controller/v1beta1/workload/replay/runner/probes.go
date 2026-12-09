@@ -9,36 +9,53 @@ import (
 // AdmitReadinessProbes keeps the two readiness rules the API server applies on
 // creation. A probe names exactly one action, and an unset timeout reads as one second.
 func AdmitReadinessProbes(pod *corev1.Pod) error {
-	containers := field.NewPath("spec", "containers")
-	var invalid field.ErrorList
-	for i := range pod.Spec.Containers {
-		probe := pod.Spec.Containers[i].ReadinessProbe
-		if probe == nil {
-			continue
-		}
-		actions := 0
-		for _, set := range []bool{probe.Exec != nil, probe.HTTPGet != nil, probe.TCPSocket != nil, probe.GRPC != nil} {
-			if set {
-				actions++
-			}
-		}
-		if actions != 1 {
-			invalid = append(invalid, field.Invalid(containers.Index(i).Child("readinessProbe"), "", "must name exactly one action"))
-		}
-	}
-	if len(invalid) != 0 {
+	if invalid := readinessProbeActionErrors(pod.Spec.Containers); len(invalid) != 0 {
 		return apierrors.NewInvalid(corev1.SchemeGroupVersion.WithKind("Pod").GroupKind(), pod.Name, invalid)
 	}
-	for i := range pod.Spec.Containers {
-		probe := pod.Spec.Containers[i].ReadinessProbe
+	setUnsetReadinessProbeTimeouts(pod.Spec.Containers)
+	return nil
+}
+
+// readinessProbeActionErrors returns one error for each readiness probe that
+// names no action or more than one action, in container order.
+func readinessProbeActionErrors(containers []corev1.Container) field.ErrorList {
+	path := field.NewPath("spec", "containers")
+	var invalid field.ErrorList
+	for index := range containers {
+		probe := containers[index].ReadinessProbe
 		if probe == nil {
 			continue
 		}
-		if probe.TimeoutSeconds == 0 {
-			admitted := probe.DeepCopy()
-			admitted.TimeoutSeconds = 1
-			pod.Spec.Containers[i].ReadinessProbe = admitted
+		if readinessProbeActionCount(probe) != 1 {
+			invalid = append(invalid, field.Invalid(path.Index(index).Child("readinessProbe"), "", "must name exactly one action"))
 		}
 	}
-	return nil
+	return invalid
+}
+
+func readinessProbeActionCount(probe *corev1.Probe) int {
+	actions := 0
+	for _, set := range []bool{probe.Exec != nil, probe.HTTPGet != nil, probe.TCPSocket != nil, probe.GRPC != nil} {
+		if set {
+			actions++
+		}
+	}
+	return actions
+}
+
+// setUnsetReadinessProbeTimeouts gives each unset readiness timeout one
+// second on a copy, so the authored probe stays as written.
+func setUnsetReadinessProbeTimeouts(containers []corev1.Container) {
+	for index := range containers {
+		probe := containers[index].ReadinessProbe
+		if probe == nil {
+			continue
+		}
+		if probe.TimeoutSeconds != 0 {
+			continue
+		}
+		admitted := probe.DeepCopy()
+		admitted.TimeoutSeconds = 1
+		containers[index].ReadinessProbe = admitted
+	}
 }

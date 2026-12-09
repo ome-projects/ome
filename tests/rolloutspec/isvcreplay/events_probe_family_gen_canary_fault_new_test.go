@@ -1,0 +1,70 @@
+package isvcreplay_test
+
+// The gen-canary-fault-new family's rows of the events table: what a canary
+// whose first new pod breaks records.
+var eventReadingsGenCanaryFaultNew = []eventReading{
+	// A new pod that dies while serving records one CanaryPodCrashed; every
+	// stop records one CanaryRollHeld; a fix push closes the first run and
+	// opens a second, which completes.
+	{scenario: "eight-engines-canary-never-ready-stop-rollback", owes: []string{"CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "eight-engines-canary-pod-dies-in-the-pause-rollback", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "eight-engines-canary-never-ready-stop-fix-push", owes: []string{"CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "eight-engines-canary-pod-dies-in-the-pause-fix-push", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "eight-engines-canary-first-pod-late-completes", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "eight-engines-canary-four-steps-complete", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "eight-engines-canary-pod-unplaceable-then-placed", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "eight-engines-canary-pod-unplaceable-stop", owes: []string{"CanaryRollHeld:1"}},
+	{scenario: "prefill-decode-router-eight-eight-two-canary-never-ready-stop-rollback", owes: []string{"CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "prefill-decode-router-eight-eight-two-canary-pod-dies-in-the-pause-rollback", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "prefill-decode-router-eight-eight-two-canary-never-ready-stop-fix-push", owes: []string{"CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "prefill-decode-router-eight-eight-two-canary-pod-dies-in-the-pause-fix-push", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "prefill-decode-router-eight-eight-two-canary-first-pod-late-completes", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "prefill-decode-router-eight-eight-two-canary-four-steps-complete", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "eight-prefill-eight-decode-canary-pod-unplaceable-then-placed", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "eight-prefill-eight-decode-canary-pod-unplaceable-stop", owes: []string{"CanaryRollHeld:1"}},
+	{scenario: "eight-routed-engines-canary-never-ready-stop-rollback", owes: []string{"CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "eight-routed-engines-canary-pod-dies-in-the-pause-rollback", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "eight-routed-engines-canary-never-ready-stop-fix-push", owes: []string{"CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "eight-routed-engines-canary-pod-dies-in-the-pause-fix-push", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "eight-routed-engines-canary-first-pod-late-completes", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "eight-routed-engines-canary-four-steps-complete", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "eight-routed-engines-canary-pod-unplaceable-then-placed", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "eight-routed-engines-canary-pod-unplaceable-stop", owes: []string{"CanaryRollHeld:1"}},
+	{scenario: "two-engines-canary-never-ready-stop-rollback", owes: []string{"CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "two-engines-canary-pod-dies-in-the-pause-rollback", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "two-engines-canary-never-ready-stop-fix-push", owes: []string{"CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "two-engines-canary-pod-dies-in-the-pause-fix-push", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "two-engines-canary-first-pod-late-completes", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "two-engines-canary-four-steps-complete", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "two-engines-canary-pod-unplaceable-then-placed", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "two-engines-canary-pod-unplaceable-stop", owes: []string{"CanaryRollHeld:1"}},
+	{scenario: "two-routed-engines-canary-never-ready-stop-rollback", owes: []string{"CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "two-routed-engines-canary-pod-dies-in-the-pause-rollback", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "two-routed-engines-canary-never-ready-stop-fix-push", owes: []string{"CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "two-routed-engines-canary-pod-dies-in-the-pause-fix-push", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "two-routed-engines-canary-first-pod-late-completes", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "two-routed-engines-canary-four-steps-complete", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "two-routed-engines-canary-pod-unplaceable-then-placed", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "two-routed-engines-canary-pod-unplaceable-stop", owes: []string{"CanaryRollHeld:1"}},
+	{scenario: "two-prefill-two-decode-canary-never-ready-stop-rollback", owes: []string{"CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "two-prefill-two-decode-canary-pod-dies-in-the-pause-rollback", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "two-prefill-two-decode-canary-never-ready-stop-fix-push", owes: []string{"CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "two-prefill-two-decode-canary-pod-dies-in-the-pause-fix-push", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "two-prefill-two-decode-canary-first-pod-late-completes", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "two-prefill-two-decode-canary-four-steps-complete", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "two-prefill-two-decode-canary-pod-unplaceable-then-placed", owes: []string{"CanaryCompleted:1"}},
+	{scenario: "two-prefill-two-decode-canary-pod-unplaceable-stop", owes: []string{"CanaryRollHeld:1"}},
+	{scenario: "eight-engines-gated-canary-never-ready-stop-fix-push", owes: []string{"CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "eight-engines-canary-pod-dies-after-the-pause-rollback", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "eight-engines-canary-pod-dies-after-the-pause-fix-push", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "prefill-decode-router-eight-eight-two-gated-canary-never-ready-stop-fix-push", owes: []string{"CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "prefill-decode-router-eight-eight-two-canary-pod-dies-after-the-pause-rollback", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "prefill-decode-router-eight-eight-two-canary-pod-dies-after-the-pause-fix-push", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "eight-engines-policy-canary-never-ready-stop-rollback", owes: []string{"CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+	{scenario: "eight-engines-policy-canary-never-ready-stop-fix-push", owes: []string{"CanaryRollHeld:1", "CanaryCompleted:1", "RolloutRunOpened:2", "RolloutRunClosed:2"}},
+	{scenario: "eight-engines-policy-canary-pod-dies-in-the-pause-rollback", owes: []string{"CanaryPodCrashed:1", "CanaryRollHeld:1", "RolloutRunOpened:1", "RolloutRunClosed:1"}},
+}
+
+func init() {
+	eventReadings = append(eventReadings, eventReadingsGenCanaryFaultNew...)
+}

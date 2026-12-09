@@ -1,0 +1,7 @@
+scenario: three-gangs-of-two-recreate-worker-lost-tight-room-leave-at-once-seated-whole
+room:
+  # Every node's spare CPU is filled, so the cluster holds exactly 6 pods: 3
+  # gangs of 2. No other workload takes or frees room during the walk. The
+  # gang scheduler places a gang whole or not at all.
+  places: 6
+  gang: whole

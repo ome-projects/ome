@@ -1738,6 +1738,8 @@ func TestDispatch_RollbackWithoutStableRevisionParksFailed(t *testing.T) {
 // unit Failed with the reason StableRevisionMissing, writes no revert target
 // on the replica and hands the request back for removal. The pass after
 // finds the park as it was and hands the request back again.
+//
+// Cells: run/Parked/canary.parked/before
 func TestDispatch_ARollbackRequestWithNoRunOpenParksOnAMissingStableRevision(t *testing.T) {
 	isvc, c := missingStableFixture(t, "no-run-no-stable")
 	isvc.Status.Rollout = &v1beta1.RolloutStatus{LastRun: &v1beta1.RolloutRunRecord{
@@ -2547,6 +2549,8 @@ func settledHoldFixture(t *testing.T, name string, stableRetained bool) (*v1beta
 // that names the stable revision is left as it is, so the replica stays
 // pointed at the ControllerRevision it controls. The record, level with the
 // stable revision, is not consulted and not moved.
+//
+// Cells: revision/Settled/read.rollbackStable[lastRunRolledBack]/before, revision/Settled/read.stableCR[retained]/before, revision/Settled/read.rollbackCR[retained]/before
 func TestDispatch_ASettledHoldKeepsItsRevertSignalWithNoRunOpen(t *testing.T) {
 	isvc, c := settledHoldFixture(t, "settled-hold", true)
 	deps := DispatchDeps{Client: c, Reader: c, ISVC: isvc, ComponentRunnerPorts: canaryRunnerPorts(), Group: rollout.CanaryGroup(isvc, rollout.Policies{})}
@@ -2577,6 +2581,8 @@ func TestDispatch_ASettledHoldKeepsItsRevertSignalWithNoRunOpen(t *testing.T) {
 // service owns) carries it, the dispatch stops the unit with the Failed
 // reason StableRevisionMissing rather than keep a revert it cannot point the
 // replica at, and the rejected hash stays recorded.
+//
+// Cells: canary/RolledBack/stable.crMissing/before
 func TestDispatch_ASettledHoldFailsWhenItsStableRevisionLeavesTheHistory(t *testing.T) {
 	isvc, c := settledHoldFixture(t, "settled-gone", false)
 	deps := DispatchDeps{Client: c, Reader: c, ISVC: isvc, ComponentRunnerPorts: canaryRunnerPorts(), Group: rollout.CanaryGroup(isvc, rollout.Policies{})}
@@ -2649,6 +2655,8 @@ func loggingClient(base client.WithWatch) (client.Client, *revertSignalLog) {
 // it. Every later pass reads the target off the replica and the retained
 // ControllerRevision it names, and neither looks the history up nor writes
 // the replica again.
+//
+// Cells: revision/Settled/read.rollbackStable[lastRunRolledBack]/before, revision/Settled/read.stableCR[retained]/before
 func TestDispatch_ASettledHoldWritesItsRevertSignalOnce(t *testing.T) {
 	isvc, base := settledHoldFixture(t, "settled-once", true)
 	c, log := loggingClient(base.(client.WithWatch))
@@ -2679,6 +2687,8 @@ func TestDispatch_ASettledHoldWritesItsRevertSignalOnce(t *testing.T) {
 // replica at version 1 once. A push of version 3 ends the hold and clears
 // the target. The operator rolls version 3 back too: the new hold looks the
 // stable revision up again and points the replica at version 1 again.
+//
+// Cells: canary/RolledBack/target.new[runOpen]/before, revision/Settled/read.stableCR[retained]/before
 func TestDispatch_ANewHoldAfterTheReleaseWritesTheRevertSignalAgain(t *testing.T) {
 	ns := "default"
 	isvc, objs := canaryOfVersionTwoUnderARun(t, "hold-again")
@@ -2782,6 +2792,8 @@ func TestDispatch_ANewHoldAfterTheReleaseWritesTheRevertSignalAgain(t *testing.T
 // ControllerRevision is gone sends every pass back to the history, which
 // finds none and reports the stable revision missing, as a replica with
 // no target would.
+//
+// Cells: revision/Settled/read.stableCR[retained]/before, canary/RolledBack/stable.crMissing/before
 func TestRollbackSignal_ATargetNamingTheStableRevisionIsLeftAlone(t *testing.T) {
 	ns := "default"
 	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "once"}}
@@ -2897,6 +2909,8 @@ func settledHoldWithAStableLessDecoderFixture(t *testing.T, name string) (*v1bet
 // that revision as its stable and points its replica at the revision it
 // already runs. The engine's stable still comes from the rolled-back
 // run's record and its replica stays pointed at that ControllerRevision.
+//
+// Cells: revision/Empty/read.rollbackStable[none]/before, revision/Empty/write.canaryRolledBack/before, revision/Empty/write.canarySettled/before, revision/Settled/read.rollbackStable[latestRolledout]/before
 func TestDispatch_ASettledHoldRecordsAMemberWithNoStableRevisionOnTheRevisionItsReplicaSettledOn(t *testing.T) {
 	isvc, c := settledHoldWithAStableLessDecoderFixture(t, "settled-pd")
 	deps := DispatchDeps{Client: c, Reader: c, ISVC: isvc, ComponentRunnerPorts: canaryRunnerPorts(), Group: rollout.CanaryGroup(isvc, rollout.Policies{})}
@@ -2939,6 +2953,8 @@ func TestDispatch_ASettledHoldRecordsAMemberWithNoStableRevisionOnTheRevisionIts
 // read from the records: the primary's from its canary record once the last
 // run on file is not a rollback, a secondary's from its own rolled-out
 // revision, and a secondary with neither resolves to nothing.
+//
+// Cells: revision/Settled/read.rollbackStable[canaryRecord]/before, revision/Settled/read.rollbackStable[latestRolledout]/before
 func TestComponentStableRevisionHashWithNoRunOpen(t *testing.T) {
 	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "svc"}}
 	rollout.SetCanaryStatusFor(&isvc.Status, v1beta1.RouterComponent, &v1beta1.CanaryStatus{StableRevisionHash: "rtrstable"})
@@ -2967,6 +2983,7 @@ func TestComponentStableRevisionHashWithNoRunOpen(t *testing.T) {
 // which reads the Instances rolling back after a push the operator took
 // back and projects RollingBack, instead of waiting for the replica's
 // revision pair as it does for a unit whose record is still to be written.
+// Cells: canary/Idle/pass.resync/before
 func TestDispatch_UnitWithNoRecordUnderARunAtItsStableDoesNotWaitForThePair(t *testing.T) {
 	ns, name := "default", "taken-back"
 	n4 := 4
@@ -5286,6 +5303,8 @@ func expectTargetKeptForTwoPasses(t *testing.T, deps DispatchDeps, c client.Clie
 // target no rollback holds, once every Instance runs the stable revision:
 // from then the step's partition holds the Instances on the revision they
 // run and the step stages its share. The unit keeps its step throughout.
+//
+// Cells: canary/Serving/Manual/replica.reprojected[primary]/before
 func TestDispatch_AFleetRebuiltUnderAStepKeepsTheStableTargetUntilEveryInstanceRan(t *testing.T) {
 	isvc, c := rebuiltFleetFixture(t)
 	deps := DispatchDeps{Client: c, Reader: c, ISVC: isvc, ComponentRunnerPorts: canaryRunnerPorts(), Group: rollout.CanaryGroup(isvc, rollout.Policies{})}
@@ -5336,6 +5355,8 @@ func failedFirstBuild(t *testing.T, c client.Client, isvc *v1beta1.InferenceServ
 // the replica is pointed at, so the target stays until that Instance has
 // run the stable revision too. Without it the retry would be built at the
 // canary revision, one more on the canary side than the step stages.
+//
+// Cells: canary/Serving/Manual/replica.reprojected[primary]/before
 func TestDispatch_AFailedFirstBuildKeepsTheStableTargetUntilItsRetryLands(t *testing.T) {
 	isvc, c := rebuiltFleetFixture(t)
 	deps := DispatchDeps{Client: c, Reader: c, ISVC: isvc, ComponentRunnerPorts: canaryRunnerPorts(), Group: rollout.CanaryGroup(isvc, rollout.Policies{})}
@@ -5364,6 +5385,8 @@ func TestDispatch_AFailedFirstBuildKeepsTheStableTargetUntilItsRetryLands(t *tes
 // Only a target that names the unit's stable revision is kept. A replica
 // pointed at any other revision while its Instances are built is cleared
 // at once, as any revert target no rollback holds.
+//
+// Cells: canary/Serving/Manual/replica.reprojected[primary]/before
 func TestDispatch_ATargetNamingAnotherRevisionIsNotKeptWhileTheFleetBuilds(t *testing.T) {
 	isvc, c := rebuiltFleetFixture(t)
 	replica := mustReplica(t, c, isvc, v1beta1.EngineComponent)
@@ -5775,6 +5798,7 @@ func stableGoneHoldFixture(t *testing.T, name string, link stableLink) (*v1beta1
 	return isvc, c
 }
 
+// Cells: canary/RolledBack/stable.crMissing/before, revision/Ahead/read.rollbackStable[lastRunRolledBack]/before, revision/Ahead/read.rollbackStable[canaryRecord]/before, revision/Ahead/read.rollbackStable[latestRolledout]/before, revision/Ahead/read.stableCR[notRetained]/before
 func TestDispatch_ASettledHoldWhoseStableRevisionIsGoneStopsFailedAtEveryLink(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -7829,6 +7853,8 @@ func TestDispatch_IdleUnitLeavesTheRequestForTheLiveUnit(t *testing.T) {
 // whole service. The other unit is recorded at the target it already holds,
 // so the bind keeps its record, its step and its split; only the pushed unit
 // starts over.
+//
+// Cells: canary/Staging/Final/target.new[otherGroup]/before, canary/Idle/target.new[runOpen]/before
 func TestBindRunKeepsAUnitRecordedAtTheTargetItHolds(t *testing.T) {
 	router, engine := v1beta1.RouterComponent, v1beta1.EngineComponent
 	isvc := twoUnitService("default", "two-units", unitGroup(router), unitGroup(engine))
@@ -8293,6 +8319,8 @@ func (u *pdGangUnit) push(rev string, crRevision int64) {
 // starting version, not at the second or the third one, drains every gang
 // off every pushed version, records the rolled-back revision and settles
 // RolledBack.
+//
+// Cells: canary/Serving/Manual/target.new[runOpen]/before, canary/Staging/verb.rollback[stableServes]/before, canary/RollingBack/pod.rejectedGone[unit]/before
 func TestDispatch_PDGangUnitPushedAgainAtTheFirstStepThenRolledBack(t *testing.T) {
 	u := newPDGangUnit(t, "pd-gangs")
 
@@ -8501,6 +8529,8 @@ func (w *pdWire) setRunner(t *testing.T, pod string, status corev1.ContainerStat
 // the crash loop on the secondary, the unit stops Failed at its step with the
 // decoder pod named, and both members' splits return to their stable
 // revisions, as they do for an engine pod.
+//
+// Cells: canary/Serving/Manual/pod.canaryCrashed[secondary]/before
 func TestDispatch_PDDecoderCanaryPodCrashLoopFailsTheUnit(t *testing.T) {
 	t0 := time.Unix(100000, 0)
 	w := startPDWire(t, twoStep(), t0)
@@ -8530,6 +8560,8 @@ func TestDispatch_PDDecoderCanaryPodCrashLoopFailsTheUnit(t *testing.T) {
 // brings it back: the soak measures from the newest restart of any member's
 // canary pod, so the step holds past the soak since the split first served
 // and moves once the restarted decoder has served a full soak.
+//
+// Cells: canary/Serving/Timed/pod.canaryRestarted[secondary]/before, canary/Serving/Timed/timer.pauseElapsed[restartInSoak]/before, canary/Serving/Timed/timer.pauseElapsed[restartSoaked]/before
 func TestDispatch_PDDecoderRestartInSoakHoldsTheStepForAFullSoak(t *testing.T) {
 	t0 := time.Unix(100000, 0)
 	w := startPDWire(t, twoStepTimed(20*time.Second), t0)
@@ -8824,6 +8856,8 @@ func TestDispatch_PDManualHoldKeepsItsEngineThroughACanaryPodDeletion(t *testing
 // both members stay held, both members' splits rest on the stable revisions
 // while the decoder's canary revision has no serving pod, and the rebuilt
 // decoder serves the split again.
+//
+// Cells: canary/Serving/Manual/capacity.dropped[secondary]/before, canary/Serving/Manual/capacity.reached[secondary]/before
 func TestDispatch_PDManualHoldKeepsItsDecoderThroughACanaryPodDeletion(t *testing.T) {
 	p := newPDDecoderPodLoss(t, "pddec")
 
@@ -11640,6 +11674,8 @@ func reProjectedHoldFixture(t *testing.T, name string, link stableLink) (*v1beta
 // rolled-out record, finds it retained for the new replica, keeps the
 // revert target and reads the unit RolledBack on the first pass. The record
 // stays level with the revision every Instance runs.
+//
+// Cells: revision/Settled/replica.reprojected/before, revision/Settled/read.rollbackStable[lastRunRolledBack]/before, revision/Settled/read.rollbackStable[canaryRecord]/before, revision/Settled/read.rollbackStable[latestRolledout]/before, revision/Settled/read.stableCR[retained]/before
 func TestDispatch_ASettledHoldOnAReProjectedReplicaKeepsItsRevertTarget(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

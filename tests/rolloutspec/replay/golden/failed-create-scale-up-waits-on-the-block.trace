@@ -1,0 +1,33 @@
+tick=1 note the index is planned and no row exists, so the Create pass opens the attempt
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the pod is bound and never starts
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+0s
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the Create runs out its deadline with nothing to blame on the workload, so the attempt is ended, the row reads Failed with no operation and the revision's block enters backoff
+tick=3 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 retryblock target=svc-a-engine-882059bb persist nil→{state=Backoff attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}
+tick=3 row=0 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=3 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=3 pass result=after:5s
+tick=4 note a second Instance is asked for; its Create waits on the same block, and the Failed row is not read
+tick=4 apply spec.replicasUp replicas=2 generation=1 now=t+30m1s
+tick=4 hold gate=RetryBlock target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=4 pass result=after:5s
+tick=5 note the block comes due; the Failed row's pod still stands, so its fresh attempt opens as a recreate that deletes it first, and the second Instance is created
+tick=5 apply timer.retryAt to=t+32m2s now=t+32m2s
+tick=5 row=0 write incarnation=2 phase=Updating runningRevision=nil targetRevision=svc-a-engine-882059bb readySince=nil op=op#2{type=Update step=Drain target=svc-a-engine-882059bb reason=rebuild after a failed create -> svc-a-engine-882059bb strategy=RecreatePod started=t+32m2s lastProgressAt=t+32m2s deadline=t+1h2m2s} lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=5 retryblock target=svc-a-engine-882059bb persist {state=Backoff attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}→{state=RetryInProgress attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}
+tick=5 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (rebuild after a failed create -> svc-a-engine-882059bb, incarnation=2)
+tick=5 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=5 hold cleared
+tick=5 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+32m2s lastProgressAt=t+32m2s deadline=t+1h2m2s} precondition=ok
+tick=5 event Normal InstanceCreated OMENative component=engine instance=1 materialized; 1 pod(s) requested
+tick=5 pod create name=svc-a-engine-1-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=5 pass result=after:5s

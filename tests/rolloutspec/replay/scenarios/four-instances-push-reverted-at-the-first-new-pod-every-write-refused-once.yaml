@@ -1,0 +1,62 @@
+# Four single-pod Instances serve version 1; version 2 is pushed and, as soon
+# as the first replacement pod exists, version 1 is applied again, while
+# another writer keeps changing the owner so the first status write of every
+# pass is refused once with a conflict and re-applied from a fresh read. The
+# uncommitted surge is stopped rather than retargeted: its replacement is
+# deleted and the source is reset Ready on version 1, which it never stopped
+# running. One pod was created toward version 2 and none toward version 1; the
+# four Instances end on version 1 with nothing held.
+scenario: four-instances-push-reverted-at-the-first-new-pod-every-write-refused-once
+arrows:
+  - T-ready-surge
+cells:
+  - instance/Ready/api.conflict/boundary@T-ready-surge
+  - instance/Update/Surge/api.conflict/before
+  - instance/Update/Surge/spec.revision/before
+  - instance/Ready/api.conflict/before
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all four Instances serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the write that opens the first surge is refused once, re-applied and committed, and the replacement of Instance 0 is created
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+      - api.conflict: {write: 1, count: 1}
+  - tick: 3
+    note: the replacement exists and reports ContainersReady; version 1 is applied again, so the uncommitted surge is stopped and its replacement deleted; the pass writes no row, so there is nothing for a competing writer to refuse
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 4
+    note: the deleted replacement is gone, so Instance 0 is reset Ready on version 1; the write is refused once and re-applied
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+      - api.conflict: {write: 1, count: 1}
+  - tick: 5
+    note: a pass that writes nothing; every Instance serves version 1 on the pod it had, no pod of version 2 is left and nothing is held
+    events:
+      - clock.advance: 5s

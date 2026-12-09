@@ -1,0 +1,197 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+  - reading: "I4/ready-row-dark"
+    means: "a Ready row keeps its phase until the restart policy or the terminating-pod grace moves it off Ready"
+  - reading: "I5/two-owners"
+    means: "one actor writes an Instance's row and a record of another verb in one status write or one pass; each class is the engine's designed replacement of one record by the next, not a second owner taking a row, and a new class here is one to read before it is listed"
+  - reading: "ceiling/live-pods-over"
+    means: "the live pods exceed replicas plus the allowance while the desired shape has just shrunk under pods already built (the scale-down deletes retired Instances one wave at a time, so their pods stand for a pass or two after replicas drops, and a gang narrowed under a surge or a move keeps the member built above the new width until the Instance is rebuilt), or while a move's replacement stands beside its source under a plan whose maxSurge is zero; driver pacing accounts for none of it"
+classes:
+  - class: "I1/below-floor[Create/CreatePods,Update/Drain]"
+    means: "a recreate's one allowed drain beside an Instance the Create pass rebuilds from nothing after it lost its only pod; the loss, not the drain, took the set below the serving minimum, and the rebuilt Instance adds nothing until its pod serves; or a scale-up's new Instance still coming up beside the recreate's one allowed drain, which began before the count was raised: the new Instance, not the drain, is missing from the raised serving minimum, and the roll holds its next drain until the new Instance serves"
+    scenarios:
+      - three-instances-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - two-gangs-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-three
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-three
+  - class: "I1/below-floor[Create/CreatePods]"
+    means: "Instances created for the first time, or rebuilt from nothing after a loss, serve nothing until their pods come up"
+    scenarios:
+      - scale-up-waits-while-the-roll-is-held
+      - three-instances-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+  - class: "I1/below-floor[Failed,Update/Drain]"
+    means: "a recreate's one allowed drain beside an Instance whose repair stopped; the crash, not the drain, took the set below the serving minimum"
+    scenarios:
+      - three-instances-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - two-gangs-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-three
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-three
+  - class: "I1/below-floor[Failed,no-row]"
+    means: "a recreate attempt stopped on its rebuilt set beside a new index the retry record keeps from being built; the stop took the set under the minimum the raised count asks for, and the empty index adds nothing until the record lets it start"
+    scenarios:
+      - three-instances-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-up-to-four
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-up-to-four
+      - two-gangs-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-three
+      - two-gangs-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-up-to-three
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-three
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-up-to-three
+  - class: "I1/below-floor[Failed]"
+    means: "an Instance whose promoted pod crashed on a held revision stays Failed until the retry schedule or the operator moves it"
+    scenarios:
+      - three-instances-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - two-gangs-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-three
+  - class: "I1/below-floor[Update/Drain]"
+    means: "a new Instance rebuilt after its failed create while the roll's surge keeps every other Instance serving; the rebuild adds nothing until its pod serves; or a drain budget lowered while rebuilds are open: the attempts open at the edit finish as they are, so fewer Instances serve than the new budget allows until they land, and a rebuild held by a pod that never reports Ready keeps it there until the fix push lands"
+    scenarios:
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-three
+  - class: "I1/below-floor[no-row]"
+    means: "a scale-up raises the serving minimum before the new Instance can start. Its slot stays empty while its own retry record denies a start or a peer holds the rollout"
+    scenarios:
+      - scale-up-waits-while-the-roll-is-held
+      - three-instances-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts-scaled-up-to-four
+      - three-instances-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-up-to-four
+      - two-gangs-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts-scaled-up-to-three
+      - two-gangs-surge-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-up-to-three
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    means: "the create pass made or replaced the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - scale-up-waits-while-the-roll-is-held
+      - three-instances-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - two-gangs-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-three
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-three
+  - class: "I4/podcount-differs[Restart/Drain]"
+    means: "the restart deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - three-instances-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-deleted
+      - three-instances-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-down-to-two
+      - three-instances-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-up-to-four
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - three-instances-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-deleted
+      - three-instances-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-down-to-two
+      - three-instances-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-deleted
+      - three-instances-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-down-to-two
+      - three-instances-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-up-to-four
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-deleted
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-down-to-two
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-to-one
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-deleted
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-down-to-two
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-to-one
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-up-to-four
+      - three-instances-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - two-gangs-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-deleted
+      - two-gangs-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-down-to-one
+      - two-gangs-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-up-to-three
+      - two-gangs-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-deleted
+      - two-gangs-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-down-to-one
+      - two-gangs-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-up-to-three
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-deleted
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-down-to-one
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-three
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-deleted
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-down-to-one
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-up-to-three
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - two-gangs-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts
+      - two-gangs-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts-deleted
+      - two-gangs-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts-scaled-down-to-one
+      - two-gangs-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts-scaled-up-to-three
+      - two-gangs-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-deleted
+      - two-gangs-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-down-to-one
+      - two-gangs-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-deleted
+      - two-gangs-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-down-to-one
+      - two-gangs-surge-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-deleted
+      - two-gangs-surge-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-down-to-one
+      - two-gangs-surge-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-up-to-three
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - scale-up-waits-while-the-roll-is-held
+      - three-instances-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts
+      - three-instances-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts-deleted
+      - three-instances-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts-scaled-down-to-two
+      - three-instances-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts-scaled-up-to-four
+      - three-instances-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-deleted
+      - three-instances-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-down-to-two
+      - three-instances-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-deleted
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-down-to-two
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-to-one
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-up-to-four
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-deleted
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-down-to-two
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-to-one
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-up-to-four
+      - two-instances-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts
+  - class: "I4/ready-row-dark[pods-not-serving]"
+    means: "a Ready row whose pod lost readiness, went Unknown, came back under a new UID or left rotation; a Ready row leaves Ready only when the restart policy or the terminating-pod grace says so"
+    scenarios:
+      - three-instances-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-deleted
+      - three-instances-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-down-to-two
+      - three-instances-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-up-to-four
+  - class: "I5/two-owners[Delete,Update][Failed>Delete/Drain]"
+    means: "the scale-down or the teardown retires a Failed Update attempt and records its failure on the revision's retry record in the same write; by design, not a defect"
+    scenarios:
+      - two-gangs-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-deleted
+      - two-gangs-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-down-to-one
+      - two-gangs-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-deleted
+      - two-gangs-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-down-to-one
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain,Ready]"
+    means: "replicas dropped under pods already built: from twelve to ten with the scale-down wave bounded to one pod, where the wave writes Deleting on one retired Instance per pass and the other extra keeps serving until its own wave, so the live pods stand over the new count for the length of the split; or from four to one or two while one Instance was broken, where the wave writes Deleting on the retired Instances this pass and their pods go on the next; a scale-down transient the operator asked for, not a defect"
+    scenarios:
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-to-one
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-to-one
+      - three-instances-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts-scaled-down-to-two
+      - three-instances-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-down-to-two
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-down-to-two
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-to-one
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-down-to-two
+      - three-instances-surge-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-to-one
+  - class: "ceiling/live-pods-over[maxSurge][Ready]"
+    means: "replicas dropped from two gangs to one, or four to three, while one gang was being rebuilt; the rebuilt gang's fresh members stand beside the serving gang the scale retires, which the wave keeps in rotation until the rebuilt gang serves; a scale-down transient, not a defect; or twelve dropped to ten with the scale-down wave bounded to one pod, so the extra not yet admitted keeps serving over the new count until its own wave"
+    scenarios:
+      - three-instances-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-down-to-two
+      - three-instances-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-down-to-two
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-down-to-two
+      - three-instances-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-down-to-two
+      - two-gangs-recreate-carrying-a-missing-config-key-after-the-first-failed-attempt-scaled-down-to-one
+      - two-gangs-recreate-carrying-a-runner-that-exits-after-ready-held-after-three-failed-attempts-scaled-down-to-one
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-scaled-down-to-one
+      - two-gangs-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-down-to-one

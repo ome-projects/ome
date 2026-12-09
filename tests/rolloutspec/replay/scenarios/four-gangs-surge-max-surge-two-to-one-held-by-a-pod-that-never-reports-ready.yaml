@@ -1,0 +1,231 @@
+# Four gangs of a leader and one worker roll to version 2 under SurgeThenDrain,
+# 2 replacements up at a time (maxSurge 2, maxUnavailable 0). The pushed revision's pods never report Ready. That is no workload fault,
+# so at the Instance ready timeout each attempt is written Failed and the engine retires the
+# replacement gang to rebuild it, and the roll never moves past its first batch: version 2 is held there, none of it
+# serving. The operator lowers the Component's own maxSurge from 2 to 1 in that window,
+# then pushes version 3, the fix. The budget is read on every pass, so a raise opens
+# further attempts toward the broken version beside the ones retrying and a lowering
+# opens none. Once the retired replacements are gone the engine drops the failed surges,
+# and from then on every start answers to the new budget of 1 gang(s).
+# No gang starts twice under version 3, and the walk ends with every gang
+# settled on version 3 and nothing held.
+scenario: four-gangs-surge-max-surge-two-to-one-held-by-a-pod-that-never-reports-ready
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-surge-target-ready
+  - T-surgedrain-gang-complete
+  - T-gangtarget-ready
+  - T-surge-deadline
+  - T-gangtarget-deadline
+  - T-failedgangtarget-cleanup-failed
+  - T-failedgangsurge-reset
+  - T-failedgangcleanup-done
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/SurgeDrain/pod.deleted[source]/before
+  - instance/Update/GangSurgeTarget/pod.deleted[source]/before
+  - instance/Update/GangSurgeTarget/endpoint.rotationOut[source]/before
+  - instance/Update/Surge/timer.operationDeadline/before
+  - instance/Update/GangSurgeTarget/timer.operationDeadline/before
+  - instance/Failed/GangSurge/spec.strategy/before
+  - instance/Ready/spec.strategy/before
+  - instance/Failed/GangSurge/spec.revision/before
+  - instance/Failed/GangSurgeTargetCleanup/spec.revision/before
+intentional: >-
+  a pod that never reports Ready is no workload fault, so the attempt is
+  written Failed at the Instance ready timeout and the replacement gang is
+  retired to be rebuilt, and the push stays on its first batch with none of
+  it serving; the budget is read on every pass even then, so a raise opens
+  further attempts toward the broken revision beside the failed ones and a
+  lowering opens none; once the retired replacements are gone the engine
+  drops the failed surges and the Instances stand Ready on their running
+  revision again, and every start from then on answers to the new budget
+initial:
+  spec:
+    replicas: 4
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "2"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3-0}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3-1}
+timeline:
+  - tick: 1
+    note: all 4 gangs serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the surge budget of 2 admits gangs 0 to 1 to surge a replacement and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the members of the replacement gangs of gangs 0 to 1 are created on the pass after the claim
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the replacements of gangs 0 to 1 are bound and start, and never report Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 4, runner: leader}, message: node-4-0}
+      - pod.scheduled[target]: {pod: {index: 4, runner: worker}, message: node-4-1}
+      - pod.scheduled[target]: {pod: {index: 5, runner: leader}, message: node-5-0}
+      - pod.scheduled[target]: {pod: {index: 5, runner: worker}, message: node-5-1}
+  - tick: 5
+    note: the attempts of gangs 0 to 1 reach the Instance ready timeout with the replacements still not Ready; a pod that never reports Ready is no workload fault, so the rows are written Failed with the reason and nothing of version 2 serves
+    events:
+      - clock.advance: 5s
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 6
+    note: "the engine retires the failed replacement gangs of gangs 0 to 1 to rebuild them: it deletes the members and the attempts wait for the retired replacements to be gone; the roll never moves past gangs 0 to 1 and the other gangs stay on version 1"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: the operator lowers maxSurge from 2 to 1 while the push is held on the failed attempts; the 2 attempts still open already exceed the new budget, so nothing new starts
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {maxSurge: "1"}
+  - tick: 8
+    note: the roll stays where it is; the retired replacements are still terminating
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the operator pushes version 3, the fix; the attempts toward version 2 are overtaken by it, and the engine still waits for the retired replacements of gangs 0 to 1 to be gone
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 10
+    note: the retired replacements of gangs 0 to 1 are gone, so the engine drops the failed surges with a warning event, gangs 0 to 1 read Ready on version 1 again and the roll starts over toward version 3 under the new budget
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 4, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 4, runner: worker}}
+      - pod.deleted[target]: {pod: {index: 5, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 5, runner: worker}}
+  - tick: 11
+    note: the surge budget of 1 admits gang 0 to surge a replacement at version 3
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: the members of the replacement gang of gang 0 are created on the pass after the claim
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: the replacement gang of gang 0 reports Ready and its leader enters rotation, so gang 0 advances to the drain and leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 4, runner: leader}}
+      - pod.ready[target]: {pod: {index: 4, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 4, runner: leader}}
+  - tick: 14
+    note: the leader of gang 0 leaves rotation, so the whole source gang is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 15
+    note: the source pods of gang 0 are gone, so the source row is removed and the replacement index is the Instance, on version 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 16
+    note: the surge budget of 1 admits gang 1 to surge a replacement at version 3
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: the members of the replacement gang of gang 1 are created on the pass after the claim
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: the replacement gang of gang 1 reports Ready and its leader enters rotation, so gang 1 advances to the drain and leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, runner: leader}}
+      - pod.ready[target]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, runner: leader}}
+  - tick: 19
+    note: the leader of gang 1 leaves rotation, so the whole source gang is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 20
+    note: the source pods of gang 1 are gone, so the source row is removed and the replacement index is the Instance, on version 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 21
+    note: the surge budget of 1 admits gang 2 to surge a replacement at version 3
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    note: the members of the replacement gang of gang 2 are created on the pass after the claim
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: the replacement gang of gang 2 reports Ready and its leader enters rotation, so gang 2 advances to the drain and leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+  - tick: 24
+    note: the leader of gang 2 leaves rotation, so the whole source gang is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 25
+    note: the source pods of gang 2 are gone, so the source row is removed and the replacement index is the Instance, on version 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+  - tick: 26
+    note: the surge budget of 1 admits gang 3 to surge a replacement at version 3
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: the members of the replacement gang of gang 3 are created on the pass after the claim
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    note: the replacement gang of gang 3 reports Ready and its leader enters rotation, so gang 3 advances to the drain and leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 29
+    note: the leader of gang 3 leaves rotation, so the whole source gang is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, runner: leader}}
+  - tick: 30
+    note: the source pods of gang 3 are gone, so the source row is removed and the replacement index is the Instance, on version 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 3, runner: worker}}
+  - tick: 31
+    note: a quiet pass; every gang serves version 3 and nothing is held
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,373 @@
+# Sixteen single-pod Instances roll to version 2 under RecreatePod,
+# 1 out of rotation at a time (maxUnavailable 1).
+# A canary partition of 12, then 8, then 0 walks the roll in steps of a quarter,
+# a half and the rest.
+# The operator switches the update strategy to SurgeThenDrain while the second canary step serves and nothing is in flight.
+# The attempts open at the switch finish under RecreatePod; every start after it
+# runs under SurgeThenDrain and answers to the budget that paces that strategy, with
+# the attempts still open counted against it. No Instance is built twice.
+# No Instance starts twice, and the walk ends with every Instance settled on version 2
+# and nothing held.
+scenario: sixteen-instances-recreate-ten-percent-drain-one-three-step-canary-switched-to-surge-while-the-second-step-serves
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/pod.containersReady[target]/before
+  - instance/Update/Surge/pod.ready[target]/boundary@T-surge-target-ready
+  - instance/Update/SurgeDrain/pod.deleted[source]/before
+  - instance/Ready/spec.strategy/before
+  - instance/Ready/spec.partition/before
+intentional: >-
+  the strategy is fixed on each attempt for its life, so the 0 attempt(s)
+  open at the switch finish under RecreatePod while every start after it
+  runs under SurgeThenDrain, admitted by the budget that paces the new
+  strategy with the attempts still open counted against it; the switch mints
+  no revision and the walk ends with every Instance on version 2 and nothing
+  held
+initial:
+  spec:
+    replicas: 16
+    strategy: RecreatePod
+    maxSurge: "10%"
+    maxUnavailable: "1"
+    partition: 12
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+    - {index: 8, ready: true, serving: true, routed: true}
+    - {index: 9, ready: true, serving: true, routed: true}
+    - {index: 10, ready: true, serving: true, routed: true}
+    - {index: 11, ready: true, serving: true, routed: true}
+    - {index: 12, ready: true, serving: true, routed: true}
+    - {index: 13, ready: true, serving: true, routed: true}
+    - {index: 14, ready: true, serving: true, routed: true}
+    - {index: 15, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all 16 Instances serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed under a partition of 12, the first canary step; the drain budget of 1 takes Instance 12 out of the serving gate for a rebuild and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the old pod of Instance 12 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 12}}
+  - tick: 4
+    note: the old pod of Instance 12 is gone and its version 2 pod is created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 12}}
+  - tick: 5
+    note: the version 2 pod of Instance 12 reports Ready and enters rotation, so Instance 12 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 12}}
+      - endpoint.rotationIn[source]: {pod: {index: 12}}
+  - tick: 6
+    note: the budget takes Instance 13 out of the serving gate for a rebuild
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: the old pod of Instance 13 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 13}}
+  - tick: 8
+    note: the old pod of Instance 13 is gone and its version 2 pod is created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 13}}
+  - tick: 9
+    note: the version 2 pod of Instance 13 reports Ready and enters rotation, so Instance 13 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 13}}
+      - endpoint.rotationIn[source]: {pod: {index: 13}}
+  - tick: 10
+    note: the budget takes Instance 14 out of the serving gate for a rebuild
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: the old pod of Instance 14 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 14}}
+  - tick: 12
+    note: the old pod of Instance 14 is gone and its version 2 pod is created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 14}}
+  - tick: 13
+    note: the version 2 pod of Instance 14 reports Ready and enters rotation, so Instance 14 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 14}}
+      - endpoint.rotationIn[source]: {pod: {index: 14}}
+  - tick: 14
+    note: the budget takes Instance 15 out of the serving gate for a rebuild
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: the old pod of Instance 15 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 15}}
+  - tick: 16
+    note: the old pod of Instance 15 is gone and its version 2 pod is created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 15}}
+  - tick: 17
+    note: the version 2 pod of Instance 15 reports Ready and enters rotation, so Instance 15 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 15}}
+      - endpoint.rotationIn[source]: {pod: {index: 15}}
+  - tick: 18
+    note: the canary's partition is lowered to 8 (the second step); the budget takes Instance 8 out of the serving gate for a rebuild
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 8}
+  - tick: 19
+    note: the old pod of Instance 8 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 8}}
+  - tick: 20
+    note: the old pod of Instance 8 is gone and its version 2 pod is created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 8}}
+  - tick: 21
+    note: the version 2 pod of Instance 8 reports Ready and enters rotation, so Instance 8 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 8}}
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+  - tick: 22
+    note: the budget takes Instance 9 out of the serving gate for a rebuild
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: the old pod of Instance 9 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 9}}
+  - tick: 24
+    note: the old pod of Instance 9 is gone and its version 2 pod is created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 9}}
+  - tick: 25
+    note: the version 2 pod of Instance 9 reports Ready and enters rotation, so Instance 9 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 9}}
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+  - tick: 26
+    note: the budget takes Instance 10 out of the serving gate for a rebuild
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: the old pod of Instance 10 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 10}}
+  - tick: 28
+    note: the old pod of Instance 10 is gone and its version 2 pod is created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 10}}
+  - tick: 29
+    note: the version 2 pod of Instance 10 reports Ready and enters rotation, so Instance 10 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 10}}
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+  - tick: 30
+    note: the budget takes Instance 11 out of the serving gate for a rebuild
+    events:
+      - clock.advance: 5s
+  - tick: 31
+    note: the old pod of Instance 11 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 11}}
+  - tick: 32
+    note: the old pod of Instance 11 is gone and its version 2 pod is created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 11}}
+  - tick: 33
+    note: the version 2 pod of Instance 11 reports Ready and enters rotation, so Instance 11 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 11}}
+      - endpoint.rotationIn[source]: {pod: {index: 11}}
+  - tick: 34
+    note: the operator switches the update strategy from RecreatePod to SurgeThenDrain while the second canary step serves and nothing is in flight; every later start runs under SurgeThenDrain; nothing new starts this pass
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {strategy: SurgeThenDrain}
+  - tick: 35
+    note: the canary's partition is lowered to 0 (the final step); the budget admits Instances 0 to 1 to surge a replacement
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 0}
+  - tick: 36
+    note: the replacements of Instances 0 to 1 report ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.containersReady[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 37
+    note: the replacements of Instances 0 to 1 report Ready and enter rotation, so their sources leave the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 38
+    note: the sources of Instances 0 to 1 leave rotation, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 39
+    note: the sources of Instances 0 to 1 are gone, so Instances 0 to 1 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 40
+    note: the budget admits Instances 2 to 3 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 41
+    note: the replacements of Instances 2 to 3 report ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 2, ordinal: 1}}
+      - pod.containersReady[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 42
+    note: the replacements of Instances 2 to 3 report Ready and enter rotation, so their sources leave the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 43
+    note: the sources of Instances 2 to 3 leave rotation, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 44
+    note: the sources of Instances 2 to 3 are gone, so Instances 2 to 3 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 45
+    note: the budget admits Instances 4 to 5 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 46
+    note: the replacements of Instances 4 to 5 report ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 4, ordinal: 1}}
+      - pod.containersReady[target]: {pod: {index: 5, ordinal: 1}}
+  - tick: 47
+    note: the replacements of Instances 4 to 5 report Ready and enter rotation, so their sources leave the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 4, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 4, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 5, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 5, ordinal: 1}}
+  - tick: 48
+    note: the sources of Instances 4 to 5 leave rotation, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 49
+    note: the sources of Instances 4 to 5 are gone, so Instances 4 to 5 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 50
+    note: the budget admits Instances 6 to 7 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 51
+    note: the replacements of Instances 6 to 7 report ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 6, ordinal: 1}}
+      - pod.containersReady[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 52
+    note: the replacements of Instances 6 to 7 report Ready and enter rotation, so their sources leave the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 6, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 6, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 7, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 53
+    note: the sources of Instances 6 to 7 leave rotation, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 54
+    note: the sources of Instances 6 to 7 are gone, so Instances 6 to 7 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 55
+    note: a quiet pass; every Instance serves version 2 and nothing is held
+    events:
+      - clock.advance: 5s

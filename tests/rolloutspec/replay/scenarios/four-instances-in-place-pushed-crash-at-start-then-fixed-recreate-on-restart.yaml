@@ -1,0 +1,205 @@
+scenario: four-instances-in-place-pushed-crash-at-start-then-fixed-recreate-on-restart
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+  - instance/Failed/timer.retryAt/before
+  - instance/Failed/spec.revision/before
+intentional: >-
+  Four engines serve the runtime image. A new image cannot start the runner
+  on the first pod OME patches. Three engines continue serving through two
+  retries and a hold. The operator restores the runtime image with a third
+  revision annotation. All four engines serve that revision.
+initial:
+  spec:
+    replicas: 4
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "Four engines serve the original image."
+    events:
+      - clock.advance: 120s
+  - tick: 2
+    note: "The operator changes the runner image and revision annotation together."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2, annotations: {perm.test/rev: v2}}
+  - tick: 3
+    note: "Pod 0 leaves rotation before OME changes its image."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "OME applies the new image to pod 0."
+    events:
+      - clock.advance: 1s
+  - tick: 5
+    note: "The new image has no shell. The runner cannot start and the kubelet backs off."
+    events:
+      - clock.advance: 1s
+      - pod.waiting[RunContainerError]: {pod: {index: 0}, reason: StartError, exitMessage: "executable /bin/sh was not found"}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0}}
+  - tick: 6
+    note: "The first attempt reaches its failure deadline."
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 7
+    note: "The other three engines keep serving."
+    events:
+      - clock.advance: 1s
+  - tick: 8
+    note: "The first retry time arrives."
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 9
+    note: "The same runner fails again."
+    events:
+      - clock.advance: 3s
+      - pod.waiting[RunContainerError]: {pod: {index: 0}, reason: StartError, exitMessage: "executable /bin/sh was not found"}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0}}
+  - tick: 10
+    note: "The second attempt reaches its failure deadline."
+    events:
+      - clock.advance: 58s
+  - tick: 11
+    note: "The other three engines keep serving."
+    events:
+      - clock.advance: 1s
+  - tick: 12
+    note: "The second retry time arrives."
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 13
+    note: "The same runner fails again."
+    events:
+      - clock.advance: 3s
+      - pod.waiting[RunContainerError]: {pod: {index: 0}, reason: StartError, exitMessage: "executable /bin/sh was not found"}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0}}
+  - tick: 14
+    note: "The third attempt reaches its failure deadline."
+    events:
+      - clock.advance: 58s
+  - tick: 15
+    note: "OME publishes the hold."
+    events:
+      - clock.advance: 1s
+  - tick: 16
+    note: "The operator waits while the three healthy engines serve."
+    events:
+      - clock.advance: 90s
+  - tick: 17
+    note: "The operator restores the runtime image and sets a new revision annotation."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v1, annotations: {perm.test/rev: v3}}
+  - tick: 18
+    note: "OME writes the restored runner image to pod 0."
+    events:
+      - clock.advance: 1s
+  - tick: 19
+    note: "Pod 0 still cannot serve. OME asks Kubernetes to delete it."
+    events:
+      - clock.advance: 1s
+  - tick: 20
+    note: "Kubernetes removes the failed pod. OME creates its replacement on the fixed revision."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 21
+    note: "The scheduler binds the replacement to its node."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+  - tick: 22
+    note: "The new runner reports its containers ready after startup."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[source]: {pod: {index: 0}}
+  - tick: 23
+    note: "The replacement reports Ready and joins its revision's Service."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 24
+    note: "OME admits the update for Instance 1."
+    events:
+      - clock.advance: 1s
+  - tick: 25
+    note: "Pod 1 leaves rotation. OME updates its annotation in place."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 26
+    note: "The healthy runner keeps its image. OME opens the serving gate for pod 1."
+    events:
+      - clock.advance: 1s
+  - tick: 27
+    note: "Pod 1 joins the fixed revision's Service."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 28
+    note: "OME admits the update for Instance 2."
+    events:
+      - clock.advance: 1s
+  - tick: 29
+    note: "Pod 2 leaves rotation. OME updates its annotation in place."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 30
+    note: "The healthy runner keeps its image. OME opens the serving gate for pod 2."
+    events:
+      - clock.advance: 1s
+  - tick: 31
+    note: "Pod 2 joins the fixed revision's Service."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 32
+    note: "OME admits the update for Instance 3."
+    events:
+      - clock.advance: 1s
+  - tick: 33
+    note: "Pod 3 leaves rotation. OME updates its annotation in place."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 34
+    note: "The healthy runner keeps its image. OME opens the serving gate for pod 3."
+    events:
+      - clock.advance: 1s
+  - tick: 35
+    note: "Pod 3 joins the fixed revision's Service."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 36
+    note: "Four engines serve the fixed revision."
+    events:
+      - clock.advance: 1s

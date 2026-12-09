@@ -1,0 +1,112 @@
+scenario: runtime-edit-mid-roll-under-a-rolling-update-recreate
+cells:
+  - revision/Settled/replica.targetBumped[runtime]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Surging/member.targetChanged[first]/before
+  - run/Open/spec.revision[new]/before
+  - revision/Pinned/Stable/replica.targetBumped[runtime]/before
+  - revision/Pinned/Stable/run.retarget[moved]/before
+  - run/Open/ir.converged/before
+intentional: >-
+  four engines rendering the runtime the service names, in one
+  rollingUpdate group under its default budget of one Instance at a time,
+  each Instance replaced in place of surging. The runtime's image changes
+  to version 2 and the first batch takes Instance 0 down; while its pod on
+  version 2 is still coming up the runtime's image changes again, to
+  version 3. The projection carries version 3 at the service's unchanged
+  generation, the run closes as replaced by a newer target and a fresh run
+  opens toward version 3 with version 1 carried as the stable, Instance 0's
+  slot is taken by a version 3 pod, and the roll goes on one Instance at a
+  time until every engine serves version 3 and the fresh run closes
+  Completed
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1}
+    components:
+      engine: {replicas: 4}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 4 engine pods serve version 1 and the group is first observed Idle"
+  - tick: 2
+    note: the runtime's image changes to version 2; the projection carries it at the service's unchanged generation
+    events:
+      - clock.advance: 5s
+      - replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replica records version 2 as its update revision; the run opens and the group reads Surging
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 4
+    note: "batch 1 opens: the old pod of Instance 0 is deleted and its pod on version 2 is created, not yet Ready; the group keeps reading Surging while three Instances have no new pod yet"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: the runtime's image changes again, to version 3, while Instance 0's version 2 pod is still coming up; the projection carries version 3 and the replica still publishes version 2 as its target
+    events:
+      - clock.advance: 5s
+      - replica.targetBumped[runtime]: {image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: the replica records version 3; the run closes as replaced by a newer target and a fresh run opens toward version 3 with version 1 carried as the stable
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 7
+    note: Instance 0's version 2 pod, which never served, is replaced by a version 3 pod in its slot
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 8
+    note: Instance 0 is Ready on version 3 and serves again
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 9
+    note: "batch 2: the old pod of Instance 1 is deleted and its version 3 pod is created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 10
+    note: Instance 1 is Ready on version 3
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 11
+    note: "batch 3: the old pod of Instance 2 is deleted and its version 3 pod is created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 12
+    note: Instance 2 is Ready on version 3
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 13
+    note: "batch 4: the old pod of Instance 3 is deleted and its version 3 pod is created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 14
+    note: Instance 3 is Ready on version 3; every engine serves version 3 and no old pod remains
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 15
+    note: the replica promotes its current revision; the group reads Idle and the fresh run closes Completed
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}

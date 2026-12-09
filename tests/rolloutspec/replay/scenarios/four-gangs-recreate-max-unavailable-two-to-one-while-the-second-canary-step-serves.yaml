@@ -1,0 +1,160 @@
+# Four gangs of a leader and one worker roll to version 2 under RecreatePod,
+# 2 out of rotation at a time (maxUnavailable 2).
+# A canary partition of 3, then 2, then 0 walks the roll in steps of a quarter,
+# a half and the rest.
+# The operator lowers the Component's own maxUnavailable from 2 to 1 while the second canary step serves and nothing is in flight.
+# The engine reads the budget from the spec on every pass: 2 gang(s) before the
+# edit, 1 after it. The attempts open at the edit finish as they are, no new start
+# opens while the attempts in flight reach the new budget, and once those attempts have
+# landed the roll keeps within the new budget to the end.
+# No gang starts twice, and the walk ends with every gang settled on version 2
+# and nothing held.
+scenario: four-gangs-recreate-max-unavailable-two-to-one-while-the-second-canary-step-serves
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+  - instance/Ready/spec.strategy/before
+  - instance/Ready/spec.partition/before
+intentional: >-
+  the budget is read from the spec on every pass, so the 0 attempt(s) open
+  at the edit finish under the budget they were admitted under while every
+  later start answers to the new one: a raise fills the new budget beside
+  the open attempts in the pass that reads it, a lowering opens nothing
+  until the attempts in flight fit the new budget
+initial:
+  spec:
+    replicas: 4
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "2"
+    partition: 3
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3-0}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3-1}
+timeline:
+  - tick: 1
+    note: all four gangs of a leader and one worker serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed under a partition of 3, the first canary step; the drain budget of 2 takes gang 3 out of the serving gate for a rebuild and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the leader of gang 3 leaves rotation, so the engine deletes every member of it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, runner: leader}}
+  - tick: 4
+    note: every member of gang 3 is gone, so the engine creates its members again on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 3, runner: worker}}
+  - tick: 5
+    note: every member of the rebuilt gang 3 reports Ready and its leader enters rotation; gang 3 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3, runner: leader}}
+      - pod.ready[source]: {pod: {index: 3, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 3, runner: leader}}
+  - tick: 6
+    note: the canary's partition is lowered to 2 (the second step); the budget takes gang 2 out of the serving gate for a rebuild
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 2}
+  - tick: 7
+    note: the leader of gang 2 leaves rotation, so the engine deletes every member of it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 8
+    note: every member of gang 2 is gone, so the engine creates its members again on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+  - tick: 9
+    note: every member of the rebuilt gang 2 reports Ready and its leader enters rotation; gang 2 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+  - tick: 10
+    note: the operator lowers maxUnavailable from 2 to 1 while the second canary step serves and nothing is in flight; the engine reads 1 gang(s) where it read 2; nothing new starts this pass
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {maxUnavailable: "1"}
+  - tick: 11
+    note: the canary's partition is lowered to 0 (the final step); the budget takes gang 0 out of the serving gate for a rebuild
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 0}
+  - tick: 12
+    note: the leader of gang 0 leaves rotation, so the engine deletes every member of it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 13
+    note: every member of gang 0 is gone, so the engine creates its members again on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 14
+    note: every member of the rebuilt gang 0 reports Ready and its leader enters rotation; gang 0 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 15
+    note: the budget takes gang 1 out of the serving gate for a rebuild
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: the leader of gang 1 leaves rotation, so the engine deletes every member of it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 17
+    note: every member of gang 1 is gone, so the engine creates its members again on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 18
+    note: every member of the rebuilt gang 1 reports Ready and its leader enters rotation; gang 1 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 19
+    note: a quiet pass; every gang serves version 2 and nothing is held
+    events:
+      - clock.advance: 5s

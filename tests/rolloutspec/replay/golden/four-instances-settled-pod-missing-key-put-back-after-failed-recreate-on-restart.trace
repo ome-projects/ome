@@ -1,0 +1,68 @@
+tick=1 note Four Instances have served version 1 for two minutes under restart policy RecreateInstanceOnPodRestart. Nothing rolls. The Component gives a Restart ninety seconds.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The ConfigMap key the runner of the pod of Instance 3 reads is removed and the runner is restarted. Its next start waits in CreateContainerConfigError and the pod leaves the endpoints. The pod is older than the one-minute grace a pod gets to come up, so the repair opens a Restart on Instance 3 at once and deletes the pod. The policy's own trigger is not needed.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply pod.containerRestart pod=svc-a-engine-3-default-0 container=ome-container reason=Error now=t+2m5s
+tick=2 apply pod.waiting[CreateContainerConfigError] pod=svc-a-engine-3-default-0 reason=CreateContainerConfigError now=t+2m5s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+2m5s
+tick=2 row=3 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-3-default-0 wedged in CreateContainerConfigError past the stuck-pod grace started=t+2m5s lastProgressAt=t+2m5s deadline=t+3m35s} lastFailure={pod=svc-a-engine-3-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=3 restart triggered: pod svc-a-engine-3-default-0 wedged in CreateContainerConfigError past the stuck-pod grace (incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=2 pod delete name=svc-a-engine-3-default-0 grace=default uidPrecondition=set
+tick=2 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 0 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving; no source leaves rotation
+tick=2 pass result=after:5s
+tick=3 note The broken pod is gone and the repair creates it again. The key is still away.
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-3-default-0 now=t+2m10s
+tick=3 row=3 write no-op precondition=no-change
+tick=3 pod create name=svc-a-engine-3-default-0 revision=8aa14b8b incarnation=2 ordinal=0
+tick=3 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 0 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving; no source leaves rotation
+tick=3 pass result=after:5s
+tick=4 note The rebuilt pod's runner waits in CreateContainerConfigError too.
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.waiting[CreateContainerConfigError] pod=svc-a-engine-3-default-0 reason=CreateContainerConfigError now=t+2m15s
+tick=4 row=3 write no-op precondition=no-change
+tick=4 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 0 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving; no source leaves rotation
+tick=4 pass result=after:5s
+tick=5 note The key stays away. One minute after the rebuilt pod was created its grace runs out, well inside the ninety seconds the Restart has. The attempt stops with CreateContainerConfigError recorded and the row of Instance 3 reads Failed. The Restart stays on the row.
+tick=5 apply timer.stuckPodGrace to=t+3m11s now=t+3m11s
+tick=5 row=3 write no-op precondition=no-change
+tick=5 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 0 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving; no source leaves rotation
+tick=5 row=3 write incarnation=2 phase=Failed runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-3-default-0 wedged in CreateContainerConfigError past the stuck-pod grace started=t+2m5s lastProgressAt=t+2m5s deadline=nil} lastFailure={pod=svc-a-engine-3-default-0 reason=CreateContainerConfigError container=ome-container message=couldn't find key value in ConfigMap} precondition=ok
+tick=5 warn instanceFailed index=3 pod=svc-a-engine-3-default-0 reason=CreateContainerConfigError
+tick=5 pass result=after:5s
+tick=6 note Five seconds on, the key is put back, once the row reads Failed. The pod has not started yet. The pass records in an event that the repair waits for the workload's configuration.
+tick=6 apply clock.advance by=5s now=t+3m16s
+tick=6 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 0 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving; no source leaves rotation
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=3 write incarnation=2 phase=Failed runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-3-default-0 wedged in CreateContainerConfigError past the stuck-pod grace started=t+2m5s lastProgressAt=t+2m5s deadline=nil} lastFailure={pod=svc-a-engine-3-default-0 reason=CreateContainerConfigError container=ome-container message=couldn't find key value in ConfigMap; waiting for the configuration or image the pod needs; the kubelet retries in place} announced=[RepairWaitingOnWorkload@op#1] precondition=ok
+tick=6 event Warning RepairWaitingOnWorkload OMENative component=engine instance=3 repair parked at Failed on pod svc-a-engine-3-default-0 container ome-container stuck (CreateContainerConfigError): waiting for the configuration or image the pod needs; the kubelet retries in place, and the Instance resumes on its own once the pod starts
+tick=6 pass result=after:5s
+tick=7 note Twenty seconds on, the kubelet's own retry has started the runner and the rebuilt pod passes readiness. The Restart kept on the Failed row completes and Instance 3 serves again.
+tick=7 apply clock.advance by=20s now=t+3m36s
+tick=7 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+3m36s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+3m36s
+tick=7 pod status-patch name=svc-a-engine-3-default-0 serving=absent→True
+tick=7 row=3 write incarnation=2 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+3m36s op=nil lastFailure={pod=svc-a-engine-3-default-0 reason=CreateContainerConfigError container=ome-container message=couldn't find key value in ConfigMap; waiting for the configuration or image the pod needs; the kubelet retries in place} announced=[RepairWaitingOnWorkload@op#1] precondition=ok
+tick=7 event Normal RestartCompleted OMENative component=engine instance=3 restart complete (incarnation=2)
+tick=7 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 0 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving; no source leaves rotation
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 pass result=none
+tick=8 note A pass that writes nothing. Four Instances serve version 1 and nothing is held.
+tick=8 apply clock.advance by=5s now=t+3m41s
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 row=3 write no-op precondition=no-change
+tick=8 pass result=none

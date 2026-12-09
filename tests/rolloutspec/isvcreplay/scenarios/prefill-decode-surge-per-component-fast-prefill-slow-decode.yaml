@@ -1,0 +1,212 @@
+scenario: prefill-decode-surge-per-component-fast-prefill-slow-decode
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Shifting/member.converged/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Shifting/member.converged/boundary@T-shifting-idle
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+intentional: >-
+  the whole-service view of a prefill/decode roll under SurgeThenDrain on
+  both sides: 12 prefill beside 8 decode in one rollingUpdate group that
+  names no budget, so each side's step is a quarter of its count rounded
+  up, 3 prefill and 2 decode; the prefill replacement is Ready after five seconds
+  and the decode replacement after forty-five seconds; the group
+  is paced PerComponent, so nothing in the pass holds one side for the
+  other, and the gate probe is what asks the engine's own update gate about
+  a fourth prefill surge while the first decode batch is still starting;
+  each side starts more replacements when its group budget has room.
+  Later batches keep the same pod startup times as the first batch.
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; twelve prefill pods and eight decode pods serve version 1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and pins the plan; no replacement starts before the pin
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The replicas start prefills 0 and 1 and decoder 0."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "The next passes admit prefill 2 and decoder 1."
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 6
+    note: new prefill pods 0, 1 and 2 are Ready one tick after their create; a fourth prefill surge would open prefill batch 2, which waits for decode batch 1 to serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+  - tick: 7
+    note: the new decode pods are still starting; no fourth prefill surge opens
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: the new decode pods are still starting; no fourth prefill surge opens
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the new decode pods are still starting; no fourth prefill surge opens
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: the new decode pods are still starting; no fourth prefill surge opens
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: the new decode pods are still starting; no fourth prefill surge opens
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: the new decode pods are still starting; no fourth prefill surge opens
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: the new decode pods are still starting; no fourth prefill surge opens
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: forty-five seconds after their create, new decode pods 0 and 1 are Ready; both first batches serve on version 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder}
+  - tick: 15
+    note: "The old pods leave once their replacements can serve."
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 16
+    note: "The replicas start prefills 3 and 4 and decoder 2."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 17
+    note: "The next passes admit prefill 5 and decoder 3."
+    events:
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 18
+    note: "The three new prefills are Ready after five seconds."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+  - tick: 19
+    note: "The two new decoders are Ready after forty-five seconds."
+    events:
+      - clock.advance: 40s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 3}
+  - tick: 20
+    note: "The old pods leave once their replacements can serve."
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 21
+    note: "The replicas start prefills 6 and 7 and decoder 4."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 22
+    note: "The next passes admit prefill 8 and decoder 5."
+    events:
+      - member.surgePodCreated: {component: engine, index: 8}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 23
+    note: "The three new prefills are Ready after five seconds."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.readyOnTarget: {component: engine, index: 8}
+  - tick: 24
+    note: "The two new decoders are Ready after forty-five seconds."
+    events:
+      - clock.advance: 40s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.readyOnTarget: {component: decoder, index: 5}
+  - tick: 25
+    note: "The old pods leave once their replacements can serve."
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.oldPodsGone: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 26
+    note: "The replicas start prefills 9 and 10 and decoder 6."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 9}
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 27
+    note: "The next passes admit prefill 11 and decoder 7."
+    events:
+      - member.surgePodCreated: {component: engine, index: 11}
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 28
+    note: "The three new prefills are Ready after five seconds."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 11}
+  - tick: 29
+    note: "The two new decoders are Ready after forty-five seconds."
+    events:
+      - clock.advance: 40s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.readyOnTarget: {component: decoder, index: 7}
+  - tick: 30
+    note: "The old pods leave once their replacements can serve."
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 11}
+      - member.oldPodsGone: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 31
+    note: both sides converge and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 32
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

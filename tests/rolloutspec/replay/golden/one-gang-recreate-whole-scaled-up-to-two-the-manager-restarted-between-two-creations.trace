@@ -1,0 +1,66 @@
+tick=1 note one gang serves version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator scales the Component from 1 to 2 at steady state; the engine creates pods for gang 1
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.replicasUp replicas=2 generation=1 now=t+2m5s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 podgroup create name=svc-a-engine-1
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-f21a855c started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal InstanceCreated OMENative component=engine instance=1 materialized; 2 pod(s) requested
+tick=2 pod create name=svc-a-engine-1-leader-0 revision=f21a855c incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-1-worker-0 revision=f21a855c incarnation=1 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note the manager pod is deleted between the two pod creations, so the leader of gang 1 exists and the worker does not; the pass of the tick before created both, so this tick removes the worker; the new manager takes the leader Lease 1s later, reads the operation back from status, reads a lost member of gang 1 and deletes the leader to build the gang again
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-1-worker-0 now=t+2m10s
+tick=3 apply ctrl.crash expectations=dropped leaseWait=1s now=t+2m11s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=1 write incarnation=2 phase=Restarting runningRevision=nil readySince=nil op=op#2{type=Restart step=Drain target=svc-a-engine-f21a855c reason=gang member lost: 1 of 2 pods present started=t+2m11s lastProgressAt=t+2m11s deadline=t+32m11s} precondition=ok
+tick=3 event Warning RestartTriggered OMENative component=engine instance=1 restart triggered: gang member lost: 1 of 2 pods present (incarnation=2)
+tick=3 pod delete name=svc-a-engine-1-leader-0 grace=default uidPrecondition=set
+tick=3 pass result=after:5s
+tick=4 note the leader of gang 1 is gone; the engine creates both pods of gang 1 again
+tick=4 apply clock.advance by=5s now=t+2m16s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-1-leader-0 now=t+2m16s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-1-leader-0 revision=f21a855c incarnation=2 ordinal=0
+tick=4 pod create name=svc-a-engine-1-worker-0 revision=f21a855c incarnation=2 ordinal=0
+tick=4 pass result=after:5s
+tick=5 note the pods of gang 1 report Ready and enter rotation; the engine marks gang 1 Ready
+tick=5 apply clock.advance by=5s now=t+2m21s
+tick=5 apply pod.ready[source] pod=svc-a-engine-1-leader-0 now=t+2m21s
+tick=5 apply endpoint.rotationIn[source] pod=svc-a-engine-1-leader-0 now=t+2m21s
+tick=5 apply pod.ready[source] pod=svc-a-engine-1-worker-0 now=t+2m21s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pod status-patch name=svc-a-engine-1-leader-0 serving=absent→True
+tick=5 pod status-patch name=svc-a-engine-1-worker-0 serving=absent→True
+tick=5 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-f21a855c readySince=t+2m21s op=nil precondition=ok
+tick=5 event Normal RestartCompleted OMENative component=engine instance=1 restart complete (incarnation=2)
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 event Normal InstanceReady OMENative component=engine instance=1 is Ready (2 pod(s) serving)
+tick=5 pass result=none
+tick=6 note a pass that writes nothing
+tick=6 apply clock.advance by=5s now=t+2m26s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note a quiet pass; 2 gangs serve version 1 and nothing is held
+tick=7 apply clock.advance by=5s now=t+2m31s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pass result=none

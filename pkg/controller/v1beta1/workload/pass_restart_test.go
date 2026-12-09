@@ -208,6 +208,8 @@ func TestReconcile_RestartPass_ReusesOneAuthoritativeSnapshot(t *testing.T) {
 // shows the pod Failed with no container exit, while the API server already
 // holds the exit. One Pod List serves both the decision and the record, and
 // the row's failure record carries the exit the drain is about to delete.
+//
+// Cells: instance/Ready/pod.phaseTerminal[Failed]/before
 func TestReconcile_RestartPass_RecordsTheDeathFromTheDecisionRead(t *testing.T) {
 	scheme := makeScheme(t)
 	isvc := &v1beta1.InferenceService{
@@ -458,6 +460,8 @@ func repairBesideRollFixture(t *testing.T, now time.Time, maxSurge, maxUnavailab
 // replacement gets its serving gate, one past the promote bar takes its
 // source out of rotation, and an Instance rebuilding on the target holds
 // the floor like any rolled Instance that does not serve it.
+//
+// Cells: instance/Update/Surge/pod.containersReady[target]/before
 func TestReconcile_RepairInFlight_UpdateAttemptsInFlightAdvance(t *testing.T) {
 	cases := []struct {
 		name string
@@ -599,6 +603,8 @@ func TestReconcile_RepairInFlight_StartsNoFreshUpdate(t *testing.T) {
 // is wedged — the unavailability budget paces the repair: one opens per
 // pass, and the repair already in flight keeps the next pass from
 // opening a second.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoopRepair_PacedByUnavailabilityBudget(t *testing.T) {
 	ctx := context.Background()
 	one := intstr.FromInt32(1)
@@ -631,6 +637,8 @@ func TestReconcile_CrashLoopRepair_PacedByUnavailabilityBudget(t *testing.T) {
 
 // An uncapped Component keeps the unpaced behavior: with no budget
 // configured nothing bounds the repair.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoopRepair_UncappedRepairsEveryWedge(t *testing.T) {
 	ctx := context.Background()
 	in, plan, pods := crashLoopRepairFixture(t, 3, nil)
@@ -654,6 +662,8 @@ func TestReconcile_CrashLoopRepair_UncappedRepairsEveryWedge(t *testing.T) {
 // opens, and a consult would charge the repair for the outage it ends.
 // The per-Component budget still decides it; with none configured, a
 // gate that would deny everything holds nothing.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoopRepair_ServingGangIsNotPutToTheGate(t *testing.T) {
 	ctx := context.Background()
 	in, plan, pods := gangCrashLoopFixture(t, 2, nil, 0, 1)
@@ -686,6 +696,8 @@ func TestReconcile_CrashLoopRepair_ServingGangIsNotPutToTheGate(t *testing.T) {
 // A repair that takes a serving pod offline stays budgeted: a gang whose
 // leader serves while its worker is wedged is held under a budget of
 // zero, and the hold is announced naming the budget.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoopRepair_ServingGangStaysBudgeted(t *testing.T) {
 	ctx := context.Background()
 	zero := intstr.FromInt32(0)
@@ -714,6 +726,8 @@ func TestReconcile_CrashLoopRepair_ServingGangStaysBudgeted(t *testing.T) {
 // lifecycle under which no serving pod may ever be taken offline — and
 // without the coordination gate, which here answers as a rollout group's
 // does while no run is open, holding every consult on the plan gate.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoopRepair_DarkPodSetIsAdmittedByNeitherLayer(t *testing.T) {
 	ctx := context.Background()
 	zero := intstr.FromInt32(0)
@@ -747,6 +761,8 @@ func TestReconcile_CrashLoopRepair_DarkPodSetIsAdmittedByNeitherLayer(t *testing
 // admitted against a budget of one with nothing in flight ahead of it.
 // Neither repair is put to the coordination gate: both gangs are already
 // out of its serving count.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoopRepair_DarkRepairIsChargedToNeitherLayer(t *testing.T) {
 	ctx := context.Background()
 	one := intstr.FromInt32(1)
@@ -783,6 +799,8 @@ func TestReconcile_CrashLoopRepair_DarkRepairIsChargedToNeitherLayer(t *testing.
 // nothing further offline, so it is not asked, nor is the per-Component
 // budget — zero here: it opens, the serving peer is untouched, and no
 // hold is announced.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoopRepair_DarkRowOpensUnderTheRealGateStack(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -834,6 +852,8 @@ func TestReconcile_CrashLoopRepair_DarkRowOpensUnderTheRealGateStack(t *testing.
 // all. That is the state with no watch event coming: the Component would
 // sit wedged until an unrelated wake-up, so the pass requeues itself and
 // reports the hold.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoopRepair_AllDeniedRequeuesAndReports(t *testing.T) {
 	ctx := context.Background()
 	one := intstr.FromInt32(1)
@@ -1039,6 +1059,8 @@ func newGatedRestartHarness(t *testing.T, multiPod bool) *recoveryHarness {
 // nothing, so the operation deadline is what ends the repair: Failed with
 // the Restart preserved and the unsatisfied gate named. The gang form holds
 // the gate on one member only.
+//
+// Cells: instance/Restart/Drain/pod.runningNotReady[source]/before, instance/Restart/Drain/timer.operationDeadline/before
 func TestRestart_RebuiltPodGateWrittenButNeverReady_FailsAtTheDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -1105,6 +1127,8 @@ func TestRestart_RebuiltPodGateWrittenButNeverReady_FailsAtTheDeadline(t *testin
 // short — the fix lands on the broken Instance through the update pass:
 // no repair is recorded, the roll stays inside its budget, and every
 // Instance ends Ready on the fixed revision with pods on the fixed image.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-surge, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-inplace, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate, instance/Ready/pod.containerRestart/boundary@T-ready-surge, instance/Ready/pod.containerRestart/boundary@T-ready-inplace, instance/Ready/pod.containerRestart/boundary@T-ready-recreate, instance/Ready/pod.deleted[source]/boundary@T-ready-surge, instance/Ready/pod.deleted[source]/boundary@T-ready-recreate, instance/Ready/spec.revision/boundary@T-ready-crashloop-restart, instance/Ready/spec.revision/boundary@T-ready-restart-crash, instance/Ready/spec.revision/boundary@T-ready-restart
 func TestReconcile_OffTargetCrash_RollsForwardAcrossTheMatrix(t *testing.T) {
 	const replicas = 3
 	for _, gang := range []bool{false, true} {
@@ -1163,6 +1187,8 @@ func TestReconcile_OffTargetCrash_RollsForwardAcrossTheMatrix(t *testing.T) {
 // serves nothing and the gate already counts the outage. The same gate
 // stands in for a coordination group: every other start that opens is
 // admitted through it.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-surge
 func TestReconcile_OffTargetCrash_StartIsAdmittedLikeAnyOther(t *testing.T) {
 	const replicas = 3
 	for _, sc := range offTargetStrategies[:2] {
@@ -1242,6 +1268,8 @@ func groupedISVC(withRun bool) *v1beta1.InferenceService {
 //
 // The healthy Instance rolls first, so the wedged one is reached with the
 // roll's own budget free and the gate as the only layer left to answer to.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-inplace
 func TestReconcile_OffTargetCrash_GangStartIsExemptFromTheCoordinationGate(t *testing.T) {
 	const replicas = 2
 	for _, sc := range offTargetStrategies[1:] {
@@ -1309,6 +1337,8 @@ func eventCount(h *recoveryHarness, reason string) int {
 // its promote: serving gate written, Ready on the running revision, the
 // incarnation the pods already carry, no operator action. The ladder is
 // not consulted, so an unconfigured one changes nothing here.
+//
+// Cells: instance/Failed/pod.containersReady[source]/before, instance/Restart/Drain/pod.containersReady[source]/after@T-restart-stuck, instance/Restart/Drain/pod.containersReady[source]/after@T-restart-stuckgrace
 func TestSpentRepair_RebuiltSetComesUp_ResumesThePromote(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1344,6 +1374,8 @@ func TestSpentRepair_RebuiltSetComesUp_ResumesThePromote(t *testing.T) {
 // re-arms on the ladder: not before the configured delay from the
 // recorded failure, then as a whole rebuild at the next incarnation,
 // which heals.
+//
+// Cells: instance/Failed/Repair/timer.repairRetry/before
 func TestSpentRepair_CrashLoopSet_ReArmsOnTheLadderAndHeals(t *testing.T) {
 	h := newRestartHarness(t, 1)
 	h.retryPolicy = retryLadder(3, 2*time.Minute)
@@ -1374,6 +1406,8 @@ func TestSpentRepair_CrashLoopSet_ReArmsOnTheLadderAndHeals(t *testing.T) {
 
 // A gang whose members are all alive but crash-looping has no member to
 // lose, so only the ladder rebuilds it; the rebuild is the whole gang.
+//
+// Cells: instance/Failed/Repair/timer.repairRetry/before
 func TestSpentRepair_Gang_AllMembersWedged_ReArmsOnTheLadder(t *testing.T) {
 	h := newRecoveryHarness(t, true)
 	h.retryPolicy = retryLadder(3, time.Minute)
@@ -1397,6 +1431,8 @@ func TestSpentRepair_Gang_AllMembersWedged_ReArmsOnTheLadder(t *testing.T) {
 // Under RestartPolicy=None the only repair is the crash-loop one, and its
 // parked attempt re-arms the same way: the policy governs whether a repair
 // starts, not whether one that started may try again.
+//
+// Cells: instance/Failed/Repair/timer.repairRetry/before
 func TestSpentRepair_CrashLoopRepairUnderPolicyNone_ReArmsOnTheLadder(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.retryPolicy = retryLadder(3, time.Minute)
@@ -1426,6 +1462,8 @@ func TestSpentRepair_CrashLoopRepairUnderPolicyNone_ReArmsOnTheLadder(t *testing
 // more, and after maxAttempts the row parks for good — no further
 // incarnation, one RepairRetriesExhausted warning — until an operator
 // resets it or publishes a corrected revision.
+//
+// Cells: instance/Failed/Repair/timer.repairRetry/before
 func TestSpentRepair_NeverHeals_ParksAfterTheLadderIsSpent(t *testing.T) {
 	h := newRestartHarness(t, 1)
 	h.retryPolicy = retryLadder(2, 30*time.Second)
@@ -1457,6 +1495,8 @@ func TestSpentRepair_NeverHeals_ParksAfterTheLadderIsSpent(t *testing.T) {
 
 // No ladder configured is the fail-safe: a crash-looping set stays
 // parked, with no rebuild and no attempt counted, until an operator acts.
+//
+// Cells: instance/Failed/Repair/timer.repairRetry/before
 func TestSpentRepair_NoLadder_StaysParked(t *testing.T) {
 	h := newRestartHarness(t, 1)
 	h.retryPolicy = nil
@@ -1484,6 +1524,8 @@ func TestSpentRepair_NoLadder_StaysParked(t *testing.T) {
 // for. The recovery is the kubelet's: with the key or image back the
 // parked pods start, and the repair resumes its promote on the pods it
 // already has, single pod and gang alike.
+//
+// Cells: instance/Failed/Repair/timer.repairRetry/before, instance/Failed/pod.containersReady[source]/before
 func TestSpentRepair_KubeletRetriedCause_WaitsForTheFixWithoutReArm(t *testing.T) {
 	const note = "waiting for the configuration or image the pod needs; the kubelet retries in place"
 	for _, tc := range []struct {
@@ -1680,6 +1722,8 @@ func assertFreshStartServes(t *testing.T, h *recoveryHarness, parked *workloadty
 // built, which serves at the running revision under the row's
 // incarnation. No re-arm opens, whatever parked the repair and whether
 // or not a ladder is configured.
+//
+// Cells: instance/Failed/pod.phaseTerminal[Failed]/before
 func TestSpentRepair_PodsEvicted_ClosesAndRebuildsAsAFreshStart(t *testing.T) {
 	for _, tc := range spentRepairLossCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1707,6 +1751,8 @@ func TestSpentRepair_PodsEvicted_ClosesAndRebuildsAsAFreshStart(t *testing.T) {
 // start, whatever parked it and whether or not a ladder is configured. A
 // pod still terminating keeps the park: the name is held until the pod
 // is gone, and the close follows the pod out.
+//
+// Cells: instance/Failed/pod.deleted[source]/before, instance/Failed/Repair/timer.repairRetry/before
 func TestSpentRepair_NoPodsLeft_ClosesAndRebuildsAsAFreshStart(t *testing.T) {
 	for _, tc := range spentRepairLossCases {
 		for _, grace := range []time.Duration{0, 2 * time.Minute} {
@@ -1742,6 +1788,8 @@ func TestSpentRepair_NoPodsLeft_ClosesAndRebuildsAsAFreshStart(t *testing.T) {
 // waits for the ladder and is rebuilt by its re-arm, and a set that comes
 // up on its own resumes the promote. Along either exit the row never
 // reads as a fresh start and the close is never said.
+//
+// Cells: instance/Failed/Repair/timer.repairRetry/before, instance/Failed/pod.containersReady[source]/before
 func TestSpentRepair_LiveSetIsNeverClosed(t *testing.T) {
 	neverClosed := func(t *testing.T, h *recoveryHarness) func() {
 		return func() {
@@ -1807,6 +1855,8 @@ func podKeys(pods []*corev1.Pod) string {
 // The reset mailbox stays the immediate escape from a parked repair: with
 // the pods deleted and the spent operation cleared, the Create pass
 // rebuilds the Instance on the next pass, ladder or no ladder.
+//
+// Cells: instance/Failed/spec.resetInstances[all]/before
 func TestSpentRepair_ResetMailboxStillRebuilds(t *testing.T) {
 	h := newRestartHarness(t, 1)
 	h.retryPolicy = retryLadder(1, 30*time.Second)
@@ -1834,6 +1884,8 @@ func TestSpentRepair_ResetMailboxStillRebuilds(t *testing.T) {
 // mailbox admits another attempt at it. The Instance keeps serving the
 // revision it ran through the source alone, and the row stays Failed:
 // the healed wreckage of the last attempt is no attempt's to promote.
+//
+// Cells: instance/Failed/gate.deny[Held]/before
 func TestHeldRevision_StaysHeldWhenItsCauseHeals(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.driveToReadyOnV1()
@@ -1916,6 +1968,8 @@ func breakWholeInstance(t *testing.T, h *recoveryHarness, idx int32, form crashF
 // is asked: the repair opens, rebuilds the Instance Ready on its
 // revision, and the healthy peer never leaves rotation. Single-pod and
 // leader+worker shapes, both restart policies, both crash forms.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_GroupedCrashLoop_RepairsAtSteadyState(t *testing.T) {
 	const replicas = 2
 	for _, gang := range []bool{false, true} {
@@ -1975,6 +2029,8 @@ func TestReconcile_GroupedCrashLoop_RepairsAtSteadyState(t *testing.T) {
 // the Instance afterwards, and every peer is rolled within the budget.
 // Single pod and gang, both restart policies, SurgeThenDrain and
 // RecreatePod.
+//
+// Cells: instance/Restart/Drain/spec.revision/before, instance/Ready/spec.revision/after@T-ready-crashloop-restart, instance/Ready/spec.revision/after@T-ready-restart-crash
 func TestReconcile_OpenRepair_TargetMovesBeforeTheCreate(t *testing.T) {
 	const replicas = 3
 	for _, gang := range []bool{false, true} {
@@ -2042,6 +2098,8 @@ func TestReconcile_OpenRepair_TargetMovesBeforeTheCreate(t *testing.T) {
 // roll replaces its own in-flight attempt when the target moves: no pod of
 // the dropped revision is left, and the Instance comes back once, on the
 // fix, with the one repair on record. Single pod and gang.
+//
+// Cells: instance/Restart/Drain/spec.revision/before
 func TestReconcile_OpenRepair_TargetMovesAfterThePodsExist(t *testing.T) {
 	for _, gang := range []bool{false, true} {
 		shape := "single"
@@ -2145,6 +2203,8 @@ func TestReconcile_OpenRepair_TargetMovesAfterThePodsExist(t *testing.T) {
 // row; once the pods exist and are one promote from serving the repair
 // finishes on the revision they carry and the roll replaces the gang
 // from Ready.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Restart/Drain/spec.revision/before
 func TestReconcile_PushedGangCrashesAfterPromotion_RollbackLandsOnItsRepair(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -2280,6 +2340,8 @@ func TestReconcile_PushedGangCrashesAfterPromotion_RollbackLandsOnItsRepair(t *t
 // peers within its budget, with exactly the one repair on record. Every
 // strategy the engine rolls a single-pod Instance under, both restart
 // policies.
+//
+// Cells: instance/Restart/Drain/spec.revision/before
 func TestReconcile_OpenRepair_PeersStayInRotationWhileTheTargetMoves(t *testing.T) {
 	const replicas = 3
 	const victim = int32(replicas - 1)
@@ -2384,6 +2446,8 @@ func TestReconcile_OpenRepair_PeersStayInRotationWhileTheTargetMoves(t *testing.
 // with every Instance on the fix. Single-pod and leader+worker shapes,
 // the surge and both drain-first strategies, both crash forms, standalone
 // and listed in a rollout group with a run open.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-surge, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-inplace, instance/Ready/spec.revision/boundary@T-ready-crashloop-restart
 func TestReconcile_DarkInstance_RollsFirst(t *testing.T) {
 	const replicas = 4
 	for _, gang := range []bool{false, true} {
@@ -2424,6 +2488,8 @@ func TestReconcile_DarkInstance_RollsFirst(t *testing.T) {
 // never moves, and no pod of a held Instance is created on the fix while
 // the hold stands. Once the partition is lifted, every Instance rolls
 // within the budget and the Component settles on the fix.
+//
+// Cells: instance/Ready/spec.partition/before, instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_DarkInstance_HeldByPartitionStaysPut(t *testing.T) {
 	const replicas = 4
 	for _, sc := range offTargetStrategies[:2] {
@@ -2533,6 +2599,8 @@ func (h *recoveryHarness) rollWithinBudget(strategy workloadtypes.UpdateStrategy
 // is created on the fix while the step holds it, and the healthy held gang
 // never moves. Once the step releases every gang, the Component settles on
 // the fix within the surge budget.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Ready/spec.partition/before
 func TestReconcile_HeldGangCrashAtStart_RepairedOnItsRevisionThenRolled(t *testing.T) {
 	const replicas = 3
 	h := offTargetCrashHarness(t, true, workloadtypes.UpdateStrategySurgeThenDrain, 1, 0, workloadtypes.RestartPolicyRecreateInstance, replicas)
@@ -2572,6 +2640,8 @@ func TestReconcile_HeldGangCrashAtStart_RepairedOnItsRevisionThenRolled(t *testi
 // Instance lands the fix first and its released peer second, the two
 // Instances the step holds never move while it stands, and lifting the
 // step rolls them within the budget.
+//
+// Cells: instance/Ready/spec.partition/before, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-surge, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate
 func TestReconcile_DarkInstance_PreferredInsideTheCanaryStep(t *testing.T) {
 	const replicas = 4
 	for _, sc := range offTargetStrategies[:2] {
@@ -2659,6 +2729,8 @@ func graceWakeHarness(t *testing.T, gang bool, policy workloadtypes.RestartPolic
 // backoff a pass with no cadence falls to, which doubles per pass - and
 // the Instance is rebuilt Ready on its revision. Either restart policy,
 // with and without a cadence.
+//
+// Cells: instance/Ready/timer.stuckPodGrace/before, instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoop_RepairOpensWhenTheGraceEnds(t *testing.T) {
 	for _, policy := range []workloadtypes.RestartPolicy{workloadtypes.RestartPolicyNone, workloadtypes.RestartPolicyRecreateInstance} {
 		for _, cadence := range wakeCadences {
@@ -2692,6 +2764,8 @@ func TestReconcile_CrashLoop_RepairOpensWhenTheGraceEnds(t *testing.T) {
 // apart is parked whole, inside the grace. The gang is rebuilt as soon
 // as any member is past the grace, so the pass wakes for the older
 // member's grace end, whichever runner that is.
+//
+// Cells: instance/Ready/timer.stuckPodGrace/before, instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoop_GangWakesForTheOldestMembersGrace(t *testing.T) {
 	for _, members := range [][2]string{{"leader", "worker"}, {"worker", "leader"}} {
 		older, younger := members[0], members[1]
@@ -2726,6 +2800,8 @@ func TestReconcile_CrashLoop_GangWakesForTheOldestMembersGrace(t *testing.T) {
 // rate-limited backoff a pass with no cadence falls to and ahead of a
 // cadence longer than the remainder. For a gang that is the earliest
 // grace end among its parked members, whichever member is the older.
+//
+// Cells: instance/Ready/timer.stuckPodGrace/before
 func TestReconcile_CrashLoopInsideGrace_WakesForTheGraceLeft(t *testing.T) {
 	ctx := context.Background()
 	// Creation stamps carry whole seconds, as the apiserver stores them.
@@ -2800,6 +2876,8 @@ func (h *recoveryHarness) restartsInFlight() int {
 // With no limit configured every Instance repairs on the first pass.
 // Both restart policies, since the limit belongs to the crash-loop
 // trigger and not to the policy.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoopRepair_OpensAtMostTheBatchPerPass(t *testing.T) {
 	limit := int32(3)
 	for _, tc := range []struct {
@@ -2888,6 +2966,8 @@ func TestReconcile_CrashLoopRepair_OpensAtMostTheBatchPerPass(t *testing.T) {
 // wedged gang is the first to land the fix, its healthy peer stays in
 // rotation until then and rolls after it within the budget, no repair
 // opens, and both gangs end on the fix.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-inplace, instance/Ready/spec.revision/boundary@T-ready-crashloop-restart
 func TestReconcile_DarkGang_WedgedLeaderRollsFirst(t *testing.T) {
 	const replicas = 2
 	for _, sc := range offTargetStrategies[1:] {
@@ -2923,6 +3003,8 @@ func TestReconcile_DarkGang_WedgedLeaderRollsFirst(t *testing.T) {
 // created after the push runs the fix, the roll never takes more than its
 // budget offline, the lower index lands first, and both gangs end serving
 // on the fix.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-inplace, instance/Ready/spec.revision/boundary@T-ready-crashloop-restart
 func TestReconcile_GangWithCrashLoopingWorker_RollsInPlanOrder(t *testing.T) {
 	const replicas = 2
 	for _, sc := range offTargetStrategies[1:] {
@@ -3053,6 +3135,8 @@ func requireIdentitiesKept(t *testing.T, h *recoveryHarness, before map[int32]st
 // other; the healthy Instances keep their pods; the Component settles with
 // five Instances Ready on v1 and a RestartTriggered event names Instance 2.
 // No index above 4 exists at any point.
+//
+// Cells: instance/Restart/Drain/spec.replicasUp/before
 func TestScaleUp_BesideAnOpenRepair_AddsExactlyOneInstance(t *testing.T) {
 	const broken = int32(2)
 	for _, fault := range openRepairFaults {
@@ -3106,6 +3190,8 @@ func TestScaleUp_BesideAnOpenRepair_AddsExactlyOneInstance(t *testing.T) {
 // its repair. The survivors keep their pods, nothing is rebuilt, and each
 // removed row is gone by the end of the pass that finds its pods gone.
 // The Component settles with two Instances Ready on v1.
+//
+// Cells: instance/Restart/Drain/spec.replicasDown/before
 func TestScaleDown_BesideAnOpenRepair_RemovesTheBrokenInstanceFirst(t *testing.T) {
 	const broken = int32(2)
 	for _, fault := range openRepairFaults {
@@ -3167,6 +3253,8 @@ func TestScaleDown_BesideAnOpenRepair_RemovesTheBrokenInstanceFirst(t *testing.T
 // serving on the fix. With a worker that keeps coming back between
 // crashes the gate's count changes pass by pass, so only the end state
 // and the budget are asserted.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-inplace, instance/Ready/spec.revision/boundary@T-ready-crashloop-restart
 func TestReconcile_GangWithParkedWorker_LandsTheFixInsideTheGroupBudget(t *testing.T) {
 	const replicas = 2
 	for _, sc := range offTargetStrategies[1:] {
@@ -3257,6 +3345,8 @@ func requireRollLandsWithinBudget(t *testing.T, h *recoveryHarness, strategy wor
 // driven with the worker parked for good: a worker that comes back
 // between crashes also arms RecreateInstanceOnPodRestart's own
 // container-restart trigger, which no layer admits.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_GangWithParkedWorker_RepairOpensInsideTheGroupBudget(t *testing.T) {
 	const replicas = 2
 	for _, maxUnavailable := range []int32{1, 0} {
@@ -3335,6 +3425,8 @@ func TestReconcile_GangWithParkedWorker_RepairOpensInsideTheGroupBudget(t *testi
 // and keeps its place in plan order, so only the floor is pinned for it.
 // Single-pod and leader+worker shapes, both crash forms, both restart
 // policies, standalone and listed in a rolling group.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-surge, instance/Ready/pod.containerRestart/boundary@T-ready-surge, instance/Ready/spec.revision/boundary@T-ready-crashloop-restart
 func TestReconcile_GroupedRoll_BreakAfterPush_KeepsHealthyInstancesServing(t *testing.T) {
 	const surge, unavail = int32(1), int32(0)
 	for _, gang := range []bool{false, true} {
@@ -3470,6 +3562,8 @@ func failedRepairWithoutPods(h *recoveryHarness) int32 {
 // still has Instances to move, so its pod disagrees with the Component's
 // current revision, and a gang whose worker crash-loops under a routed
 // Service, where the leader's drain takes a further pass.
+//
+// Cells: instance/Ready/pod.containerRestart/before, instance/Restart/Drain/pod.waiting[CrashLoopBackOff]/before
 func TestCrashAfterPromotion_RepairNeverOutlivesItsPodSet(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -3553,6 +3647,8 @@ func TestCrashAfterPromotion_RepairNeverOutlivesItsPodSet(t *testing.T) {
 // with no ladder configured, a corrected revision takes the Instance.
 // Neither path passes through a Failed row that holds its Restart
 // operation with no pod.
+//
+// Cells: instance/Restart/Drain/pod.waiting[CrashLoopBackOff]/before, instance/Failed/Repair/timer.repairRetry/before, instance/Failed/spec.revision/before
 func TestRepairParkedOnItsRebuild_ExitsThroughTheLadderOrTheCorrectedPush(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -3629,6 +3725,8 @@ func podsBelowIncarnation(h *recoveryHarness, idx int32, incarnation int64) bool
 // leaves the row Failed with its Restart operation and no pod behind it,
 // and the Instance serves again, rebuilt at a new incarnation, within a
 // bounded number of passes.
+//
+// Cells: instance/Restart/Drain/timer.operationDeadline/before, instance/Restart/Drain/pod.deleted[source]/before
 func TestDeadlineElapsesAsTheDrainDeletes_RepairKeepsItsPodSet(t *testing.T) {
 	h := newRecoveryHarness(t, true)
 	h.recorder = record.NewFakeRecorder(256)
@@ -3688,6 +3786,8 @@ func TestDeadlineElapsesAsTheDrainDeletes_RepairKeepsItsPodSet(t *testing.T) {
 // deadline with that pod behind it: the park keeps the Restart operation
 // and its pod set, and the ladder re-arms the repair once its delay has
 // elapsed, which heals the Instance once the fault is gone.
+//
+// Cells: instance/Restart/Drain/timer.operationDeadline/before, instance/Failed/Repair/timer.repairRetry/before
 func TestDeadlineElapsesOnAWedgedRebuild_RepairParksWithItsPodSet(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.recorder = record.NewFakeRecorder(256)
@@ -3752,6 +3852,8 @@ func TestDeadlineElapsesOnAWedgedRebuild_RepairParksWithItsPodSet(t *testing.T) 
 // re-arms through the lost-member trigger under a fresh deadline, which
 // blocks on the same held name. Either way the Instance serves again once
 // its kubelet returns and the object goes.
+//
+// Cells: instance/Restart/Drain/timer.operationDeadline/before, instance/Restart/Drain/pod.stuckTerminating/before, instance/Restart/Drain/pod.nodeLost[NodeNotReady]/before, instance/Failed/Repair/pod.stuckTerminating/before
 func TestRepairDrainStuckTerminatingOnADeadNode_ParksAtTheDeadline(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -3973,6 +4075,8 @@ func requireWaitsOnMissingKey(t *testing.T, h *recoveryHarness, idx int32, runne
 // pod, the kubelet's reason and what the park waits for. Nothing re-arms:
 // the set stays where the kubelet retries it, the incarnation holds, and
 // the warning fires once.
+//
+// Cells: instance/Failed/Repair/timer.repairRetry/before
 func TestMissingKey_RepairUnderPolicyNone_ParksNamingTheWaitingPod(t *testing.T) {
 	for _, tc := range missingKeyShapes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4026,6 +4130,8 @@ func TestMissingKey_RepairUnderPolicyNone_ParksNamingTheWaitingPod(t *testing.T)
 // waiting pod and the kubelet's reason, the revision is held, and the pod
 // set stays where the kubelet retries it. The parked Instance keeps its
 // park and the healthy Instance keeps its pods.
+//
+// Cells: instance/Create/CreatePods/pod.waiting[CreateContainerConfigError]/before
 func TestMissingKey_ScaleUpBesideTheParkedRepair_NewInstanceWaitsOnTheKey(t *testing.T) {
 	for _, tc := range missingKeyShapes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4081,6 +4187,8 @@ func TestMissingKey_ScaleUpBesideTheParkedRepair_NewInstanceWaitsOnTheKey(t *tes
 // rebuild starts again at once, on the revision the Instance served, the
 // record keeps its one failed attempt for the push, and the push's own
 // stopped attempt still waits for the record to come due.
+//
+// Cells: instance/Failed/Repair/timer.repairRetry/before
 func TestRepairRetryDue_RecordInBackoffForTheRevisionTheInstanceServed_RebuildStartsAgain(t *testing.T) {
 	const (
 		replicas       = 3
@@ -4264,6 +4372,8 @@ func TestRepairRetryDue_RecordInBackoffForTheRevisionTheInstanceServed_RebuildSt
 // one minute later, and the create then goes through. The gang is Ready
 // again on version 1 with no operator action and no exhausted-retries
 // warning.
+//
+// Cells: instance/Restart/Drain/api.invalid/before, instance/Failed/Repair/timer.repairRetry/before
 func TestRepair_RefusedRebuildOfTheServedRevision_RetriesOnTheRepairsSchedule(t *testing.T) {
 	h := newRecoveryHarness(t, true)
 	h.recorder = record.NewFakeRecorder(256)
@@ -4342,6 +4452,8 @@ func TestRepair_RefusedRebuildOfTheServedRevision_RetriesOnTheRepairsSchedule(t 
 // The budget counts the Instance about to crash again as a repair in
 // flight, not by phase alone. Once gang 0's
 // leader has held Ready for the window the repair opens.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestReconcile_CrashLoopRepair_HeldBesideAnInstanceUpOnlyBetweenItsCrashes(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -4923,6 +5035,8 @@ func podlessFleetPassAllocations(t *testing.T, ctx context.Context, n int) int64
 // keeps its attempt. The contrast: with a healthy version 2 the same loss
 // is left to the roll, which rebuilds the Instance on version 2 at once and
 // records no repair.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-restart, instance/Ready/pod.deleted[source]/before, instance/Ready/pod.deleted[source]/boundary@T-ready-recreate
 func TestReconcile_InstanceLostWhileTheRollIsHeld_RebuiltOnItsOwnRevision(t *testing.T) {
 	const (
 		replicas     = 3
@@ -5067,6 +5181,8 @@ func retryBlockOf(h *recoveryHarness, rev string) *workloadtypes.RetryBlock {
 // revision, and no pod of the new set is ever created. The row
 // then waits on the record, and a corrected push rebuilds it first, as it
 // takes every Instance that serves nothing.
+//
+// Cells: instance/Restart/Drain/gate.deny[Held]/before, instance/Restart/Drain/gate.deny[Held]/boundary@T-restart-revision-held, instance/Restart/Drain/gate.deny[Held]/after@T-restart-revision-held, instance/Failed/gate.deny[Held]/before, instance/Failed/spec.revision/before
 func TestRepairOpenWhenItsRevisionTurnsHeld_BuildsNoSetAndTheRowSaysWhy(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -5191,6 +5307,8 @@ func assertCorrectedPushRebuildsTheRow(t *testing.T, h *recoveryHarness, strateg
 // backoff paces the push's fresh starts; a rebuild of a revision the
 // Instance already served is none, so the open repair builds its set and
 // the Instance serves again with the attempt's set number.
+//
+// Cells: instance/Restart/Drain/timer.retryAt/before
 func TestRepairOpenWhenItsRevisionCountsAnAttempt_StillBuildsItsSet(t *testing.T) {
 	for _, multiPod := range []bool{false, true} {
 		name := "two single-pod Instances"

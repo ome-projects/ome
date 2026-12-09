@@ -1,0 +1,79 @@
+# Two gangs of a leader and one worker serve version 1. Version 2 is pushed and
+# the roll takes the gangs one at a time, each gang torn down and rebuilt under a budget of one gang down. Version 1 is set back
+# at the first pod of version 2. Every gang ends Ready and serving on version 1 with no
+# pod of version 2 left and nothing held.
+scenario: two-gangs-recreate-one-at-a-time-rolled-back-at-the-first-new-pod-annotation-push
+arrows:
+  - T-ready-recreate
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/spec.revision/before
+intentional: >-
+  two gangs of a leader and one worker under RecreatePod, maxSurge 0 and maxUnavailable 1: version 2 is pushed and version 1 is set back at the first pod of version 2; every gang ends Ready and serving on version 1, no pod of version 2 remains and no operation is left open
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    podAnnotations: {perm.test/rev: v1}
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, node: node-0, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, node: node-1, ready: true, serving: true}
+    - {index: 1, runner: leader, node: node-2, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, node: node-3, ready: true, serving: true}
+timeline:
+  - tick: 1
+    note: "both gangs serve version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 is pushed; the budget of one admits gang 0 to a drain-first rebuild and holds gang 1; gang 0 leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: v2}}
+  - tick: 3
+    note: "the leader of gang 0 leaves rotation, so the drain has converged and the whole gang is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "the old pods of gang 0 are gone, so the gang is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: "the version 2 pods of gang 0 are scheduled and starting when version 1 is applied again: the unready gang is torn down to be rebuilt on version 1"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}}
+      - spec.revision: {annotations: {perm.test/rev: v1}}
+  - tick: 6
+    note: "the version 2 pods are gone, so gang 0 is rebuilt on version 1"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 7
+    note: "the rebuilt gang reports Ready and its leader enters rotation, so gang 0 promotes on version 1"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 8
+    note: "a quiet pass; both gangs serve version 1 and nothing is held"
+    events:
+      - clock.advance: 5s

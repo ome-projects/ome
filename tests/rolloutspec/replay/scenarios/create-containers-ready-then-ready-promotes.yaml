@@ -1,0 +1,39 @@
+# One Instance is created. Its pod reports ContainersReady first, and the
+# Create pass answers that report alone by writing the serving gate on the
+# pod; the row does not move. The pod then reports Ready with the gate
+# satisfied, and that pass promotes the Instance.
+scenario: create-containers-ready-then-ready-promotes
+arrows:
+  - T-empty-create
+  - T-create-ready
+cells:
+  - instance/Create/CreatePods/pod.containersReady[source]/before
+  - instance/Create/CreatePods/pod.ready[source]/before
+intentional: >-
+  the promote bar reads the pod's Ready condition, which the kubelet sets
+  only once the serving gate the pass wrote is satisfied, so a pod that is
+  ContainersReady alone is given the gate and promoted on the pass that
+  reads it Ready
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: "cold start materializes the Instance on the starting revision"
+  - tick: 2
+    note: "the pod reports ContainersReady and nothing else; the pass writes the serving gate on it and the row stays Creating"
+    events:
+      - pod.containersReady[source]: {pod: {index: 0}}
+  - tick: 3
+    note: "the pod reports Ready with the gate satisfied and enters rotation, so the Instance promotes"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "a pass with nothing changed writes nothing"

@@ -1,0 +1,35 @@
+tick=1 note four Instances have served version 1 for two minutes; the namespace quota has room for no further pod
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the runtime every Instance renders from gets a new runner env, so every Instance rolls onto the runtime's new revision; the surge budget of one admits Instance 0, but the replacement's create is refused for want of quota, so the roll waits with reason QuotaExceeded and the source keeps serving
+tick=2 apply spec.revision env=[TEST_REV:v2] renderedFrom=runtime generation=0 now=t+2m0s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-0e6aa3d0 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-0e6aa3d0 strategy=SurgeThenDrain started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-0e6aa3d0 (newOrdinal=1)
+tick=2 pod create-rejected name=svc-a-engine-0-default-1 rejection=quota
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-0e6aa3d0 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-0e6aa3d0 strategy=SurgeThenDrain started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} precondition=ok
+tick=2 event Normal InstanceQuotaBlocked OMENative component=engine instance=0 waiting on capacity: pods "svc-a-engine-0-default-1" is forbidden: exceeded quota: replay-quota, requested: pods=1, used: pods=4, limited: pods=4
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-0e6aa3d0 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-0e6aa3d0 strategy=SurgeThenDrain started=t+2m0s lastProgressAt=t+2m0s deadline=nil} precondition=ok
+tick=3 note a minute on, every requeue meets the same refusal: the wait holds with its reason, the other Instances serve at their count and no row reads Failed
+tick=3 apply clock.advance by=1m0s now=t+3m0s
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-0e6aa3d0 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-0e6aa3d0 waiting=QuotaExceeded strategy=SurgeThenDrain started=t+2m0s lastProgressAt=t+2m0s deadline=nil} precondition=ok
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod create-rejected name=svc-a-engine-0-default-1 rejection=quota
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the quota stays full to the end; the wait holds across the window
+tick=4 apply clock.advance by=1m0s now=t+4m0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create-rejected name=svc-a-engine-0-default-1 rejection=quota
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s

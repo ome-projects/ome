@@ -1,0 +1,94 @@
+# OME sees a node and ready containers together after the placement grace period.
+# On its next pass OME enables serving. The kubelet can then report the replacement Ready.
+scenario: migrate-target-grace-failed-surge-placed-and-ready-in-one-observation
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-failedmigratetarget-placed
+  - T-migratetarget-promote
+  - T-migrate-complete
+cells:
+  - instance/Failed/MigrateTarget/pod.scheduled[target]/before
+  - instance/Failed/MigrateTarget/pod.containersReady[target]/before
+  - instance/Migrate/SurgeTarget/pod.ready[target]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationIn[target]/before
+  - instance/Migrate/SurgeTarget/timer.minReady/before
+  - instance/Migrate/CreateSurge/endpoint.rotationOut[source]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationOut[source]/before
+  - instance/Migrate/CreateSurge/pod.deleted[source]/boundary@T-migrate-complete
+  - instance/Migrate/SurgeTarget/pod.deleted[source]/boundary@T-migratetarget-promote
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    minReadySeconds: 30
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    unschedulableGrace: 10m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: The scheduler places the source. Its containers start, and OME enables serving.
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.containersReady[source]: {pod: {index: 0}}
+  - tick: 3
+    note: The source reports Ready and enters rotation. It serves through the availability window.
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - clock.advance: 1m
+  - tick: 4
+    note: a minute into steady Ready the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - clock.advance: 1m
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 5
+    note: the scheduler finds the surge no node off node-0, so the scheduler hold is recorded on the surge row and both pair deadlines stop
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1}}
+  - tick: 6
+    note: the hold outlasts the configured grace, so the escalation writes the surge row Failed with its Migrate claim kept while the source keeps serving under its own claim
+    events:
+      - clock.advance: 11m
+  - tick: 7
+    note: OME sees the replacement's node and ready containers together. It restores Creating and leaves the source serving.
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.containersReady[target]: {pod: {index: 1}}
+  - tick: 8
+    note: OME clears the placement wait and enables serving on the replacement.
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: The kubelet reports Ready and the replacement enters rotation. It serves through the availability window.
+    events:
+      - pod.ready[target]: {pod: {index: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1}}
+      - clock.advance: 1m
+  - tick: 10
+    note: The replacement counts as available. OME records SurgeReady and starts draining the source.
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: The source leaves rotation. OME deletes its pod.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 12
+    note: The source pod disappears. OME promotes the replacement at index 1 on the source revision and completes the move.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 13
+    note: The replacement serves at index 1 off node-0.
+    events:
+      - clock.advance: 5s

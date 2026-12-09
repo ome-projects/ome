@@ -1,0 +1,81 @@
+# A Ready Instance under RecreateInstanceOnPodRestart loses its pod to a
+# terminal phase and the repair opens. The template moves to version 2
+# while the old pod is still Terminating, so the rebuild renders version 2
+# (restart-retarget). The version 2 pod runs but never passes readiness,
+# and the operator pushes version 3, the fix. The repair's set carries a
+# revision the roll has dropped and serves nothing, so the repair replaces
+# it: the version 2 pod is deleted at once and the Instance is rebuilt on
+# version 3, as the roll replaces its own in-flight attempt.
+scenario: restart-rebuilt-on-a-dropped-revision-is-rebuilt-at-the-fix
+arrows:
+  - T-ready-restart-podterminal
+  - T-restart-ready
+cells:
+  - instance/Restart/Drain/spec.revision/before
+  - instance/Restart/Drain/pod.deleted[source]/before
+intentional: >-
+  a rebuild follows the target until its set is one promote from serving:
+  a set built on a revision the push has since dropped, and not yet
+  runtime-ready, is replaced at the new target by the repair that built
+  it, so the Instance comes back on the fix without waiting out the
+  readiness deadline
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: the Ready row is steady on its one serving pod
+  - tick: 2
+    note: the pod leaves rotation and reports Failed, so the repair opens a Restart and deletes it; the kubelet still holds it Terminating
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - pod.servingOff[source]: {pod: {index: 0}}
+      - pod.phaseTerminal[Failed]: {pod: {index: 0}}
+  - tick: 3
+    note: version 2 is pushed while the repair has created no pod; the repair is driven on and waits for the old pod to clear
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the old pod is gone, so the repair records version 2 on the row and rebuilds the Instance on it
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the version 2 pod runs for a minute without passing readiness
+    events:
+      - clock.advance: 1m
+  - tick: 6
+    note: version 3 is pushed; the repair's set runs a revision the roll has dropped and serves nothing, so the repair deletes the version 2 pod at once
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 7
+    note: the version 2 pod is gone, so the repair records version 3 on the row and rebuilds the Instance on it
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 8
+    note: the version 3 pod reports Ready and enters rotation, so the repair promotes the row on version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 9
+    note: the roll finds the repaired Instance already on version 3 and opens nothing
+    events:
+      - clock.advance: 5s

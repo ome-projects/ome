@@ -1,0 +1,14 @@
+scenario: two-gangs-of-eight-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-worker-placed-first
+room:
+  # The service and the competing gang share 24 pod places. The competitor needs 8.
+  # Its pods free their places at the start of each ending tick.
+  places: 24
+  others:
+    - who: 5 competing pods leaving on tick 6
+      takes: 5
+      from: 0
+      until: 6
+    - who: the last 3 pods of that competing gang
+      takes: 3
+      from: 0
+      until: 8

@@ -1,0 +1,143 @@
+scenario: two-gangs-surge-pushed-to-a-crash-mid-surge-once-set-back-while-held-annotation-push
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/GangSurgeTarget/pod.containersNotReady[target]/before
+  - instance/Update/GangSurgeTarget/pod.containerRestart/before
+  - instance/Update/SurgeDrain/spec.revision/before
+intentional: >-
+  two gangs of a leader and one worker under SurgeThenDrain, maxSurge 1,
+  maxUnavailable 0: version 2 is pushed, and the runner of the push's first
+  gang's leader is stopped once by hand after it turned Ready and served; a
+  replacement gang is surged beside the old one and the old gang drains once
+  the replacement serves; the replacement gang at index 2 turns Ready and the
+  engine takes gang 0 out of rotation and deletes its pods; while those pods
+  are still terminating the runner of the replacement's leader is stopped: the
+  leader stops passing readiness and leaves rotation; the pods of gang 0 are
+  gone one pass later, and the engine does not promote a replacement that is
+  not Ready, so the surge stays open with gang 1 alone serving; the kubelet
+  restarts the runner and counts the restart, which the engine acts on only
+  for a Ready Instance; version 1 is set back as soon as the restart shows,
+  and the engine changes nothing, because the old gang is gone and the surge
+  waits for its replacement; when the restarted runner passes readiness again
+  the engine finishes that surge and promotes the gang on version 2, the
+  version just taken back, and then surges it back: a replacement gang on
+  version 1 turns Ready at index 0, gang 2 drains and is removed; the fault
+  stops the runner the moment the gang is Ready, so on a cluster the stop can
+  land before the old gang is gone, which is the order this walk stages;
+  nothing of version 2 is created after the set-back; the fleet ends as gang 0
+  and gang 1, both Ready and serving on version 1 with no pod of version 2
+  left, the live pods never exceed the ceiling, and nothing is held or left
+  mid-operation
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    podAnnotations: {perm.test/rev: v1}
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "both gangs serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; the break is put on its first pod by hand, once"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: v2}}
+  - tick: 3
+    note: "no event: the pass creates the leader and the worker of the replacement gang at index 2, on version 2"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "the first gang of version 2 reports Ready and its leader enters rotation"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 5
+    note: "the leader of gang 0 leaves rotation"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: "the runner of the replacement gang's leader is stopped once while the members of gang 0 are still terminating: the leader stops passing readiness and leaves rotation, and the kubelet has not counted the restart yet"
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[target]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationOut[target]: {pod: {index: 2, runner: leader}}
+  - tick: 7
+    note: "the members of gang 0 on version 1 are gone; the replacement is not Ready, so the engine does not promote it and the surge stays open"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 8
+    note: "the kubelet has restarted the runner and counts the restart; the engine acts on a restart only for a Ready Instance, so nothing moves"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 2, runner: leader}, message: Error}
+  - tick: 9
+    note: "version 1 is set back as soon as the restart shows; the surge still waits for its replacement to serve, so the pass changes nothing"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: v1}}
+  - tick: 10
+    note: "the restarted runner reports Ready again and the leader re-enters rotation: the engine finishes the surge it had left open and promotes the gang on version 2, the version just taken back"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 11
+    note: "no event: the pass opens a surge for gang 2 toward version 1, with the replacement gang at index 0"
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "no event: the pass creates the leader and the worker of the replacement gang at index 0, on version 1"
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: "the replacement gang at index 0 comes up on version 1: both members report Ready and its leader enters rotation"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, runner: leader}}
+      - pod.ready[target]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, runner: leader}}
+  - tick: 14
+    note: "the leader of gang 2 leaves rotation"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 15
+    note: "the members of gang 2 on version 2 are gone"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+  - tick: 16
+    note: "a quiet pass; nothing is left to drive"
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,76 @@
+scenario: two-engines-canary-never-ready-stop-rollback
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+  - canary/Failed/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  two engines under a four-step canary (10, 30, 60 and 100 percent, 20-second
+  pauses, a ninety-second ready timeout): version 2 is pushed and its pods
+  never become Ready, which is what a pull failure, a crash at every start, a
+  missing config key and a readiness probe that never passes all look like to
+  the unit; the first step stages 1 Instance of each member and none serves,
+  the capacity wait is clocked from when it began, and once it outlives the
+  ready timeout the unit stops Failed with the reason CapacityTimeout while
+  the stable revision keeps serving and no traffic names version 2; the
+  operator rolls back: the rollback is the operator's decision about a stopped
+  canary, so it ends the stop, the staged pods drain, the unit reads
+  RolledBack and the run closes RolledBack with version 2 held out
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          readyTimeout: "90s"
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: "a settled service of two engines; the unit reads Stable with no run"
+  - tick: 2
+    note: "the template changes: version 2; its pods never become Ready (a pull failure, a crash at every start, a missing config key and a readiness probe that never passes all look the same to the unit)"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens toward version 2; the record starts at step 0, which holds 1 Instance of each member on version 1 and stages the rest, whose pods come up and never report Ready"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "a minute in, the capacity wait holds with its clock; the stable side serves every Instance the step did not stage"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: "the wait outlives the ninety-second ready timeout; the unit stops Failed with the reason CapacityTimeout and the stable revision keeps serving"
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 6
+    note: "a minute later the stop stands; the stable revision serves every Instance the broken revision had not replaced and no traffic names version 2"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: "the operator rolls back; the stop ends, the rejection of version 2 is recorded and the staged pods drain"
+    events:
+      - clock.advance: 1m
+      - verb.rollback[stableServes]
+  - tick: 8
+    note: "the rejected pods are gone and the rows stand on version 1; the dispatch still reads the revert draining"
+    events:
+      - pod.rejectedGone: {component: engine}
+  - tick: 9
+    note: "the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run"
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: "the run closes RolledBack; the rejected revision is held out and the stable revision serves everything"
+    events:
+      - ctrl.resync

@@ -1,0 +1,56 @@
+# Four single-pod Instances serve under the single-pod default restart
+# policy. Someone deletes the first Instance's pod, and before its
+# replacement is up the operator lowers the replica count by one. The
+# scale-down retires the Instance that has no serving pod, so nothing is
+# rebuilt for a slot the count no longer holds, and the Component settles
+# at three serving Instances with no row left mid-operation.
+scenario: idle-ready-scaledown-after-a-pod-loss
+arrows:
+  - T-create-scaledown
+  - T-delete-done
+cells:
+  - instance/Ready/pod.deleted[source]/before
+  - instance/Create/CreatePods/spec.replicasDown/before
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: all four Instances serve
+  - tick: 2
+    note: the first Instance's pod is deleted by hand
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the Instance with no serving pod is rebuilt
+  - tick: 4
+    note: the operator lowers the count to three while the replacement is still coming up
+    events:
+      - spec.replicasDown: {to: 3}
+  - tick: 5
+    note: the wave deletes the retired Instance's replacement pod, which never served
+  - tick: 6
+    note: the deleted pod is gone and the retired row leaves the owner's status
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 7
+    note: three Instances serve and nothing is mid-operation

@@ -1,0 +1,52 @@
+scenario: unconsumed-repin-lands-on-the-first-pin
+cells:
+  - run/RepinPending/ctrl.staleRead[missesOpen]/before
+intentional: >-
+  a pass on a copy without the recorded plan re-opened the roll under a second run id
+  and left the repin verb unconsumed; the next pass reads the copy from
+  before that re-open, which carries the first recorded plan and the verb. The verb is
+  reached under the first recorded plan: the repin is applied to the first run id, the
+  annotation is removed, and the flush writes the first run with its newer
+  recorded clock over the live second one. The row for this state and event
+  describes a copy that carries no recorded plan and leaves the verb for the pass
+  after; a copy that carries the replaced run's recorded plan consumes it against that
+  recorded plan instead, so the pass leaves the run Open under the first id
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service records no run
+  - tick: 2
+    note: the template edit lands and the projection catches up one pass later
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens on the live replica pair and the boundary flush pins it
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the group's progression is edited and the operator repins while the pass reads the copy from before the open; the verb is not reached, the roll is opened again under a second run id and the annotation stays
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+      - verb.repin[matching]
+      - ctrl.staleRead[missesOpen]
+  - tick: 5
+    note: the verb is still unconsumed when the pass reads the copy from before the re-open, which carries the first pin and the verb; the repin is applied to the first run id and the flush writes it over the live second one
+    events:
+      - clock.advance: 1m
+      - ctrl.staleRead[missesOpen]
+  - tick: 6
+    note: the next current pass reads the first run id, repinned, as the pinned one
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

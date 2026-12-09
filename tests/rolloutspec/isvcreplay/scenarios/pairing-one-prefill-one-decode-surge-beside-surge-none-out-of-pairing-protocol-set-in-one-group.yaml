@@ -1,0 +1,71 @@
+scenario: pairing-one-prefill-one-decode-surge-beside-surge-none-out-of-pairing-protocol-set-in-one-group
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - revision/Settled/replica.targetBumped[spec]/before
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  One cell of the pairing matrix: 1 prefill Instance that surges and
+  1 decode Instance that surges in one blueGreen group; the prefill side and
+  the decode side surge up to 1 and 1 replacement at a time and may each have
+  none of their Instances without a partner (maxUnavailable 0); the pairing
+  protocol pair-v1 is set on both templates, which had none. Under the chart's
+  rules, the ratio rule at a tolerance of 5 with no side named first, both
+  sides may start a batch together. The stand-in stages what the engine's own
+  gates admit, consulted the way one pass consults them. Every side keeps its
+  pairable minimum, desired less maxUnavailable, at every tick. The prefill
+  side runs at most 2 pods and the decode side at most 2. The roll ends with
+  every Instance on pair-v1 and the group Idle.
+initial:
+  service:
+    components:
+      engine: {replicas: 1, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: a settled service; 1 prefill pod(s) and 1 decode pod(s) serve version 1 on no protocol and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates with the pairing protocol pair-v1 set for the first time
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v1}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2, protocol: pair-v1}
+  - tick: 3
+    note: nothing moves while the pods created on the last tick start
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: prefill 0 surges its replacement, the update gate admitting the start; decoder 0 surges its replacement, the update gate admitting the start
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: new prefill pod 0 is Ready on pair-v1 and serves beside the old pod; new decode pod 0 is Ready on pair-v1 and serves beside the old pod
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 6
+    note: old prefill pod 0 leaves rotation, the drain gate allowing it, and prefill 0 promotes; old decode pod 0 leaves rotation, the drain gate allowing it, and decoder 0 promotes
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 7
+    note: both sides converge and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 8
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

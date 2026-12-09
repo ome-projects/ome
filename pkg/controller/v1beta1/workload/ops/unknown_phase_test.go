@@ -42,6 +42,8 @@ func fdWithdrawnPod(pod *corev1.Pod) *corev1.Pod {
 // force-deletes it and the step withholds for the pass; on a node posting
 // Ready the shape is the kubelet's lag behind the gate write, nothing is
 // deleted, and the step is not withheld at all.
+//
+// Cells: instance/Ready/pod.nodeLost[UnreachableTaint]/before
 func TestRecoverUnknownPhaseTargets_WithdrawnReadyFollowsTheNode(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -85,6 +87,8 @@ func TestRecoverUnknownPhaseTargets_WithdrawnReadyFollowsTheNode(t *testing.T) {
 // node-death arm declines a pod already on its way out. Routed to the
 // Terminating arm, the same node-death evidence still frees the name
 // instead of holding it with the attempt deadline parked.
+//
+// Cells: instance/Restart/Drain/pod.phaseTerminal[Unknown]/before
 func TestRecoverUnknownPhaseTargets_TerminatingPodTakesTheStuckSweep(t *testing.T) {
 	var deletes []recordedDeleteOpts
 	funcs := fdDeleteRecorder(&deletes)
@@ -114,6 +118,8 @@ func TestRecoverUnknownPhaseTargets_TerminatingPodTakesTheStuckSweep(t *testing.
 // that has stopped reporting emits no event to wake anyone on. Report
 // the next policy boundary so a caller without a poll of its own can
 // carry it into its requeue.
+//
+// Cells: instance/Create/CreatePods/pod.phaseTerminal[Unknown]/before
 func TestRecoverUnknownPhaseTargets_ReportsTheNextPolicyBoundary(t *testing.T) {
 	isvc := fdISVC("llama")
 	pod := fdUnknownPod(fdTerminatingPod("engine-0-default-0", "dying-node", overdueTS))
@@ -149,6 +155,8 @@ func TestRecoverUnknownPhaseTargets_ReportsTheNextPolicyBoundary(t *testing.T) {
 // Instance whose pods all report is passed over without its names being
 // read, and a pod the plan does not ask for, at an ordinal beside the
 // target, holds nothing even when its kubelet stopped reporting.
+//
+// Cells: instance/Ready/pod.nodeLost[UnreachableTaint]/before
 func TestRecoverUnknownPhaseInstances_HoldsOnlyAnInstanceWhoseTargetPodStoppedReporting(t *testing.T) {
 	var deletes []recordedDeleteOpts
 	funcs := fdDeleteRecorder(&deletes)

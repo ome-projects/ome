@@ -1,0 +1,67 @@
+# A gang of a leader and a worker under a 15 minute unschedulable grace.
+# The scheduler cannot place the leader, and the worker's node stops
+# reporting, so the worker's name is held and the attempt records when it
+# started waiting for placement. The leader is placed 14 minutes in, just
+# before its own grace ends, while the worker's name is still held. Once
+# the node has been unreachable past the threshold, the force-delete sweep
+# frees the name and the attempt rebuilds the worker, which has no
+# placement either. The attempt keeps its start through the sweep, so the
+# gang fails 15 minutes after it started waiting, not 15 minutes after the
+# rebuilt worker's own wait began.
+scenario: hold-unschedulable-grace-spans-node-sweep
+intentional: >-
+  the attempt's placement wait (placementWaitSince) is kept in the write of
+  the pass whose force-delete sweep frees the held name, so the rebuilt
+  worker's grace runs from the start of the attempt's wait and the attempt
+  ends at t+15m1s.
+cells:
+  - instance/Create/CreatePods/pod.unschedulable[source]/before
+  - instance/Create/CreatePods/pod.nodeLost[UnreachableTaint]/before
+  - instance/Create/CreatePods/timer.forceDelete[nodeUnreachable]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 15m
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 15m}
+timeline:
+  - tick: 1
+    note: the Create pass materializes the leader and its worker
+  - tick: 2
+    note: the worker is placed and its containers come up; the scheduler cannot place the leader
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the worker's node stops reporting, so its name is held and the attempt records when it started waiting for placement
+    events:
+      - pod.nodeLost[UnreachableTaint]: {pod: {index: 0, runner: worker}}
+      - pod.phaseTerminal[Unknown]: {pod: {index: 0, runner: worker}}
+  - tick: 4
+    note: fourteen minutes pass with the leader unplaceable
+    events:
+      - clock.advance: 14m
+  - tick: 5
+    note: the leader is placed one minute before its own grace ends; the worker's name is still held
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-1}
+  - tick: 6
+    note: the worker's node has been unreachable past the threshold, so the sweep force-deletes the worker; the attempt keeps its start
+    events:
+      - timer.forceDelete[nodeUnreachable]: {slack: 1s}
+  - tick: 7
+    note: the name is free, so the attempt rebuilds the worker
+  - tick: 8
+    note: the rebuilt worker has no placement; the gang has waited 15 minutes and 1 second since its start, so the attempt ends
+    events:
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker}}

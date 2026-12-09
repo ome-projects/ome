@@ -1,0 +1,94 @@
+scenario: three-engine-gangs-surge-scaled-up-tight-room
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  3 engine gangs serve version 1 with no rollout group. The engine rolls under
+  SurgeThenDrain with maxSurge 1 and maxUnavailable 0. The room is tight: it
+  holds the 3 gangs, one gang for the surge and one for the scale-up. Version 2
+  is pushed on the engine. While the first replacement gang still starts, the
+  operator raises the count from 3 gangs to 4. The engine opens the new gang on
+  version 2 at once. The roll then takes the old gang 0 out of service before
+  the new gang serves, so 3 gangs serve where the new count asks for 4. Intent:
+  at least 3 gangs serve on every tick, never more than 5 gangs stand, and all 4
+  gangs end on version 2. On the ticks after a new gang is built and before it
+  serves, version 2 holds a pod that takes no traffic. With no rollout group the
+  run layer opens nothing, and the service publishes what the engine replica
+  reports. The stand-in holds one pod for each gang, whatever the gang's width.
+  It stages the gangs in the order the Instance walk
+  three-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-whole
+  records them.
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 3 engine gangs serve version 1 with no rollout group, and nothing rolls."
+  - tick: 2
+    note: "Version 2 is pushed on the engine. The pass carries the new template to the engine replica."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The engine builds the replacement of gang 0 on version 2 in the one spare place. The new gang does not serve yet. 3 gangs serve version 1."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 4
+    note: "The operator raises the count from 3 gangs to 4 while the replacement gang still starts. The pass carries the new count to the engine replica."
+    events:
+      - clock.advance: 4s
+      - spec.replicas[up]: {component: engine, to: 4}
+  - tick: 5
+    note: "The engine opens gang 3 on version 2 at once, in the place left for it. Neither new gang serves yet. 3 gangs serve version 1."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 6
+    note: "The replacement of gang 0 serves version 2. The engine takes the old gang 0 out of service and its pods leave at once. Gang 3 does not serve yet, so 3 gangs serve where the new count asks for 4."
+    events:
+      - clock.advance: 9s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 7
+    note: "Gang 3 serves version 2. The places of the old gang 0 are free, so the engine builds the replacement of gang 1. 2 gangs serve version 1 and 2 gangs serve version 2."
+    events:
+      - clock.advance: 3s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 8
+    note: "The containers of the new gang start. 2 gangs serve version 1 and 2 gangs serve version 2, and the new gang does not serve yet."
+    events:
+      - clock.advance: 14s
+  - tick: 9
+    note: "The replacement of gang 1 serves version 2. The engine takes the old gang 1 out of service and its pods leave at once. 1 gang serves version 1 and 3 gangs serve version 2."
+    events:
+      - clock.advance: 2s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 10
+    note: "The engine builds the replacement of gang 2 on version 2 once the places of the old gang 1 are free. The new gang does not serve yet. 1 gang serves version 1 and 3 gangs serve version 2."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 11
+    note: "The containers of the new gang start. 1 gang serves version 1 and 3 gangs serve version 2, and the new gang does not serve yet."
+    events:
+      - clock.advance: 14s
+  - tick: 12
+    note: "The replacement of gang 2 serves version 2. The engine takes the old gang 2 out of service and its pods leave at once. 4 gangs serve version 2."
+    events:
+      - clock.advance: 2s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 13
+    note: "The engine replica has every gang on version 2 and promotes it."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 14
+    note: "A quiet pass changes nothing: 4 gangs serve version 2."
+    events:
+      - clock.advance: 5s

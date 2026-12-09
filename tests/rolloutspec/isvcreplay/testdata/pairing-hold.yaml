@@ -1,0 +1,86 @@
+scenario: first-canary-drain-waits-for-a-partner
+cells: ["revision/Settled/replica.targetBumped[spec]/before"]
+initial:
+  replicas:
+    engine: {nodeName: node-a}
+    decoder: {nodeName: node-a}
+  config: {requeue: 10s}
+  service:
+    pairingProtocol: pair-v1
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "25%", traffic: 25, pause: {duration: 20s}}
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "75%", traffic: 75, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+    components:
+      engine:
+        replicas: 4
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+      decoder:
+        replicas: 4
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+timeline:
+  - tick: 1
+  - tick: 2
+    events: [spec.pairingProtocol: {protocol: pair-v2}]
+  - tick: 3
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3, containerWaiting: ContainerCreating}
+      - member.recreateStarted: {component: decoder, index: 3}
+  - tick: 5
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+  - tick: 7
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 3, containerWaiting: ContainerCreating}
+      - member.readyOnTarget: {component: engine, index: 3, containersOnly: true}
+  - tick: 8
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 9
+    events:
+      - clock.advance: 5s
+      - member.rolloutConsult: {component: engine}
+  - tick: 10
+    events:
+      - clock.advance: 5s
+      - member.rolloutConsult: {component: engine}
+  - tick: 11
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3, containersOnly: true}
+  - tick: 16
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+  - tick: 17
+    events:
+      - clock.advance: 5s
+      - member.surgeSourceDraining: {component: engine, index: 3}

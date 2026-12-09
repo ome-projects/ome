@@ -1,0 +1,189 @@
+tick=1 now=t+0s
+tick=1 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving]
+tick=1 engine replica current=3ba3fa8f update=3ba3fa8f replicas=2 ready=2 serving=2 updated=2
+tick=1 decoder pods 3ba3fa8f=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=1 decoder replica current=3ba3fa8f update=3ba3fa8f replicas=2 ready=2 serving=2 updated=2
+tick=1 group phase=Idle anchor=nil run=unpinned
+tick=1 pairable engine=2 decoder=2
+tick=2 now=t+5s
+tick=2 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving]
+tick=2 engine replica current=3ba3fa8f update=3ba3fa8f replicas=2 ready=2 serving=2 updated=2
+tick=2 decoder pods 3ba3fa8f=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=2 decoder replica current=3ba3fa8f update=3ba3fa8f replicas=2 ready=2 serving=2 updated=2
+tick=2 group phase=Idle anchor=nil run=unpinned
+tick=2 pairable engine=2 decoder=2
+tick=3 now=t+10s
+tick=3 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving]
+tick=3 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=0
+tick=3 decoder pods 3ba3fa8f=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=3 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=0
+tick=3 group phase=Surging anchor=nil run=pinned
+tick=3 gate engine surge-start instance=0 surges-already-open=0 allow reason=""
+tick=3 gate decoder recreate-start instance=0 pods-already-out=0 allow reason=""
+tick=3 pairable engine=2 decoder=2
+tick=4 now=t+15s
+tick=4 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:notReady/notServing]
+tick=4 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=0
+tick=4 decoder pods 3ba3fa8f=[svc-a-decoder-1-default-0:Ready/serving] f332566b=[svc-a-decoder-0-default-0:notReady/notServing]
+tick=4 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=1 serving=1 updated=0
+tick=4 group phase=Surging anchor=nil run=pinned
+tick=4 pairable engine=2 decoder=1
+tick=5 now=t+20s
+tick=5 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:notReady/notServing]
+tick=5 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=0
+tick=5 decoder pods 3ba3fa8f=[svc-a-decoder-1-default-0:Ready/serving] f332566b=[svc-a-decoder-0-default-0:Ready/serving]
+tick=5 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=5 group phase=Surging anchor=nil run=pinned
+tick=5 gate decoder recreate-start instance=1 pods-already-out=0 deny gate=Ratio reason="decoder batch 2 waits for engine batch 1 to serve (0 of 1 serving)"
+tick=5 pairable engine=2 decoder=2
+tick=6 now=t+25s
+tick=6 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:notReady/notServing]
+tick=6 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=0
+tick=6 decoder pods 3ba3fa8f=[svc-a-decoder-1-default-0:Ready/serving] f332566b=[svc-a-decoder-0-default-0:Ready/serving]
+tick=6 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=6 group phase=Surging anchor=nil run=pinned
+tick=6 gate decoder recreate-start instance=1 pods-already-out=0 deny gate=Ratio reason="decoder batch 2 waits for engine batch 1 to serve (0 of 1 serving)"
+tick=6 pairable engine=2 decoder=2
+tick=7 now=t+30s
+tick=7 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:notReady/notServing]
+tick=7 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=0
+tick=7 decoder pods 3ba3fa8f=[svc-a-decoder-1-default-0:Ready/serving] f332566b=[svc-a-decoder-0-default-0:Ready/serving]
+tick=7 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=7 group phase=Surging anchor=nil run=pinned
+tick=7 gate decoder recreate-start instance=1 pods-already-out=0 deny gate=Ratio reason="decoder batch 2 waits for engine batch 1 to serve (0 of 1 serving)"
+tick=7 pairable engine=2 decoder=2
+tick=8 now=t+35s
+tick=8 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:notReady/notServing]
+tick=8 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=0
+tick=8 decoder pods 3ba3fa8f=[svc-a-decoder-1-default-0:Ready/serving] f332566b=[svc-a-decoder-0-default-0:Ready/serving]
+tick=8 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=8 group phase=Surging anchor=nil run=pinned
+tick=8 gate decoder recreate-start instance=1 pods-already-out=0 deny gate=Ratio reason="decoder batch 2 waits for engine batch 1 to serve (0 of 1 serving)"
+tick=8 pairable engine=2 decoder=2
+tick=9 now=t+40s
+tick=9 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:notReady/notServing]
+tick=9 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=0
+tick=9 decoder pods 3ba3fa8f=[svc-a-decoder-1-default-0:Ready/serving] f332566b=[svc-a-decoder-0-default-0:Ready/serving]
+tick=9 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=9 group phase=Surging anchor=nil run=pinned
+tick=9 gate decoder recreate-start instance=1 pods-already-out=0 deny gate=Ratio reason="decoder batch 2 waits for engine batch 1 to serve (0 of 1 serving)"
+tick=9 pairable engine=2 decoder=2
+tick=10 now=t+45s
+tick=10 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:notReady/notServing]
+tick=10 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=0
+tick=10 decoder pods 3ba3fa8f=[svc-a-decoder-1-default-0:Ready/serving] f332566b=[svc-a-decoder-0-default-0:Ready/serving]
+tick=10 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=10 group phase=Surging anchor=nil run=pinned
+tick=10 gate decoder recreate-start instance=1 pods-already-out=0 deny gate=Ratio reason="decoder batch 2 waits for engine batch 1 to serve (0 of 1 serving)"
+tick=10 pairable engine=2 decoder=2
+tick=11 now=t+50s
+tick=11 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:notReady/notServing]
+tick=11 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=0
+tick=11 decoder pods 3ba3fa8f=[svc-a-decoder-1-default-0:Ready/serving] f332566b=[svc-a-decoder-0-default-0:Ready/serving]
+tick=11 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=11 group phase=Surging anchor=nil run=pinned
+tick=11 gate decoder recreate-start instance=1 pods-already-out=0 deny gate=Ratio reason="decoder batch 2 waits for engine batch 1 to serve (0 of 1 serving)"
+tick=11 pairable engine=2 decoder=2
+tick=12 now=t+55s
+tick=12 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:Ready/serving]
+tick=12 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=0
+tick=12 decoder pods 3ba3fa8f=[svc-a-decoder-1-default-0:Ready/serving] f332566b=[svc-a-decoder-0-default-0:Ready/serving]
+tick=12 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=12 group phase=Surging anchor=nil run=pinned
+tick=12 gate decoder recreate-start instance=1 pods-already-out=0 deny gate=Ratio reason="decoder batch 2 waits for engine batch 1 to serve (0 of 1 serving)"
+tick=12 drain engine instance=0 source=svc-a-engine-0-default-0 allow reason="target revision declares no pairing protocol"
+tick=12 pairable engine=2 decoder=2
+tick=13 now=t+1m0s
+tick=13 engine pods 3ba3fa8f=[svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:Ready/serving]
+tick=13 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=13 decoder pods 3ba3fa8f=[svc-a-decoder-1-default-0:Ready/serving] f332566b=[svc-a-decoder-0-default-0:Ready/serving]
+tick=13 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=13 group phase=Shifting anchor=nil run=pinned
+tick=13 gate engine surge-start instance=1 surges-already-open=0 allow reason=""
+tick=13 gate decoder recreate-start instance=1 pods-already-out=0 allow reason=""
+tick=13 pairable engine=2 decoder=2
+tick=14 now=t+1m5s
+tick=14 engine pods 3ba3fa8f=[svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:notReady/notServing]
+tick=14 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=14 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:notReady/notServing]
+tick=14 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=1 serving=1 updated=1
+tick=14 group phase=Shifting anchor=nil run=pinned
+tick=14 pairable engine=2 decoder=1
+tick=15 now=t+1m10s
+tick=15 engine pods 3ba3fa8f=[svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:notReady/notServing]
+tick=15 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=15 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=15 decoder replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=15 group phase=Shifting anchor=nil run=pinned
+tick=15 pairable engine=2 decoder=2
+tick=16 now=t+1m15s
+tick=16 engine pods 3ba3fa8f=[svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:notReady/notServing]
+tick=16 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=16 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=16 decoder replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=16 group phase=Shifting anchor=nil run=pinned
+tick=16 pairable engine=2 decoder=2
+tick=17 now=t+1m20s
+tick=17 engine pods 3ba3fa8f=[svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:notReady/notServing]
+tick=17 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=17 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=17 decoder replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=17 group phase=Shifting anchor=nil run=pinned
+tick=17 pairable engine=2 decoder=2
+tick=18 now=t+1m25s
+tick=18 engine pods 3ba3fa8f=[svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:notReady/notServing]
+tick=18 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=18 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=18 decoder replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=18 group phase=Shifting anchor=nil run=pinned
+tick=18 pairable engine=2 decoder=2
+tick=19 now=t+1m30s
+tick=19 engine pods 3ba3fa8f=[svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:notReady/notServing]
+tick=19 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=19 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=19 decoder replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=19 group phase=Shifting anchor=nil run=pinned
+tick=19 pairable engine=2 decoder=2
+tick=20 now=t+1m35s
+tick=20 engine pods 3ba3fa8f=[svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:notReady/notServing]
+tick=20 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=20 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=20 decoder replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=20 group phase=Shifting anchor=nil run=pinned
+tick=20 pairable engine=2 decoder=2
+tick=21 now=t+1m40s
+tick=21 engine pods 3ba3fa8f=[svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:notReady/notServing]
+tick=21 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=21 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=21 decoder replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=21 group phase=Shifting anchor=nil run=pinned
+tick=21 pairable engine=2 decoder=2
+tick=22 now=t+1m45s
+tick=22 engine pods 3ba3fa8f=[svc-a-engine-1-default-0:Ready/serving] f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving]
+tick=22 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=1
+tick=22 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=22 decoder replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=22 group phase=Shifting anchor=nil run=pinned
+tick=22 drain engine instance=1 source=svc-a-engine-1-default-0 allow reason="target revision declares no pairing protocol"
+tick=22 pairable engine=2 decoder=2
+tick=23 now=t+1m50s
+tick=23 engine pods f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving]
+tick=23 engine replica current=3ba3fa8f update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=23 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=23 decoder replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=23 group phase=ScalingDown anchor=nil run=pinned
+tick=23 pairable engine=2 decoder=2
+tick=24 now=t+1m55s
+tick=24 engine pods f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving]
+tick=24 engine replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=24 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=24 decoder replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=24 group phase=Idle anchor=nil run=unpinned
+tick=24 pairable engine=2 decoder=2
+tick=25 now=t+2m0s
+tick=25 engine pods f332566b=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving]
+tick=25 engine replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=25 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=25 decoder replica current=f332566b update=f332566b replicas=2 ready=2 serving=2 updated=2
+tick=25 group phase=Idle anchor=nil run=unpinned
+tick=25 pairable engine=2 decoder=2

@@ -1,0 +1,56 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I2/traffic-to-dark-revision[latest,no-pods]"
+    scenarios:
+      - replica-projected-again-under-a-canary-step-comes-back-on-the-stable-side
+  - class: "I2/traffic-to-dark-revision[previous,no-pods]"
+    scenarios:
+      - canary-rollback-survives-the-replica-projected-again
+      - replica-projected-again-under-a-canary-step-comes-back-on-the-stable-side
+  - class: "R/run-reopens-after-completed-close[open]"
+    scenarios:
+      - thirty-ten-canary-held-final-step-inserted-behind-the-held-gate
+      - thirty-ten-canary-short-drain-step-inserted
+      - thirty-ten-canary-step-inserted-during-the-timed-wait
+      - thirty-ten-canary-step-inserted-while-staging
+      - twelve-eight-canary-manual-steps-step-inserted-at-the-manual-step
+      - twelve-eight-canary-metric-step-inserted-at-the-metric-step
+      - twelve-eight-canary-step-inserted-at-the-final-step
+      - twelve-eight-canary-step-inserted-in-the-drain-window
+      - twelve-eight-canary-step-inserted-under-the-pre-step-hold
+      - two-engines-three-step-timed-canary-plan-edited-at-the-pre-step-hold-keeps-the-recorded-plan
+      - two-engines-timed-canary-plan-edited-during-the-drain-window-keeps-the-recorded-plan
+      - two-engines-timed-canary-plan-edited-while-serving-keeps-the-recorded-plan
+      - two-engines-timed-canary-plan-edited-while-staging-keeps-the-recorded-plan
+  - class: "run/opens-on-unchanged-spec[adopted]"
+    means: "the adoption of that second run: every target equals its stable revision, every replica pair is converged and the spec is unchanged since the close; nothing a pod reads is written before the run closes again"
+    scenarios:
+      - thirty-ten-canary-held-final-step-inserted-behind-the-held-gate
+      - thirty-ten-canary-short-drain-step-inserted
+      - thirty-ten-canary-step-inserted-during-the-timed-wait
+      - thirty-ten-canary-step-inserted-while-staging
+      - twelve-eight-canary-manual-steps-step-inserted-at-the-manual-step
+      - twelve-eight-canary-metric-step-inserted-at-the-metric-step
+      - twelve-eight-canary-step-inserted-after-the-cutover
+      - twelve-eight-canary-step-inserted-at-the-final-step
+      - twelve-eight-canary-step-inserted-in-the-drain-window
+      - twelve-eight-canary-step-inserted-under-the-pre-step-hold
+      - two-engines-three-step-timed-canary-plan-edited-at-the-pre-step-hold-keeps-the-recorded-plan
+      - two-engines-timed-canary-plan-edited-during-the-drain-window-keeps-the-recorded-plan
+      - two-engines-timed-canary-plan-edited-while-serving-keeps-the-recorded-plan
+      - two-engines-timed-canary-plan-edited-while-staging-keeps-the-recorded-plan

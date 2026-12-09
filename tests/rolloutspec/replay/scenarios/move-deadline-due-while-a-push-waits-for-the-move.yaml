@@ -1,0 +1,71 @@
+# Four Instances serve. The operator asks the third off its node, so a move
+# opens and surges a replacement at a free index that never comes up. Ten
+# minutes later a new revision is pushed; the pass is the move's while it
+# is in flight, so no Instance starts rolling. The move's deadline comes
+# due: the move is closed, its source is restored to Ready, and its
+# replacement index is retired, while the three Ready rows are left as
+# they are. The roll opens once the retired index is gone.
+scenario: move-deadline-due-while-a-push-waits-for-the-move
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-deadline-restore
+  - T-migratetarget-expired
+  - T-ready-surge
+cells:
+  - instance/Ready/timer.migrationDeadline/before
+  - instance/Ready/spec.revision/before
+  - instance/Migrate/CreateSurge/timer.migrationDeadline/before
+  - instance/Migrate/SurgeTarget/timer.migrationDeadline/before
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "2"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: cold start materializes the four Instances
+  - tick: 2
+    note: every pod is bound, becomes Ready and enters rotation
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-3}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 3
+    note: the operator asks the third Instance off node-2, so the move is admitted and its replacement is surged at a free index
+    events:
+      - spec.migrateRequest: {instance: 2, fromNode: node-2, reason: NodeDrain}
+  - tick: 4
+    note: ten minutes later a new revision is pushed; the pass is the move's while it is in flight, so no Instance starts rolling
+    events:
+      - clock.advance: 10m
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the move's deadline comes due with its replacement never Ready; the move is closed and its source restored to Ready, its replacement index is released from the move, and the three Ready rows are left as they are
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 6
+    note: the released from the move replacement index is retired, which is the pass's work
+  - tick: 7
+    note: the retired pod is gone, so its row leaves the owner's status
+    events:
+      - pod.deleted[source]: {pod: {index: 4}}
+  - tick: 8
+    note: with nothing else in flight the roll opens, and two Instances surge replacements under a surge budget of two

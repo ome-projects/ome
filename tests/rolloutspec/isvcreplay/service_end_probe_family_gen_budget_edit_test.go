@@ -1,0 +1,75 @@
+// The gen-budget-edit family's rows of the table, written from the walks' facts.
+
+package isvcreplay_test
+
+// The service walks of the family: a rollingUpdate group's budget moved at
+// a moment of the roll, a plain push under a rollingUpdate or a blueGreen
+// group, the three-step timed canary; every one ends settled, every
+// Instance of the pushed members Ready on version 2 with the run closed.
+var settledEndScenariosGenBudgetEdit = []string{
+	"four-engine-gangs-blue-green-group-push",
+	"four-engine-gangs-rolling-group-in-place-max-unavailable-one-to-twenty-five-percent-as-the-push-lands",
+	"four-engine-gangs-rolling-group-in-place-max-unavailable-one-to-twenty-five-percent-at-the-first-drain",
+	"four-engine-gangs-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-as-the-push-lands",
+	"four-engine-gangs-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod",
+	"four-engine-gangs-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-at-the-last-batch",
+	"four-engine-gangs-rolling-group-in-place-max-unavailable-two-to-one-at-the-first-drain",
+	"four-engine-gangs-rolling-group-in-place-max-unavailable-two-to-one-at-the-first-new-pod",
+	"four-engine-gangs-rolling-group-recreate-max-unavailable-one-to-twenty-five-percent-at-the-last-batch",
+	"four-engine-gangs-rolling-group-recreate-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-new-pod",
+	"four-engine-gangs-rolling-group-recreate-max-unavailable-two-to-one-as-the-push-lands",
+	"four-engine-gangs-rolling-group-surge-max-surge-one-to-twenty-five-percent-at-the-first-new-pod",
+	"four-engine-gangs-rolling-group-surge-max-surge-ten-percent-to-thirty-four-percent-at-the-first-drain",
+	"four-engine-gangs-three-step-timed-canary-completes",
+	"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-one-to-twenty-five-percent-as-the-push-lands",
+	"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-one-to-twenty-five-percent-at-the-first-new-pod",
+	"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-one-to-twenty-five-percent-at-the-last-batch",
+	"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands",
+	"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-ten-percent-to-thirty-four-percent-at-the-last-batch",
+	"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod",
+	"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-two-to-one-as-the-push-lands",
+	"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-two-to-one-at-the-first-new-pod",
+	"prefill-decode-recreate-twelve-eight-rolling-group-max-unavailable-twenty-five-percent-to-one-at-the-first-drain",
+	"prefill-decode-recreate-twelve-eight-rolling-group-max-unavailable-twenty-five-percent-to-one-at-the-last-batch",
+	"prefill-decode-surge-twelve-eight-rolling-group-max-surge-one-to-twenty-five-percent-at-the-first-drain",
+	"prefill-decode-surge-twelve-eight-rolling-group-max-surge-ten-percent-to-thirty-four-percent-at-the-first-drain",
+	"prefill-decode-surge-twelve-eight-rolling-group-max-surge-two-to-one-at-the-last-batch",
+	"prefill-decode-twelve-eight-rolling-group-push",
+	"prefill-decode-twelve-eight-three-step-timed-canary-completes",
+	"sixteen-engines-blue-green-group-push",
+	"sixteen-engines-rolling-group-in-place-max-unavailable-one-to-twenty-five-percent-at-the-last-batch",
+	"sixteen-engines-rolling-group-in-place-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands",
+	"sixteen-engines-rolling-group-in-place-max-unavailable-ten-percent-to-thirty-four-percent-at-the-last-batch",
+	"sixteen-engines-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-at-the-last-batch",
+	"sixteen-engines-rolling-group-push",
+	"sixteen-engines-rolling-group-recreate-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-drain",
+	"sixteen-engines-rolling-group-recreate-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-new-pod",
+	"sixteen-engines-rolling-group-recreate-max-unavailable-twenty-five-percent-to-one-at-the-first-drain",
+	"sixteen-engines-rolling-group-recreate-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod",
+	"sixteen-engines-rolling-group-recreate-max-unavailable-two-to-one-as-the-push-lands",
+	"sixteen-engines-rolling-group-surge-max-surge-one-to-twenty-five-percent-at-the-first-drain",
+	"sixteen-engines-rolling-group-surge-max-surge-twenty-five-percent-to-one-as-the-push-lands",
+	"sixteen-engines-rolling-group-surge-max-surge-two-to-one-at-the-first-drain",
+	"sixteen-engines-rolling-group-surge-max-surge-two-to-one-at-the-first-new-pod",
+	"sixteen-engines-three-step-timed-canary-completes",
+	"twenty-four-engines-blue-green-group-push",
+	"twenty-four-engines-rolling-group-in-place-max-unavailable-one-to-twenty-five-percent-as-the-push-lands",
+	"twenty-four-engines-rolling-group-in-place-max-unavailable-one-to-twenty-five-percent-at-the-first-new-pod",
+	"twenty-four-engines-rolling-group-in-place-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands",
+	"twenty-four-engines-rolling-group-in-place-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-new-pod",
+	"twenty-four-engines-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-as-the-push-lands",
+	"twenty-four-engines-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-at-the-last-batch",
+	"twenty-four-engines-rolling-group-in-place-max-unavailable-two-to-one-as-the-push-lands",
+	"twenty-four-engines-rolling-group-in-place-max-unavailable-two-to-one-at-the-first-new-pod",
+	"twenty-four-engines-rolling-group-in-place-max-unavailable-two-to-one-at-the-last-batch",
+	"twenty-four-engines-rolling-group-push",
+	"twenty-four-engines-rolling-group-recreate-max-unavailable-twenty-five-percent-to-one-at-the-first-drain",
+	"twenty-four-engines-rolling-group-surge-max-surge-one-to-twenty-five-percent-at-the-first-drain",
+	"twenty-four-engines-rolling-group-surge-max-surge-two-to-one-at-the-first-drain",
+	"twenty-four-engines-rolling-group-surge-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-drain",
+	"twenty-four-engines-three-step-timed-canary-completes",
+}
+
+func init() {
+	settledEndScenarios = append(settledEndScenarios, settledEndScenariosGenBudgetEdit...)
+}

@@ -1,0 +1,116 @@
+scenario: four-engines-ungrouped-surge-two-rolled-back-at-the-last-instance
+cells:
+  - revision/Settled/replica.targetBumped[spec]/before
+intentional: >-
+  4 prefill alone with no rollout group, the engine SurgeThenDrain at maxSurge
+  2: version 2 is pushed and version 1 is set back at the last Instance, every
+  other one on version 2. No run opens for a service with no group; the
+  revisions record follows the Ready pods; every Instance ends on version 1
+  serving, no pod of version 2 remains and nothing is left open
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 4 prefill pods serve version 1; no group and no run"
+  - tick: 2
+    note: version 2 is pushed on the engine template; the replica takes the new template on the next pass and no run opens for a service with no group
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the projection has carried version 2; nothing rolls until the replica starts an Instance
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "batch 1 opens: engine Instance 0 surges a pod on version 2; engine Instance 1 surges a pod on version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 5
+    note: the version 2 pod of engine Instance 0 is Ready; the version 2 pod of engine Instance 1 is Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 6
+    note: the old pod of engine Instance 0 is gone and the Instance serves version 2; the old pod of engine Instance 1 is gone and the Instance serves version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 7
+    note: "batch 2 opens: engine Instance 2 surges a pod on version 2; engine Instance 3 surges a pod on version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 8
+    note: the version 2 pod of engine Instance 2 is Ready; the version 2 pod of engine Instance 3 is Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 9
+    note: the old pod of engine Instance 2 is gone and the Instance serves version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 10
+    note: the operator sets the template back to version 1 with every Instance but the last on version 2; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 5s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 11
+    note: the projection has carried version 1 back; no run is involved
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: the version 2 pod of engine Instance 3 is deleted; the old pod keeps serving version 1
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 13
+    note: "batch 1 of the way back opens: engine Instance 0 surges a pod on version 1; engine Instance 1 surges a pod on version 1"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, ordinal: 0}
+      - member.surgePodCreated: {component: engine, index: 1, ordinal: 0}
+  - tick: 14
+    note: the version 1 pod of engine Instance 0 is Ready; the version 1 pod of engine Instance 1 is Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 15
+    note: the version 2 pod of engine Instance 0 is gone and the Instance serves version 1 again; the version 2 pod of engine Instance 1 is gone and the Instance serves version 1 again
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 16
+    note: "batch 2 of the way back opens: engine Instance 2 surges a pod on version 1"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2, ordinal: 0}
+  - tick: 17
+    note: the version 1 pod of engine Instance 2 is Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 18
+    note: the version 2 pod of engine Instance 2 is gone and the Instance serves version 1 again
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 19
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s

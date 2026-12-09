@@ -1,0 +1,140 @@
+scenario: pairing-six-prefill-two-decode-surge-beside-surge-one-out-of-pairing-protocol-removed-in-one-group
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/Shifting/member.readyOnTarget/before
+  - coordination/Shifting/member.surgePodCreated/before
+  - coordination/Shifting/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - revision/Settled/replica.targetBumped[spec]/before
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  One cell of the pairing matrix: 6 prefill Instances that surge and
+  2 decode Instances that surge in one blueGreen group; the prefill side and
+  the decode side surge up to 3 and 1 replacements at a time and may each have
+  one of their Instances without a partner (maxUnavailable 1); the pairing
+  protocol pair-v1 is removed from both templates. Under the chart's rules,
+  the ratio rule at a tolerance of 5 with no side named first, both sides may
+  start a batch together. The stand-in stages what the engine's own gates admit,
+  consulted the way one pass consults them. The walk shows: under the ratio
+  rule the decode and prefill sides wait for the other side's starts to serve
+  before the next of their own. Every side keeps its pairable minimum, desired
+  less maxUnavailable, at every tick. The prefill side runs at most 8 pods and
+  the decode side at most 3. The roll ends with every Instance on no protocol
+  and the group Idle.
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+    pairingProtocol: pair-v1
+    revisionProtocols:
+      "registry.example.com/runtime:v1": pair-v1
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: a settled service; 6 prefill pod(s) and 2 decode pod(s) serve version 1 on pair-v1 and the group is first observed Idle
+  - tick: 2
+    note: one patch removes the pairing protocol from the service and both images stay as they are
+    events:
+      - clock.advance: 5s
+      - spec.pairingProtocol: {protocol: null}
+  - tick: 3
+    note: nothing moves while the pods created on the last tick start
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Prefill 0 and 1 start their replacements. Decoder 0 starts its replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 5
+    note: "nothing moves while the pods created on the last tick start"
+  - tick: 6
+    note: "new prefill pod 0 is Ready on no protocol and serves beside the old pod; new prefill pod 1 is Ready on no protocol and serves beside the old pod; new decode pod 0 is Ready on no protocol and serves beside the old pod; the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 7
+    note: "old prefill pod 0 leaves rotation, the drain gate allowing it, and prefill 0 promotes; old prefill pod 1 leaves rotation, the drain gate allowing it, and prefill 1 promotes; old decode pod 0 leaves rotation, the drain gate allowing it, and decoder 0 promotes; the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 8
+    note: "Prefill 2 starts its replacement. The decode side's next start waits for a batch to serve."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 9
+    note: "New prefill pod 2 is Ready on no protocol and serves beside the old pod. The prefill side's next start waits for a batch to serve. The decode side's next start waits for a batch to serve."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 10
+    note: "The old prefill pod 2 leaves rotation and its replacement takes over. The prefill side's next start waits for a batch to serve. The decode side's next start waits for a batch to serve."
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 11
+    note: "Prefill 3 and 4 start their replacements. Decoder 1 starts its replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 12
+    note: "New prefill pod 3 is Ready on no protocol and serves beside the old pod. New decode pod 1 is Ready on no protocol and serves beside the old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 13
+    note: "New prefill pod 4 is Ready on no protocol and serves beside the old pod. The old prefill pod 3 leaves rotation and its replacement takes over. The old decode pod 1 leaves rotation and its replacement takes over. The prefill side's next start waits for a batch to serve."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 14
+    note: "The old prefill pod 4 leaves rotation and its replacement takes over. The prefill side's next start waits for a batch to serve."
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 15
+    note: "The next pass admits the replacement for prefill 5."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 16
+    note: "New prefill pod 5 is Ready on no protocol and serves beside the old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+  - tick: 17
+    note: "The old prefill pod 5 leaves rotation and its replacement takes over."
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 18
+    note: both sides converge and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 19
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

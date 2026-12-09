@@ -29,67 +29,93 @@ func (r *runtimeFixture) rendersRunner(c v1beta1.ComponentType, workers int32) b
 }
 
 // The service controller merges the runtime into each declared component before projecting its runner.
-func (d *driver) projectionTemplate(isvc *v1beta1.InferenceService, c v1beta1.ComponentType) (revision.Template, error) {
-	cs := d.service.Components[string(c)]
-	if cs.singleRunner || d.runtime.rendersRunner(c, cs.Workers) {
-		return d.projectPushedRunner(isvc, c, cs)
+func (replay *driver) projectionTemplate(isvc *v1beta1.InferenceService, component v1beta1.ComponentType) (revision.Template, error) {
+	state := replay.service.Components[string(component)]
+	if state.singleRunner || replay.runtime.rendersRunner(component, state.Workers) {
+		return replay.projectPushedRunner(isvc, component, state)
 	}
-	tmpl := d.memberTemplate(cs.Workers, d.imageOf(c), cs.Env)
-	if tmpl.WorkerPodSpec == nil && d.schedulerName() == "" {
-		return tmpl, nil
+	template := replay.memberTemplate(state.Workers, replay.imageOf(component), state.Env)
+	if template.WorkerPodSpec == nil && replay.schedulerName() == "" {
+		return template, nil
 	}
-	runtime := &v1beta1.ServingRuntimeSpec{}
-	runtime.SchedulerName = d.schedulerName()
-	if tmpl.WorkerPodSpec != nil && d.runtime != nil {
-		base := d.memberTemplate(cs.Workers, d.runtime.rendered(c), nil).PodSpec.Containers[0]
-		leader := &v1beta1.LeaderSpec{Runner: &v1beta1.RunnerSpec{Container: base}}
-		worker := &v1beta1.WorkerSpec{Runner: leader.Runner.DeepCopy()}
-		if c == v1beta1.EngineComponent {
-			runtime.EngineConfig = &v1beta1.EngineSpec{Leader: leader, Worker: worker}
-		} else {
-			runtime.DecoderConfig = &v1beta1.DecoderSpec{Leader: leader, Worker: worker}
-		}
+	roles, failure := isvcutils.MergeRuntimeRoleSpecs(isvc, replay.runtimeForProjection(component, state, template), logr.Discard())
+	if failure != nil {
+		return revision.Template{}, fmt.Errorf("replay: merge runtime for %s: %w", component, failure)
 	}
-	roles, err := isvcutils.MergeRuntimeRoleSpecs(isvc, runtime, logr.Discard())
-	if err != nil {
-		return revision.Template{}, fmt.Errorf("replay: merge runtime for %s: %w", c, err)
-	}
-	view := roles.View(c)
-	if tmpl.WorkerPodSpec != nil {
-		pods := render.PodSpecReconciler{}
-		tmpl.WorkerPodSpec, err = pods.ReconcileWorkerPodSpec(isvc, &isvc.ObjectMeta, &view.Worker.PodSpec, view.Worker.Runner)
-		if err != nil {
-			return revision.Template{}, err
-		}
-		tmpl.PodSpec, err = pods.ReconcilePodSpec(isvc, &isvc.ObjectMeta, &view.Leader.PodSpec, view.Leader.Runner)
-	} else {
-		view.PodSpec.Containers = tmpl.PodSpec.Containers
-		tmpl.PodSpec, err = isvcutils.ConvertPodSpec(view.PodSpec)
-	}
-	return tmpl, err
+	return templateFromMergedView(isvc, roles.View(component), template)
 }
 
-// A cached service can supply the gang's target while its spec matches the live service.
-func (d *driver) recordGangTemplate(ctx context.Context, isvc *v1beta1.InferenceService, c v1beta1.ComponentType, tmpl revision.Template) error {
-	if d.cluster.stalePass {
-		live, err := d.liveService(ctx)
-		if err != nil {
-			return err
-		}
-		if !equality.Semantic.DeepEqual(isvc.Spec, live.Spec) {
-			return nil
-		}
+// Both gang runners can inherit the runtime image when the service leaves their images open.
+func (replay *driver) runtimeForProjection(component v1beta1.ComponentType, state ComponentState, template revision.Template) *v1beta1.ServingRuntimeSpec {
+	runtime := &v1beta1.ServingRuntimeSpec{}
+	runtime.SchedulerName = replay.schedulerName()
+	if template.WorkerPodSpec == nil || replay.runtime == nil {
+		return runtime
 	}
-	m := d.members[c]
-	next := d.versionFromTemplate(m, isvc.Spec.RolloutPairingProtocol(), tmpl)
-	if next == m.desired {
+	base := replay.memberTemplate(state.Workers, replay.runtime.rendered(component), nil).PodSpec.Containers[0]
+	leader := &v1beta1.LeaderSpec{Runner: &v1beta1.RunnerSpec{Container: base}}
+	worker := &v1beta1.WorkerSpec{Runner: leader.Runner.DeepCopy()}
+	if component == v1beta1.EngineComponent {
+		runtime.EngineConfig = &v1beta1.EngineSpec{Leader: leader, Worker: worker}
+	} else {
+		runtime.DecoderConfig = &v1beta1.DecoderSpec{Leader: leader, Worker: worker}
+	}
+	return runtime
+}
+
+// A gang renders its worker before its leader, and a worker error returns
+// no template. A single pod keeps its own containers on the merged fields.
+func templateFromMergedView(isvc *v1beta1.InferenceService, view *v1beta1.RoleView, template revision.Template) (revision.Template, error) {
+	if template.WorkerPodSpec == nil {
+		view.PodSpec.Containers = template.PodSpec.Containers
+		var failure error
+		template.PodSpec, failure = isvcutils.ConvertPodSpec(view.PodSpec)
+		return template, failure
+	}
+	pods := render.PodSpecReconciler{}
+	var failure error
+	template.WorkerPodSpec, failure = pods.ReconcileWorkerPodSpec(isvc, &isvc.ObjectMeta, &view.Worker.PodSpec, view.Worker.Runner)
+	if failure != nil {
+		return revision.Template{}, failure
+	}
+	template.PodSpec, failure = pods.ReconcilePodSpec(isvc, &isvc.ObjectMeta, &view.Leader.PodSpec, view.Leader.Runner)
+	return template, failure
+}
+
+func (replay *driver) recordGangTemplate(callContext context.Context, isvc *v1beta1.InferenceService, component v1beta1.ComponentType, template revision.Template) error {
+	mayRecord, failure := replay.gangTemplateMayBeRecorded(callContext, isvc)
+	if failure != nil {
+		return failure
+	}
+	if !mayRecord {
 		return nil
 	}
-	m.desired = next
-	if m.target != nil || m.pendingTarget != nil {
-		m.pendingTarget = next
-	}
+	member := replay.members[component]
+	member.recordDesiredVersion(replay.versionFromTemplate(member, isvc.Spec.RolloutPairingProtocol(), template))
 	return nil
+}
+
+// A fresh pass records without reading the live service. A stale pass
+// records only while the cached spec matches the live spec.
+func (replay *driver) gangTemplateMayBeRecorded(callContext context.Context, isvc *v1beta1.InferenceService) (bool, error) {
+	if !replay.cluster.stalePass {
+		return true, nil
+	}
+	live, failure := replay.liveService(callContext)
+	if failure != nil {
+		return false, failure
+	}
+	return equality.Semantic.DeepEqual(isvc.Spec, live.Spec), nil
+}
+
+func (member *member) recordDesiredVersion(next *memberVersion) {
+	if next == member.desired {
+		return
+	}
+	member.desired = next
+	if member.target != nil || member.pendingTarget != nil {
+		member.pendingTarget = next
+	}
 }
 
 func (d *driver) versionFromTemplate(m *member, protocol string, tmpl revision.Template) *memberVersion {

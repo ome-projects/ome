@@ -1,0 +1,94 @@
+scenario: eight-routed-engines-canary-source-lost-gate-two-stalls-and-rolls-back
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Analysis/analysis.unavailable[noFreshSample]/before
+  - canary/Serving/Analysis/analysis.sample[passBaked]/before
+  - canary/Serving/Analysis/analysis.sample[inconclusive]/before
+  - canary/Serving/Analysis/analysis.sample[stalledRollbackOnStall]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[inFlight]/before
+  - run/Open/canary.rolledBack[settled]/before
+  - run/RejectedSticky/ctrl.resync/before
+intentional: >-
+  eight engines behind a router of two that stays outside the canary group
+  roll through a four-step canary (10, 30, 60 and 100 percent) whose first
+  three steps are gated on a metric read every 20 seconds under the
+  RollbackOnStall policy for an unreadable source and a ready timeout of 150
+  seconds; at step 1 the source cannot be read and never answers again:
+  every sample reads inconclusive and holds the step with no breach counted,
+  and the sample past the ready timeout rolls the canary back instead of
+  stopping it: the traffic returns to version 1, the version 2 pods leave
+  and the run closes RolledBack
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          readyTimeout: 150s
+          steps:
+            - {capacity: "10%", traffic: 10, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, onInconclusive: RollbackOnStall, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "30%", traffic: 30, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, onInconclusive: RollbackOnStall, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "60%", traffic: 60, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, onInconclusive: RollbackOnStall, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines behind a router of two that stays outside the canary group; the unit reads Stable with no run
+  - tick: 2
+    note: the engine template changes; the router keeps its revision
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with the unit recorded at version 2; the record starts at step 0, which holds 7 Instances on version 1 and stages 1
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready on version 2; the split serves at 10 percent and the metric gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: thirty seconds on, the unit's sample passes at step 0; the step has no timed wait, so the record advances to step 1
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+  - tick: 6
+    note: the next pass projects step 1's partition, which stages 2 more Instances; the rebuild is still coming up
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: step 1's Instances are Ready on version 2; the split serves at 30 percent and the gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: thirty seconds into step 1's split the metrics source cannot be read, so the sample reads inconclusive, the step holds, no breach is counted and the stall clock runs from the split's first serving
+    events:
+      - clock.advance: 30s
+      - analysis.sample[inconclusive]: {component: engine, outcome: inconclusive}
+  - tick: 9
+    note: a minute later the source still answers nothing the checks can read; the step holds, ninety seconds into a ready timeout of 150 seconds
+    events:
+      - clock.advance: 1m
+      - analysis.sample[inconclusive]: {component: engine, outcome: inconclusive}
+  - tick: 10
+    note: the sample that lands past the ready timeout still reads inconclusive; under the RollbackOnStall policy the stall rolls the canary back instead of stopping it; the rejection is recorded, the replica is pointed at the version 1 revision and the traffic returns to version 1
+    events:
+      - clock.advance: 70s
+      - analysis.sample[stalledRollbackOnStall]: {component: engine, outcome: inconclusive}
+  - tick: 11
+    note: a minute later the version 2 pods are gone; the pass projects partition 0 onto the replica and the revert's completion waits for the status to catch up with that write
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 12
+    note: the replica's status is fresh again; the revert is recorded complete and the unit reads RolledBack
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: the run layer reads the settled revert and closes the run RolledBack; the rejected revision is held out
+    events:
+      - ctrl.resync

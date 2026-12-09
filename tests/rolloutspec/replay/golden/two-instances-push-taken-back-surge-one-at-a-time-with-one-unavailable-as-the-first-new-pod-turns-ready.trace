@@ -1,0 +1,48 @@
+tick=1 note Both Instances serve version 1 and nothing rolls
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note Version 2 is pushed. OME starts a version 2 pod beside Instance 0
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+5s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note The containers of the version 2 pod of Instance 0 are ready. OME opens it for traffic
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply pod.containersReady[target] pod=svc-a-engine-0-default-1 now=t+10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod status-patch name=svc-a-engine-0-default-1 serving=absent→True
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note The version 2 pod of Instance 0 is Ready and takes traffic. The change is taken back and version 1 is applied again. OME stops the traffic to the version 2 pod of Instance 0
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+15s
+tick=4 apply endpoint.rotationIn[target] pod=svc-a-engine-0-default-1 now=t+15s
+tick=4 apply spec.revision image=registry.example.com/runtime:v1 generation=2 now=t+15s
+tick=4 pod status-patch name=svc-a-engine-0-default-1 serving=True→False
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note The version 2 pod of Instance 0 takes no more traffic. OME deletes it
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 apply endpoint.rotationOut[target] pod=svc-a-engine-0-default-1 now=t+20s
+tick=5 pod delete name=svc-a-engine-0-default-1 grace=default
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note The version 2 pod of Instance 0 is gone. Instance 0 is settled on version 1 again
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+25s
+tick=6 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+25s op=nil precondition=ok
+tick=6 event Normal SurgeAbandoned OMENative component=engine instance=0 abandoned surge to withdrawn revision svc-a-engine-6f8b1e6c; the Instance stays on revision svc-a-engine-882059bb
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note Nothing new happens. Every Instance serves version 1 on one pod and no version 2 pod is left
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pass result=none

@@ -1,0 +1,42 @@
+tick=1 note all four Instances serve version 1; nothing rolls
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed; the write that opens the first surge is refused once, re-applied and committed, and the replacement of Instance 0 is created
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+5s
+tick=2 apply api.conflict resource=inferencereplicas write=1 count=1 now=t+5s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 status conflict write=1 attempt=1/5
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the replacement exists and reports ContainersReady; version 1 is applied again, so the uncommitted surge is stopped and its replacement deleted; the pass writes no row, so there is nothing for a competing writer to refuse
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply pod.containersReady[target] pod=svc-a-engine-0-default-1 now=t+10s
+tick=3 apply spec.revision image=registry.example.com/runtime:v1 generation=2 now=t+10s
+tick=3 pod delete name=svc-a-engine-0-default-1 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the deleted replacement is gone, so Instance 0 is reset Ready on version 1; the write is refused once and re-applied
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+15s
+tick=4 apply api.conflict resource=inferencereplicas write=1 count=1 now=t+15s
+tick=4 status conflict write=1 attempt=1/5
+tick=4 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+15s op=nil precondition=ok
+tick=4 event Normal SurgeAbandoned OMENative component=engine instance=0 abandoned surge to withdrawn revision svc-a-engine-6f8b1e6c; the Instance stays on revision svc-a-engine-882059bb
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note a pass that writes nothing; every Instance serves version 1 on the pod it had, no pod of version 2 is left and nothing is held
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 pass result=none

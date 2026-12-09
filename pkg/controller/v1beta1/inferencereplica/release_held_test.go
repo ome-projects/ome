@@ -255,6 +255,8 @@ func TestConsumeReleaseHeld_ParentIsEventTarget(t *testing.T) {
 // phase its set gives it, and a Create attempt kept by the gang verdict all
 // keep their phase, operation and failure record. What the release changes
 // for them is the gate the next pass consults.
+//
+// Cells: instance/Failed/spec.releaseHeldRevision/before, instance/Update/Parked/spec.releaseHeldRevision/before, instance/Failed/Parked/spec.releaseHeldRevision/before, instance/Failed/Create/spec.releaseHeldRevision/before
 func TestConsumeReleaseHeld_LeavesInstanceRowsUntouched(t *testing.T) {
 	g := gomega.NewWithT(t)
 	seed := releaseIR("llama-engine-aaaaaaaa")

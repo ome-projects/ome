@@ -1,0 +1,80 @@
+tick=1 note the step serves with two gangs on version 1 and one on version 2; the partition holds the two and nothing moves
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 podgroup create name=svc-a-engine-2
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the kubelet refuses held gang 0's leader; the refused pod is terminal, so the Create pass deletes it to free the name
+tick=2 apply pod.admissionRejected[UnexpectedAdmissionError] pod=svc-a-engine-0-leader-0 reason=UnexpectedAdmissionError now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold cleared
+tick=2 row=0 write incarnation=1 phase=Creating runningRevision=svc-a-engine-9f7adcbe readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-9f7adcbe started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 row=0 write incarnation=1 phase=Creating runningRevision=svc-a-engine-9f7adcbe readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-9f7adcbe retryCount=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=UnexpectedAdmissionError} precondition=ok
+tick=2 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=2 event Warning TerminalPodRecycled OMENative component=engine instance=0 deleted terminal pod(s) svc-a-engine-0-leader-0 (Failed/UnexpectedAdmissionError) for recreate (Create recycle 1)
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=3 note the refused pod is gone; under restart policy None the Create pass opens a refill for the gap, on version 1 because the step holds the gang there
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod create name=svc-a-engine-0-leader-0 revision=9f7adcbe incarnation=1 ordinal=0 image=registry.example.com/runtime:v1
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note the new leader is placed; its containers are still coming up
+tick=4 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0-0 now=t+0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 hold cleared
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note the readiness deadline runs out with the leader still not up; the escalation ends the refill, Failed with no operation, and the failure counts as attempt 1 on version 1's retry record
+tick=5 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 hold cleared
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=0 write no-op precondition=no-change
+tick=5 retryblock target=svc-a-engine-9f7adcbe persist nil→{state=Backoff attempts=1 nextRetryAt=t+31m1s reason=DeadlineExceeded}
+tick=5 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-9f7adcbe readySince=t+0s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=5 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=5 pass result=after:5s
+tick=6 note the leader's containers come up; the record's backoff still runs, so the Create pass writes nothing yet
+tick=6 apply pod.containersReady[source] pod=svc-a-engine-0-leader-0 now=t+30m1s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 hold cleared
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note the record is due; every member of the held gang runs version 1, so the Create pass writes the serving gate on the leader and leaves the row Failed for the kubelet to fold the gate into Ready
+tick=7 apply timer.retryAt to=t+31m2s now=t+31m2s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 hold cleared
+tick=7 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 pass result=after:5s
+tick=8 note the leader reports Ready and enters rotation, so the gang returns to Ready on version 1 with every member serving
+tick=8 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+31m2s
+tick=8 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+31m2s
+tick=8 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=8 hold cleared
+tick=8 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-9f7adcbe readySince=t+31m2s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=8 event Normal InstanceReady OMENative component=engine instance=0 is Ready (4 pod(s) serving)
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 pass result=none
+tick=9 note a further pass moves nothing; the step still holds the gang on version 1
+tick=9 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=9 hold cleared
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=1 write no-op precondition=no-change
+tick=9 row=2 write no-op precondition=no-change
+tick=9 pass result=none

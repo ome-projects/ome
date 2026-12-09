@@ -1,0 +1,77 @@
+scenario: manager-restart-canary-final-step-forced-while-short
+cells:
+  - run/Open/ctrl.crash/before
+  - canary/Staging/Final/verb.promoteForce[match]/before
+intentional: >-
+  four engines under a two-step manual canary; the operator forces the
+  promote at the final step while the third canary Instance is still coming
+  up, which opens the drain window short, and the manager restarts inside
+  that window; the window's start is on the record, so the new manager
+  keeps the window open with 100 percent on version 2 and releases the
+  held Instance when the window elapses with the capacity back
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: "a settled service of four engines under a two-step manual canary; the unit reads Stable with no run"
+  - tick: 2
+    note: "version 2 is pushed"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens and the unit starts at step 0, which holds two Instances on version 1 and stages two on version 2"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "both staged Instances are Ready; the split serves at 10 percent under the manual pause"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: "the operator promotes; the record advances to the final step, which keeps one Instance on version 1"
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: "the final step's partition is projected and the third Instance starts rolling"
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: "the step waits on its capacity with the wait clocked, and the record of the step 0 promote is cleared now that its annotation is gone"
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: "the operator forces the promote while the third canary Instance is still coming up; the force clears the wait and opens the final gate into a short drain, and 100 percent shifts onto the two canary pods that serve"
+    events:
+      - clock.advance: 1m
+      - verb.promoteForce: {component: engine}
+  - tick: 9
+    note: "the manager restarts inside the short drain window and waits 60s for the leader Lease; the new manager reads the window's start back and keeps the window open with 100 percent on version 2"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 10
+    note: "the third canary Instance is Ready; the capacity is back and the drain runs through its window"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: "the window elapsed with the capacity standing; the held Instance is released and partition 0 projected"
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 12
+    note: "the released Instance rolled; every Instance stands on version 2 and the unit completes"
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 13
+    note: "the replica promotes its current revision; the run closes Completed"
+    events:
+      - member.converged: {component: engine}

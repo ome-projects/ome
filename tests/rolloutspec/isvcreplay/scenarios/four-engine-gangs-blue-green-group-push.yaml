@@ -1,0 +1,108 @@
+# Four engine gangs of a leader and one worker are pushed to version 2 in one blueGreen
+# group that names no budget, so the group's fill of a quarter paces it: 1 engine at a
+# time. A blueGreen group builds each batch's replacements beside the old pods and
+# retires the old pods once the new ones serve. The service lane models each gang as one
+# row; a surging gang builds its replacement gang as a row of its own at the next free
+# index beside the gang it replaces. The run opened at the push closes once, Completed,
+# with every Instance of the pushed sides on version 2 serving. The Instance walks
+# beside this one carry the strategy and the Component's own budget; this walk carries
+# the group's policy over the whole service.
+scenario: four-engine-gangs-blue-green-group-push
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/budget.surgeExhausted/before
+intentional: >-
+  a plain push under a blueGreen group that names no budget rolls at the
+  group's fill of a quarter; the run opens once and closes Completed with
+  every Instance of the pushed sides on version 2 serving
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; four gangs serve version 1; the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on the engine template; the replica spec moves and the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: a pass with nothing new to stage; the run opens and records the plan
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: gang 0 builds its replacement gang as row 4 beside the old
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 4}
+  - tick: 5
+    note: the replacement gang of gang 0 is Ready; the pair still stands
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+  - tick: 6
+    note: the old gang 0 leaves; the replacement row is promoted in its place
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 7
+    note: gang 1 builds its replacement gang as row 5 beside the old
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1, replacement: 5}
+  - tick: 8
+    note: the replacement gang of gang 1 is Ready; the pair still stands
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+  - tick: 9
+    note: the old gang 1 leaves; the replacement row is promoted in its place
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 10
+    note: gang 2 builds its replacement gang as row 6 beside the old
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2, replacement: 6}
+  - tick: 11
+    note: the replacement gang of gang 2 is Ready; the pair still stands
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+  - tick: 12
+    note: the old gang 2 leaves; the replacement row is promoted in its place
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 13
+    note: gang 3 builds its replacement gang as row 7 beside the old
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3, replacement: 7}
+  - tick: 14
+    note: the replacement gang of gang 3 is Ready; the pair still stands
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 7}
+  - tick: 15
+    note: the old gang 3 leaves; the replacement row is promoted in its place
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 16
+    note: every pushed replica promotes its current revision; the group reads Idle again and the run closes Completed
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 17
+    note: a quiet pass after the promotion changes nothing
+    events:
+      - clock.advance: 5s

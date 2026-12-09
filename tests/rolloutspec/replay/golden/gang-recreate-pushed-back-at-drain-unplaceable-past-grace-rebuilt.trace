@@ -1,0 +1,116 @@
+tick=1 note the Create pass materializes the whole gang at once
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-ea24b5ba started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 2 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=ea24b5ba incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=ea24b5ba incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note both members are bound, report Ready and the leader enters rotation, so the Instance promotes as one on version 1
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0 now=t+0s
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-1 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-ea24b5ba readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (2 pod(s) serving)
+tick=2 pass result=none
+tick=3 note the operator pushes version 2, so the roll opens a recreate and takes the leader out of the serving gate
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=3 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-dad48bdc readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-dad48bdc reason=revision svc-a-engine-ea24b5ba -> svc-a-engine-dad48bdc strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-ea24b5ba -> svc-a-engine-dad48bdc, incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=3 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the leader leaves rotation, so the drain deletes both members
+tick=4 apply endpoint.rotationOut[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=4 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the operator pushes version 1 back while the old gang is still going, so the recreate reopens at version 1 and keeps draining the old generation
+tick=5 apply spec.revision image=registry.example.com/runtime:v1 generation=2 now=t+0s
+tick=5 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-ea24b5ba readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-ea24b5ba reason=revision svc-a-engine-ea24b5ba -> svc-a-engine-ea24b5ba strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the old members are gone, so the attempt rebuilds the gang at version 1
+tick=6 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-0-leader-0 revision=ea24b5ba incarnation=3 ordinal=0
+tick=6 pod create name=svc-a-engine-0-worker-0 revision=ea24b5ba incarnation=3 ordinal=0
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the scheduler refuses both rebuilt members, so the attempt waits on the scheduler with its deadline held
+tick=7 apply pod.unschedulable[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=7 apply pod.unschedulable[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=7 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-ea24b5ba readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-ea24b5ba reason=revision svc-a-engine-ea24b5ba -> svc-a-engine-ea24b5ba waiting=Unschedulable strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=7 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-ea24b5ba readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-ea24b5ba reason=revision svc-a-engine-ea24b5ba -> svc-a-engine-ea24b5ba waiting=Unschedulable strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=8 note the placement grace runs out on the leader's refusal as the scheduler repeats the worker's, so the attempt is ended with the scheduler's message and version 1 is charged nothing; the row runs the revision it targets and the refused gang is still live
+tick=8 apply clock.advance by=16m0s now=t+16m0s
+tick=8 apply pod.unschedulable[source] pod=svc-a-engine-0-worker-0 now=t+16m0s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=0 write incarnation=3 phase=Failed runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-ea24b5ba readySince=t+0s op=nil lastFailure={pod= reason=Unschedulable message=Unschedulable} precondition=ok
+tick=8 warn instanceFailed index=0 pod=svc-a-engine-0-leader-0 reason=Unschedulable
+tick=8 pass result=after:5s
+tick=9 note the refusal lands again on a row with no operation that runs its target, so the roll opens a fresh recreate at the same revision and deletes the refused gang
+tick=9 apply pod.unschedulable[source] pod=svc-a-engine-0-leader-0 now=t+16m0s
+tick=9 apply pod.unschedulable[source] pod=svc-a-engine-0-worker-0 now=t+16m0s
+tick=9 row=0 write incarnation=4 phase=Updating runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-ea24b5ba readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-ea24b5ba reason=revision svc-a-engine-ea24b5ba -> svc-a-engine-ea24b5ba strategy=RecreatePod started=t+16m0s lastProgressAt=t+16m0s deadline=t+46m0s} lastFailure={pod= reason=Unschedulable message=Unschedulable} precondition=ok
+tick=9 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-ea24b5ba -> svc-a-engine-ea24b5ba, incarnation=4)
+tick=9 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=9 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note the refused members are gone, so the new attempt rebuilds the gang at version 1 again
+tick=10 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+16m0s
+tick=10 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+16m0s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pod create name=svc-a-engine-0-leader-0 revision=ea24b5ba incarnation=4 ordinal=0
+tick=10 pod create name=svc-a-engine-0-worker-0 revision=ea24b5ba incarnation=4 ordinal=0
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note the scheduler refuses the rebuilt members once more, so the new attempt waits on the scheduler with its own deadline held
+tick=11 apply pod.unschedulable[source] pod=svc-a-engine-0-leader-0 now=t+16m0s
+tick=11 apply pod.unschedulable[source] pod=svc-a-engine-0-worker-0 now=t+16m0s
+tick=11 row=0 write incarnation=4 phase=Updating runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-ea24b5ba readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-ea24b5ba reason=revision svc-a-engine-ea24b5ba -> svc-a-engine-ea24b5ba waiting=Unschedulable strategy=RecreatePod started=t+16m0s lastProgressAt=t+16m0s deadline=t+46m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=11 row=0 write no-op precondition=no-change
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=11 row=0 write incarnation=4 phase=Updating runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-ea24b5ba readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-ea24b5ba reason=revision svc-a-engine-ea24b5ba -> svc-a-engine-ea24b5ba waiting=Unschedulable strategy=RecreatePod started=t+16m0s lastProgressAt=t+16m0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=12 note fourteen minutes pass, short of the grace for this attempt though long past the first refusal, so nothing is ended
+tick=12 apply clock.advance by=14m0s now=t+30m0s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 row=0 write no-op precondition=no-change
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note the cluster has room again and both members are bound, so the scheduler wait ends and the clock runs again
+tick=13 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-2 now=t+30m0s
+tick=13 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-3 now=t+30m0s
+tick=13 row=0 write incarnation=4 phase=Updating runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-ea24b5ba readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-ea24b5ba reason=revision svc-a-engine-ea24b5ba -> svc-a-engine-ea24b5ba strategy=RecreatePod started=t+16m0s lastProgressAt=t+16m0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=13 row=0 write no-op precondition=no-change
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=13 row=0 write incarnation=4 phase=Updating runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-ea24b5ba readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-ea24b5ba reason=revision svc-a-engine-ea24b5ba -> svc-a-engine-ea24b5ba strategy=RecreatePod started=t+16m0s lastProgressAt=t+16m0s deadline=t+1h0m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=14 note both members report Ready and the leader enters rotation, so the Instance promotes on version 1
+tick=14 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+30m0s
+tick=14 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+30m0s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+30m0s
+tick=14 row=0 write no-op precondition=no-change
+tick=14 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=14 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=14 row=0 write incarnation=4 phase=Ready runningRevision=svc-a-engine-ea24b5ba readySince=t+30m0s op=nil lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=14 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-ea24b5ba complete
+tick=14 hold cleared
+tick=14 pass result=requeue

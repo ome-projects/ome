@@ -1,0 +1,49 @@
+scenario: two-engine-gangs-no-group-surge-quota-one-pod-short-of-a-gang-nothing-created-to-the-end
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 engine gangs serve version 1 with no rollout group. The engine side rolls
+  under SurgeThenDrain with maxSurge 1 and maxUnavailable 0. A quota admits one
+  pod more than the pods that run, one pod short of a gang. The operator pushes
+  version 2. The engine side reads the quota before it creates the replacement
+  gang, and it creates no pod. The stand-in has no event for a create that a
+  quota refuses, so the walk stages nothing after the push. Both gangs stay
+  Ready on version 1 while the replica's target is version 2. The walk calls
+  the service's pass 30, 60 and 90 seconds after the push. Intent: version 2
+  never has a pod, and every share of traffic stays on version 1. The stand-in
+  holds one pod for each gang, so this walk stands for gangs of two pods and of
+  three. The lane has no cordon and no quota of its own: the walk stages what
+  the engine side's rows show. The Instance walk
+  two-gangs-of-two-surge-quota-one-pod-short-of-a-gang-nothing-created-to-the-end-default-scheduler
+  records what the engine writes on its rows.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 2 engine gangs serve version 1 and nothing rolls."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The operator pushes version 2 under a quota one pod short of a gang. The pass carries the new template to the engine replica."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The engine side creates no pod of the replacement gang: the quota has no room for a whole gang. Both gangs serve version 1."
+    events:
+      - clock.advance: 2s
+  - tick: 4
+    note: "30 seconds on nothing has changed. Both gangs serve version 1, and version 2 has no pod."
+    events:
+      - clock.advance: 30s
+  - tick: 5
+    note: "60 seconds on nothing has changed."
+    events:
+      - clock.advance: 30s
+  - tick: 6
+    note: "90 seconds on the quota still stands. No pod was created or deleted, and both gangs serve version 1."
+    events:
+      - clock.advance: 30s

@@ -1,0 +1,56 @@
+scenario: runtime-edit-lands-on-a-runtime-edit-roll
+cells:
+  - revision/Settled/replica.targetBumped[runtime]/before
+  - revision/Pinned/Stable/replica.targetBumped[runtime]/before
+  - revision/Pinned/Stable/run.retarget[moved]/before
+  - run/Open/spec.revision[new]/before
+intentional: >-
+  two engines rendering the runtime the service names. The runtime's image
+  changes and the run opens toward version 2; while the version 2 pods are
+  still coming up the runtime's image changes again. The projection carries
+  version 3 at the service's unchanged generation, the replica records it on
+  its next publication, the run closes as replaced by a newer target and a
+  fresh run opens toward version 3 with the stable carried forward, and the service
+  converges on version 3
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1}
+    components:
+      engine: {replicas: 2}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service that renders its runtime's image records no run and an idle group
+  - tick: 2
+    note: the runtime's image changes to version 2; the projection carries it at the service's unchanged generation
+    events:
+      - replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replica records version 2 as its update revision; the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the version 2 pods exist but are not Ready, and the runtime's image changes again; the projection carries version 3
+    events:
+      - member.surgePodCreated: {component: engine}
+      - replica.targetBumped[runtime]: {image: registry.example.com/runtime:v3}
+  - tick: 5
+    note: the replica records version 3 as its update revision; the run closes as replaced by a newer target and a fresh run opens toward version 3 with the stable carried forward
+    events:
+      - ctrl.resync
+  - tick: 6
+    note: the version 3 pods take the slots of the version 2 pods that never served
+    events:
+      - member.surgePodCreated: {component: engine}
+  - tick: 7
+    note: every Instance stands Ready on version 3; the version 1 pods and the version 2 replacements that never served are gone
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 8
+    note: the replica promotes its current revision; the group reads Idle and the fresh run closes Completed
+    events:
+      - member.converged: {component: engine}

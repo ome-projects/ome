@@ -47,6 +47,8 @@ func failedOnDeadline(now time.Time) []types.InstanceStatus {
 // kubelet reason has its LastFailure overwritten once with the concrete
 // cause. Nothing else moves: no second InstanceFailed event, no
 // RetryBlock, the phase and the spent attempt untouched.
+//
+// Cells: instance/Failed/pod.waiting[CrashLoopBackOff]/before
 func TestEscalation_FailedRowRefreshesGenericDeadlineEvidence(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(failedOnDeadline(now))
@@ -93,6 +95,8 @@ func TestEscalation_FailedRowRefreshesGenericDeadlineEvidence(t *testing.T) {
 // cause is on LastFailure, a second pass over the same evidence writes
 // nothing, so a permanently wedged row does not rewrite its status on
 // every reconcile.
+//
+// Cells: instance/Failed/pod.waiting[CrashLoopBackOff]/before
 func TestEscalation_FailedRowEvidenceRefreshIsEdgeTriggered(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(failedOnDeadline(now))
@@ -119,6 +123,8 @@ func TestEscalation_FailedRowEvidenceRefreshIsEdgeTriggered(t *testing.T) {
 // Concrete evidence already on the record is never replaced: only the
 // generic deadline reason is refreshable, so the FIRST named cause stays
 // the one an operator reads.
+//
+// Cells: instance/Failed/pod.waiting[ImagePullBackOff]/before
 func TestEscalation_FailedRowKeepsConcreteEvidence(t *testing.T) {
 	now := time.Now()
 	insts := failedOnDeadline(now)

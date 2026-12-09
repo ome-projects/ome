@@ -1,0 +1,75 @@
+scenario: three-routed-engines-router-pushed-to-a-crash-at-every-start-held-after-three-failed-attempts-engine-scaled-up-to-four
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  the whole-service view of a push of one sibling while another member is
+  scaled: three engines behind two routers with no rollout group; the router
+  alone is pushed onto a runner that crashes at every start, three attempts
+  fail and its retry record reads Held, which the stand-in publishes at the
+  moment the scenario names; the operator then scales the engine from 3 to 4,
+  which gains an Instance on its own running revision: the engine, which the
+  push never touched, is scaled as a plain scale, its rows serve version 1
+  throughout, and the scale neither takes the router's broken Instance nor
+  ends its hold
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service with no rollout group: three engine pods behind two routers serve version 1"
+  - tick: 2
+    note: "version 2 is pushed on the router template alone; its runner crashes at every start; the engine's template is untouched"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+  - tick: 3
+    note: "the router's first attempt opens on its Instance 0: a replacement beside the serving pod"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: router, index: 0}
+  - tick: 4
+    note: "the replacement crashes at every start: the router's row 0 reads Failed naming CrashLoopBackOff and its retry record counts one attempt"
+    events:
+      - clock.advance: 90s
+      - member.failed: {component: router, index: 0, reason: CrashLoopBackOff}
+  - tick: 5
+    note: "attempt 2 opens on the router's Instance 0, taking the failed pod's slot"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: router, index: 0}
+  - tick: 6
+    note: the second attempt ends the same way; the record counts two
+    events:
+      - clock.advance: 90s
+      - member.failed: {component: router, index: 0, reason: CrashLoopBackOff}
+  - tick: 7
+    note: "attempt 3 opens on the router's Instance 0, taking the failed pod's slot"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: router, index: 0}
+  - tick: 8
+    note: "the third attempt ends and the router's retry schedule is spent: its record reads Held, which the stand-in publishes at the moment the scenario names"
+    events:
+      - clock.advance: 90s
+      - member.failed: {component: router, index: 0, reason: CrashLoopBackOff}
+      - member.held[set]: {component: router, attempts: 3}
+  - tick: 9
+    note: "while the router is held the operator scales the engine from 3 to 4: the engine, which the push never touched, gains Instance 3, whose pod is created and Ready on the running revision inside the tick; the scale does not end the router's hold"
+    events:
+      - clock.advance: 5s
+      - spec.replicas[up]: {component: engine, to: 4}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 10
+    note: "the pass after the scale: the router's row 0 still reads Failed under its held record; the engine's four rows serve version 1"
+    events:
+      - clock.advance: 10s
+  - tick: 11
+    note: "a resync five minutes on changes nothing: no run is open and the hold stands"
+    events:
+      - clock.advance: 5m
+      - ctrl.resync

@@ -3675,6 +3675,8 @@ func eventWith(events []string, reason string, fragments ...string) bool {
 // Inside the ready timeout the unit stays Promoting at partition 0; past it
 // the unit stops Failed with the done mark kept, names the Instance, and
 // leaves the traffic on version 2, the only revision with a serving pod.
+//
+// Cells: canary/Done/Rolling/timer.readyTimeout[clocked]/before, canary/Failed/pass.resync/before
 func TestReconcile_CutoverStopsOnTheReadyTimeoutNamingTheInstance(t *testing.T) {
 	isvc, in := fixtureDoneRolling(t)
 	rec := record.NewFakeRecorder(16)
@@ -3874,6 +3876,7 @@ func engineRecordOf(isvc *v1beta1.InferenceService) *v1beta1.CanaryStatus {
 	return rollout.CanaryStatusFor(&isvc.Status, v1beta1.EngineComponent)
 }
 
+// Cells: canary/Draining/analysis.unavailable[noFreshSample]/before, canary/Draining/timer.drainElapsed/before
 func TestReconcile_APassedFinalGateStaysOpenAndReleasesWhenTheWindowEnds(t *testing.T) {
 	isvc, in, start := finalGateUnit(t)
 
@@ -3904,6 +3907,7 @@ func TestReconcile_APassedFinalGateStaysOpenAndReleasesWhenTheWindowEnds(t *test
 	}
 }
 
+// Cells: canary/Draining/analysis.sample[failAtLimit]/before
 func TestReconcile_AnOpenFinalGateStillRollsBackOnABreachAtTheLimit(t *testing.T) {
 	isvc, in, start := finalGateUnit(t)
 

@@ -1,0 +1,126 @@
+tick=1 now=t+0s
+tick=1 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving]
+tick=1 engine partners instances=6 of 6 minimum=unresolved pods-with-a-partner/in-rotation 3ba3fa8f=6/6
+tick=1 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=1 decoder partners instances=2 of 2 minimum=unresolved pods-with-a-partner/in-rotation 3e5bf55b=2/2
+tick=1 first-start engine hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 first-start decoder hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 now=t+5s
+tick=2 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving]
+tick=2 engine partners instances=6 of 6 minimum=unresolved pods-with-a-partner/in-rotation 3ba3fa8f=6/6
+tick=2 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=2 decoder partners instances=2 of 2 minimum=unresolved pods-with-a-partner/in-rotation 3e5bf55b=2/2
+tick=2 first-start engine hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 first-start decoder hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=3 now=t+10s
+tick=3 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving]
+tick=3 engine partners instances=6 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=6/6
+tick=3 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=3 decoder partners instances=2 of 2 minimum=1 pods-with-a-partner/in-rotation 3e5bf55b=2/2
+tick=3 first-start engine hold gate=Ratio reason="engine batch 1 waits for decoder batch 1 to serve first (0 of 1 serving)"
+tick=3 first-start decoder allow reason=""
+tick=4 now=t+15s
+tick=4 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving]
+tick=4 engine partners instances=6 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=6/6
+tick=4 decoder pods 260efecd=[svc-a-decoder-0-default-0:notReady/notServing] 3e5bf55b=[svc-a-decoder-1-default-0:Ready/serving]
+tick=4 decoder partners instances=1 of 2 minimum=1 pods-with-a-partner/in-rotation 3e5bf55b=1/1
+tick=4 first-start engine hold gate=Ratio reason="engine batch 1 waits for decoder batch 1 to serve first (0 of 1 serving)"
+tick=4 first-start decoder hold gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving decoder of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair; holding until cohort \"pair-v2\" serves on both Components"
+tick=5 now=t+20s
+tick=5 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving]
+tick=5 engine partners instances=6 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=6/6
+tick=5 decoder pods 260efecd=[svc-a-decoder-0-default-0:notReady/notServing] 3e5bf55b=[svc-a-decoder-1-default-0:Ready/serving]
+tick=5 decoder partners instances=1 of 2 minimum=1 pods-with-a-partner/in-rotation 3e5bf55b=1/1
+tick=5 first-start engine hold gate=Ratio reason="engine batch 1 waits for decoder batch 1 to serve first (0 of 1 serving)"
+tick=5 first-start decoder hold gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving decoder of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair; holding until cohort \"pair-v2\" serves on both Components"
+tick=6 now=t+25s
+tick=6 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving]
+tick=6 engine partners instances=6 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=6/6
+tick=6 decoder pods 260efecd=[svc-a-decoder-0-default-0:notReady/notServing] 3e5bf55b=[svc-a-decoder-1-default-0:Ready/serving]
+tick=6 decoder partners instances=1 of 2 minimum=1 pods-with-a-partner/in-rotation 3e5bf55b=1/1
+tick=6 first-start engine hold gate=Ratio reason="engine batch 1 waits for decoder batch 1 to serve first (0 of 1 serving)"
+tick=6 first-start decoder hold gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving decoder of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair; holding until cohort \"pair-v2\" serves on both Components"
+tick=7 now=t+30s
+tick=7 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving]
+tick=7 engine partners instances=6 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=6/6
+tick=7 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving] 3e5bf55b=[svc-a-decoder-1-default-0:Ready/serving]
+tick=7 decoder partners instances=1 of 2 minimum=1 pods-with-a-partner/in-rotation 260efecd=0/1 3e5bf55b=1/1
+tick=7 first-start engine allow reason=""
+tick=7 first-start decoder hold gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving decoder of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair; holding until cohort \"pair-v2\" serves on both Components"
+tick=8 now=t+35s
+tick=8 engine pods 3ba3fa8f=[svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving] b4811621=[svc-a-engine-0-default-0:notReady/notServing svc-a-engine-1-default-0:notReady/notServing]
+tick=8 engine partners instances=4 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=4/4
+tick=8 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving] 3e5bf55b=[svc-a-decoder-1-default-0:Ready/serving]
+tick=8 decoder partners instances=1 of 2 minimum=1 pods-with-a-partner/in-rotation 260efecd=0/1 3e5bf55b=1/1
+tick=8 first-start engine hold gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving engine of cohort \"pair-v1\" would leave the engine with 3 pairable serving Instance(s), below its floor of 4 (desired 6 minus maxUnavailable 2); holding until cohort \"pair-v2\" serves on both Components"
+tick=8 first-start decoder hold gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving decoder of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair; holding until cohort \"pair-v2\" serves on both Components"
+tick=9 now=t+40s
+tick=9 engine pods 3ba3fa8f=[svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving] b4811621=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving]
+tick=9 engine partners instances=6 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=4/4 b4811621=2/2
+tick=9 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving] 3e5bf55b=[svc-a-decoder-1-default-0:Ready/serving]
+tick=9 decoder partners instances=2 of 2 minimum=1 pods-with-a-partner/in-rotation 260efecd=1/1 3e5bf55b=1/1
+tick=9 first-start engine allow reason=""
+tick=9 first-start decoder hold gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving decoder of cohort \"pair-v1\" would leave the engine with 2 pairable serving Instance(s), below its floor of 4 (desired 6 minus maxUnavailable 2); holding until cohort \"pair-v2\" serves on both Components"
+tick=10 now=t+45s
+tick=10 engine pods 3ba3fa8f=[svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving] b4811621=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:notReady/notServing svc-a-engine-3-default-0:notReady/notServing]
+tick=10 engine partners instances=4 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=2/2 b4811621=2/2
+tick=10 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving] 3e5bf55b=[svc-a-decoder-1-default-0:Ready/serving]
+tick=10 decoder partners instances=2 of 2 minimum=1 pods-with-a-partner/in-rotation 260efecd=1/1 3e5bf55b=1/1
+tick=10 first-start engine hold gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving engine of cohort \"pair-v1\" would leave the engine with 3 pairable serving Instance(s), below its floor of 4 (desired 6 minus maxUnavailable 2); holding until cohort \"pair-v2\" serves on both Components"
+tick=10 first-start decoder hold gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving decoder of cohort \"pair-v1\" would leave the engine with 2 pairable serving Instance(s), below its floor of 4 (desired 6 minus maxUnavailable 2); holding until cohort \"pair-v2\" serves on both Components"
+tick=11 now=t+50s
+tick=11 engine pods 3ba3fa8f=[svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving] b4811621=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=11 engine partners instances=6 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=2/2 b4811621=4/4
+tick=11 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving] 3e5bf55b=[svc-a-decoder-1-default-0:Ready/serving]
+tick=11 decoder partners instances=2 of 2 minimum=1 pods-with-a-partner/in-rotation 260efecd=1/1 3e5bf55b=1/1
+tick=11 first-start engine hold gate=Ratio reason="engine batch 3 waits for decoder batch 2 to serve (1 of 2 serving)"
+tick=11 first-start decoder allow reason=""
+tick=12 now=t+55s
+tick=12 engine pods 3ba3fa8f=[svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving] b4811621=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=12 engine partners instances=4 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=0/2 b4811621=4/4
+tick=12 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:notReady/notServing]
+tick=12 decoder partners instances=1 of 2 minimum=1 pods-with-a-partner/in-rotation 260efecd=1/1
+tick=12 first-start engine hold gate=Ratio reason="engine batch 3 waits for decoder batch 2 to serve (1 of 2 serving)"
+tick=12 first-start decoder hold gate=Ratio reason="decoder batch 3 waits for decoder batch 2 to serve (1 of 2 serving)"
+tick=13 now=t+1m0s
+tick=13 engine pods 3ba3fa8f=[svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving] b4811621=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=13 engine partners instances=4 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=0/2 b4811621=4/4
+tick=13 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:notReady/notServing]
+tick=13 decoder partners instances=1 of 2 minimum=1 pods-with-a-partner/in-rotation 260efecd=1/1
+tick=13 first-start engine hold gate=Ratio reason="engine batch 3 waits for decoder batch 2 to serve (1 of 2 serving)"
+tick=13 first-start decoder hold gate=Ratio reason="decoder batch 3 waits for decoder batch 2 to serve (1 of 2 serving)"
+tick=14 now=t+1m5s
+tick=14 engine pods 3ba3fa8f=[svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving] b4811621=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=14 engine partners instances=4 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=0/2 b4811621=4/4
+tick=14 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:notReady/notServing]
+tick=14 decoder partners instances=1 of 2 minimum=1 pods-with-a-partner/in-rotation 260efecd=1/1
+tick=14 first-start engine hold gate=Ratio reason="engine batch 3 waits for decoder batch 2 to serve (1 of 2 serving)"
+tick=14 first-start decoder hold gate=Ratio reason="decoder batch 3 waits for decoder batch 2 to serve (1 of 2 serving)"
+tick=15 now=t+1m10s
+tick=15 engine pods 3ba3fa8f=[svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving] b4811621=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=15 engine partners instances=4 of 6 minimum=4 pods-with-a-partner/in-rotation 3ba3fa8f=0/2 b4811621=4/4
+tick=15 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=15 decoder partners instances=2 of 2 minimum=1 pods-with-a-partner/in-rotation 260efecd=2/2
+tick=15 first-start engine allow reason=""
+tick=15 first-start decoder allow reason=""
+tick=16 now=t+1m15s
+tick=16 engine pods b4811621=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:notReady/notServing svc-a-engine-5-default-0:notReady/notServing]
+tick=16 engine partners instances=4 of 6 minimum=4 pods-with-a-partner/in-rotation b4811621=4/4
+tick=16 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=16 decoder partners instances=2 of 2 minimum=1 pods-with-a-partner/in-rotation 260efecd=2/2
+tick=16 first-start engine hold gate=Budget reason="unavailable budget 2 exhausted (current 2, in-flight 0, would become 3); counted as unavailable: Instances 4, 5 being updated"
+tick=16 first-start decoder allow reason=""
+tick=17 now=t+1m20s
+tick=17 engine pods b4811621=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving]
+tick=17 engine partners instances=6 of 6 minimum=unresolved pods-with-a-partner/in-rotation b4811621=6/6
+tick=17 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=17 decoder partners instances=2 of 2 minimum=unresolved pods-with-a-partner/in-rotation 260efecd=2/2
+tick=17 first-start engine hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=17 first-start decoder hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 now=t+1m25s
+tick=18 engine pods b4811621=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving]
+tick=18 engine partners instances=6 of 6 minimum=unresolved pods-with-a-partner/in-rotation b4811621=6/6
+tick=18 decoder pods 260efecd=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving]
+tick=18 decoder partners instances=2 of 2 minimum=unresolved pods-with-a-partner/in-rotation 260efecd=2/2
+tick=18 first-start engine hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 first-start decoder hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"

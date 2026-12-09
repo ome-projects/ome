@@ -1,0 +1,198 @@
+scenario: prefill-decode-surge-six-two-ratio-scaled-to-seven-three-at-the-push
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/spec.replicas[up]/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Waiting/ratio.batchWait[previousBatch]/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/ScalingDown/ratio.batchWait[firstSide]/before
+  - coordination/ScalingDown/member.readyOnTarget/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/Shifting/member.converged/before
+intentional: >-
+  a scale-up right after the push does not let the small side run ahead: 6
+  prefill beside 2 decode behind 2 routers, the three in one rollingUpdate group
+  with a ratio tolerance of 10, every side SurgeThenDrain one at a time with
+  none allowed out of rotation, with the ratio rule on and the decoder named as
+  the side that moves first; version 2 is pushed and the operator scales the
+  prefill side to 7 and the decode side to 3 before any replacement exists; the
+  new Instances are created on version 2 and serve on their own (the decode one
+  in 5 seconds, the prefill one in 40), and the plan is made again from the new
+  counts, 7:3 at a step of 1 on each side, which reads 1:0 2:1 3:1 4:2 5:2 6:3
+  7:3; the decode side's first replacement therefore waits until 3 prefill serve
+  version 2, its second until 5 do, and the prefill side's sixth start waits for
+  that second decode to serve first, so on the Instances the push found the
+  decode side never leads the prefill side by more than the tolerance and one
+  step; the routers roll in the same group in batches of one, which the prefill
+  side's second and third batches wait for; the stand-in counts a scaled-up
+  Instance on version 2 from the scale on, before its pod serves, which reads
+  each side one Instance further along than the engine reads it until the pod
+  serves and is the stricter reading for the hold; the gate record beside this
+  trace shows the replica-side gate admitting exactly these starts
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 10}
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: a settled service; six prefill pods, two decode pods and two router pods serve version 1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on all three templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+  - tick: 3
+    note: the run opens and records the plan; no replacement starts before the record
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the operator scales the prefill side to 7 and the decode side to 3 before any replacement exists; the new Instances are counted on version 2 and the plan is made again over 7:3
+    events:
+      - clock.advance: 2s
+      - spec.replicas[up]: {component: engine, to: 7}
+      - spec.replicas[up]: {component: decoder, to: 3}
+  - tick: 5
+    note: the new Instances' pods are created on version 2; the decode side's first replacement waits until 3 prefill serve version 2
+    events:
+      - clock.advance: 3s
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 6
+    note: new decode pod 2 is Ready and serves; router 0 surges its replacement, the router's first batch
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.surgePodCreated: {component: router, index: 0}
+  - tick: 7
+    note: new router pod 0 is Ready and its old pod leaves; router 0 serves version 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: router, index: 0}
+      - member.oldPodsGone: {component: router, index: 0}
+  - tick: 8
+    note: prefill 0 surges its replacement, the prefill side's second batch; the decode side still waits for 3 prefill on version 2
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 9
+    note: 30 seconds later new prefill pod 6 is Ready and serves; two prefill are on version 2
+    events:
+      - clock.advance: 30s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 10
+    note: new prefill pod 0 is Ready and old prefill pod 0 leaves; the prefill side's third batch waits for the router's second
+    events:
+      - clock.advance: 10s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 11
+    note: router 1 surges its replacement, the router's second batch
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: router, index: 1}
+  - tick: 12
+    note: new router pod 1 is Ready and its old pod leaves; both routers serve version 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: router, index: 1}
+      - member.oldPodsGone: {component: router, index: 1}
+  - tick: 13
+    note: prefill 1 surges its replacement, the prefill side's third batch
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 14
+    note: 40 seconds later new prefill pod 1 is Ready and old prefill pod 1 leaves; three prefill serve version 2 and the decode side's first replacement is admitted
+    events:
+      - clock.advance: 40s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 15
+    note: decoder 0 surges its replacement
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 16
+    note: new decode pod 0 is Ready and old decode pod 0 leaves; two decode serve version 2 beside three prefill
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 17
+    note: prefill 2 surges its replacement, the prefill side's fourth batch
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 18
+    note: 40 seconds later new prefill pod 2 is Ready and old prefill pod 2 leaves; four prefill serve version 2
+    events:
+      - clock.advance: 40s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 19
+    note: prefill 3 surges its replacement, the prefill side's fifth batch
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 20
+    note: 40 seconds later new prefill pod 3 is Ready and old prefill pod 3 leaves; five prefill serve version 2, the prefill side's sixth start waits for the second decode replacement to serve first, and that replacement is admitted
+    events:
+      - clock.advance: 40s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 21
+    note: decoder 1 surges its replacement
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 22
+    note: new decode pod 1 is Ready and old decode pod 1 leaves; every decode Instance serves version 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 23
+    note: prefill 4 surges its replacement, the prefill side's sixth batch
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 24
+    note: 40 seconds later new prefill pod 4 is Ready and old prefill pod 4 leaves; six prefill serve version 2
+    events:
+      - clock.advance: 40s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 25
+    note: prefill 5 surges its replacement, the prefill side's last batch
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 26
+    note: 40 seconds later new prefill pod 5 is Ready and old prefill pod 5 leaves; every Instance of the three sides runs version 2 at the new counts
+    events:
+      - clock.advance: 40s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 27
+    note: the three members converge and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+      - member.converged: {component: router}
+  - tick: 28
+    note: a quiet pass on the settled service at its new counts
+    events:
+      - clock.advance: 5s

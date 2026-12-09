@@ -1,0 +1,107 @@
+scenario: prefill-decode-rolling-engine-only-change-beside-a-decoder-scale-up
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - revision/Settled/run.open[stableFromSettledCurrent]/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/Shifting/member.converged/before
+intentional: >-
+  6 prefill and 2 decode pods in one rollingUpdate group, each member on its
+  own budget, and 2 routers outside every group; the prefill template changes
+  alone and the moment the push has landed the operator raises the decoder
+  from 2 to 3; the run opens with the decoder recorded at the revision it
+  already runs, the decoder's new Instance starts on that revision while its 2
+  pods stay as they are, the engine surges one Instance at a time to version
+  2, the routers never move, and the run closes Completed with 6 prefill on
+  version 2 and 3 decoders Ready on version 1
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; 6 prefill, 2 decode and 2 router pods serve version 1, the group is first observed Idle and the routers belong to no group
+  - tick: 2
+    note: the prefill template alone changes; the open waits one pass for the projection
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the moment the push has landed the operator raises the decoder from 2 to 3 replicas; the run opens with the decoder recorded at the revision it already runs and the new decode Instance counts on no revision until its pod is Ready
+    events:
+      - spec.replicas[up]: {component: decoder, to: 3}
+  - tick: 4
+    note: "The service records the rollout after the new replica counts arrive."
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: the new decode Instance's pod is created on version 1, the revision the decoder runs; prefill Instance 0 surges its replacement on version 2; the 2 decode pods the service started with and the router pods never move
+    events:
+      - member.surgePodCreated: {component: decoder, index: 2}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 6
+    note: new decode pod 2 is Ready on version 1 (3 decoders Ready); new prefill pod 0 is Ready and old prefill pod 0 leaves (1 of 6)
+    events:
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 7
+    note: prefill Instance 1 surges its replacement on version 2
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 8
+    note: new prefill pod 1 is Ready and old prefill pod 1 leaves; Instance 1 serves version 2 (2 of 6)
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 9
+    note: prefill Instance 2 surges its replacement on version 2
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 10
+    note: new prefill pod 2 is Ready and old prefill pod 2 leaves; Instance 2 serves version 2 (3 of 6)
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 11
+    note: prefill Instance 3 surges its replacement on version 2
+    events:
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 12
+    note: new prefill pod 3 is Ready and old prefill pod 3 leaves; Instance 3 serves version 2 (4 of 6)
+    events:
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 13
+    note: prefill Instance 4 surges its replacement on version 2
+    events:
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 14
+    note: new prefill pod 4 is Ready and old prefill pod 4 leaves; Instance 4 serves version 2 (5 of 6)
+    events:
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 15
+    note: prefill Instance 5 surges its replacement on version 2
+    events:
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 16
+    note: new prefill pod 5 is Ready and old prefill pod 5 leaves; Instance 5 serves version 2 (6 of 6)
+    events:
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 17
+    note: the engine replica promotes its current revision; the run closes Completed with 6 prefill on version 2 and 3 decoders on version 1
+    events:
+      - member.converged: {component: engine}
+  - tick: 18
+    note: a resync after the close changes nothing
+    events:
+      - ctrl.resync

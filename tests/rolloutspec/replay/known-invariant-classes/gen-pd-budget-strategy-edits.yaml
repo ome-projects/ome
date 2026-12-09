@@ -1,0 +1,236 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+classes:
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - eight-instances-in-place-ten-percent-switched-to-recreate-as-the-push-lands
+      - eight-instances-in-place-ten-percent-switched-to-recreate-at-the-first-new-pod
+      - eight-instances-in-place-ten-percent-switched-to-recreate-at-the-last-batch
+      - eight-instances-recreate-ten-percent-four-step-canary-max-unavailable-to-five-percent-while-the-second-step-serves
+      - eight-instances-recreate-ten-percent-four-step-canary-max-unavailable-to-one-while-the-second-step-serves
+      - eight-instances-recreate-ten-percent-four-step-canary-max-unavailable-to-three-while-the-second-step-serves
+      - eight-instances-recreate-ten-percent-four-step-canary-max-unavailable-to-twenty-five-percent-while-the-second-step-serves
+      - eight-instances-recreate-ten-percent-four-step-canary-switched-to-in-place-while-the-second-step-serves
+      - eight-instances-recreate-ten-percent-four-step-canary-switched-to-surge-while-the-second-step-serves
+      - eight-instances-recreate-ten-percent-max-unavailable-to-five-percent-as-the-push-lands
+      - eight-instances-recreate-ten-percent-max-unavailable-to-five-percent-at-the-first-drain
+      - eight-instances-recreate-ten-percent-max-unavailable-to-five-percent-at-the-first-new-pod
+      - eight-instances-recreate-ten-percent-max-unavailable-to-five-percent-at-the-last-batch
+      - eight-instances-recreate-ten-percent-max-unavailable-to-one-as-the-push-lands
+      - eight-instances-recreate-ten-percent-max-unavailable-to-one-at-the-first-drain
+      - eight-instances-recreate-ten-percent-max-unavailable-to-one-at-the-first-new-pod
+      - eight-instances-recreate-ten-percent-max-unavailable-to-one-at-the-last-batch
+      - eight-instances-recreate-ten-percent-max-unavailable-to-three-as-the-push-lands
+      - eight-instances-recreate-ten-percent-max-unavailable-to-three-at-the-first-drain
+      - eight-instances-recreate-ten-percent-max-unavailable-to-three-at-the-first-new-pod
+      - eight-instances-recreate-ten-percent-max-unavailable-to-three-at-the-last-batch
+      - eight-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-as-the-push-lands
+      - eight-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-first-drain
+      - eight-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-first-new-pod
+      - eight-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-last-batch
+      - eight-instances-recreate-ten-percent-push
+      - eight-instances-recreate-ten-percent-switched-to-in-place-as-the-push-lands
+      - eight-instances-recreate-ten-percent-switched-to-in-place-at-the-first-drain
+      - eight-instances-recreate-ten-percent-switched-to-in-place-at-the-first-new-pod
+      - eight-instances-recreate-ten-percent-switched-to-in-place-at-the-last-batch
+      - eight-instances-recreate-ten-percent-switched-to-surge-as-the-push-lands
+      - eight-instances-recreate-ten-percent-switched-to-surge-at-the-first-drain
+      - eight-instances-recreate-ten-percent-switched-to-surge-at-the-first-new-pod
+      - eight-instances-recreate-ten-percent-switched-to-surge-at-the-last-batch
+      - eight-instances-surge-ten-percent-four-step-canary-switched-to-recreate-while-the-second-step-serves
+      - eight-instances-surge-ten-percent-switched-to-recreate-as-the-push-lands
+      - eight-instances-surge-ten-percent-switched-to-recreate-at-the-first-drain
+      - eight-instances-surge-ten-percent-switched-to-recreate-at-the-first-new-pod
+      - eight-instances-surge-ten-percent-switched-to-recreate-at-the-last-batch
+      - fifteen-instances-in-place-ten-percent-switched-to-recreate-as-the-push-lands
+      - fifteen-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-first-drain
+      - fifteen-instances-recreate-ten-percent-push
+      - four-instances-in-place-ten-percent-switched-to-recreate-at-the-last-batch
+      - four-instances-recreate-ten-percent-four-step-canary-max-unavailable-to-three-while-the-second-step-serves
+      - four-instances-recreate-ten-percent-four-step-canary-switched-to-surge-while-the-second-step-serves
+      - four-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-first-drain
+      - four-instances-recreate-ten-percent-push
+      - sixteen-instances-in-place-ten-percent-switched-to-recreate-as-the-push-lands
+      - sixteen-instances-recreate-ten-percent-four-step-canary-switched-to-surge-while-the-second-step-serves
+      - sixteen-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-first-drain
+      - ten-instances-recreate-ten-percent-max-unavailable-to-five-percent-as-the-push-lands
+      - ten-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-first-drain
+      - ten-instances-recreate-ten-percent-push
+      - ten-instances-surge-ten-percent-switched-to-recreate-at-the-first-drain
+      - thirty-instances-recreate-ten-percent-max-unavailable-to-five-percent-as-the-push-lands
+      - thirty-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-first-drain
+      - twelve-instances-in-place-ten-percent-switched-to-recreate-at-the-first-new-pod
+      - twelve-instances-in-place-ten-percent-switched-to-recreate-at-the-last-batch
+      - twelve-instances-recreate-ten-percent-four-step-canary-max-unavailable-to-five-percent-while-the-second-step-serves
+      - twelve-instances-recreate-ten-percent-four-step-canary-max-unavailable-to-one-while-the-second-step-serves
+      - twelve-instances-recreate-ten-percent-four-step-canary-max-unavailable-to-three-while-the-second-step-serves
+      - twelve-instances-recreate-ten-percent-four-step-canary-max-unavailable-to-twenty-five-percent-while-the-second-step-serves
+      - twelve-instances-recreate-ten-percent-four-step-canary-switched-to-in-place-while-the-second-step-serves
+      - twelve-instances-recreate-ten-percent-four-step-canary-switched-to-surge-while-the-second-step-serves
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-five-percent-as-the-push-lands
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-five-percent-at-the-first-drain
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-five-percent-at-the-first-new-pod
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-five-percent-at-the-last-batch
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-one-as-the-push-lands
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-one-at-the-first-drain
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-one-at-the-first-new-pod
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-one-at-the-last-batch
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-three-as-the-push-lands
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-three-at-the-first-drain
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-three-at-the-first-new-pod
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-three-at-the-last-batch
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-as-the-push-lands
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-first-drain
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-first-new-pod
+      - twelve-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-last-batch
+      - twelve-instances-recreate-ten-percent-push
+      - twelve-instances-recreate-ten-percent-switched-to-in-place-as-the-push-lands
+      - twelve-instances-recreate-ten-percent-switched-to-in-place-at-the-first-drain
+      - twelve-instances-recreate-ten-percent-switched-to-in-place-at-the-first-new-pod
+      - twelve-instances-recreate-ten-percent-switched-to-in-place-at-the-last-batch
+      - twelve-instances-recreate-ten-percent-switched-to-surge-as-the-push-lands
+      - twelve-instances-recreate-ten-percent-switched-to-surge-at-the-first-drain
+      - twelve-instances-recreate-ten-percent-switched-to-surge-at-the-first-new-pod
+      - twelve-instances-recreate-ten-percent-switched-to-surge-at-the-last-batch
+      - twelve-instances-surge-ten-percent-four-step-canary-switched-to-recreate-while-the-second-step-serves
+      - twelve-instances-surge-ten-percent-switched-to-recreate-as-the-push-lands
+      - twelve-instances-surge-ten-percent-switched-to-recreate-at-the-first-drain
+      - twelve-instances-surge-ten-percent-switched-to-recreate-at-the-first-new-pod
+      - twelve-instances-surge-ten-percent-switched-to-recreate-at-the-last-batch
+      - twenty-four-instances-in-place-ten-percent-switched-to-recreate-at-the-last-batch
+      - twenty-four-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-first-drain
+      - twenty-four-instances-recreate-ten-percent-push
+      - twenty-four-instances-recreate-ten-percent-switched-to-surge-at-the-first-drain
+      - twenty-four-instances-surge-ten-percent-four-step-canary-switched-to-recreate-while-the-second-step-serves
+      - twenty-instances-recreate-ten-percent-max-unavailable-to-twenty-five-percent-at-the-first-drain
+      - twenty-instances-recreate-ten-percent-push
+      - twenty-instances-surge-ten-percent-switched-to-recreate-at-the-first-drain
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - eight-instances-in-place-ten-percent-switched-to-surge-as-the-push-lands
+      - eight-instances-in-place-ten-percent-switched-to-surge-at-the-last-batch
+      - eight-instances-recreate-ten-percent-four-step-canary-switched-to-surge-while-the-second-step-serves
+      - eight-instances-recreate-ten-percent-switched-to-surge-as-the-push-lands
+      - eight-instances-recreate-ten-percent-switched-to-surge-at-the-first-drain
+      - eight-instances-recreate-ten-percent-switched-to-surge-at-the-first-new-pod
+      - eight-instances-recreate-ten-percent-switched-to-surge-at-the-last-batch
+      - eight-instances-surge-ten-percent-four-step-canary-max-surge-to-five-percent-while-the-second-step-serves
+      - eight-instances-surge-ten-percent-four-step-canary-max-surge-to-one-while-the-second-step-serves
+      - eight-instances-surge-ten-percent-four-step-canary-max-surge-to-three-while-the-second-step-serves
+      - eight-instances-surge-ten-percent-four-step-canary-max-surge-to-twenty-five-percent-while-the-second-step-serves
+      - eight-instances-surge-ten-percent-four-step-canary-switched-to-in-place-while-the-second-step-serves
+      - eight-instances-surge-ten-percent-four-step-canary-switched-to-recreate-while-the-second-step-serves
+      - eight-instances-surge-ten-percent-max-surge-to-five-percent-as-the-push-lands
+      - eight-instances-surge-ten-percent-max-surge-to-five-percent-at-the-first-drain
+      - eight-instances-surge-ten-percent-max-surge-to-five-percent-at-the-first-new-pod
+      - eight-instances-surge-ten-percent-max-surge-to-five-percent-at-the-last-batch
+      - eight-instances-surge-ten-percent-max-surge-to-one-as-the-push-lands
+      - eight-instances-surge-ten-percent-max-surge-to-one-at-the-first-drain
+      - eight-instances-surge-ten-percent-max-surge-to-one-at-the-first-new-pod
+      - eight-instances-surge-ten-percent-max-surge-to-one-at-the-last-batch
+      - eight-instances-surge-ten-percent-max-surge-to-three-as-the-push-lands
+      - eight-instances-surge-ten-percent-max-surge-to-three-at-the-first-drain
+      - eight-instances-surge-ten-percent-max-surge-to-three-at-the-first-new-pod
+      - eight-instances-surge-ten-percent-max-surge-to-three-at-the-last-batch
+      - eight-instances-surge-ten-percent-max-surge-to-twenty-five-percent-as-the-push-lands
+      - eight-instances-surge-ten-percent-max-surge-to-twenty-five-percent-at-the-first-drain
+      - eight-instances-surge-ten-percent-max-surge-to-twenty-five-percent-at-the-first-new-pod
+      - eight-instances-surge-ten-percent-max-surge-to-twenty-five-percent-at-the-last-batch
+      - eight-instances-surge-ten-percent-push
+      - eight-instances-surge-ten-percent-switched-to-in-place-as-the-push-lands
+      - eight-instances-surge-ten-percent-switched-to-in-place-at-the-first-drain
+      - eight-instances-surge-ten-percent-switched-to-in-place-at-the-first-new-pod
+      - eight-instances-surge-ten-percent-switched-to-in-place-at-the-last-batch
+      - eight-instances-surge-ten-percent-switched-to-recreate-as-the-push-lands
+      - eight-instances-surge-ten-percent-switched-to-recreate-at-the-first-drain
+      - eight-instances-surge-ten-percent-switched-to-recreate-at-the-first-new-pod
+      - eight-instances-surge-ten-percent-switched-to-recreate-at-the-last-batch
+      - fifteen-instances-surge-ten-percent-four-step-canary-switched-to-in-place-while-the-second-step-serves
+      - fifteen-instances-surge-ten-percent-push
+      - fifteen-instances-surge-ten-percent-switched-to-in-place-at-the-last-batch
+      - four-instances-recreate-ten-percent-four-step-canary-switched-to-surge-while-the-second-step-serves
+      - four-instances-surge-ten-percent-switched-to-in-place-at-the-first-new-pod
+      - four-instances-surge-ten-percent-switched-to-in-place-at-the-last-batch
+      - in-place-correction-after-two-extra-pods-fail-readiness
+      - sixteen-instances-recreate-ten-percent-four-step-canary-switched-to-surge-while-the-second-step-serves
+      - sixteen-instances-surge-ten-percent-four-step-canary-max-surge-to-five-percent-while-the-second-step-serves
+      - sixteen-instances-surge-ten-percent-push
+      - sixteen-instances-surge-ten-percent-switched-to-in-place-at-the-last-batch
+      - ten-instances-in-place-ten-percent-switched-to-surge-at-the-first-new-pod
+      - ten-instances-in-place-ten-percent-switched-to-surge-at-the-last-batch
+      - ten-instances-surge-ten-percent-four-step-canary-max-surge-to-five-percent-while-the-second-step-serves
+      - ten-instances-surge-ten-percent-four-step-canary-max-surge-to-twenty-five-percent-while-the-second-step-serves
+      - ten-instances-surge-ten-percent-max-surge-to-three-at-the-last-batch
+      - ten-instances-surge-ten-percent-push
+      - ten-instances-surge-ten-percent-switched-to-in-place-at-the-first-new-pod
+      - ten-instances-surge-ten-percent-switched-to-in-place-at-the-last-batch
+      - ten-instances-surge-ten-percent-switched-to-recreate-at-the-first-drain
+      - thirty-instances-in-place-ten-percent-switched-to-surge-at-the-last-batch
+      - thirty-instances-surge-ten-percent-four-step-canary-max-surge-to-twenty-five-percent-while-the-second-step-serves
+      - thirty-instances-surge-ten-percent-push
+      - thirty-instances-surge-ten-percent-switched-to-in-place-at-the-first-new-pod
+      - thirty-instances-surge-ten-percent-switched-to-in-place-at-the-last-batch
+      - twelve-instances-in-place-ten-percent-switched-to-surge-as-the-push-lands
+      - twelve-instances-in-place-ten-percent-switched-to-surge-at-the-last-batch
+      - twelve-instances-recreate-ten-percent-four-step-canary-switched-to-surge-while-the-second-step-serves
+      - twelve-instances-recreate-ten-percent-switched-to-surge-as-the-push-lands
+      - twelve-instances-recreate-ten-percent-switched-to-surge-at-the-first-drain
+      - twelve-instances-recreate-ten-percent-switched-to-surge-at-the-first-new-pod
+      - twelve-instances-recreate-ten-percent-switched-to-surge-at-the-last-batch
+      - twelve-instances-surge-ten-percent-four-step-canary-max-surge-to-five-percent-while-the-second-step-serves
+      - twelve-instances-surge-ten-percent-four-step-canary-max-surge-to-one-while-the-second-step-serves
+      - twelve-instances-surge-ten-percent-four-step-canary-max-surge-to-three-while-the-second-step-serves
+      - twelve-instances-surge-ten-percent-four-step-canary-max-surge-to-twenty-five-percent-while-the-second-step-serves
+      - twelve-instances-surge-ten-percent-four-step-canary-switched-to-in-place-while-the-second-step-serves
+      - twelve-instances-surge-ten-percent-four-step-canary-switched-to-recreate-while-the-second-step-serves
+      - twelve-instances-surge-ten-percent-max-surge-to-five-percent-as-the-push-lands
+      - twelve-instances-surge-ten-percent-max-surge-to-five-percent-at-the-first-drain
+      - twelve-instances-surge-ten-percent-max-surge-to-five-percent-at-the-first-new-pod
+      - twelve-instances-surge-ten-percent-max-surge-to-five-percent-at-the-last-batch
+      - twelve-instances-surge-ten-percent-max-surge-to-one-as-the-push-lands
+      - twelve-instances-surge-ten-percent-max-surge-to-one-at-the-first-drain
+      - twelve-instances-surge-ten-percent-max-surge-to-one-at-the-first-new-pod
+      - twelve-instances-surge-ten-percent-max-surge-to-one-at-the-last-batch
+      - twelve-instances-surge-ten-percent-max-surge-to-three-as-the-push-lands
+      - twelve-instances-surge-ten-percent-max-surge-to-three-at-the-first-drain
+      - twelve-instances-surge-ten-percent-max-surge-to-three-at-the-first-new-pod
+      - twelve-instances-surge-ten-percent-max-surge-to-three-at-the-last-batch
+      - twelve-instances-surge-ten-percent-max-surge-to-twenty-five-percent-as-the-push-lands
+      - twelve-instances-surge-ten-percent-max-surge-to-twenty-five-percent-at-the-first-drain
+      - twelve-instances-surge-ten-percent-max-surge-to-twenty-five-percent-at-the-first-new-pod
+      - twelve-instances-surge-ten-percent-max-surge-to-twenty-five-percent-at-the-last-batch
+      - twelve-instances-surge-ten-percent-push
+      - twelve-instances-surge-ten-percent-switched-to-in-place-as-the-push-lands
+      - twelve-instances-surge-ten-percent-switched-to-in-place-at-the-first-drain
+      - twelve-instances-surge-ten-percent-switched-to-in-place-at-the-first-new-pod
+      - twelve-instances-surge-ten-percent-switched-to-in-place-at-the-last-batch
+      - twelve-instances-surge-ten-percent-switched-to-recreate-as-the-push-lands
+      - twelve-instances-surge-ten-percent-switched-to-recreate-at-the-first-drain
+      - twelve-instances-surge-ten-percent-switched-to-recreate-at-the-first-new-pod
+      - twelve-instances-surge-ten-percent-switched-to-recreate-at-the-last-batch
+      - twenty-four-instances-recreate-ten-percent-switched-to-surge-at-the-first-drain
+      - twenty-four-instances-surge-ten-percent-four-step-canary-switched-to-recreate-while-the-second-step-serves
+      - twenty-four-instances-surge-ten-percent-push
+      - twenty-four-instances-surge-ten-percent-switched-to-in-place-at-the-last-batch
+      - twenty-instances-in-place-ten-percent-switched-to-surge-at-the-first-new-pod
+      - twenty-instances-surge-ten-percent-four-step-canary-max-surge-to-five-percent-while-the-second-step-serves
+      - twenty-instances-surge-ten-percent-max-surge-to-three-at-the-last-batch
+      - twenty-instances-surge-ten-percent-switched-to-in-place-at-the-last-batch
+      - twenty-instances-surge-ten-percent-switched-to-recreate-at-the-first-drain

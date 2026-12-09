@@ -1,0 +1,19 @@
+tick=1 note the serving gate comes back on from outside and the endpoint follows, then the manager restarts; the resumed pass relabels the pod first and drains nothing
+tick=1 apply pod.servingOn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=1 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=1 apply ctrl.crash expectations=dropped now=t+0s
+tick=1 row=0 write no-op precondition=no-change
+tick=1 pod patch name=svc-a-engine-0-default-0 labels=[ome.io/revision-hash:882059bb→6f8b1e6c]
+tick=1 hold cleared
+tick=1 pass result=after:5s
+tick=2 note the runtime already reports the target image, so the relabelled pod is confirmed in rotation and the Instance promotes
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InPlaceUpdateCompleted OMENative component=engine instance=0 in-place update to revision svc-a-engine-6f8b1e6c complete
+tick=2 hold cleared
+tick=2 pass result=requeue
+tick=3 note nothing is left in flight
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pass result=none

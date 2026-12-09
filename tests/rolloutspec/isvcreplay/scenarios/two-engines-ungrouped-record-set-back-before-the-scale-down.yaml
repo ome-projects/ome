@@ -1,0 +1,55 @@
+scenario: two-engines-ungrouped-record-set-back-before-the-scale-down
+cells:
+  - revision/Ahead/write.coordRolledOut/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  2 engines alone with no rollout group, every Component under SurgeThenDrain
+  with maxSurge 1 and maxUnavailable 0. The engine rolled once to version 2
+  before the story, so the status names version 2 and version 1 before it. An
+  outside write then puts the engine's record back on version 1, as a restored
+  status or a hand patch would. A pass of the controller's own reads the record
+  first and records version 2 again. The engine is then scaled from 2 to 1 on a
+  level record. Intent: the scale lands with the highest Instance gone and the
+  others on their own pods. The scale changes no record, and nothing is rebuilt
+  onto version 1. The walk moves its own clock five seconds a tick.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service on version 1: 2 engines alone, no rollout group and no run."
+  - tick: 2
+    note: "Before the story the engine rolls once to version 2, staged here in one tick. The status now names version 2 and version 1 before it."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 3
+    note: "A quiet pass. Every engine pod serves version 2 and the record names version 2."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "An outside write puts the engine's record back on version 1, and a pass of the controller's own reads it before the scale. The pass finds every Ready engine pod on version 2 and records version 2 again."
+    events:
+      - clock.advance: 5s
+      - record.setBack: {component: engine}
+      - ctrl.resync
+  - tick: 5
+    note: "The engine is scaled from 2 to 1 on a level record. The pass carries the new count to the replica."
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 1}
+  - tick: 6
+    note: "A quiet pass. The highest Instance has left and 1 engines serve version 2 on their own pods."
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "A resync changes nothing: the record names the version every engine pod runs, and no pod ever ran version 1 again."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

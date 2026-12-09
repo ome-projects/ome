@@ -1,0 +1,87 @@
+scenario: four-instances-recreate-one-at-a-time-under-restart-policy-none-the-rebuilt-pod-unplaceable-past-the-placement-grace
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/pod.unschedulable[source]/before
+intentional: >-
+  four Instances serve version 1 under RecreatePod with maxSurge 0 and
+  maxUnavailable 1 under restart policy None with a NoSchedule taint on every
+  node when version 2 is pushed: the first rebuilt pod cannot be placed, so
+  the roll waits with reason Unschedulable, the serving Instances keep serving
+  at the count less the budget and nothing settled is taken down to make room;
+  the taint stays to the end: once the placement grace has passed the attempt
+  is ended once, the row reads Failed naming the scheduler's wait, no retry
+  record is written against the revision, a fresh attempt deletes the refused
+  pods and builds its own, which wait again
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 2m
+    abandonedReplacementGrace: 10s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: four Instances have served version 1 for two minutes; a NoSchedule taint stands on every node
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: version 2 is pushed under the drain-first strategy; the budget of one admits Instance 0 and holds the rest, so its pod set leaves the serving gate
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the pod of Instance 0 leaves rotation, so it is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: the old pod is gone, so Instance 0 is rebuilt on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the scheduler finds no node for the rebuilt pod, so the roll waits with reason Unschedulable; the other Instances keep serving, the budget's one down, and nothing settled is taken down to make room"
+    events:
+      - clock.advance: 5s
+      - pod.unschedulable[source]: {pod: {index: 0}}
+  - tick: 6
+    note: a minute on, the wait stands with its reason, inside the placement grace; no row reads Failed
+    events:
+      - clock.advance: 1m
+  - tick: 7
+    note: "the placement grace passes: the attempt is ended once with the scheduler's message, the row reads Failed naming the scheduler's wait, and no retry record is written against any revision"
+    events:
+      - clock.advance: 2m
+  - tick: 8
+    note: the next pass opens a fresh attempt at version 2 and deletes the refused pods; the row leaves Failed
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the refused pods are gone, so the fresh attempt builds its own
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 10
+    note: the fresh pods are refused in turn; the wait is recorded again and the taint stays to the end
+    events:
+      - clock.advance: 5s
+      - pod.unschedulable[source]: {pod: {index: 0}}

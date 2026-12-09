@@ -1,0 +1,79 @@
+scenario: prefill-decode-four-four-bluegreen-decoder-only-change
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - revision/Settled/run.open[stableFromSettledCurrent]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/ScalingDown/member.converged/before
+intentional: >-
+  4 prefill and 4 decode pods in one blueGreen group; the decode template
+  alone changes and its pods are patched in place one at a time (the stand-in
+  stages a patch as the pod out of rotation and Ready again on the new
+  revision) while no prefill pod moves; the group's phase follows the decoder
+  alone and the run closes Completed with the engine still on version 1
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; 4 prefill and 4 decode pods serve version 1 and the blueGreen group is first observed Idle
+  - tick: 2
+    note: the decode template alone changes; the projection writes the new generation after the run layer read the replicas, so the open waits one pass
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the decoder's pair is fresh and diverged, so the run opens with the engine recorded at the revision it already runs; the group's phase follows the decoder alone
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: decode pod 0 is taken out of rotation for its in-place patch to version 2; prefill pods never move
+    events:
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: patched decode pod 0 is Ready again; Instance 0 serves version 2 (1 of 4)
+    events:
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: decode pod 1 is taken out of rotation for its in-place patch to version 2
+    events:
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 7
+    note: patched decode pod 1 is Ready again; Instance 1 serves version 2 (2 of 4)
+    events:
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 8
+    note: decode pod 2 is taken out of rotation for its in-place patch to version 2
+    events:
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 9
+    note: patched decode pod 2 is Ready again; Instance 2 serves version 2 (3 of 4)
+    events:
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 10
+    note: decode pod 3 is taken out of rotation for its in-place patch to version 2
+    events:
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 11
+    note: patched decode pod 3 is Ready again; Instance 3 serves version 2 (4 of 4)
+    events:
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 12
+    note: the decoder replica promotes its current revision; the group reads Idle and the run closes Completed with the engine still on version 1
+    events:
+      - member.converged: {component: decoder}
+  - tick: 13
+    note: a resync after the close changes nothing
+    events:
+      - ctrl.resync

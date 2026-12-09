@@ -1,0 +1,224 @@
+scenario: four-gangs-of-two-in-place-one-scaled-to-six-at-the-first-drain
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Empty/spec.replicasUp/boundary@T-empty-create
+intentional: >-
+  Four gangs of one leader and one worker serve version 1 under
+  InPlaceIfPossible with maxSurge 0 and maxUnavailable 1. Version 2 is pushed.
+  A gang cannot be patched in place, so the engine rebuilds one gang at a time
+  whole: it takes the gang out of rotation, deletes both pods and creates them
+  again on version 2. One second after the engine deletes the first pods of
+  version 1, while they are still terminating, the operator raises the gang
+  count from four to six. The engine creates gangs 4 and 5 at once, on version
+  2, and the roll goes on beside them. In this walk the rebuilt gang 0 and
+  gangs 4 and 5 report Ready in the same pass, so the engine starts the next
+  gang with no stop. The walk ends with six gangs on version 2 and no
+  operation open. No more than 6 gangs' worth of pods live at once, and at
+  least three gangs serve throughout. No gang starts toward version 2 twice.
+  The clock is the walk's own choice, not a cluster's. A pod is placed 5 s
+  after it is created, its containers are ready 10 s after it, and it reports
+  Ready 15 s after it. A deleted pod is gone 5 s later.
+initial:
+  spec:
+    replicas: 4
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3-0}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3-1}
+timeline:
+  - tick: 1
+    note: "Four gangs of one leader and one worker serve version 1, and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Version 2 is pushed. The engine starts to move gang 0 to version 2. The engine takes the pods of gang 0 out of the serving gate. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The leader of gang 0 leaves rotation. The engine deletes the pods of gang 0."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "One second after the engine deletes the first pods of version 1, the operator raises the gang count from four to six. The engine opens gangs 4 and 5. The engine creates the new pods of gangs 4 and 5 on version 2. It records the event InstanceCreated."
+    events:
+      - clock.advance: 1s
+      - spec.replicasUp: {to: 6}
+  - tick: 5
+    note: "The pods of gang 0 are gone. The engine creates the new pods of gang 0 on version 2."
+    events:
+      - clock.advance: 4s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 6
+    note: "The scheduler places the new pods of gangs 0, 4 and 5."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 4, runner: leader}, message: node-4-0}
+      - pod.scheduled[source]: {pod: {index: 4, runner: worker}, message: node-4-1}
+      - pod.scheduled[source]: {pod: {index: 5, runner: leader}, message: node-5-0}
+      - pod.scheduled[source]: {pod: {index: 5, runner: worker}, message: node-5-1}
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+  - tick: 7
+    note: "The containers of the new pods of gangs 0, 4 and 5 are ready. The engine opens the serving gate of the new pods of gangs 0, 4 and 5."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 4, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 4, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 5, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 5, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 8
+    note: "The new pods of gangs 0, 4 and 5 report Ready, and their leaders enter rotation. The engine marks gangs 0, 4 and 5 Ready on version 2. It records the events RecreateUpdateCompleted and InstanceReady."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 4, runner: leader}}
+      - pod.ready[source]: {pod: {index: 4, runner: worker}}
+      - pod.ready[source]: {pod: {index: 5, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 5, runner: leader}}
+      - pod.ready[source]: {pod: {index: 5, runner: worker}}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+  - tick: 9
+    note: "The engine starts to move gang 1 to version 2. The engine takes the pods of gang 1 out of the serving gate. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "The leader of gang 1 leaves rotation. The engine deletes the pods of gang 1."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 11
+    note: "The pods of gang 1 are gone. The engine creates the new pods of gang 1 on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 12
+    note: "The scheduler places the new pods of gang 1."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-1-0}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-1-1}
+  - tick: 13
+    note: "The containers of the new pods of gang 1 are ready. The engine opens the serving gate of the new pods of gang 1."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+  - tick: 14
+    note: "The new pods of gang 1 report Ready, and its leader enters rotation. The engine marks gang 1 Ready on version 2. It records the event RecreateUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+  - tick: 15
+    note: "The engine starts to move gang 2 to version 2. The engine takes the pods of gang 2 out of the serving gate. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "The leader of gang 2 leaves rotation. The engine deletes the pods of gang 2."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 17
+    note: "The pods of gang 2 are gone. The engine creates the new pods of gang 2 on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+  - tick: 18
+    note: "The scheduler places the new pods of gang 2."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 2, runner: leader}, message: node-2-0}
+      - pod.scheduled[source]: {pod: {index: 2, runner: worker}, message: node-2-1}
+  - tick: 19
+    note: "The containers of the new pods of gang 2 are ready. The engine opens the serving gate of the new pods of gang 2."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 2, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 2, runner: worker}}
+  - tick: 20
+    note: "The new pods of gang 2 report Ready, and its leader enters rotation. The engine marks gang 2 Ready on version 2. It records the event RecreateUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+  - tick: 21
+    note: "The engine starts to move gang 3 to version 2. The engine takes the pods of gang 3 out of the serving gate. It records the event RecreateUpdateStarted."
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    note: "The leader of gang 3 leaves rotation. The engine deletes the pods of gang 3."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, runner: leader}}
+  - tick: 23
+    note: "The pods of gang 3 are gone. The engine creates the new pods of gang 3 on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 3, runner: worker}}
+  - tick: 24
+    note: "The scheduler places the new pods of gang 3."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 3, runner: leader}, message: node-3-0}
+      - pod.scheduled[source]: {pod: {index: 3, runner: worker}, message: node-3-1}
+  - tick: 25
+    note: "The containers of the new pods of gang 3 are ready. The engine opens the serving gate of the new pods of gang 3."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 3, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 3, runner: worker}}
+  - tick: 26
+    note: "The new pods of gang 3 report Ready, and its leader enters rotation. The engine marks gang 3 Ready on version 2. It records the event RecreateUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 3, runner: leader}}
+      - pod.ready[source]: {pod: {index: 3, runner: worker}}
+  - tick: 27
+    note: "Nothing changes."
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    note: "A last pass changes nothing: six gangs serve version 2 and no operation is open."
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,121 @@
+scenario: four-instances-scale-to-three-pod-preempted-nodes-reopen
+cells:
+  - instance/Ready/spec.replicasDown/before
+  - instance/Ready/pod.terminating[source]/before
+  - instance/Create/CreatePods/pod.unschedulable[source]/before
+intentional: >-
+  four single-pod Instances serve version 1 under SurgeThenDrain with maxSurge
+  1 and maxUnavailable 0 and the default restart policy, which creates a pod
+  again when it is gone. The operator lowers the count from four to three. The
+  engine retires Instance 3: it takes its pod out of service, deletes it and
+  removes its row. Five seconds after the row is gone, the scheduler preempts
+  the pod of Instance 2, the highest Instance the scale keeps. From that
+  moment every node is closed to the service: the spare room is taken and a
+  NoSchedule taint keeps its new pods out. Intent: the engine creates the pod
+  of Instance 2 again, and it waits for a node. The row of Instance 2 shows
+  the wait with reason Unschedulable. Instances 0 and 1 serve throughout,
+  nothing is taken down to make room, and no row reads Failed. Twenty seconds
+  after the wait first shows, the nodes open again and the waiting pod is
+  placed. Three Instances end Ready and serving version 1, and nothing is
+  held.
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "Four single-pod Instances serve version 1 and nothing rolls. The engine writes nothing."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The operator lowers the count to three. The engine starts retiring Instance 3."
+    events:
+      - clock.advance: 5s
+      - spec.replicasDown: {to: 3}
+  - tick: 3
+    note: "The engine takes the pod of Instance 3 out of service."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The pod of Instance 3 leaves rotation. The engine deletes the pod of Instance 3."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 5
+    note: "The pod of Instance 3 is gone. The engine removes the row of Instance 3."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 6
+    note: "The scheduler preempts the pod of Instance 2 for a higher-priority pod: it is marked for deletion and leaves rotation. From this moment every node is closed to the service's pods. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.terminating[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 7
+    note: "The preempted pod, the pod of Instance 2, is gone. The engine starts rebuilding Instance 2 and creates the pod of Instance 2 again on version 1."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 8
+    note: "The scheduler finds no node for the new pod of Instance 2. The engine shows Instance 2 waiting with reason Unschedulable."
+    events:
+      - clock.advance: 5s
+      - pod.unschedulable[source]: {pod: {index: 2}}
+  - tick: 9
+    note: "The nodes stay closed, 5 seconds after the wait first showed. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "The nodes stay closed, 10 seconds after the wait first showed. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "The nodes stay closed, 15 seconds after the wait first showed. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "Twenty seconds after the wait first showed, the nodes open again. The new pod of Instance 2 is placed. The engine ends the wait of Instance 2."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+  - tick: 13
+    note: "The new pod of Instance 2 is still starting. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "The new pod of Instance 2 reports Ready and enters rotation. The engine marks Instance 2 Ready on version 1."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 15
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s

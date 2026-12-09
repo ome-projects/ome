@@ -1,0 +1,123 @@
+scenario: held-canary-cutover-records-every-member-with-no-run
+cells:
+  - canary/Serving/Manual/run.lost/before
+  - canary/Serving/Manual/run.adopted/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - run/Open/spec.planEdit[inlineBody]/before
+  - run/Open/ctrl.runLost/before
+  - run/Parked/ctrl.resync/before
+  - run/Parked/spec.planEdit[inlineBody]/before
+  - run/Adopted/canary.completed/before
+  - revision/Empty/run.open[stableUnknown]/before
+  - revision/Empty/run.open[stableFromSettledCurrent]/before
+  - revision/Empty/run.open[stableFromCanaryRecord]/before
+  - revision/Pinned/Stable/write.canaryPromoted/before
+  - revision/Pinned/NoStable/write.canaryPromoted/before
+  - revision/Pinned/Stable/canary.cutoverCleared/before
+  - revision/Pinned/NoStable/canary.cutoverCleared/before
+  - revision/Pinned/Stable/run.close[completed]/before
+  - revision/Pinned/NoStable/run.close[completed]/before
+intentional: >-
+  an engine pushed to version 2 under an inline canary beside a decoder
+  that joins the group as a new Component with no current revision and a
+  router the push does not touch. The canary serves version 2 on one
+  engine at 10 percent when the inline body is edited to sample a metric
+  through a provider the cluster does not bind, which the run reports as
+  drift, and then the run's record is lost: the pass finds the canary
+  mid-way with no run and a body it cannot plan, so it holds with
+  RolloutPlanReady False ProviderUnbound, and the executor's hold names
+  that reason. The operator's promote under the hold is kept but not
+  read: the unit stays at step 0 with its split as written, since no step
+  is taken without a run. The operator undoes the plan edit; the run
+  layer takes the canary over in place, the kept promote advances the
+  step, and the cutover lands under the adopted run, recording all three
+  members at once, the engine on version 2 with version 1 as previous,
+  the decoder on version 1 with nothing before it, and the router on the
+  version 1 it kept
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v2}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+      router: {replicas: 1, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+  replicas:
+    engine: {current: registry.example.com/runtime:v1, target: registry.example.com/runtime:v2}
+    decoder: {current: none}
+timeline:
+  - tick: 1
+    note: the engine's pair is diverged, the decoder's replica has no current revision and the router rests on version 1; the run opens with version 1 as the engine's stable, none for the decoder and the router at its own revision, and the canary starts at step 0
+  - tick: 2
+    note: the decoder's pod is Ready on version 1 and the staged engine is Ready on version 2; the split serves 10 percent on version 2 under the manual pause
+    events:
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - capacity.reached: {component: engine}
+  - tick: 3
+    note: the inline body is edited to sample a metric through a provider the cluster does not bind; the recorded plan continues and drift is reported
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine, decoder, router]
+              canary:
+                prometheus: {providerRef: {name: unbound}}
+                steps:
+                  - {capacity: "50%", traffic: 10, pause: {}, analysis: {interval: 1m, failureLimit: 3, metrics: [{name: err, query: q, operator: LTE, threshold: "0.05"}]}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 4
+    note: the run's record is lost; the canary is mid-way with no run and its body cannot be planned, so the pass holds with RolloutPlanReady False ProviderUnbound while the executor keeps the unit at step 0 and its hold's event names the plan error
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 5
+    note: the operator promotes under the hold; the promote is kept but not read, since no step is taken without a run, and the unit stays at step 0 with its split as written
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: router}
+  - tick: 6
+    note: a later pass changes nothing; the hold's event still names the plan error and the promote still waits
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator undoes the plan edit; the body composes again, the run layer takes the canary over in place at its step, and the kept promote advances the record to the final step
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine, decoder, router]
+              canary:
+                steps:
+                  - {capacity: "50%", traffic: 10, pause: {}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 8
+    note: 100 percent shifts onto version 2; the held stable engine drains through the window
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the window elapsed; partition 0 is projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 10
+    note: the released engine rolled; the cutover lands under the adopted run and records all three members, the engine on version 2 with version 1 as previous, the decoder on version 1 with nothing before it and the router on version 1
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 11
+    note: the engine's replica promotes version 2 and the decoder's promotes version 1; the adopted run closes Completed
+    events:
+      - member.converged: {component: engine}
+      - replica.currentPromoted: {component: decoder}
+  - tick: 12
+    note: a later pass changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

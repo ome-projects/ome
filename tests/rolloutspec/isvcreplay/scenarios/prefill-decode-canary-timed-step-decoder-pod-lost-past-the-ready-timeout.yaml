@@ -1,0 +1,116 @@
+scenario: prefill-decode-canary-timed-step-decoder-pod-lost-past-the-ready-timeout
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/capacity.dropped[secondary]/before
+  - canary/Serving/Timed/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+  - canary/Failed/verb.promoteForce[match]/before
+  - canary/Failed/verb.pause/before
+  - canary/Failed/verb.unpause/before
+  - canary/Failed/target.new[runOpen]/before
+  - canary/Staging/pass.resync/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/pass.resync/before
+  - run/Open/spec.revision[new]/before
+intentional: >-
+  four engines and four decoders under a two-step canary whose first step
+  pauses for five minutes at 10 percent: a minute into the timed pause the
+  decoder's canary pod leaves readiness and stays lost past the ready
+  timeout; the unit stops Failed with both splits on version 1 and the
+  roll held where it stands, a forced promote is removed with a warning
+  because a stopped unit has nothing to force, the operator's pause and
+  its removal change nothing, and a push of version 3 on both members
+  closes the run, opens a fresh one toward version 3 and starts the unit
+  again at step 0 with the Failed reason cleared; the timed step then serves
+  version 3 and its timed pause starts
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {duration: 5m}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of four engines and four decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds three Instances of each member on version 1 and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instance is Ready on version 2 first; the engine's is still coming up, so the step keeps waiting on its capacity
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instance is Ready; the split serves at 10 percent on both members and the five-minute timed pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: a minute into the timed pause the decoder's canary pod leaves readiness; the wait is clocked, the timed pause keeps counting, and both members' splits rest on version 1 because the decoder's version 2 has no serving pod
+    events:
+      - clock.advance: 1m
+      - capacity.dropped: {component: decoder, index: 3}
+  - tick: 7
+    note: the pod stays lost past the ready timeout; the unit stops Failed with the reason CapacityTimeout, the roll is held where it stands with the whole count as each member's partition, and both splits stay on version 1
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 8
+    note: the next pass reads the hold's partition write back; the stop stands and the unit comes back at the slower cadence of a stopped unit
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the operator forces a promote; a stopped unit has nothing to force, so the force is removed with a warning and the stop stands
+    events:
+      - clock.advance: 1m
+      - verb.promoteForce: {component: engine}
+  - tick: 10
+    note: The operator pauses the rollout. OME reports the pause and keeps the canary stopped.
+    events:
+      - clock.advance: 1m
+      - spec.pause
+  - tick: 11
+    note: The operator resumes. OME clears the pause message and keeps the canary stopped.
+    events:
+      - clock.advance: 1m
+      - spec.unpause
+  - tick: 12
+    note: version 3 is pushed on both members; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v3}
+  - tick: 13
+    note: the run closes and a fresh run opens toward version 3; the bind resets the record to step 0 toward version 3 with the Failed reason cleared, and the step waits for its capacity
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 14
+    note: step 0's partition toward version 3 is projected; the Instance of each member that ran version 2 is the one above it and starts rolling
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 15
+    note: the engine's staged Instance is Ready on version 3 first; the decoder's is still coming up
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 16
+    note: the decoder's staged Instance is Ready on version 3; the split serves at 10 percent on both members and the timed pause starts
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 17
+    note: a minute into the timed pause nothing has changed; the timed step holds
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -1,0 +1,91 @@
+scenario: prefill-decode-canary-promote-waits-while-the-decoder-pod-is-rebuilt
+cells:
+  - canary/Serving/Manual/capacity.dropped[secondary]/before
+  - canary/Serving/Manual/verb.promote[short]/before
+  - canary/Serving/Manual/pass.resync/before
+  - canary/Serving/Manual/capacity.reached[secondary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  a prefill/decode unit of two engines and two decoders canaried on both
+  members: the decoder's only canary pod is lost while the first step serves
+  and the operator promotes; the capacity gate holds in front of the step's
+  gate, so the promote is neither applied nor consumed while both members'
+  splits rest on version 1, and the pass that counts the rebuilt decoder pod
+  serving again advances to the final step on the live promote; the steps
+  then complete on both members
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the canary starts at step 0 and stages one Instance of each
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: both staged Instances are Ready; the split serves at 10 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the decoder's canary pod leaves readiness; the wait is clocked and both members' splits rest on version 1 because the decoder's version 2 has no serving pod
+    events:
+      - capacity.dropped: {component: decoder, index: 1}
+  - tick: 6
+    note: the operator promotes while the decoder pod is being rebuilt; the capacity gate holds in front of the step's gate, so the record stays at step 0 and the promote is neither applied nor removed
+    events:
+      - verb.promote: {component: engine}
+  - tick: 7
+    note: a minute later nothing has changed; the promote is still live and the step still waits for the decoder's capacity
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the rebuilt decoder pod serves again; the same pass advances to the final step on the live promote and hands the annotation back for removal
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 9
+    note: the final step keeps one Instance of each member on version 1 and its staged count is already met by the Instance that served the split; 100 percent shifts onto version 2 on both members and the held Instances drain through the window
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: a minute into the window nothing changes; 100 percent stays on version 2
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: the window elapsed with the capacity standing; the held Instances are released and partition 0 projected
+    events:
+      - clock.advance: 10m
+      - ctrl.resync
+  - tick: 12
+    note: the released Instances rolled; every Instance of both members stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 13
+    note: both replicas promote their current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

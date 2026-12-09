@@ -1,0 +1,101 @@
+tick=1 note Two instances serve version 1 and two serve version 2.
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The operator scales to five. The canary keeps three instances on version 1, including the new instance.
+tick=2 apply spec.replicasUp replicas=5 generation=1 now=t+0s
+tick=2 apply spec.partition canaryPartition=3 generation=2 now=t+0s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 row=3 write no-op precondition=no-change
+tick=2 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Normal InstanceCreated OMENative component=engine instance=4 materialized; 1 pod(s) requested
+tick=2 pod create name=svc-a-engine-4-default-0 revision=882059bb incarnation=1 ordinal=0 image=registry.example.com/runtime:v1
+tick=2 pass result=after:5s
+tick=3 note The scheduler binds the new pod. Its container never starts.
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-4-default-0 node=node-0 now=t+0s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 row=3 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note The first attempt times out. The instance records no running version and the retry enters backoff.
+tick=4 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 retryblock target=svc-a-engine-882059bb persist nil→{state=Backoff attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}
+tick=4 row=4 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=4 warn instanceFailed index=4 pod=nil reason=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=4 pass result=after:5s
+tick=5 note The retry is due while the first pod still exists.
+tick=5 apply timer.retryAt to=t+32m2s now=t+32m2s
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 pass result=after:5s
+tick=6 note The instance continues to wait for its pod.
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=3 write no-op precondition=no-change
+tick=6 pass result=after:5s
+tick=7 note The pod disappears. OME rebuilds instance 4 on version 1.
+tick=7 apply pod.deleted[source] pod=svc-a-engine-4-default-0 now=t+32m2s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+32m2s lastProgressAt=t+32m2s deadline=t+1h2m2s} lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=7 retryblock target=svc-a-engine-882059bb persist {state=Backoff attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}→{state=RetryInProgress attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}
+tick=7 pod create name=svc-a-engine-4-default-0 revision=882059bb incarnation=1 ordinal=0 image=registry.example.com/runtime:v1
+tick=7 pass result=after:5s
+tick=8 note The scheduler binds the replacement for instance 4.
+tick=8 apply pod.scheduled[source] pod=svc-a-engine-4-default-0 node=node-0 now=t+32m2s
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 row=3 write no-op precondition=no-change
+tick=8 pass result=after:5s
+tick=9 note Instance 4 reports Ready.
+tick=9 apply pod.ready[source] pod=svc-a-engine-4-default-0 now=t+32m2s
+tick=9 hold cleared
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=1 write no-op precondition=no-change
+tick=9 row=2 write no-op precondition=no-change
+tick=9 row=3 write no-op precondition=no-change
+tick=9 pod status-patch name=svc-a-engine-4-default-0 serving=absent→True
+tick=9 row=4 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+32m2s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=9 event Normal InstanceReady OMENative component=engine instance=4 is Ready (1 pod(s) serving)
+tick=9 pass result=none
+tick=10 note Instance 4 enters rotation.
+tick=10 apply endpoint.rotationIn[source] pod=svc-a-engine-4-default-0 now=t+32m2s
+tick=10 hold cleared
+tick=10 row=0 write no-op precondition=no-change
+tick=10 row=1 write no-op precondition=no-change
+tick=10 row=2 write no-op precondition=no-change
+tick=10 row=3 write no-op precondition=no-change
+tick=10 row=4 write no-op precondition=no-change
+tick=10 pass result=none
+tick=11 note Three of the five instances serve version 1, as the canary step requires.
+tick=11 hold cleared
+tick=11 row=0 write no-op precondition=no-change
+tick=11 row=1 write no-op precondition=no-change
+tick=11 row=2 write no-op precondition=no-change
+tick=11 row=3 write no-op precondition=no-change
+tick=11 row=4 write no-op precondition=no-change
+tick=11 pass result=none

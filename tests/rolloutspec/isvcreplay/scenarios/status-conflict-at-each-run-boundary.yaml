@@ -1,0 +1,123 @@
+scenario: status-conflict-at-each-run-boundary
+cells:
+  - run/NoRun/api.conflict/boundary@T-norun-open
+  - run/Open/api.conflict/boundary@T-open-retarget
+  - run/Open/api.conflict/boundary@T-open-complete
+  - run/Closed/api.conflict/boundary@T-closed-open
+  - run/Open/api.conflict/boundary@T-open-retarget-park
+  - run/Parked/api.conflict/boundary@T-parked-open
+intentional: >-
+  the status flush that carries a run boundary hits a 409 once at every
+  boundary a run has: the first open, a retarget, the Completed close, the
+  open that follows a close, the retarget whose plan no longer composes,
+  and the open that ends that hold. Each time the flush is rebased onto
+  the live object and the boundary lands in the same pass, under the same
+  run id and clocks, so the next pass finds it persisted and recomputes
+  nothing
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service records no run
+  - tick: 2
+    note: the template edit lands; the projection catches up one pass later
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the open is computed and its boundary flush hits a conflict; the write is rebased onto the live object and the open lands
+    events:
+      - api.conflict: {write: 1}
+      - ctrl.resync
+  - tick: 4
+    note: the next pass finds the run open under the same id and recomputes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: a second template edit lands before anything rolled
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: the retarget closes the run Superseded and opens its successor; the boundary flush hits a conflict, is rebased, and the successor lands
+    events:
+      - clock.advance: 1m
+      - api.conflict: {write: 1}
+      - ctrl.resync
+  - tick: 7
+    note: the next pass finds the successor open
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the engine converges on version 3; the Completed close is computed, its flush hits a conflict, is rebased, and the close lands
+    events:
+      - clock.advance: 1m
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+      - api.conflict: {write: 1}
+  - tick: 9
+    note: the next pass finds the run closed and opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: a fourth template edit lands on the closed service
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v4}
+  - tick: 11
+    note: the open from Closed is computed and its flush hits a conflict; rebased, the open lands under its own id
+    events:
+      - clock.advance: 1m
+      - api.conflict: {write: 1}
+      - ctrl.resync
+  - tick: 12
+    note: the group is pointed at a policy that does not exist; the recorded plan continues and drift is reported on the next pass
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[groupShape]:
+          groups:
+            - components: [engine]
+              policyRef: {name: missing-policy, progression: canary}
+  - tick: 13
+    note: a fifth template edit lands
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v5}
+  - tick: 14
+    note: the retarget closes the run Superseded and the open that follows cannot compose; the flush that carries the close and the hold hits a conflict, is rebased, and both land
+    events:
+      - clock.advance: 1m
+      - api.conflict: {write: 1}
+      - ctrl.resync
+  - tick: 15
+    note: the next pass finds the hold persisted and writes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 16
+    note: the group is edited back to an inline progression; the projection catches up one pass later
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[groupShape]:
+          groups:
+            - components: [engine]
+              blueGreen: {}
+  - tick: 17
+    note: the open that ends the hold is computed and its flush hits a conflict; rebased, the open lands and the hold is cleared
+    events:
+      - clock.advance: 1m
+      - api.conflict: {write: 1}
+      - ctrl.resync
+  - tick: 18
+    note: the next pass finds the run open and recomputes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

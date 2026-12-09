@@ -1,0 +1,32 @@
+tick=1 note the index is planned and no row exists, so the Create pass opens the attempt
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the pull wedges immediately, but the pod is younger than the grace, so the attempt keeps polling
+tick=2 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-default-0 reason=ImagePullBackOff now=t+0s
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the grace elapses, and with a retry budget the revision goes into Backoff instead of being held; the wedged pod stays where it is
+tick=3 apply timer.stuckPodGrace to=t+5m1s now=t+5m1s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 retryblock target=svc-a-engine-882059bb persist nil→{state=Backoff attempts=1 nextRetryAt=t+7m1s reason=ImagePullBackOff}
+tick=3 row=0 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=3 warn instanceFailed index=0 pod=svc-a-engine-0-default-0 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-882059bb held for retry — fix the image/config and publish a corrected revision
+tick=3 pass result=after:5s
+tick=4 note the block comes due; the Instance was never promoted, so the roll re-enters as a recreate and deletes the wedged pod
+tick=4 apply timer.retryAt to=t+7m2s now=t+7m2s
+tick=4 row=0 write incarnation=2 phase=Updating runningRevision=nil targetRevision=svc-a-engine-882059bb readySince=nil op=op#2{type=Update step=Drain target=svc-a-engine-882059bb reason=rebuild after a failed create -> svc-a-engine-882059bb strategy=RecreatePod started=t+7m2s lastProgressAt=t+7m2s deadline=t+37m2s} lastFailure={pod=svc-a-engine-0-default-0 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=4 retryblock target=svc-a-engine-882059bb persist {state=Backoff attempts=1 nextRetryAt=t+7m1s reason=ImagePullBackOff}→{state=RetryInProgress attempts=1 nextRetryAt=t+7m1s reason=ImagePullBackOff}
+tick=4 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (rebuild after a failed create -> svc-a-engine-882059bb, incarnation=2)
+tick=4 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the wedged pod is gone, so the rebuild lands at the bumped incarnation
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+7m2s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=2 ordinal=0
+tick=5 hold cleared
+tick=5 pass result=after:5s

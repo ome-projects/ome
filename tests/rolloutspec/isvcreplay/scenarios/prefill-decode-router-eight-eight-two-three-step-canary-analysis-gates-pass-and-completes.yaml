@@ -1,0 +1,121 @@
+scenario: prefill-decode-router-eight-eight-two-three-step-canary-analysis-gates-pass-and-completes
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/canary.completed/before
+  - canary/Serving/Analysis/analysis.unavailable[noFreshSample]/before
+  - canary/Serving/Analysis/analysis.sample[passBaked]/before
+  - canary/Staging/capacity.reached[secondary]/before
+intentional: >-
+  eight engines, eight decoders and two routers under a three-step canary
+  whose first two steps are metric-gated: each served step holds through its
+  warm-up and advances on a passing sample from every member, the final step
+  stages the rest but one per member, and the canary completes
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          steps:
+            - {capacity: "25%", traffic: 25, analysis: {interval: 20s, failureLimit: 1, initialDelay: 20s, metrics: [{name: err, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "50%", traffic: 50, analysis: {interval: 20s, failureLimit: 1, initialDelay: 20s, metrics: [{name: err, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines, eight decoders and two routers; the unit reads Stable with no run
+  - tick: 2
+    note: the templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds six engine Instances on the stable revision and stages two; six decoder Instances on the stable revision and stages two; one router Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged engine and decoder Instances are Ready first; the router's is still coming up, so the step waits
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the router's staged Instance is Ready; the split serves at 25 percent and the metric gate waits out its warm-up
+    events:
+      - capacity.reached: {component: router}
+  - tick: 6
+    note: ten seconds in, the metric gate is still in its warm-up and reads no sample
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 7
+    note: the warm-up elapsed; a passing sample is read and the record advances to step 1
+    events:
+      - clock.advance: 11s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+      - analysis.sample[passBaked]: {component: router, outcome: pass}
+  - tick: 8
+    note: "the next pass projects the step's partition: four engine Instances on the stable revision and stages four; four decoder Instances on the stable revision and stages four; one router Instance on the stable revision and stages one"
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the staged Instances are Ready; the split serves at 50 percent and the metric gate waits out its warm-up
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 10
+    note: ten seconds in, the metric gate is still in its warm-up and reads no sample
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 11
+    note: the warm-up elapsed; a passing sample is read and the record advances to the final step, which keeps one Instance of each member on the stable revision
+    events:
+      - clock.advance: 11s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+      - analysis.sample[passBaked]: {component: router, outcome: pass}
+  - tick: 12
+    note: "the next pass projects the step's partition: one engine Instance on the stable revision and stages seven; one decoder Instance on the stable revision and stages seven; one router Instance on the stable revision and stages one"
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the final step's capacity stands on every member; 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 14
+    note: the done mark is set; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+      - pod.lastStableRolled: {component: router}
+  - tick: 16
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+      - member.converged: {component: router}
+  - tick: 18
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

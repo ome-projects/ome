@@ -1,0 +1,87 @@
+# A single-pod Instance whose first Create ran out its deadline with the pod
+# bound and never running, leaving a Failed row with no operation while its
+# revision's retry block runs. The pod's gate switches, the template's queue
+# label changes, a Freeze pause comes and goes, a partition is set, the
+# cadences are re-tuned, the pod that never ran is deleted by hand and its
+# kubelet vanishes, and the overdue clock sweeps it; the row stays Failed
+# until the block comes due and a fresh Create opens.
+scenario: failed-create-observations-and-edits
+arrows:
+  - T-empty-create
+  - T-create-deadline
+  - T-failed-retry
+cells:
+  - instance/Failed/pod.servingOff[source]/before
+  - instance/Failed/spec.annotationOnly/before
+  - instance/Failed/spec.pauseFreeze/before
+  - instance/Failed/spec.partition/before
+  - instance/Failed/config.changed[requeue]/before
+  - instance/Failed/pod.terminating[source]/before
+  - instance/Failed/pod.stuckTerminating/before
+  - instance/Failed/timer.forceDelete[overdueSlack]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound and never starts
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+  - tick: 3
+    note: the Create runs out its deadline with nothing to blame on the workload, so the attempt is ended, the row reads Failed with no operation and the revision's block enters backoff
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 4
+    note: the never-run pod's serving gate flips on, which promotes nothing on a Failed row
+    events:
+      - pod.servingOn[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the serving gate flips off again and nothing changes
+    events:
+      - pod.servingOff[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the queue label on the pod template changes, which mints no revision and writes nothing on the row
+    events:
+      - spec.annotationOnly: {labels: {kueue.x-k8s.io/queue-name: queue-b}}
+  - tick: 7
+    note: the operator sets the pause mode to Freeze; a Failed row with no operation has nothing to hold
+    events:
+      - spec.pauseFreeze: {}
+  - tick: 8
+    note: the Freeze pause is cleared and nothing changes
+    events:
+      - spec.unpause: {}
+  - tick: 9
+    note: a partition is set over the Instance; a row with no running revision has nothing to keep
+    events:
+      - spec.partition: {to: 1}
+  - tick: 10
+    note: the requeue cadences are re-tuned and nothing is written
+    events:
+      - config.changed[requeue]: {config: {requeueOperation: 7s, requeueGate: 4s}}
+  - tick: 11
+    note: the pod that never ran is deleted by hand and stays Terminating under its kubelet; the row stays Failed
+    events:
+      - pod.terminating[source]: {pod: {index: 0}}
+  - tick: 12
+    note: the kubelet behind the pod that never ran vanishes; inside the slack the sweep leaves it alone
+    events:
+      - pod.stuckTerminating: {pod: {index: 0}}
+  - tick: 13
+    note: the overdue clock lands, so the sweep force-deletes the pod that never ran; the block still runs, so the row stays Failed with no pod
+    events:
+      - timer.forceDelete[overdueSlack]: {slack: 1s}
+  - tick: 14
+    note: the block comes due, so a fresh Create opens for the Failed row
+    events:
+      - timer.retryAt: {slack: 1s}

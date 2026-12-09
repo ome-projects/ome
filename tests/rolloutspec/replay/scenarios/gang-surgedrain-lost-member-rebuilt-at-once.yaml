@@ -1,0 +1,85 @@
+# A gang surge's replacement takes over: the new gang is complete and in rotation, the old
+# gang has left the serving gate at the drain step. The new gang's worker is
+# then deleted from outside, so the Instance serves nothing until it is
+# back. The loss closes the attempt and counts once on the new version's
+# retry schedule; the very next pass rebuilds the worker beside the standing
+# leader, with the retry schedule's delay still running, and the source re-opens
+# under a fresh deadline with the retry counted. The retry schedule's clock coming
+# due afterwards moves nothing, and the version change finishes on the new
+# version.
+scenario: gang-surgedrain-lost-member-rebuilt-at-once
+arrows:
+  - T-empty-gang-surge-target
+  - T-gangtarget-ready
+  - T-surgedrain-gang-replacement-lost
+  - T-failedgangsurgedrain-rearm
+  - T-surgedrain-gang-complete
+intentional: >-
+  a member of the new gang lost after the version change is rebuilt on the next
+  pass, with no wait on the version's retry delay; the loss counts once on
+  the retry schedule
+cells:
+  - instance/Update/GangSurgeTarget/timer.retryAt/before
+  - instance/Update/SurgeDrain/pod.deleted[target]/before
+  - instance/Failed/GangSurgeDrain/ctrl.resync/before
+  - instance/Update/GangSurgeTarget/pod.deleted[target]/before
+  - instance/Update/SurgeDrain/pod.deleted[source]/before
+  - instance/Failed/GangSurgeDrain/timer.retryAt/after@T-failedgangsurgedrain-rearm
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is announced before its first member, and both members are created
+  - tick: 5
+    note: both replacement members report Ready and the leader enters rotation, so the source advances to the drain and leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: the replacement's worker is deleted from outside after the hand-over; the loss closes the attempt, so the source is stamped Failed with its surge kept, the pinned revision's ladder counts the attempt once and nothing is rebuilt under the attempt that died
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+  - tick: 7
+    note: the next pass rebuilds the lost worker at once at the pinned revision beside the standing leader, with the ladder's delay still running; the source re-arms for its next attempt under a fresh deadline with the retry counted on the operation, and the ladder's Backoff becomes the attempt in progress
+  - tick: 8
+    note: the ladder's backoff comes due with the rebuilt worker already standing; the clock moves nothing and the attempt count stays at one
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 9
+    note: the rebuilt worker reports Ready, so the continuation marks it serving and waits for the drained source to leave the routed Service
+    events:
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+  - tick: 10
+    note: the source leader leaves the routed Service, so the drain has converged and the source pods are deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: the source pods are gone, so the rebuilt replacement is promoted Ready on the pinned revision, the ladder is pruned and the source row is removed
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}

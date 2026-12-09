@@ -1,0 +1,80 @@
+scenario: engine-idle-rollback-ignored-then-two-step-canary-completes
+cells:
+  - canary/Idle/verb.rollback[stableServes]/before
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  two engines under a two-step canary (50 percent with a twenty-second
+  pause, then 100 percent) whose ready timeout is set to ten minutes, and
+  no run open; the operator writes the rollback request while no canary is
+  in flight, and the pass removes it with a CanaryRollbackIgnored warning so
+  it cannot fire on the next canary's first pass. The template is then
+  pushed and the canary walks its two steps on its own: the run opens, the
+  first step serves and its pause elapses, the step advances, both
+  Instances roll to version 2, the canary completes and the run closes
+  Completed. The lane models each Instance as one pod; a gang of a leader
+  and a worker reads the same events
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          readyTimeout: 10m
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the operator writes the rollback request with no canary in flight; the pass removes it with a CanaryRollbackIgnored warning and nothing moves
+    events:
+      - verb.rollback[stableServes]
+  - tick: 3
+    note: a later pass finds the request gone and the service still settled
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 4
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the run opens; the bind writes the record at step 0, which holds one Instance on version 1 and stages the other
+    events:
+      - ctrl.resync
+  - tick: 6
+    note: the staged Instance is Ready; the split serves at 50 percent and the twenty-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 7
+    note: the pause elapsed; the record advances to the final step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 8
+    note: 100 percent shifts onto version 2; the drain runs its single pass with the held Instance behind the gate
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the drain is over; the unit reads Done while the held Instance still rolls
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 10
+    note: the released Instance rolled; both Instances stand on version 2 and partition 0 is projected
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 11
+    note: the replica promotes its current revision; the engine serves on its target alone, the promoted revision is recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the run closes Completed on the Stable unit and the converged replica
+    events:
+      - member.converged: {component: engine}

@@ -1,0 +1,137 @@
+scenario: six-two-recreate-prefill-to-eight-at-the-first-new-pod-slow-prefill
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/budget.unavailableExhausted/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/ScalingDown/member.readyOnTarget/before
+  - coordination/ScalingDown/member.surgePodCreated/before
+  - coordination/ScalingDown/ratio.batchWait[firstSide]/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/budget.unavailableExhausted/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/ratio.batchWait[firstSide]/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/spec.replicas[up]/before
+intentional: >-
+  An operator updates six prefill engines and two decoders. The decoders update
+  first. Each prefill replacement needs three ticks to serve. After the first
+  decoder serves, the operator requests two more prefill engines. The original six
+  allow three drains. The group allows half its requested instances to be down.
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: "50%"}
+  config: {requeue: 10s, parkedRequeue: 1m, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: "a settled service; 6 prefill pods, 2 decode pods serve version 1 and the group is first observed Idle"
+  - tick: 2
+    note: "version 2 is pushed on both templates; the steps are 3 prefill and 1 decode a batch; the group reads Surging"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: "the run opens and records the plan; no replacement starts before the record"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "batch 1: decode Instance 0 is taken down, its replacement starting on version 2; version 2 runs 0 prefill beside 0 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "The operator raises the replica count. The added instances start on version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - spec.replicas[up]: {component: engine, to: 8}
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 6
+    note: "Prefill instances 0, 1, 2 start on version 2. Version 2 serves on 0 prefill and 1 decode."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 7
+    note: "The pending pods continue to start. Version 2 serves on 0 prefill and 1 decode."
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "Prefill instances 6, 7 serve version 2. Version 2 serves on 2 prefill and 1 decode."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 9
+    note: "Prefill instances 0, 1, 2 serve version 2. Version 2 serves on 5 prefill and 1 decode."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 10
+    note: "Decode instance 1 starts on version 2. Version 2 serves on 5 prefill and 1 decode."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 11
+    note: "Decode instance 1 serves version 2. Decode finishes updating. Version 2 serves on 5 prefill and 2 decode."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.converged: {component: decoder}
+  - tick: 12
+    note: "Prefill instances 3, 4, 5 start on version 2. Version 2 serves on 5 prefill and 2 decode."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 13
+    note: "The pending pods continue to start. Version 2 serves on 5 prefill and 2 decode."
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "The pending pods continue to start. Version 2 serves on 5 prefill and 2 decode."
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "Prefill instances 3, 4, 5 serve version 2. Prefill finishes updating. Version 2 serves on 8 prefill and 2 decode."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.converged: {component: engine}
+  - tick: 16
+    note: "The updated service is settled."
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,83 @@
+tick=1 note Four single-pod Instances serve version 1 and nothing rolls. The engine writes nothing.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The operator raises the count to five. The pod of Instance 0 is evicted through the Eviction API: it is marked for deletion and leaves rotation. The engine adds Instance 4 and creates the pod of the new Instance 4 on version 1.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.replicasUp replicas=5 generation=1 now=t+2m5s
+tick=2 apply pod.terminating[source] pod=svc-a-engine-0-default-0 now=t+2m5s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+2m5s
+tick=2 hold cleared
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 row=3 write no-op precondition=no-change
+tick=2 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal InstanceCreated OMENative component=engine instance=4 materialized; 1 pod(s) requested
+tick=2 pod create name=svc-a-engine-4-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note The evicted pod of Instance 0 is gone. The pod of the new Instance 4 is placed. The engine starts rebuilding Instance 0 and creates the pod of Instance 0 again on version 1.
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+2m10s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-4-default-0 node=node-4 now=t+2m10s
+tick=3 hold cleared
+tick=3 row=0 write incarnation=1 phase=Creating runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#2{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+2m10s lastProgressAt=t+2m10s deadline=t+32m10s} precondition=ok
+tick=3 pod create name=svc-a-engine-0-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 row=3 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note The new pod of Instance 4 is still starting. The new pod of Instance 0 is placed. The engine writes nothing.
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+2m15s
+tick=4 hold cleared
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note The new pod of Instance 0 is still starting. The new pod of Instance 4 reports Ready and enters rotation. The engine marks Instance 4 Ready on version 1.
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-4-default-0 now=t+2m20s
+tick=5 apply endpoint.rotationIn[source] pod=svc-a-engine-4-default-0 now=t+2m20s
+tick=5 hold cleared
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 pod status-patch name=svc-a-engine-4-default-0 serving=absent→True
+tick=5 row=4 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+2m20s op=nil precondition=ok
+tick=5 event Normal InstanceReady OMENative component=engine instance=4 is Ready (1 pod(s) serving)
+tick=5 pass result=after:5s
+tick=6 note The new pod of Instance 0 reports Ready and enters rotation. The engine marks Instance 0 Ready on version 1.
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+2m25s
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+2m25s
+tick=6 hold cleared
+tick=6 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=6 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+2m25s op=nil precondition=ok
+tick=6 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=3 write no-op precondition=no-change
+tick=6 row=4 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note A quiet pass: nothing changes and the engine writes nothing.
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 row=4 write no-op precondition=no-change
+tick=7 pass result=none
+tick=8 note A quiet pass: nothing changes and the engine writes nothing.
+tick=8 apply clock.advance by=5s now=t+2m35s
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 row=3 write no-op precondition=no-change
+tick=8 row=4 write no-op precondition=no-change
+tick=8 pass result=none

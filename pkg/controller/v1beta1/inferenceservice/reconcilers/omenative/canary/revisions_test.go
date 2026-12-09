@@ -225,6 +225,7 @@ func TestReconcile_UnbumpedMemberRecordsItsRevisionWithoutDemotion(t *testing.T)
 	expectRevisions(t, isvc, v1beta1.DecoderComponent, revisionWant{ready: "decold", latest: "decold"})
 }
 
+// Cells: revision/Empty/write.canarySettled/before, revision/Settled/write.canarySettled/before, revision/Behind/write.canarySettled/before, revision/Ahead/write.canarySettled/before
 // An idle replica settles when it observes its generation, all pods run its target
 // revision and at least one is Ready. Its old revision becomes previous if the target changed.
 func TestRecordSettledRevisionsFollowsTheReplica(t *testing.T) {
@@ -275,6 +276,8 @@ func TestRecordSettledRevisionsFollowsTheReplica(t *testing.T) {
 // nothing moved to previous; a completed revert records nothing on it, since
 // it has no stable revision to own its traffic again, and the unit reads
 // complete without waiting on it.
+//
+// Cells: revision/Pinned/NoStable/canary.armed/before, revision/Pinned/NoStable/write.canaryPromoted/before, revision/Pinned/NoStable/canary.cutoverCleared/before, revision/Pinned/NoStable/write.canaryRolledBack/before
 func TestReconcile_AMemberWithNoStableRevisionIsRecordedByAPromotionAlone(t *testing.T) {
 	newDecoder := func() MemberRevisions {
 		return MemberRevisions{CanaryRevisionHash: "decnew", ReadyCanaryCapacity: 1, CanaryPairingProtocol: pdCanaryProtocol}

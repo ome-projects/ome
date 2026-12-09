@@ -1,0 +1,28 @@
+tick=1 note The 2 gangs were created 15 s ago and have just reported Ready on version 1. Nothing rolls.
+tick=1 apply clock.advance by=15s now=t+15s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The fleet has been Ready for 5 s when the fault lands.
+tick=2 apply clock.advance by=5s now=t+20s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 pass result=none
+tick=3 apply clock.advance by=15s now=t+35s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 pass result=none
+tick=4 apply clock.advance by=15s now=t+50s
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pass result=none
+tick=5 note The observation window ends on the original revision.
+tick=5 apply clock.advance by=15s now=t+1m5s
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pass result=none

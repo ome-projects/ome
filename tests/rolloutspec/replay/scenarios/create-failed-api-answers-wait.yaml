@@ -1,0 +1,60 @@
+# Apiserver answers staged while a gang's verdict-ended Create attempt rests
+# under a pause are consumed by nobody: the row issues no pod create and no
+# pod delete of its own, so a refused quota, an invalid pod spec, a shed
+# write, a name already taken, a terminating namespace and a delete answered
+# not found all wait. The unpause admits no roll at the target revision
+# either, so they stay staged; the attempt a corrective revision or a reset
+# opens is what would meet them.
+scenario: create-failed-api-answers-wait
+cells:
+  - instance/Failed/Create/api.quotaDenied/before
+  - instance/Failed/Create/api.invalid/before
+  - instance/Failed/Create/api.throttled[TooManyRequests]/before
+  - instance/Failed/Create/api.alreadyExists/before
+  - instance/Failed/Create/api.namespaceTerminating/before
+  - instance/Failed/Create/api.notFound/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: the group's controller reference is rewritten to another owner; the gang verdict ends the attempt, Failed with its Create operation kept
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 3
+    note: the Component is paused; the row rests, as it would without the pause
+    events:
+      - spec.pauseTrue: {}
+  - tick: 4
+    note: six answers are armed - five for a pod create, one for a pod delete; the resting row issues neither, so none is consumed
+    events:
+      - api.throttled[TooManyRequests]: {retryAfter: 30s}
+      - api.quotaDenied: {}
+      - api.invalid: {}
+      - api.alreadyExists: {}
+      - api.namespaceTerminating: {}
+      - api.notFound: {verb: delete}
+  - tick: 5
+    note: a further pass under the pause consumes nothing either
+  - tick: 6
+    note: the pause is cleared; no roll opens at the pinned revision, so the row rests and the armed answers wait on
+    events:
+      - spec.unpause: {}
+  - tick: 7
+    note: a further pass issues no create for the row, so the shed answer is never met and the pass keeps its cadence
+  - tick: 8
+    note: the quota refusal too waits for the attempt a corrective revision or a reset opens

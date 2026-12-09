@@ -1,0 +1,181 @@
+scenario: eight-engines-in-place-only-a-quarter-scaled-to-four-with-one-left
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+  - instance/Ready/spec.replicasDown/boundary@T-ready-scaledown
+intentional: >-
+  Eight single-pod Instances serve version 1 under InPlaceOnly with maxSurge 0
+  and maxUnavailable 25%. Version 2 is pushed. 25 percent of 8 is two. The
+  engine patches the image of two pods at a time where they stand: it takes
+  the pod out of rotation, patches it, and lets it serve again once it reports
+  Ready. In the last pair the pod of Instance 7 reports Ready five seconds
+  after its neighbour's. So for five seconds Instance 7 is the one Instance
+  still off version 2. One second into that time, the operator lowers the
+  Instance count from eight to four. The engine removes Instances 4 to 7, the
+  four highest indices: it takes their pods out of rotation, deletes them and
+  drops their records. Instance 7 is still out of rotation in the middle of
+  its patch, so the engine deletes its pod at once. The walk ends with four
+  Instances on version 2 and no operation open. No more than 8 Instances'
+  worth of pods live at once, and at least three Instances serve throughout.
+  This walk never shows fewer than four serving. No Instance starts toward
+  version 2 twice. The clock is the walk's own choice, not a cluster's. A pod
+  is placed 5 s after it is created, its containers are ready 10 s after it,
+  and it reports Ready 15 s after it. A deleted pod is gone 5 s later.
+initial:
+  spec:
+    replicas: 8
+    strategy: InPlaceOnly
+    maxSurge: "0"
+    maxUnavailable: "25%"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 4, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 5, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 6, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-7}
+timeline:
+  - tick: 1
+    note: "Eight single-pod Instances serve version 1, and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Version 2 is pushed. The engine starts to move Instances 0 and 1 to version 2. The engine takes the pods of Instances 0 and 1 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The pods of Instances 0 and 1 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 4
+    note: "The engine patches the image of the pods of Instances 0 and 1 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "The pods of Instances 0 and 1 report Ready on version 2. The engine lets the pods of Instances 0 and 1 serve again. The engine marks Instances 0 and 1 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 6
+    note: "The pods of Instances 0 and 1 are back in rotation. The engine starts to move Instances 2 and 3 to version 2. The engine takes the pods of Instances 2 and 3 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 7
+    note: "The pods of Instances 2 and 3 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 8
+    note: "The engine patches the image of the pods of Instances 2 and 3 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "The pods of Instances 2 and 3 report Ready on version 2. The engine lets the pods of Instances 2 and 3 serve again. The engine marks Instances 2 and 3 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - pod.ready[source]: {pod: {index: 3}}
+  - tick: 10
+    note: "The pods of Instances 2 and 3 are back in rotation. The engine starts to move Instances 4 and 5 to version 2. The engine takes the pods of Instances 4 and 5 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 11
+    note: "The pods of Instances 4 and 5 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 12
+    note: "The engine patches the image of the pods of Instances 4 and 5 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: "The pods of Instances 4 and 5 report Ready on version 2. The engine lets the pods of Instances 4 and 5 serve again. The engine marks Instances 4 and 5 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+  - tick: 14
+    note: "The pods of Instances 4 and 5 are back in rotation. The engine starts to move Instances 6 and 7 to version 2. The engine takes the pods of Instances 6 and 7 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 15
+    note: "The pods of Instances 6 and 7 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 16
+    note: "The engine patches the image of the pods of Instances 6 and 7 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: "The pod of Instance 6 reports Ready on version 2. The engine lets the pod of Instance 6 serve again. The engine marks Instance 6 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+  - tick: 18
+    note: "One second later, with Instance 7 still off version 2, the operator lowers the Instance count from eight to four. The engine starts to remove Instances 4 to 7."
+    events:
+      - clock.advance: 1s
+      - spec.replicasDown: {to: 4}
+  - tick: 19
+    note: "The pod of Instance 7 reports Ready on version 2. The pod of Instance 6 is back in rotation. The engine takes the pods of Instances 4 to 6 out of the serving gate. The engine deletes the pod of Instance 7."
+    events:
+      - clock.advance: 4s
+      - pod.ready[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+  - tick: 20
+    note: "The pods of Instances 4 to 6 leave rotation. The pod of Instance 7 is gone. The engine deletes the pods of Instances 4 to 6. The engine drops the record of Instance 7."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - pod.deleted[source]: {pod: {index: 7}}
+  - tick: 21
+    note: "The pods of Instances 4 to 6 are gone. The engine drops the records of Instances 4 to 6."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6}}
+      - pod.deleted[source]: {pod: {index: 5}}
+      - pod.deleted[source]: {pod: {index: 4}}
+  - tick: 22
+    note: "Nothing changes."
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: "A last pass changes nothing: four Instances serve version 2 and no operation is open."
+    events:
+      - clock.advance: 5s

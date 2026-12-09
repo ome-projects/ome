@@ -1,0 +1,82 @@
+# Two single-pod Instances roll under RecreatePod with maxUnavailable 1. The
+# operator raises the memory request of the container from 64Mi to 72Mi and
+# changes nothing else, which makes version 2. A scenario has no word for a
+# limit, so the walk stages the request alone. The push takes one Instance out
+# of rotation, deletes its pod and rebuilds it on version 2, one at a time.
+# The fleet never drops below 1 serving and nothing surges. Every Instance
+# ends on version 2, and every pod of version 2 asks for 72Mi of memory.
+scenario: two-instances-memory-request-edit-recreate-one-at-a-time
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/spec.revision/before
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/boundary@T-drain-ready
+initial:
+  spec:
+    replicas: 2
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    requests: {cpu: 50m, memory: 64Mi}
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "two pods serve version 1; nothing rolls"
+  - tick: 2
+    note: "the memory request is raised from 64Mi to 72Mi, which makes version 2; the budget of 1 admits Instance 0 and holds the other one, so the pod leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {requests: {cpu: 50m, memory: 72Mi}}
+  - tick: 3
+    note: "the pod of Instance 0 leaves rotation, so it is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "the old pods are gone, so Instance 0 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the rebuilt pod of Instance 0 reports Ready and enters rotation, so it promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "with the published counters caught up, the budget of 1 admits Instance 1, so the pod leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the pod of Instance 1 leaves rotation, so it is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 8
+    note: "the old pods are gone, so Instance 1 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 9
+    note: "the rebuilt pod of Instance 1 reports Ready and enters rotation, so it promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 10
+    note: "a quiet pass; every Instance serves version 2 and nothing is left to do"
+    events:
+      - clock.advance: 5s

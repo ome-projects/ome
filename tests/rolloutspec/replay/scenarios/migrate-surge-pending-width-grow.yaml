@@ -1,0 +1,53 @@
+# The gang is widened by one worker while its migration is at SurgePending.
+# The width is part of the revision, so the edit is a new target, which the
+# update trigger declines for a migrate-owned status: the surge is the source
+# gang moved, at the width the source runs, and the new revision rolls the
+# moved Instance once the record is terminal.
+scenario: migrate-surge-pending-width-grow
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+cells:
+  - instance/Migrate/CreateSurge/spec.gangWidth[grow]/before
+  - instance/Migrate/SurgeTarget/spec.gangWidth[grow]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members are bound to node-0 and report Ready, and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the operator asks the gang off node-0, and the migrate pass admits the request, establishes the pair and requeues so the surge gets its PodGroup before its pods
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the surge PodGroup is announced and the surge gang's pods are created behind it
+  - tick: 5
+    note: the gang is widened by one worker, which mints a new revision; the record keeps driving the move at the source's width, so nothing is created and the source keeps its pod set
+    events:
+      - spec.gangWidth[grow]: {to: 2}
+  - tick: 6
+    note: both surge members report ContainersReady, so the whole surge is marked serving at the source's width and the record waits on its rotation and availability gates
+    events:
+      - pod.containersReady[target]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[target]: {pod: {index: 1, runner: worker}}

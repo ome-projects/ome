@@ -1,0 +1,241 @@
+scenario: prefill-decode-surge-twelve-eight-protocol-change-ratio-tolerance-twenty
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/pairing.drainHeld[noPartner]/before
+  - coordination/Surging/ratio.batchWait[firstSide]/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - coordination/ScalingDown/ratio.batchWait[firstSide]/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/ScalingDown/member.converged/before
+intentional: >-
+  the whole-service view of a pairing-protocol change, pair-v1 to pair-v2, on 12
+  prefill beside 8 decode, both sides surging in one rollingUpdate group at a 25
+  percent surge budget with no Instance allowed out of pairing and maintainRatio
+  at a tolerance of 20, the operator's ratio rule on and the decoder named as
+  the first side; on the walk's clock, with a slow decode image, a new decode
+  pod is Ready 44 seconds after its create, a new prefill pod 20 seconds after;
+  the steps 3 and 2 are the fleet's 3:2, so the plan walks 3:2 batches and each
+  side's pairable minimum is its whole count; the stand-in does not run the
+  pairing gates, so the scenario stages what they answer and the gate probe
+  records it: the decode side moves first and its first two replacements serve
+  pair-v2 while no prefill speaks it, so both old pods stay in rotation and the
+  decode side's next surge waits; the prefill's first batch of three opens
+  beside the kept pods and the two old decode pods leave the moment the first
+  new prefill serve pair-v2; from there the sides alternate, every later decode
+  replacement pairing with a new prefill as it serves and its old pod leaving at
+  once; when the last two old decode pods leave, prefill 9 to 11 still serve
+  pair-v1 with no pair-v1 decode left, for the one batch their own surge takes,
+  and the old version reads 3:0, three prefill past the line and within the
+  prefill side's allowance of three; no version keeps a side serving with no
+  partner on its protocol past the batch in flight, each version stays within
+  its allowance of the 3:2 line, and neither side's share on version 2 leads the
+  other's by more than the tolerance plus one step
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: "25%", maxUnavailable: 0}
+        maintainRatio: {tolerance: 20}
+    pairingProtocol: pair-v1
+    revisionProtocols:
+      "registry.example.com/runtime:v1": pair-v1
+  config: {requeue: 10s, parkedRequeue: 1m, ratioTolerancePercent: 20}
+timeline:
+  - tick: 1
+    note: a settled service; twelve prefill pods and eight decode pods serve version 1 on pairing protocol pair-v1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates with the pairing protocol changed to pair-v2; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2, protocol: pair-v2}
+  - tick: 3
+    note: the run opens and records the plan; no replacement starts before the record
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The decoder starts a replacement for Instance 0."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "The decoder starts a replacement for Instance 1."
+    events:
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 6
+    note: 44 seconds later both new decode pods are Ready on pair-v2 while no prefill speaks pair-v2; both old pods stay in rotation because the replacements have no partner, the decode side's next surge waits for the prefill's batch, and the prefill's first batch opens beside the kept pods
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 7
+    note: "The engine starts replacements for Instances 0, 1."
+    events:
+      - clock.advance: 3s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 8
+    note: "The engine starts a replacement for Instance 2."
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 9
+    note: 20 seconds later the three new prefill pods are Ready on pair-v2; the first pairs of the new protocol exist and the old pods of decoders 0 and 1 may leave
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 10
+    note: the two old decode pods and the three old prefill pods leave and the five Instances promote; three prefill and two decode serve pair-v2 beside nine old prefill and six old decode
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 11
+    note: "The decoder starts a replacement for Instance 2."
+    events:
+      - clock.advance: 3s
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 12
+    note: "The decoder starts a replacement for Instance 3."
+    events:
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 13
+    note: 44 seconds later new decode pods 2 and 3 are Ready on pair-v2; 3 prefill already serve pair-v2, so they pair and their old pods may leave at once
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 3}
+  - tick: 14
+    note: the old pods of decoders 2 and 3 leave and both promote; the prefill's batch 2 is next
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 15
+    note: "The engine starts replacements for Instances 3, 4."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 16
+    note: "The engine starts a replacement for Instance 5."
+    events:
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 17
+    note: 20 seconds later new prefill pods 3, 4 and 5 are Ready on pair-v2 and pair with the new decoders; their old pods may leave
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+  - tick: 18
+    note: the old pods of prefill 3, 4 and 5 leave and the three promote; 6 prefill and 4 decode serve pair-v2
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 19
+    note: "The decoder starts a replacement for Instance 4."
+    events:
+      - clock.advance: 3s
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 20
+    note: "The decoder starts a replacement for Instance 5."
+    events:
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 21
+    note: 44 seconds later new decode pods 4 and 5 are Ready on pair-v2; 6 prefill already serve pair-v2, so they pair and their old pods may leave at once
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.readyOnTarget: {component: decoder, index: 5}
+  - tick: 22
+    note: the old pods of decoders 4 and 5 leave and both promote; the prefill's batch 3 is next
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 23
+    note: "The engine starts replacements for Instances 6, 7."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 24
+    note: "The engine starts a replacement for Instance 8."
+    events:
+      - member.surgePodCreated: {component: engine, index: 8}
+  - tick: 25
+    note: 20 seconds later new prefill pods 6, 7 and 8 are Ready on pair-v2 and pair with the new decoders; their old pods may leave
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.readyOnTarget: {component: engine, index: 8}
+  - tick: 26
+    note: the old pods of prefill 6, 7 and 8 leave and the three promote; 9 prefill and 6 decode serve pair-v2
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 8}
+  - tick: 27
+    note: "The decoder starts a replacement for Instance 6."
+    events:
+      - clock.advance: 3s
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 28
+    note: "The decoder starts a replacement for Instance 7."
+    events:
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 29
+    note: 44 seconds later new decode pods 6 and 7 are Ready on pair-v2 and pair with the nine new prefill, so their old pods may leave at once
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.readyOnTarget: {component: decoder, index: 7}
+  - tick: 30
+    note: the old pods of decoders 6 and 7 leave and both promote; every decoder serves pair-v2, and prefill 9, 10 and 11 serve pair-v1 with no pair-v1 decode left for the batch their surge takes
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 31
+    note: "The engine starts replacements for Instances 9, 10."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 9}
+      - member.surgePodCreated: {component: engine, index: 10}
+  - tick: 32
+    note: "The engine starts a replacement for Instance 11."
+    events:
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 33
+    note: 20 seconds later new prefill pods 9, 10 and 11 are Ready on pair-v2 and pair with the new decoders; their old pods may leave
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 11}
+  - tick: 34
+    note: the last old prefill pods leave and the three promote; every Instance of both sides runs version 2 on pair-v2 and the group reads Idle
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 11}
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 35
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

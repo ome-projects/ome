@@ -1,0 +1,218 @@
+scenario: prefill-decode-recreate-partition-held-while-version-three-lands
+cells:
+  - run/NoRun/ir.staged[grouped]/before
+  - run/Closed/ir.staged[grouped]/before
+  - run/Open/coord.staged/boundary@T-open-staged
+  - coordination/Staged/ctrl.resync/before
+  - coordination/Staged/member.targetChanged[first]/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/ScalingDown/member.staged/before
+  - revision/Pinned/NoStable/replica.currentWithdrawn/before
+  - revision/Pinned/Stable/run.close[completed]/before
+  - revision/Empty/read.statusTrails/before
+intentional: >-
+  a prefill/decode service at rest under a partition, read by a controller
+  that finds no run on file: 8 prefill beside 8 decode in one rollingUpdate
+  group moving one Instance at a time, prefill Instances 0 and 1 held on
+  version 1 by a partition of 2, the other six prefill and every decode on
+  version 2. The held Instances are the shape the spec asks for and not
+  pending work. The run layer reads that rest on the prefill rows, the
+  Instances the partition lets move already on version 2, so the first
+  pass opens nothing whatever the group phase on file, and every quiet
+  pass after reads the same and opens nothing. Version 3 is then
+  pushed on both templates while the partition stands: the six movable
+  prefill and the eight decode roll in six batches of one and one, the
+  partition keeps Instances 0 and 1 on version 1 (the lowest Instances still
+  off the target), the group rests Staged again, the run closes Completed on
+  it and stays closed on the quiet passes after. The member stand-in has no
+  event that deletes one old pod before its replacement exists, so each
+  replaced Instance is staged as a new pod beside its old one and reads as
+  not serving until the new pod is Ready
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v2, partition: 2}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v2}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: 1}
+  config: {requeue: 10s}
+  replicas:
+    engine: {current: registry.example.com/runtime:v1, target: registry.example.com/runtime:v2, rows: [{index: 0, runningRevision: registry.example.com/runtime:v1}, {index: 1, runningRevision: registry.example.com/runtime:v1}, {index: 2, runningRevision: registry.example.com/runtime:v2}, {index: 3, runningRevision: registry.example.com/runtime:v2}, {index: 4, runningRevision: registry.example.com/runtime:v2}, {index: 5, runningRevision: registry.example.com/runtime:v2}, {index: 6, runningRevision: registry.example.com/runtime:v2}, {index: 7, runningRevision: registry.example.com/runtime:v2}]}
+timeline:
+  - tick: 1
+    note: "the service rests with 6 of 8 prefill on version 2 and 2 held on version 1 by its partition, every decode on version 2, the prefill replica's current revision cleared, no run and no group phase on file; the run layer reads the rest on the prefill rows, so it opens nothing, and the coordination pass writes the group Staged"
+    events:
+      - replica.currentWithdrawn: {component: engine}
+  - tick: 2
+    note: a quiet pass finds the group resting Staged and no run on file; nothing opens and nothing closes
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 3
+    note: a quiet pass; the two held prefill Instances stay off the target at the shape the partition asks for, which the run layer reads as no pending work, so no run opens
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 4
+    note: the next quiet pass reads the same and opens nothing, for as long as the partition stands
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 5
+    note: version 3 is pushed on both templates while the partition stands; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: the run layer reads the new targets and records a plan toward version 3; no replacement starts before the record
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "batch 1: prefill Instances 0 and 1 are held by the partition as the lowest Instances still off the target, so the prefill side starts with Instance 2; old prefill pod 2 and old decode pod 0 stop serving and their replacements are created on version 3"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 8
+    note: new decode pod 0 is Ready one tick after its create and old decode pod 0 is gone; the decode side's next drain waits for prefill batch 1
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 9
+    note: new prefill pod 2 is Ready two ticks after its create and old prefill pod 2 is gone; version 3 runs 1 prefill beside 1 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 10
+    note: "batch 2: old prefill pod 3 and old decode pod 1 stop serving and their replacements are created on version 3"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 11
+    note: new decode pod 1 is Ready one tick after its create and old decode pod 1 is gone; the decode side's next drain waits for prefill batch 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 12
+    note: new prefill pod 3 is Ready two ticks after its create and old prefill pod 3 is gone; version 3 runs 2 prefill beside 2 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 13
+    note: "batch 3: old prefill pod 4 and old decode pod 2 stop serving and their replacements are created on version 3"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 14
+    note: new decode pod 2 is Ready one tick after its create and old decode pod 2 is gone; the decode side's next drain waits for prefill batch 3
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 15
+    note: new prefill pod 4 is Ready two ticks after its create and old prefill pod 4 is gone; version 3 runs 3 prefill beside 3 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 16
+    note: "batch 4: old prefill pod 5 and old decode pod 3 stop serving and their replacements are created on version 3"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 17
+    note: new decode pod 3 is Ready one tick after its create and old decode pod 3 is gone; the decode side's next drain waits for prefill batch 4
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 18
+    note: new prefill pod 5 is Ready two ticks after its create and old prefill pod 5 is gone; version 3 runs 4 prefill beside 4 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 19
+    note: "batch 5: old prefill pod 6 and old decode pod 4 stop serving and their replacements are created on version 3"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 20
+    note: new decode pod 4 is Ready one tick after its create and old decode pod 4 is gone; the decode side's next drain waits for prefill batch 5
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 21
+    note: new prefill pod 6 is Ready two ticks after its create and old prefill pod 6 is gone; version 3 runs 5 prefill beside 5 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 22
+    note: "batch 6: old prefill pod 7 and old decode pod 5 stop serving and their replacements are created on version 3"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 23
+    note: new decode pod 5 is Ready one tick after its create and old decode pod 5 is gone; the decode side's next drain waits for prefill batch 6
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 24
+    note: new prefill pod 7 is Ready two ticks after its create and old prefill pod 7 is gone; the 6 movable prefill Instances serve version 3 and prefill Instances 0 and 1 stay on version 1 as the partition asks, so the prefill side is done and the replica clears its current revision; the decode side's seventh start is admitted
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - replica.currentWithdrawn: {component: engine}
+  - tick: 25
+    note: "batch 7, the decode side alone: old decode pod 6 stops serving and its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 26
+    note: new decode pod 6 is Ready and old decode pod 6 is gone; the decode side's eighth start is admitted
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 27
+    note: "batch 8: old decode pod 7 stops serving and its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 28
+    note: new decode pod 7 is Ready and old decode pod 7 is gone; every decode Instance is on version 3 and the decode side converges, while the prefill side holds 2 of 8 on version 1 by design, so the group rests Staged
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+      - member.converged: {component: decoder}
+  - tick: 29
+    note: a resync finds the group resting Staged, a run that reached its plan, so the run closes Completed and the group stays Staged
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 30
+    note: a quiet pass after the close; the held prefill Instances stay off version 3 under a group resting Staged, which the run layer reads as no pending work, so no run opens
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 31
+    note: the next quiet pass reads the same; the run stays closed and the Completed record stands
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

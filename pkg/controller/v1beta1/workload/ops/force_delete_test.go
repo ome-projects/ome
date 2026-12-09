@@ -687,6 +687,8 @@ func TestForceDelete_ActionRecordsOnce_NoDoubleEntryOnReplay(t *testing.T) {
 // it must not widen it: a Terminating pod on a long-dead node goes, a
 // Terminating pod on a Ready node stays (the kubelet is merely slow),
 // and a pod nobody deleted is never even classified.
+//
+// Cells: instance/Update/Surge/timer.forceDelete[nodeUnreachable]/before, instance/Update/SurgeDrain/timer.forceDelete[nodeUnreachable]/before, instance/Update/InPlace/timer.forceDelete[nodeUnreachable]/before, instance/Update/Drain/timer.forceDelete[nodeUnreachable]/before
 func TestForceDeletePods_SweepsOnlyActionableTerminatingPods(t *testing.T) {
 	var deletes []recordedDeleteOpts
 	funcs := fdDeleteRecorder(&deletes)
@@ -776,6 +778,8 @@ func TestForceDeletePods_NodeReadError_Propagates(t *testing.T) {
 // before it dispatches a mode: a source pod left Terminating on a dead
 // node is cleared whatever step the roll is parked at, and the wait that
 // would never end is unblocked.
+//
+// Cells: instance/Update/Surge/timer.forceDelete[nodeUnreachable]/before, instance/Update/SurgeDrain/timer.forceDelete[nodeUnreachable]/before, instance/Update/InPlace/timer.forceDelete[nodeUnreachable]/before, instance/Update/Drain/timer.forceDelete[nodeUnreachable]/before, instance/Update/Surge/timer.forceDelete[overdueSlack]/before, instance/Update/SurgeDrain/timer.forceDelete[overdueSlack]/before, instance/Update/InPlace/timer.forceDelete[overdueSlack]/before, instance/Update/Drain/timer.forceDelete[overdueSlack]/before
 func TestUpdateWithPods_ForceDeletesStuckTerminatingSource(t *testing.T) {
 	for _, step := range []string{
 		workload.UpdateStepSurge,
@@ -825,6 +829,8 @@ func TestUpdateWithPods_ForceDeletesStuckTerminatingSource(t *testing.T) {
 // actionable only through a pod already Terminating on it, aged from the
 // taint's own TimeAdded. The same node under a pod nobody has deleted
 // yet buys nothing — that pod is the ordinary drain's business.
+//
+// Cells: instance/Delete/Drain/pod.nodeLost[UnreachableTaint]/before
 func TestDeleteBatch_NodeDeathActsOnlyThroughATerminatingPod(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
@@ -885,6 +891,8 @@ func TestDeleteBatch_NodeDeathActsOnlyThroughATerminatingPod(t *testing.T) {
 // read, but only to pace the next wake-up — the explicit wait this pass
 // already holds, a node-death boundary, outranks it. None of them
 // changes what the drain decides.
+//
+// Cells: instance/Delete/Drain/config.changed[requeue]/before, instance/Delete/Drain/config.changed[gangScheduleTimeout]/before, instance/Delete/Drain/config.changed[audit]/before, instance/Delete/Drain/config.changed[retryBlockHistoryLimit]/before
 func TestDeleteBatch_OperatorConfigChangesDoNotChangeWhatTheDrainDecides(t *testing.T) {
 	// A pod already Terminating on a node whose unreachable evidence is
 	// younger than the threshold: the drain is waiting on a boundary it
@@ -973,6 +981,8 @@ func TestDeleteBatch_OperatorConfigChangesDoNotChangeWhatTheDrainDecides(t *test
 // still building its replacement gang or already retired. Which evidence
 // would have applied does not enter into it: the pod is never a
 // candidate, so neither node death nor deletion slack reaches it.
+//
+// Cells: instance/Update/GangSurgeTarget/timer.forceDelete[nodeUnreachable]/before, instance/Update/GangSurgeTarget/timer.forceDelete[overdueSlack]/before, instance/Update/GangSurgeTargetCleanup/timer.forceDelete[nodeUnreachable]/before, instance/Update/GangSurgeTargetCleanup/timer.forceDelete[overdueSlack]/before
 func TestUpdateWithPods_MarkerPodsAreOutsideTheSourcesSweep(t *testing.T) {
 	f := newMidSurgeFixture(t, workload.UpdateStepSurge, false /* surgeReady */, true /* sourceServing */)
 	if err := f.client.Create(context.Background(), fdNodeUnreachable("dead-node", 10*time.Minute)); err != nil {
@@ -1025,6 +1035,8 @@ func TestUpdateWithPods_MarkerPodsAreOutsideTheSourcesSweep(t *testing.T) {
 // under its own index; a pod on a Ready node and one still inside the
 // slack are left in place, and the earliest of their boundaries is what
 // the pass wakes on.
+//
+// Cells: instance/Ready/timer.forceDelete[nodeUnreachable]/before, instance/Ready/timer.forceDelete[overdueSlack]/before, instance/Failed/timer.forceDelete[nodeUnreachable]/before
 func TestSweepStuckTerminatingPods_VisitsEveryBucketInOrderAndWakesOnTheEarliestBoundary(t *testing.T) {
 	var deletes []recordedDeleteOpts
 	funcs := fdDeleteRecorder(&deletes)
@@ -1137,6 +1149,8 @@ func TestSweepStuckTerminatingPods_OneUnreadableNodeDoesNotShieldTheRest(t *test
 // refusal returns as the escalation's error, and the next evaluation
 // finds no pod to act on, so the row is never recorded and nothing is
 // deleted twice.
+//
+// Cells: instance/Delete/Drain/api.alreadyExists/before, instance/Delete/Drain/api.quotaDenied/before, instance/Delete/Drain/api.namespaceTerminating/before
 func TestForceDelete_RecordCreateRefused_PodGoneAndRowLost(t *testing.T) {
 	auditRecord := corev1.Resource("configmaps")
 	terminating := apierrors.NewForbidden(auditRecord, "audit", errors.New("unable to create new content in namespace because it is being terminated"))

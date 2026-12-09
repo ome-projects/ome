@@ -1,0 +1,68 @@
+# Four single-pod Instances serve version 1 and the operator lowers the count
+# to three while another writer keeps changing the owner. The write that
+# admits the extra Instance into its Delete is refused once with a conflict
+# and re-applied from a fresh read in the same pass, and so is every later
+# write of the drain. Only the Instance the scale-down owns is taken down,
+# nothing is created, the survivors keep their pods, and the three Instances
+# end Ready with nothing held.
+scenario: four-instances-scaled-down-to-three-every-status-write-refused-once
+arrows:
+  - T-ready-scaledown
+  - T-delete-done
+cells:
+  - instance/Ready/api.conflict/boundary@T-ready-scaledown
+  - instance/Ready/spec.replicasDown/boundary@T-ready-scaledown
+  - instance/Delete/Drain/api.conflict/before
+  - instance/Delete/Drain/api.conflict/boundary@T-delete-done
+  - instance/Delete/Drain/pod.deleted[source]/boundary@T-delete-done
+  - instance/Ready/api.conflict/before
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all four Instances serve version 1; nothing rolls
+  - tick: 2
+    note: the count is lowered to three; the write that admits Instance 3 into its Delete is refused once, re-applied from a fresh read and committed
+    events:
+      - clock.advance: 5s
+      - spec.replicasDown: {to: 3}
+      - api.conflict: {write: 1, count: 1}
+  - tick: 3
+    note: the retired Instance leaves rotation, so its pod is deleted; the pass persists nothing, so there is no write to refuse
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 4
+    note: its pod is gone; the pass's status write is refused once and re-applied
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+      - api.conflict: {write: 2, count: 1}
+  - tick: 5
+    note: the wave completes and the row is removed; the pass persists nothing, so there is no write to refuse
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: a pass that writes nothing; three Instances serve version 1 on the pods they had and nothing is held
+    events:
+      - clock.advance: 5s

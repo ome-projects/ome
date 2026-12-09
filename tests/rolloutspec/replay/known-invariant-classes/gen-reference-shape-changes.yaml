@@ -1,0 +1,610 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+  - reading: "I4/ready-row-dark"
+    means: "a Ready row keeps its phase until the restart policy or the terminating-pod grace moves it off Ready"
+  - reading: "I5/identity-writes"
+    means: "a pass writes first and the apiserver answers in the same pass, or one owner takes two steps in one pass"
+  - reading: "ceiling/live-pods-over"
+    means: "the live pods exceed replicas plus the allowance while the desired shape has just shrunk under pods already built (the scale-down deletes retired Instances one wave at a time, so their pods stand for a pass or two after replicas drops, and a gang narrowed under a surge or a move keeps the member built above the new width until the Instance is rebuilt), or while a move's replacement stands beside its source under a plan whose maxSurge is zero; driver pacing accounts for none of it"
+classes:
+  - class: "I1/below-floor[Create/CreatePods,Ready]"
+    means: "an Instance whose pod set a break put out of rotation while its row stays Ready, beside a scale-up still coming up; the break took the set below the serving minimum and the new Instance adds nothing until its pod serves"
+    scenarios:
+      - one-engine-in-place-a-quarter-scaled-up-to-two-a-node-lost-while-settling
+      - one-engine-recreate-a-quarter-scaled-up-to-two-a-node-lost-while-settling
+      - one-gang-of-three-workers-recreate-a-quarter-scaled-up-to-two-a-node-lost-while-settling
+      - six-engines-recreate-ten-percent-scaled-up-to-seven-a-node-lost-while-settling
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-up-to-four-a-node-lost-while-settling
+      - two-gangs-surge-whole-scaled-up-to-three-a-node-lost-while-settling
+  - class: "I1/below-floor[Create/CreatePods]"
+    means: "Instances created for the first time, or rebuilt from nothing after a loss, serve nothing until their pods come up"
+    scenarios:
+      - six-gangs-surge-whole-scaled-up-to-seven
+      - six-gangs-surge-whole-scaled-up-to-seven-the-new-gang-ready-a-pass-later
+      - ten-gangs-surge-whole-scaled-up-to-eleven
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-back-after-the-gang-is-ready
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-back-with-half-the-gang-ready
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-restarted-after-the-scale
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-restarted-between-two-creations
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-restarted-while-settling
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-new-gang-ready-a-pass-later
+      - twelve-gangs-surge-ten-percent-scaled-up-to-thirteen
+      - twelve-gangs-surge-ten-percent-scaled-up-to-thirteen-the-manager-restarted-while-settling
+      - two-gangs-surge-whole-scaled-up-to-three
+      - two-gangs-surge-whole-scaled-up-to-three-a-node-lost-while-settling
+      - two-gangs-surge-whole-scaled-up-to-three-the-new-gang-ready-a-pass-later
+  - class: "I1/below-floor[Delete/Drain,Ready]"
+    means: "an Instance leaving at a scale-down beside one whose pod went with its node: the loss took the set below the serving minimum until the kubelet came back; the scale-down removed no serving pod"
+    scenarios:
+      - six-gangs-surge-whole-scaled-down-to-five-a-node-lost-while-settling
+      - ten-gangs-surge-whole-scaled-down-to-nine-a-node-lost-while-settling
+      - twelve-gangs-surge-ten-percent-scaled-down-to-eleven-a-node-lost-while-settling
+  - class: "I1/below-floor[Ready,Update/SurgeDrain]"
+    means: "a Ready Instance whose pod left on its own, by a crash out of rotation or with its node, beside the roll's first surge draining its source behind a replacement already serving; the loss, not the drain, took the set below the serving minimum"
+    scenarios:
+      - twelve-gangs-surge-ten-percent-runtime-edit-a-node-lost-at-the-first-new-pod
+  - class: "I1/below-floor[Ready]"
+    means: "a promoted pod crashed under load and left rotation on its own, and the Instance reads Ready until the restart trigger or the retry schedule acts; or an in-place roll promoted its patched pods on the pass that read them Ready, one tick before the routed rotation lists them again, with the drain budget lowered meanwhile so no open attempt widens the serving minimum"
+    scenarios:
+      - two-gangs-surge-whole-scaled-up-to-three-a-node-lost-while-settling
+  - class: "I1/below-floor[Restart/Drain,Update/SurgeDrain]"
+    means: "a gang drained for its repair after a worker was deleted by hand, beside a surge step that drops its source's serving gate on the pass that reads the replacement Ready; the deletion took the set below the serving minimum"
+    scenarios:
+      - twelve-gangs-surge-ten-percent-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+  - class: "I1/below-floor[Restart/Drain]"
+    means: "a restart drains a pod that had already crashed out of rotation or could not start again, and the shortfall predates the drain; or under RecreateInstanceOnPodRestart the restart rebuilds an Instance whose restarted runner serves again, and that rebuild itself takes the serving pod out of rotation; or the restart rebuilds an Instance that lost a pod to a deletion from outside the engine, and what is left of a gang, its leader included, leaves rotation with the drain; when the deleted pod is the gang's leader, the gang already serves nothing before the drain; or a restart rebuilds an Instance whose pod the force-delete policy freed on a lost node, which on a gang also takes the members that are left, a serving leader among them, out of rotation until the rebuilt gang serves; or a restart rebuilds a gang that a stopped pass left partly created, and that gang served nothing before the drain"
+    scenarios:
+      - six-gangs-surge-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - ten-gangs-surge-whole-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-restarted-between-two-creations
+      - twelve-gangs-surge-ten-percent-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+      - twelve-gangs-surge-ten-percent-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - twelve-gangs-surge-ten-percent-runtime-edit-a-crash-at-every-start-before-the-change
+      - two-gangs-surge-whole-runtime-edit-a-crash-at-every-start-before-the-change
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/Surge]"
+    means: "a surging gang source whose leader was lost while its replacement gang comes up; the loss, not the surge, took the set below the serving minimum, and the source is replaced whole once the replacement serves"
+    scenarios:
+      - six-gangs-surge-whole-rollback-at-the-first-new-pod-a-node-lost-while-settling
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    means: "the create pass made or replaced the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - five-gangs-recreate-whole-scaled-up-to-six
+      - five-gangs-recreate-whole-scaled-up-to-six-a-node-lost-while-settling
+      - forty-engines-recreate-ten-percent-scaled-up-to-forty-one
+      - forty-engines-recreate-ten-percent-scaled-up-to-forty-one-a-node-lost-while-settling
+      - forty-engines-recreate-ten-percent-scaled-up-to-forty-one-the-new-pod-ready-a-pass-later
+      - forty-engines-recreate-three-percent-scaled-up-to-forty-one
+      - forty-engines-recreate-three-percent-scaled-up-to-forty-one-a-node-lost-while-settling
+      - forty-engines-recreate-three-percent-scaled-up-to-forty-one-the-new-pod-ready-a-pass-later
+      - one-engine-in-place-a-quarter-scaled-up-to-two
+      - one-engine-in-place-a-quarter-scaled-up-to-two-a-node-lost-while-settling
+      - one-engine-in-place-a-quarter-scaled-up-to-two-the-new-pod-ready-a-pass-later
+      - one-engine-recreate-a-quarter-rollback-from-a-held-push
+      - one-engine-recreate-a-quarter-scaled-up-to-two
+      - one-engine-recreate-a-quarter-scaled-up-to-two-a-node-lost-while-settling
+      - one-engine-recreate-a-quarter-scaled-up-to-two-the-manager-restarted-while-settling
+      - one-gang-of-three-workers-recreate-a-quarter-scaled-up-to-two
+      - one-gang-of-three-workers-recreate-a-quarter-scaled-up-to-two-a-node-lost-while-settling
+      - one-gang-of-three-workers-recreate-a-quarter-scaled-up-to-two-the-new-gang-ready-a-pass-later
+      - one-gang-recreate-whole-rollback-from-a-held-push
+      - one-gang-recreate-whole-scaled-up-to-two
+      - one-gang-recreate-whole-scaled-up-to-two-a-node-lost-while-settling
+      - one-gang-recreate-whole-scaled-up-to-two-the-manager-back-after-the-gang-is-ready
+      - one-gang-recreate-whole-scaled-up-to-two-the-manager-back-with-half-the-gang-ready
+      - one-gang-recreate-whole-scaled-up-to-two-the-manager-restarted-after-the-scale
+      - one-gang-recreate-whole-scaled-up-to-two-the-manager-restarted-between-two-creations
+      - one-gang-recreate-whole-scaled-up-to-two-the-manager-restarted-while-settling
+      - one-gang-recreate-whole-scaled-up-to-two-the-new-gang-ready-a-pass-later
+      - six-engines-recreate-ten-percent-scaled-up-to-seven
+      - six-engines-recreate-ten-percent-scaled-up-to-seven-a-node-lost-while-settling
+      - six-engines-recreate-ten-percent-scaled-up-to-seven-the-new-pod-ready-a-pass-later
+      - six-engines-recreate-whole-scaled-up-to-seven
+      - six-engines-recreate-whole-scaled-up-to-seven-a-node-lost-while-settling
+      - six-engines-recreate-whole-scaled-up-to-seven-the-new-pod-ready-a-pass-later
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-up-to-seven
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-up-to-seven-a-node-lost-while-settling
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-up-to-seven-the-new-gang-ready-a-pass-later
+      - six-gangs-surge-whole-scaled-up-to-seven
+      - six-gangs-surge-whole-scaled-up-to-seven-the-new-gang-ready-a-pass-later
+      - sixteen-engines-recreate-ten-percent-scaled-up-to-seventeen
+      - sixteen-engines-recreate-ten-percent-scaled-up-to-seventeen-the-new-pod-ready-a-pass-later
+      - ten-gangs-recreate-ten-percent-scaled-up-to-eleven
+      - ten-gangs-recreate-ten-percent-scaled-up-to-eleven-a-node-lost-while-settling
+      - ten-gangs-recreate-ten-percent-scaled-up-to-eleven-the-new-gang-ready-a-pass-later
+      - ten-gangs-recreate-whole-scaled-up-to-eleven
+      - ten-gangs-recreate-whole-scaled-up-to-eleven-a-node-lost-while-settling
+      - ten-gangs-recreate-whole-scaled-up-to-eleven-the-new-gang-ready-a-pass-later
+      - ten-gangs-surge-whole-scaled-up-to-eleven
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-back-after-the-gang-is-ready
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-back-with-half-the-gang-ready
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-restarted-after-the-scale
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-restarted-between-two-creations
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-restarted-while-settling
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-new-gang-ready-a-pass-later
+      - thirteen-gangs-recreate-whole-scaled-up-to-fourteen
+      - thirteen-gangs-recreate-whole-scaled-up-to-fourteen-the-new-gang-ready-a-pass-later
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-up-to-four
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-up-to-four-a-node-lost-while-settling
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-up-to-four-the-new-gang-ready-a-pass-later
+      - twelve-engines-recreate-ten-percent-scaled-up-to-thirteen
+      - twelve-engines-recreate-ten-percent-scaled-up-to-thirteen-a-node-lost-while-settling
+      - twelve-engines-recreate-ten-percent-scaled-up-to-thirteen-the-new-pod-ready-a-pass-later
+      - twelve-gangs-recreate-ten-percent-rollback-from-a-held-push
+      - twelve-gangs-recreate-ten-percent-scaled-up-to-thirteen
+      - twelve-gangs-recreate-ten-percent-scaled-up-to-thirteen-a-node-lost-while-settling
+      - twelve-gangs-recreate-twenty-percent-scaled-up-to-thirteen
+      - twelve-gangs-surge-ten-percent-scaled-up-to-thirteen
+      - twelve-gangs-surge-ten-percent-scaled-up-to-thirteen-the-manager-restarted-while-settling
+      - twenty-five-gangs-recreate-whole-rollback-from-a-held-push
+      - twenty-five-gangs-recreate-whole-scaled-up-to-twenty-six
+      - twenty-five-gangs-recreate-whole-scaled-up-to-twenty-six-a-node-lost-while-settling
+      - twenty-five-gangs-recreate-whole-scaled-up-to-twenty-six-the-new-gang-ready-a-pass-later
+      - twenty-gangs-recreate-ten-percent-scaled-up-to-twenty-one
+      - twenty-gangs-recreate-ten-percent-scaled-up-to-twenty-one-a-node-lost-while-settling
+      - twenty-gangs-recreate-ten-percent-scaled-up-to-twenty-one-the-new-gang-ready-a-pass-later
+      - two-gangs-surge-whole-scaled-up-to-three
+      - two-gangs-surge-whole-scaled-up-to-three-a-node-lost-while-settling
+      - two-gangs-surge-whole-scaled-up-to-three-the-new-gang-ready-a-pass-later
+  - class: "I4/podcount-differs[Restart/Drain]"
+    means: "the restart deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - five-gangs-recreate-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - forty-engines-recreate-ten-percent-four-step-canary-a-crash-at-every-start-before-the-push
+      - forty-engines-recreate-three-percent-four-step-canary-a-crash-at-every-start-before-the-push
+      - one-engine-in-place-a-quarter-runtime-edit-a-crash-at-every-start-before-the-change
+      - one-engine-recreate-a-quarter-runtime-edit-a-crash-at-every-start-before-the-change
+      - one-gang-of-three-workers-recreate-a-quarter-runtime-edit-a-crash-at-every-start-before-the-change
+      - one-gang-recreate-whole-push-a-stable-gang-worker-deleted-by-hand-at-the-first-new-pod
+      - one-gang-recreate-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - one-gang-recreate-whole-scaled-up-to-two-the-manager-restarted-between-two-creations
+      - six-engines-recreate-ten-percent-four-step-canary-a-crash-at-every-start-before-the-push
+      - six-engines-recreate-whole-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+      - six-engines-recreate-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - six-gangs-of-three-workers-recreate-a-quarter-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - six-gangs-of-three-workers-recreate-a-quarter-runtime-edit-a-crash-at-every-start-before-the-change
+      - six-gangs-surge-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - sixteen-engines-recreate-ten-percent-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+      - ten-gangs-recreate-ten-percent-four-step-canary-a-canary-gang-worker-deleted-by-hand-while-the-second-step-serves
+      - ten-gangs-recreate-ten-percent-four-step-canary-a-crash-at-every-start-before-the-push
+      - ten-gangs-recreate-ten-percent-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - ten-gangs-recreate-ten-percent-runtime-edit-a-crash-at-every-start-before-the-change
+      - ten-gangs-recreate-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - ten-gangs-surge-whole-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+      - ten-gangs-surge-whole-scaled-up-to-eleven-the-manager-restarted-between-two-creations
+      - thirteen-gangs-recreate-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - three-gangs-of-three-workers-recreate-a-quarter-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - three-gangs-of-three-workers-recreate-a-quarter-runtime-edit-a-crash-at-every-start-before-the-change
+      - twelve-gangs-recreate-ten-percent-push-a-crash-at-every-start-before-the-change
+      - twelve-gangs-recreate-twenty-percent-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - twelve-gangs-recreate-twenty-percent-runtime-edit-a-crash-at-every-start-before-the-change
+      - twelve-gangs-surge-ten-percent-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+      - twelve-gangs-surge-ten-percent-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - twelve-gangs-surge-ten-percent-runtime-edit-a-crash-at-every-start-before-the-change
+      - twenty-five-gangs-recreate-whole-push-a-stable-gang-worker-deleted-by-hand-at-the-first-new-pod
+      - twenty-five-gangs-recreate-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - twenty-gangs-recreate-ten-percent-four-step-canary-a-canary-gang-worker-deleted-by-hand-while-the-second-step-serves
+      - twenty-gangs-recreate-ten-percent-four-step-canary-a-crash-at-every-start-before-the-push
+      - two-gangs-surge-whole-runtime-edit-a-crash-at-every-start-before-the-change
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - eight-gangs-recreate-ten-percent-push
+      - eight-gangs-recreate-ten-percent-rollback-at-the-first-new-pod
+      - eight-gangs-recreate-ten-percent-runtime-edit
+      - eight-gangs-recreate-twenty-percent-push
+      - eight-gangs-recreate-twenty-percent-rollback-at-the-first-new-pod
+      - eight-gangs-recreate-twenty-percent-runtime-edit
+      - eleven-gangs-recreate-whole-push
+      - eleven-gangs-recreate-whole-rollback-after-the-roll-pod-by-pod
+      - eleven-gangs-recreate-whole-rollback-as-the-first-gang-serves-pod-by-pod
+      - eleven-gangs-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod
+      - eleven-gangs-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - eleven-gangs-recreate-whole-rollback-as-the-whole-first-batch-has-new-pods
+      - eleven-gangs-recreate-whole-rollback-at-the-first-new-pod
+      - eleven-gangs-recreate-whole-rollback-before-the-first-new-pod-pod-by-pod
+      - eleven-gangs-recreate-whole-rollback-before-the-first-new-pod-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - five-gangs-recreate-whole-push
+      - five-gangs-recreate-whole-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - five-gangs-recreate-whole-rollback-at-the-first-new-pod
+      - five-gangs-recreate-whole-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - five-gangs-recreate-whole-runtime-edit
+      - five-gangs-recreate-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - forty-engines-recreate-ten-percent-four-step-canary
+      - forty-engines-recreate-ten-percent-four-step-canary-a-crash-at-every-start-before-the-push
+      - forty-engines-recreate-ten-percent-four-step-canary-a-node-lost-under-a-canary-pod-while-the-second-step-serves
+      - forty-engines-recreate-ten-percent-four-step-canary-first-canary-pod-cannot-pull-until-the-image-is-put-back
+      - forty-engines-recreate-ten-percent-four-step-canary-rolled-back-at-the-third-step
+      - forty-engines-recreate-ten-percent-four-step-canary-the-manager-restarted-while-the-second-step-serves
+      - forty-engines-recreate-three-percent-four-step-canary
+      - forty-engines-recreate-three-percent-four-step-canary-a-crash-at-every-start-before-the-push
+      - forty-engines-recreate-three-percent-four-step-canary-a-node-lost-under-a-canary-pod-while-the-second-step-serves
+      - forty-engines-recreate-three-percent-four-step-canary-first-canary-pod-cannot-pull-until-the-image-is-put-back
+      - forty-engines-recreate-three-percent-four-step-canary-rolled-back-at-the-third-step
+      - forty-engines-recreate-three-percent-four-step-canary-the-manager-restarted-while-the-second-step-serves
+      - one-engine-in-place-a-quarter-runtime-edit
+      - one-engine-recreate-a-quarter-push
+      - one-engine-recreate-a-quarter-rollback-at-the-first-new-pod
+      - one-engine-recreate-a-quarter-rollback-from-a-held-push
+      - one-engine-recreate-a-quarter-runtime-edit
+      - one-gang-of-three-workers-recreate-a-quarter-push
+      - one-gang-of-three-workers-recreate-a-quarter-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - one-gang-of-three-workers-recreate-a-quarter-rollback-at-the-first-new-pod
+      - one-gang-of-three-workers-recreate-a-quarter-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - one-gang-of-three-workers-recreate-a-quarter-rollback-before-the-first-new-pod-is-ready
+      - one-gang-of-three-workers-recreate-a-quarter-runtime-edit
+      - one-gang-of-three-workers-recreate-a-quarter-runtime-edit-the-manager-restarted-at-the-first-new-pod
+      - one-gang-recreate-whole-push
+      - one-gang-recreate-whole-push-a-stable-gang-worker-deleted-by-hand-at-the-first-new-pod
+      - one-gang-recreate-whole-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - one-gang-recreate-whole-rollback-as-the-first-gang-serves-pod-by-pod
+      - one-gang-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod
+      - one-gang-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - one-gang-recreate-whole-rollback-at-the-first-new-pod
+      - one-gang-recreate-whole-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - one-gang-recreate-whole-rollback-before-the-first-new-pod-is-ready
+      - one-gang-recreate-whole-rollback-before-the-first-new-pod-pod-by-pod
+      - one-gang-recreate-whole-rollback-before-the-first-new-pod-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - one-gang-recreate-whole-rollback-from-a-held-push
+      - one-gang-recreate-whole-runtime-edit
+      - one-gang-recreate-whole-runtime-edit-the-manager-restarted-at-the-first-new-pod
+      - six-engines-recreate-ten-percent-four-step-canary
+      - six-engines-recreate-ten-percent-four-step-canary-a-crash-at-every-start-before-the-push
+      - six-engines-recreate-ten-percent-four-step-canary-a-node-lost-under-a-canary-pod-while-the-second-step-serves
+      - six-engines-recreate-ten-percent-four-step-canary-first-canary-pod-cannot-pull-until-the-image-is-put-back
+      - six-engines-recreate-ten-percent-four-step-canary-rolled-back-at-the-third-step
+      - six-engines-recreate-ten-percent-four-step-canary-the-manager-restarted-while-the-second-step-serves
+      - six-engines-recreate-whole-push
+      - six-engines-recreate-whole-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - six-engines-recreate-whole-rollback-after-the-roll-pod-by-pod
+      - six-engines-recreate-whole-rollback-as-the-first-instance-serves-pod-by-pod
+      - six-engines-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod
+      - six-engines-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - six-engines-recreate-whole-rollback-as-the-whole-first-batch-has-new-pods
+      - six-engines-recreate-whole-rollback-at-the-first-new-pod
+      - six-engines-recreate-whole-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+      - six-engines-recreate-whole-runtime-edit
+      - six-engines-recreate-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - six-engines-recreate-whole-runtime-edit-a-node-lost-at-the-first-new-pod
+      - six-engines-recreate-whole-runtime-edit-the-manager-restarted-at-the-first-new-pod
+      - six-gangs-of-three-workers-recreate-a-quarter-push
+      - six-gangs-of-three-workers-recreate-a-quarter-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - six-gangs-of-three-workers-recreate-a-quarter-rollback-at-the-first-new-pod
+      - six-gangs-of-three-workers-recreate-a-quarter-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - six-gangs-of-three-workers-recreate-a-quarter-runtime-edit
+      - six-gangs-of-three-workers-recreate-a-quarter-runtime-edit-a-crash-at-every-start-before-the-change
+      - sixteen-engines-recreate-ten-percent-push
+      - sixteen-engines-recreate-ten-percent-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - sixteen-engines-recreate-ten-percent-rollback-as-the-first-instance-serves-pod-by-pod
+      - sixteen-engines-recreate-ten-percent-rollback-as-the-first-new-pod-is-listed-pod-by-pod
+      - sixteen-engines-recreate-ten-percent-rollback-as-the-first-new-pod-is-listed-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - sixteen-engines-recreate-ten-percent-rollback-as-the-whole-first-batch-has-new-pods
+      - sixteen-engines-recreate-ten-percent-rollback-at-the-first-new-pod
+      - sixteen-engines-recreate-ten-percent-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+      - sixteen-engines-recreate-ten-percent-runtime-edit
+      - ten-gangs-recreate-ten-percent-four-step-canary
+      - ten-gangs-recreate-ten-percent-four-step-canary-a-canary-gang-worker-deleted-by-hand-while-the-second-step-serves
+      - ten-gangs-recreate-ten-percent-four-step-canary-a-crash-at-every-start-before-the-push
+      - ten-gangs-recreate-ten-percent-four-step-canary-a-node-lost-under-a-canary-pod-while-the-second-step-serves
+      - ten-gangs-recreate-ten-percent-four-step-canary-first-canary-pod-cannot-pull-until-the-image-is-put-back
+      - ten-gangs-recreate-ten-percent-four-step-canary-rolled-back-at-the-third-step
+      - ten-gangs-recreate-ten-percent-four-step-canary-the-manager-restarted-while-the-second-step-serves
+      - ten-gangs-recreate-ten-percent-push
+      - ten-gangs-recreate-ten-percent-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - ten-gangs-recreate-ten-percent-rollback-as-the-first-gang-serves-pod-by-pod
+      - ten-gangs-recreate-ten-percent-rollback-as-the-first-new-pod-is-listed-pod-by-pod
+      - ten-gangs-recreate-ten-percent-rollback-as-the-first-new-pod-is-listed-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - ten-gangs-recreate-ten-percent-rollback-at-the-first-new-pod
+      - ten-gangs-recreate-ten-percent-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - ten-gangs-recreate-ten-percent-rollback-before-the-first-new-pod-pod-by-pod
+      - ten-gangs-recreate-ten-percent-rollback-before-the-first-new-pod-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - ten-gangs-recreate-ten-percent-runtime-edit
+      - ten-gangs-recreate-ten-percent-runtime-edit-a-crash-at-every-start-before-the-change
+      - ten-gangs-recreate-whole-push
+      - ten-gangs-recreate-whole-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - ten-gangs-recreate-whole-rollback-after-the-roll-pod-by-pod
+      - ten-gangs-recreate-whole-rollback-as-the-first-gang-serves-pod-by-pod
+      - ten-gangs-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod
+      - ten-gangs-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - ten-gangs-recreate-whole-rollback-as-the-whole-first-batch-has-new-pods
+      - ten-gangs-recreate-whole-rollback-at-the-first-new-pod
+      - ten-gangs-recreate-whole-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - ten-gangs-recreate-whole-rollback-before-the-first-new-pod-pod-by-pod
+      - ten-gangs-recreate-whole-rollback-before-the-first-new-pod-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - ten-gangs-recreate-whole-runtime-edit
+      - ten-gangs-recreate-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - thirteen-gangs-recreate-whole-push
+      - thirteen-gangs-recreate-whole-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - thirteen-gangs-recreate-whole-rollback-after-the-roll-pod-by-pod
+      - thirteen-gangs-recreate-whole-rollback-as-the-first-gang-serves-pod-by-pod
+      - thirteen-gangs-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod
+      - thirteen-gangs-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - thirteen-gangs-recreate-whole-rollback-as-the-whole-first-batch-has-new-pods
+      - thirteen-gangs-recreate-whole-rollback-at-the-first-new-pod
+      - thirteen-gangs-recreate-whole-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - thirteen-gangs-recreate-whole-rollback-before-the-first-new-pod-pod-by-pod
+      - thirteen-gangs-recreate-whole-rollback-before-the-first-new-pod-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - thirteen-gangs-recreate-whole-runtime-edit
+      - thirteen-gangs-recreate-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - three-gangs-of-seven-workers-recreate-a-quarter-push
+      - three-gangs-of-seven-workers-recreate-a-quarter-rollback-at-the-first-new-pod
+      - three-gangs-of-three-workers-recreate-a-quarter-push
+      - three-gangs-of-three-workers-recreate-a-quarter-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - three-gangs-of-three-workers-recreate-a-quarter-rollback-at-the-first-new-pod
+      - three-gangs-of-three-workers-recreate-a-quarter-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - three-gangs-of-three-workers-recreate-a-quarter-runtime-edit
+      - three-gangs-of-three-workers-recreate-a-quarter-runtime-edit-a-crash-at-every-start-before-the-change
+      - twelve-gangs-recreate-ten-percent-push
+      - twelve-gangs-recreate-ten-percent-push-a-crash-at-every-start-before-the-change
+      - twelve-gangs-recreate-ten-percent-push-a-stable-gang-worker-deleted-by-hand-at-the-first-new-pod
+      - twelve-gangs-recreate-ten-percent-rollback-at-the-first-new-pod
+      - twelve-gangs-recreate-ten-percent-rollback-from-a-held-push
+      - twelve-gangs-recreate-ten-percent-runtime-edit
+      - twelve-gangs-recreate-twenty-percent-push
+      - twelve-gangs-recreate-twenty-percent-push-a-node-lost-at-the-first-new-pod
+      - twelve-gangs-recreate-twenty-percent-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - twelve-gangs-recreate-twenty-percent-rollback-at-the-first-new-pod
+      - twelve-gangs-recreate-twenty-percent-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - twelve-gangs-recreate-twenty-percent-rollback-at-the-first-new-pod-the-manager-restarted-while-settling
+      - twelve-gangs-recreate-twenty-percent-runtime-edit
+      - twelve-gangs-recreate-twenty-percent-runtime-edit-a-crash-at-every-start-before-the-change
+      - twenty-five-gangs-recreate-whole-push
+      - twenty-five-gangs-recreate-whole-push-a-stable-gang-worker-deleted-by-hand-at-the-first-new-pod
+      - twenty-five-gangs-recreate-whole-rollback-after-the-roll-pod-by-pod
+      - twenty-five-gangs-recreate-whole-rollback-as-the-first-gang-serves-pod-by-pod
+      - twenty-five-gangs-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod
+      - twenty-five-gangs-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - twenty-five-gangs-recreate-whole-rollback-as-the-whole-first-batch-has-new-pods
+      - twenty-five-gangs-recreate-whole-rollback-at-the-first-new-pod
+      - twenty-five-gangs-recreate-whole-rollback-from-a-held-push
+      - twenty-five-gangs-recreate-whole-runtime-edit
+      - twenty-five-gangs-recreate-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - twenty-gangs-recreate-ten-percent-four-step-canary
+      - twenty-gangs-recreate-ten-percent-four-step-canary-a-canary-gang-worker-deleted-by-hand-while-the-second-step-serves
+      - twenty-gangs-recreate-ten-percent-four-step-canary-a-crash-at-every-start-before-the-push
+      - twenty-gangs-recreate-ten-percent-four-step-canary-a-node-lost-under-a-canary-pod-while-the-second-step-serves
+      - twenty-gangs-recreate-ten-percent-four-step-canary-first-canary-pod-cannot-pull-until-the-image-is-put-back
+      - twenty-gangs-recreate-ten-percent-four-step-canary-rolled-back-at-the-third-step
+      - twenty-gangs-recreate-ten-percent-four-step-canary-the-manager-restarted-while-the-second-step-serves
+      - two-gangs-of-seven-workers-recreate-a-quarter-push
+      - two-gangs-of-seven-workers-recreate-a-quarter-rollback-at-the-first-new-pod
+      - two-gangs-of-three-workers-recreate-a-quarter-push
+      - two-gangs-of-three-workers-recreate-a-quarter-rollback-at-the-first-new-pod
+      - two-gangs-recreate-whole-push
+      - two-gangs-recreate-whole-rollback-after-the-roll-pod-by-pod
+      - two-gangs-recreate-whole-rollback-as-the-first-gang-serves-pod-by-pod
+      - two-gangs-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod
+      - two-gangs-recreate-whole-rollback-as-the-first-new-pod-is-listed-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+      - two-gangs-recreate-whole-rollback-as-the-whole-first-batch-has-new-pods
+      - two-gangs-recreate-whole-rollback-at-the-first-new-pod
+      - two-gangs-recreate-whole-rollback-before-the-first-new-pod-pod-by-pod
+      - two-gangs-recreate-whole-rollback-before-the-first-new-pod-pod-by-pod-the-service-lists-each-pod-a-pass-after-it-reports-ready
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - eight-gangs-surge-ten-percent-push
+      - eight-gangs-surge-ten-percent-rollback-at-the-first-new-pod
+      - eight-gangs-surge-ten-percent-runtime-edit
+      - four-gangs-surge-whole-push
+      - four-gangs-surge-whole-rollback-at-the-first-new-pod
+      - four-gangs-surge-whole-runtime-edit
+      - six-gangs-surge-whole-push
+      - six-gangs-surge-whole-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - six-gangs-surge-whole-push-the-manager-restarted-at-the-first-new-pod
+      - six-gangs-surge-whole-rollback-at-the-first-new-pod
+      - six-gangs-surge-whole-rollback-at-the-first-new-pod-a-node-lost-while-settling
+      - six-gangs-surge-whole-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - six-gangs-surge-whole-runtime-edit
+      - six-gangs-surge-whole-runtime-edit-a-crash-at-every-start-before-the-change
+      - ten-gangs-surge-whole-push
+      - ten-gangs-surge-whole-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - ten-gangs-surge-whole-rollback-at-the-first-new-pod
+      - ten-gangs-surge-whole-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+      - ten-gangs-surge-whole-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - ten-gangs-surge-whole-runtime-edit
+      - twelve-gangs-surge-ten-percent-push
+      - twelve-gangs-surge-ten-percent-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - twelve-gangs-surge-ten-percent-rollback-at-the-first-new-pod
+      - twelve-gangs-surge-ten-percent-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+      - twelve-gangs-surge-ten-percent-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - twelve-gangs-surge-ten-percent-runtime-edit
+      - twelve-gangs-surge-ten-percent-runtime-edit-a-crash-at-every-start-before-the-change
+      - twelve-gangs-surge-ten-percent-runtime-edit-a-node-lost-at-the-first-new-pod
+      - twelve-gangs-surge-ten-percent-runtime-edit-the-manager-restarted-at-the-first-new-pod
+      - two-gangs-surge-whole-push
+      - two-gangs-surge-whole-push-first-new-pod-cannot-pull-until-the-image-is-put-back
+      - two-gangs-surge-whole-rollback-at-the-first-new-pod
+      - two-gangs-surge-whole-rollback-at-the-first-new-pod-a-stable-gang-worker-deleted-by-hand-while-settling
+      - two-gangs-surge-whole-runtime-edit
+      - two-gangs-surge-whole-runtime-edit-a-crash-at-every-start-before-the-change
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - five-routers-surge-ten-percent-five-step-canary
+      - five-routers-surge-ten-percent-five-step-canary-each-new-pod-ready-a-pass-later
+      - four-routers-surge-ten-percent-five-step-canary
+      - four-routers-surge-ten-percent-five-step-canary-each-new-pod-ready-a-pass-later
+      - one-router-under-restart-policy-none-surge-a-quarter-with-a-quarter-unavailable-runtime-edit
+      - one-router-under-restart-policy-none-surge-a-quarter-with-a-quarter-unavailable-runtime-edit-the-new-pod-ready-a-pass-later
+      - ten-routers-surge-ten-percent-five-step-canary
+      - ten-routers-surge-ten-percent-five-step-canary-each-new-pod-ready-a-pass-later
+      - three-routers-under-restart-policy-none-surge-ten-percent-five-step-canary
+      - three-routers-under-restart-policy-none-surge-ten-percent-five-step-canary-each-new-pod-ready-a-pass-later
+  - class: "I4/ready-row-dark[pod-ready-pending]"
+    means: "the engine promotes on ContainersReady plus its own serving mark; the kubelet folds the gate into PodReady a pass later"
+    scenarios:
+      - forty-engines-recreate-ten-percent-four-step-canary-a-node-lost-under-a-canary-pod-while-the-second-step-serves
+      - forty-engines-recreate-ten-percent-scaled-up-to-forty-one-a-node-lost-while-settling
+      - forty-engines-recreate-three-percent-four-step-canary-a-node-lost-under-a-canary-pod-while-the-second-step-serves
+      - forty-engines-recreate-three-percent-scaled-up-to-forty-one-a-node-lost-while-settling
+      - one-engine-in-place-a-quarter-scaled-up-to-two-a-node-lost-while-settling
+      - one-engine-recreate-a-quarter-scaled-up-to-two-a-node-lost-while-settling
+      - six-engines-recreate-ten-percent-four-step-canary-a-node-lost-under-a-canary-pod-while-the-second-step-serves
+      - six-engines-recreate-ten-percent-scaled-up-to-seven-a-node-lost-while-settling
+      - six-engines-recreate-whole-runtime-edit-a-node-lost-at-the-first-new-pod
+      - six-engines-recreate-whole-scaled-up-to-seven-a-node-lost-while-settling
+      - sixteen-engines-recreate-ten-percent-scaled-down-to-fifteen-a-node-lost-while-settling
+      - twelve-engines-recreate-ten-percent-scaled-up-to-thirteen-a-node-lost-while-settling
+  - class: "I5/identity-writes[Update/GangSurgeTarget>Update/GangSurgeTargetCleanup>removed]"
+    means: "a gang surge given up claims its record as a cleanup and, with nothing left to retire, removes it in the same pass"
+    scenarios:
+      - ten-gangs-surge-whole-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+      - twelve-gangs-surge-ten-percent-rollback-at-the-first-new-pod-a-crash-at-every-start-before-the-change
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain]"
+    means: "replicas dropped while a gang was being rebuilt; the serving gang the scale retires is admitted to delete only once the rebuilt gang serves, so its pods stand beside the kept gangs' for the length of its drain; or a plain scale-down whose retired Instances drain beyond the new count plus maxSurge; a scale-down transient, not a defect"
+    scenarios:
+      - five-gangs-recreate-whole-scaled-down-to-four
+      - five-gangs-recreate-whole-scaled-down-to-four-the-manager-restarted-while-settling
+      - forty-engines-recreate-ten-percent-scaled-down-to-thirty-nine
+      - forty-engines-recreate-ten-percent-scaled-down-to-thirty-nine-the-deleted-pod-listed-for-a-pass
+      - forty-engines-recreate-ten-percent-scaled-down-to-thirty-nine-the-manager-back-after-the-pod-is-gone
+      - forty-engines-recreate-ten-percent-scaled-down-to-thirty-nine-the-manager-back-before-the-pod-is-gone
+      - forty-engines-recreate-ten-percent-scaled-down-to-thirty-nine-the-manager-restarted-after-the-scale
+      - forty-engines-recreate-ten-percent-scaled-down-to-thirty-nine-the-manager-restarted-before-rotation-out
+      - forty-engines-recreate-ten-percent-scaled-down-to-thirty-nine-the-manager-restarted-before-the-delete
+      - forty-engines-recreate-ten-percent-scaled-down-to-thirty-nine-the-manager-restarted-while-settling
+      - forty-engines-recreate-three-percent-scaled-down-to-thirty-nine
+      - forty-engines-recreate-three-percent-scaled-down-to-thirty-nine-the-deleted-pod-listed-for-a-pass
+      - forty-engines-recreate-three-percent-scaled-down-to-thirty-nine-the-manager-back-after-the-pod-is-gone
+      - forty-engines-recreate-three-percent-scaled-down-to-thirty-nine-the-manager-back-before-the-pod-is-gone
+      - forty-engines-recreate-three-percent-scaled-down-to-thirty-nine-the-manager-restarted-after-the-scale
+      - forty-engines-recreate-three-percent-scaled-down-to-thirty-nine-the-manager-restarted-before-rotation-out
+      - forty-engines-recreate-three-percent-scaled-down-to-thirty-nine-the-manager-restarted-before-the-delete
+      - forty-engines-recreate-three-percent-scaled-down-to-thirty-nine-the-manager-restarted-while-settling
+      - six-engines-recreate-ten-percent-scaled-down-to-five
+      - six-engines-recreate-ten-percent-scaled-down-to-five-the-deleted-pod-listed-for-a-pass
+      - six-engines-recreate-ten-percent-scaled-down-to-five-the-manager-back-after-the-pod-is-gone
+      - six-engines-recreate-ten-percent-scaled-down-to-five-the-manager-back-before-the-pod-is-gone
+      - six-engines-recreate-ten-percent-scaled-down-to-five-the-manager-restarted-after-the-scale
+      - six-engines-recreate-ten-percent-scaled-down-to-five-the-manager-restarted-before-rotation-out
+      - six-engines-recreate-ten-percent-scaled-down-to-five-the-manager-restarted-before-the-delete
+      - six-engines-recreate-ten-percent-scaled-down-to-five-the-manager-restarted-while-settling
+      - six-engines-recreate-whole-scaled-down-to-five
+      - six-engines-recreate-whole-scaled-down-to-five-the-deleted-pod-listed-for-a-pass
+      - six-engines-recreate-whole-scaled-down-to-five-the-manager-back-after-the-pod-is-gone
+      - six-engines-recreate-whole-scaled-down-to-five-the-manager-back-before-the-pod-is-gone
+      - six-engines-recreate-whole-scaled-down-to-five-the-manager-restarted-after-the-scale
+      - six-engines-recreate-whole-scaled-down-to-five-the-manager-restarted-before-rotation-out
+      - six-engines-recreate-whole-scaled-down-to-five-the-manager-restarted-before-the-delete
+      - six-engines-recreate-whole-scaled-down-to-five-the-manager-restarted-while-settling
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five-the-deleted-gang-listed-for-a-pass
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five-the-manager-back-after-the-gang-is-gone
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five-the-manager-back-before-the-gang-is-gone
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five-the-manager-back-with-half-the-gang-gone
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five-the-manager-restarted-after-the-scale
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five-the-manager-restarted-before-rotation-out
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five-the-manager-restarted-before-the-delete
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five-the-manager-restarted-between-two-deletes
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five-the-manager-restarted-between-two-gate-writes
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five-the-manager-restarted-between-two-gate-writes-and-the-leader-left-rotation-first
+      - six-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-five-the-manager-restarted-while-settling
+      - sixteen-engines-recreate-ten-percent-scaled-down-to-fifteen
+      - sixteen-engines-recreate-ten-percent-scaled-down-to-fifteen-a-node-lost-while-settling
+      - sixteen-engines-recreate-ten-percent-scaled-down-to-fifteen-the-deleted-pod-listed-for-a-pass
+      - sixteen-engines-recreate-ten-percent-scaled-down-to-fifteen-the-manager-back-after-the-pod-is-gone
+      - sixteen-engines-recreate-ten-percent-scaled-down-to-fifteen-the-manager-back-before-the-pod-is-gone
+      - sixteen-engines-recreate-ten-percent-scaled-down-to-fifteen-the-manager-restarted-after-the-scale
+      - sixteen-engines-recreate-ten-percent-scaled-down-to-fifteen-the-manager-restarted-before-rotation-out
+      - sixteen-engines-recreate-ten-percent-scaled-down-to-fifteen-the-manager-restarted-before-the-delete
+      - sixteen-engines-recreate-ten-percent-scaled-down-to-fifteen-the-manager-restarted-while-settling
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine-the-deleted-gang-listed-for-a-pass
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine-the-manager-back-after-the-gang-is-gone
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine-the-manager-back-before-the-gang-is-gone
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine-the-manager-back-with-half-the-gang-gone
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine-the-manager-restarted-after-the-scale
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine-the-manager-restarted-before-rotation-out
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine-the-manager-restarted-before-the-delete
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine-the-manager-restarted-between-two-deletes
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine-the-manager-restarted-between-two-gate-writes
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine-the-manager-restarted-between-two-gate-writes-and-the-leader-left-rotation-first
+      - ten-gangs-recreate-ten-percent-scaled-down-to-nine-the-manager-restarted-while-settling
+      - ten-gangs-recreate-whole-scaled-down-to-nine
+      - ten-gangs-recreate-whole-scaled-down-to-nine-the-deleted-gang-listed-for-a-pass
+      - ten-gangs-recreate-whole-scaled-down-to-nine-the-manager-back-after-the-gang-is-gone
+      - ten-gangs-recreate-whole-scaled-down-to-nine-the-manager-back-before-the-gang-is-gone
+      - ten-gangs-recreate-whole-scaled-down-to-nine-the-manager-back-with-half-the-gang-gone
+      - ten-gangs-recreate-whole-scaled-down-to-nine-the-manager-restarted-after-the-scale
+      - ten-gangs-recreate-whole-scaled-down-to-nine-the-manager-restarted-before-rotation-out
+      - ten-gangs-recreate-whole-scaled-down-to-nine-the-manager-restarted-before-the-delete
+      - ten-gangs-recreate-whole-scaled-down-to-nine-the-manager-restarted-between-two-deletes
+      - ten-gangs-recreate-whole-scaled-down-to-nine-the-manager-restarted-between-two-gate-writes
+      - ten-gangs-recreate-whole-scaled-down-to-nine-the-manager-restarted-between-two-gate-writes-and-the-leader-left-rotation-first
+      - ten-gangs-recreate-whole-scaled-down-to-nine-the-manager-restarted-while-settling
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-a-node-lost-while-settling
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-the-deleted-gang-listed-for-a-pass
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-the-manager-back-after-the-gang-is-gone
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-the-manager-back-before-the-gang-is-gone
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-the-manager-back-with-half-the-gang-gone
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-the-manager-restarted-after-the-scale
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-the-manager-restarted-before-rotation-out
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-the-manager-restarted-before-the-delete
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-the-manager-restarted-between-two-deletes
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-the-manager-restarted-between-two-gate-writes
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-the-manager-restarted-between-two-gate-writes-and-the-leader-left-rotation-first
+      - thirteen-gangs-recreate-whole-scaled-down-to-twelve-the-manager-restarted-while-settling
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two-the-deleted-gang-listed-for-a-pass
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two-the-manager-back-after-the-gang-is-gone
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two-the-manager-back-before-the-gang-is-gone
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two-the-manager-back-with-half-the-gang-gone
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two-the-manager-restarted-after-the-scale
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two-the-manager-restarted-before-rotation-out
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two-the-manager-restarted-before-the-delete
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two-the-manager-restarted-between-two-deletes
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two-the-manager-restarted-between-two-gate-writes
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two-the-manager-restarted-between-two-gate-writes-and-the-leader-left-rotation-first
+      - three-gangs-of-three-workers-recreate-a-quarter-scaled-down-to-two-the-manager-restarted-while-settling
+      - twelve-engines-recreate-ten-percent-scaled-down-to-eleven
+      - twelve-engines-recreate-ten-percent-scaled-down-to-eleven-the-deleted-pod-listed-for-a-pass
+      - twelve-engines-recreate-ten-percent-scaled-down-to-eleven-the-manager-back-after-the-pod-is-gone
+      - twelve-engines-recreate-ten-percent-scaled-down-to-eleven-the-manager-back-before-the-pod-is-gone
+      - twelve-engines-recreate-ten-percent-scaled-down-to-eleven-the-manager-restarted-after-the-scale
+      - twelve-engines-recreate-ten-percent-scaled-down-to-eleven-the-manager-restarted-before-rotation-out
+      - twelve-engines-recreate-ten-percent-scaled-down-to-eleven-the-manager-restarted-before-the-delete
+      - twelve-engines-recreate-ten-percent-scaled-down-to-eleven-the-manager-restarted-while-settling
+      - twelve-gangs-recreate-ten-percent-scaled-down-to-eleven
+      - twelve-gangs-recreate-ten-percent-scaled-down-to-eleven-the-manager-restarted-while-settling
+      - twelve-gangs-recreate-twenty-percent-scaled-down-to-eleven
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four-the-deleted-gang-listed-for-a-pass
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four-the-manager-back-after-the-gang-is-gone
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four-the-manager-back-before-the-gang-is-gone
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four-the-manager-back-with-half-the-gang-gone
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four-the-manager-restarted-after-the-scale
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four-the-manager-restarted-before-rotation-out
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four-the-manager-restarted-before-the-delete
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four-the-manager-restarted-between-two-deletes
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four-the-manager-restarted-between-two-gate-writes
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four-the-manager-restarted-between-two-gate-writes-and-the-leader-left-rotation-first
+      - twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four-the-manager-restarted-while-settling
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen-the-deleted-gang-listed-for-a-pass
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen-the-manager-back-after-the-gang-is-gone
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen-the-manager-back-before-the-gang-is-gone
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen-the-manager-back-with-half-the-gang-gone
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen-the-manager-restarted-after-the-scale
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen-the-manager-restarted-before-rotation-out
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen-the-manager-restarted-before-the-delete
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen-the-manager-restarted-between-two-deletes
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen-the-manager-restarted-between-two-gate-writes
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen-the-manager-restarted-between-two-gate-writes-and-the-leader-left-rotation-first
+      - twenty-gangs-recreate-ten-percent-scaled-down-to-nineteen-the-manager-restarted-while-settling

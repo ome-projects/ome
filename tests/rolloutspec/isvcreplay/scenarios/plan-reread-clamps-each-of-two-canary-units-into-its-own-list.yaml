@@ -1,0 +1,95 @@
+scenario: plan-reread-clamps-each-of-two-canary-units-into-its-own-list
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Serving/Manual/plan.repin[raise]/before
+  - run/Open/spec.revision[new]/before
+  - run/RepinPending/verb.repin[matching]/before
+intentional: >-
+  one service runs two canary groups, the router's two manual steps of 50
+  and 100 percent and the engine's four of 10, 30, 60 and 100 percent over
+  ten Instances; both are pushed in one edit and both first steps serve; the
+  operator promotes the engine, whose second step serves three Instances at
+  30 percent; the operator then shrinks both lists, the router's to its final
+  step and the engine's to 10 and 100 percent, and asks for the plan to be
+  read again: each unit is clamped against the list it ran under, the router
+  at its first step and the engine at its second, and each kept step would
+  raise traffic, so both units hold before the raise until a promote
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 10, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [router]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {}}
+            - {capacity: "100%", traffic: 100}
+      - components: [engine]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {}}
+            - {capacity: "30%", traffic: 30, pause: {}}
+            - {capacity: "60%", traffic: 60, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service of two routers and ten engines; both units read Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens over both units and each starts at step 0, which stages one router and one engine Instance
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: both staged Instances are Ready; the router serves one Instance at 50 percent and the engine one at 10 percent, each under its manual hold
+    events:
+      - capacity.reached: {component: router}
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes the engine; its record advances to the second step, which stages two more Instances
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: the next pass projects the second step's partition, seven Instances held on version 1
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 7
+    note: both staged engines are Ready; the engine's second step serves three Instances at 30 percent under its manual hold while the router still serves its first step
+    events:
+      - clock.advance: 1m
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the operator shrinks both lists, the router's to its final step alone and the engine's to 10 and 100 percent; the recorded plan continues and the drift is reported
+    events:
+      - clock.advance: 1m
+      - spec.planEdit: {groups: [{components: [router], canary: {steps: [{capacity: "100%", traffic: 100}]}}, {components: [engine], canary: {scaleDownDelaySeconds: 600, steps: [{capacity: "10%", traffic: 10, pause: {}}, {capacity: "100%", traffic: 100}]}}]}
+  - tick: 9
+    note: the plan is read again; the router's kept first step is now its only step at 100 percent, above the 50 on record, and the engine's kept second step is now its final step at 100 percent, above the 30 on record, so both units hold before the raise with their splits where they were; the engine's partition moves to the final step's one held Instance, so six more engines rebuild on version 2
+    events:
+      - clock.advance: 10s
+      - plan.repin[raise]
+  - tick: 10
+    note: the next pass finds both holds standing; the rebuilt engines are still coming up
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 11
+    note: the rebuilt engines are Ready; the engine holds at 30 percent and the router at 50
+    events:
+      - clock.advance: 1m
+      - capacity.reached: {component: engine}
+  - tick: 12
+    note: eleven minutes later nothing has moved without a promote; neither unit is done
+    events:
+      - clock.advance: 11m
+      - ctrl.resync

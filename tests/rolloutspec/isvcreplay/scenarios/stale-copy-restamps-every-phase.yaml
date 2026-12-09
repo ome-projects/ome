@@ -1,0 +1,106 @@
+scenario: stale-copy-restamps-every-phase
+cells:
+  - coordination/Surging/ctrl.staleRead[phaseRegressed]/before
+  - coordination/Shifting/ctrl.staleRead[phaseRegressed]/before
+  - coordination/ScalingDown/ctrl.staleRead[phaseRegressed]/before
+  - coordination/Waiting/ctrl.staleRead[phaseRegressed]/before
+  - coordination/Idle/ctrl.staleRead[phaseRegressed]/before
+  - coordination/Failed/ctrl.staleRead[phaseRegressed]/before
+  - coordination/Paused/ctrl.staleRead[phaseRegressed]/before
+  - coordination/Surging/flush.staleOverwrite/before
+  - coordination/Shifting/flush.staleOverwrite/before
+  - coordination/ScalingDown/flush.staleOverwrite/before
+  - coordination/Waiting/flush.staleOverwrite/before
+  - coordination/Idle/flush.staleOverwrite/before
+  - coordination/Failed/flush.staleOverwrite/before
+  - coordination/Paused/flush.staleOverwrite/before
+  - coordination/Waiting/member.readyOnTarget/boundary@T-waiting-scalingdown
+  - coordination/Idle/member.failed/after@T-idle-failed
+  - coordination/Failed/spec.pause/after@T-failed-paused
+  - coordination/Failed/member.recovered/after@T-failed-paused
+  - coordination/Idle/member.targetChanged[first]/boundary@T-idle-surging
+  - coordination/ScalingDown/member.capacityLost[newRevision]/before
+  - coordination/ScalingDown/member.converged/boundary@T-sd-idle
+intentional: >-
+  Two engines roll to version 2. When OME reads an older copy, it computes
+  the current phase from the replicas. The status keeps the time the live
+  group entered that phase. The repeated Shifting and Failed passes emit
+  their events again. At the run close, the group stays Idle.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the group is first observed Idle
+  - tick: 2
+    note: the template edit lands; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: The pass reads the copy from before Surging. The write that opens the run keeps the live group and its time.
+    events:
+      - clock.advance: 1m
+      - ctrl.staleRead[phaseRegressed]
+  - tick: 4
+    note: Instance 0 is rebuilt on the new revision and Ready while Instance 1 still serves the old one; the pass reads Shifting
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 5
+    note: The older copy makes the pass report Shifting again. Status keeps the time the group first entered Shifting.
+    events:
+      - clock.advance: 1m
+      - ctrl.staleRead[phaseRegressed]
+  - tick: 6
+    note: the new pod of Instance 0 leaves readiness; the next pass reads Waiting
+    events:
+      - member.capacityLost[newRevision]: {component: engine, index: 0}
+  - tick: 7
+    note: The pass computes Waiting from the older copy. Status keeps the time the group first entered Waiting.
+    events:
+      - clock.advance: 1m
+      - ctrl.staleRead[phaseRegressed]
+  - tick: 8
+    note: the pod of Instance 0 is Ready again and Instance 1 is rebuilt on the new revision with its old pod gone; the pass reads ScalingDown, between the replica's row write and the promotion its rows have earned
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 9
+    note: the replica promotes its current revision; the group reads Idle
+    events:
+      - member.converged: {component: engine}
+  - tick: 10
+    note: The pass reports the run close again. The group stays Idle with its first transition time.
+    events:
+      - clock.advance: 1m
+      - ctrl.staleRead[phaseRegressed]
+  - tick: 11
+    note: a row reads Failed after the Idle write; the next pass reads Failed
+    events:
+      - member.failed: {component: engine, index: 0}
+  - tick: 12
+    note: The pass reports the failure again. Status keeps the time the group first entered Failed.
+    events:
+      - clock.advance: 1m
+      - ctrl.staleRead[phaseRegressed]
+  - tick: 13
+    note: the operator pauses the rollout while the row is Failed; the pause outranks the failure
+    events:
+      - spec.pause
+  - tick: 14
+    note: The pass computes Paused from the older copy. Status keeps the time the group first entered Paused.
+    events:
+      - clock.advance: 1m
+      - ctrl.staleRead[phaseRegressed]
+  - tick: 15
+    note: the row recovers and the pause is removed; the group reads Idle
+    events:
+      - member.recovered: {component: engine, index: 0}
+      - spec.unpause

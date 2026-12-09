@@ -1,0 +1,128 @@
+scenario: engine-gangs-surge-beside-four-decoders-under-ratio-tolerance-twenty
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/ratio.met/before
+  - coordination/ScalingDown/member.converged/before
+intentional: >-
+  the whole-service view of an engine of four gangs rolled under
+  SurgeThenDrain beside four single-pod decoders, in one rollingUpdate group
+  under maintainRatio at tolerance 20 that names no budget; a gang cannot
+  swap one pod, so each gang surge builds its whole replacement as a row of
+  its own at the first free index (4, then 5, 6 and 7) beside the gang it
+  replaces, and the replica publishes five rows for four gangs while a pair
+  stands and counts five serving once the replacement is Ready beside its
+  source; the fleet still serves four gangs beside four decoders, the
+  replacement and its source being one Instance, so the group's skew signal
+  reads the pair once and the step it proposes as a quarter of the four gangs
+  the spec asks for, and no RatioSkewRejected event is recorded on any pass;
+  the two sides move in step, one Instance each per pair, so the version check
+  never holds either; the stand-in publishes one pod per Instance, and what
+  makes a gang here is that shape of its surge; the group reads Surging while
+  the first pair stands, ScalingDown from the first promoted Instances on,
+  Shifting once the last old pods have left, and Idle when both members
+  converge
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; four gangs and four decoders serve version 1 and the group is first observed Idle with its reference at 4:4
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan; no replacement starts before that
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the first pair opens on both sides; gang 0 builds its replacement as row 4 and the replica publishes five rows, and decoder 0's new pod starts beside its old one and is Ready within the tick, a single pod coming up faster than a gang
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 4}
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 5
+    note: the replacement gang at row 4 is Ready and serves beside gang 0, so the engine's replica counts five serving for four gangs; neither side has promoted anything, and the group records no skew on 4:4
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+  - tick: 6
+    note: gang 0 leaves and row 4 is promoted in its place, the replica publishing four rows again; decoder 0's old pod leaves; one Instance of each side is on version 2 and the group reads ScalingDown
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 7
+    note: the second pair opens; gang 1 builds its replacement as row 5 and decoder 1's new pod starts and is Ready
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1, replacement: 5}
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 8
+    note: the replacement gang at row 5 is Ready; five engine rows serve beside four decoders again
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+  - tick: 9
+    note: gang 1 and decoder 1's old pod leave; two Instances of each side are on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 10
+    note: the third pair opens at row 6 and on decoder 2, whose new pod is Ready
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2, replacement: 6}
+      - member.surgePodCreated: {component: decoder, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 2}
+  - tick: 11
+    note: the replacement gang at row 6 is Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+  - tick: 12
+    note: gang 2 and decoder 2's old pod leave; three Instances of each side are on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 13
+    note: the fourth pair opens at row 7 and on decoder 3, whose new pod is Ready
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3, replacement: 7}
+      - member.surgePodCreated: {component: decoder, index: 3}
+      - member.readyOnTarget: {component: decoder, index: 3}
+  - tick: 14
+    note: the replacement gang at row 7 is Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 7}
+  - tick: 15
+    note: the last old gang and decoder 3's old pod leave; rows 4 to 7 and the four decoders serve version 2 and no old pod remains
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 16
+    note: both members converge and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 17
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

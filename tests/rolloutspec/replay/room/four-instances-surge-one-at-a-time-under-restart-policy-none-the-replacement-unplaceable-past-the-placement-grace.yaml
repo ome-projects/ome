@@ -1,0 +1,9 @@
+scenario: four-instances-surge-one-at-a-time-under-restart-policy-none-the-replacement-unplaceable-past-the-placement-grace
+room:
+  # The cluster's spare room is left alone, so the walk names no number of
+  # places. The taint stands as the walk starts and stays to its end: the
+  # first replacement and the one built after it both wait.
+  others:
+    - who: a NoSchedule taint on every node
+      takes: all
+      from: 0

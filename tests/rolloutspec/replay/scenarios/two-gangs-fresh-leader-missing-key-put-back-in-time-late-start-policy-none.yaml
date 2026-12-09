@@ -1,0 +1,85 @@
+scenario: two-gangs-fresh-leader-missing-key-put-back-in-time-late-start-policy-none
+cells:
+  - instance/Ready/pod.ready[source]/before
+  - instance/Ready/timer.retryAt/before
+intentional: >-
+  Two gangs serve version 1 under restart policy None. Each gang is one leader
+  and one worker, and only the leader reads the key. They turned Ready five
+  seconds ago when the ConfigMap key the runner of the leader pod of gang 1
+  reads is removed and the runner restarted, so it waits in
+  CreateContainerConfigError. The key is put back twenty seconds after the wait
+  showed, but the kubelet starts the runner only after the leader's first
+  minute. At that minute OME counts one failed attempt on the version's retry
+  record and rebuilds nothing. The retry record is the count of failed starts
+  OME keeps per version. The same pod then serves again. OME reads an Instance
+  whose runner restarted as serving again only once it has held Ready for one
+  minute, so the status names gang 1 as not serving until then. At the retry
+  time nothing is rebuilt, and OME removes the record when the minute is over.
+  The other gang keeps its pods, no new revision appears and nothing surges.
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+    migrationMode: Auto
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "Two gangs serve version 1 under restart policy None. Their pods are fifteen seconds old and have just turned Ready. Nothing rolls."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The ConfigMap key the runner of the leader pod of gang 1 reads is removed and the runner is restarted. Its next start waits in CreateContainerConfigError and the pod leaves the endpoints. The leader is twenty seconds old, inside the one-minute grace a pod gets to come up, and this policy rebuilds nothing on a restart. The row stays Ready and records the runner's exit."
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 1, runner: leader}, message: "couldn't find key value in ConfigMap"}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: "Twenty seconds on, the wait has held for the settle window and the key is put back. The leader is forty seconds old and nothing has rebuilt it."
+    events:
+      - clock.advance: 20s
+  - tick: 4
+    note: "Twenty seconds on, the leader is one minute old and still shows the wait, because the kubelet has not tried again yet. A pod held past its grace so soon after Ready reads as a failed start of this version. OME counts one failed attempt on this version's retry record and sets the next attempt one minute out. The retry record is the count of failed starts OME keeps per version. Nothing is rebuilt."
+    events:
+      - clock.advance: 20s
+  - tick: 5
+    note: "Five seconds on, the kubelet's retry starts the runner on the same pod and it passes readiness. Gang 1 serves again. OME reads an Instance whose runner restarted as serving again only once it has held Ready for one minute, so the status still names gang 1 as not serving behind the retry wait."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: "At the retry time the pass finds no rebuild owed under this policy and rebuilds nothing. It asks for the next pass four seconds on, when the leader has held Ready for a minute."
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 7
+    note: "Five seconds on, the minute is over. OME removes the retry record and nothing is held."
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "A pass that writes nothing. Two gangs serve version 1 and nothing is held."
+    events:
+      - clock.advance: 5s

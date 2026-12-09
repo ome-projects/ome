@@ -1,0 +1,310 @@
+scenario: prefill-decode-surge-fifteen-fifteen-resized-to-thirty-ten-while-rotating
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/spec.replicas[up]/before
+  - coordination/ScalingDown/spec.replicas[down]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - coordination/Waiting/ratio.batchWait[previousBatch]/before
+intentional: >-
+  the even reference shape of 15 prefill beside 15 decode, both
+  SurgeThenDrain at maxSurge 10 percent, in one rollingUpdate group with
+  maintainRatio at tolerance 20, pushed to version 2 and resized to 30
+  prefill and 10 decode while the second batch is open; both sides step, so
+  the batch step paces the group and the ratio version check and tolerance are not
+  consulted for either side: the fifteen new prefill Instances come up on
+  version 2 and count as prefill starts, the prefill side's next batch then
+  waits for the decode side to serve its sixth batch, the decode side walks
+  one Instance a batch to ten, and the prefill side finishes after it with
+  no hold left standing; the ratio anchor follows the resize to 30:10 on the
+  pass that sees it, the batch step does not read it, and what the group's
+  own ratio evaluation says against it is what the trace records; the member
+  stand-in counts a new Instance on the target from the moment its row
+  exists, where the engine counts it once it serves a few passes later
+initial:
+  service:
+    components:
+      engine: {replicas: 15, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 15, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: "10%"}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 15 prefill pods and 15 decode pods serve version 1 and the group is first observed Idle with its ratio anchor at 15:15
+  - tick: 2
+    note: version 2 is pushed on both templates; both sides step by 10 percent, 2 prefill and 2 decode a batch, so the batch step paces the group; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan; no replacement starts before that
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Prefill Instance 0 and decode Instance 0 given replacement pods beside their old ones; version 2 runs 0 prefill and 0 decode with 1 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "The new pod of prefill Instance 0 is Ready; the new pod of decode Instance 0 is Ready; prefill Instance 1 and decode Instance 1 given replacement pods beside their old ones; version 2 runs 0 prefill and 0 decode with 2 prefill and 2 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 6
+    note: "The old prefill pod of Instance 0 has left rotation; it stands on version 2; the old decode pod of Instance 0 has left rotation; it stands on version 2; the new pod of prefill Instance 1 is Ready; the new pod of decode Instance 1 is Ready; version 2 runs 1 prefill and 1 decode with 1 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 7
+    note: "The old prefill pod of Instance 1 has left rotation; it stands on version 2; the old decode pod of Instance 1 has left rotation; it stands on version 2; version 2 runs 2 prefill and 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 8
+    note: "the new pods of prefill Instances 2 and 3 are Ready; the new pods of decode Instances 2 and 3 are Ready; the operator scales the prefill side from 15 to 30; the 15 new Instances appear on version 2 with their pods starting; the operator scales the decode side from 15 to 10; the top 5 Instances go with their pods; version 2 runs 17 prefill and 2 decode; engine batch 7 waits for decoder batch 6 to serve (2 of 6 serving); decoder batch 5 waits for decoder batch 4 to serve (2 of 4 serving)"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+      - spec.replicas[up]: {component: engine, to: 30}
+      - member.surgePodCreated: {component: engine, index: 15}
+      - member.surgePodCreated: {component: engine, index: 16}
+      - member.surgePodCreated: {component: engine, index: 17}
+      - member.surgePodCreated: {component: engine, index: 18}
+      - member.surgePodCreated: {component: engine, index: 19}
+      - member.surgePodCreated: {component: engine, index: 20}
+      - member.surgePodCreated: {component: engine, index: 21}
+      - member.surgePodCreated: {component: engine, index: 22}
+      - member.surgePodCreated: {component: engine, index: 23}
+      - member.surgePodCreated: {component: engine, index: 24}
+      - member.surgePodCreated: {component: engine, index: 25}
+      - member.surgePodCreated: {component: engine, index: 26}
+      - member.surgePodCreated: {component: engine, index: 27}
+      - member.surgePodCreated: {component: engine, index: 28}
+      - member.surgePodCreated: {component: engine, index: 29}
+      - spec.replicas[down]: {component: decoder, to: 10}
+  - tick: 9
+    note: "The new pods of prefill Instances 15 to 29 are Ready; prefill Instance 2 given a replacement pod beside its old one; version 2 runs 17 prefill and 2 decode with 1 prefill and 0 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 10
+    note: "The old prefill pods of Instances 15 to 29 have left rotation; they stand on version 2; the new pod of prefill Instance 2 is Ready; decode Instance 2 given a replacement pod beside its old one; version 2 runs 17 prefill and 2 decode with 1 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 15}
+      - member.oldPodsGone: {component: engine, index: 16}
+      - member.oldPodsGone: {component: engine, index: 17}
+      - member.oldPodsGone: {component: engine, index: 18}
+      - member.oldPodsGone: {component: engine, index: 19}
+      - member.oldPodsGone: {component: engine, index: 20}
+      - member.oldPodsGone: {component: engine, index: 21}
+      - member.oldPodsGone: {component: engine, index: 22}
+      - member.oldPodsGone: {component: engine, index: 23}
+      - member.oldPodsGone: {component: engine, index: 24}
+      - member.oldPodsGone: {component: engine, index: 25}
+      - member.oldPodsGone: {component: engine, index: 26}
+      - member.oldPodsGone: {component: engine, index: 27}
+      - member.oldPodsGone: {component: engine, index: 28}
+      - member.oldPodsGone: {component: engine, index: 29}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 11
+    note: "The new pods of decode Instances 2 and 2 are Ready; the old prefill pod of Instance 2 has left rotation; it stands on version 2; version 2 runs 18 prefill and 2 decode with 0 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 2}
+  - tick: 12
+    note: "The old decode pod of Instance 2 has left rotation; it stands on version 2; version 2 runs 18 prefill and 3 decode"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 13
+    note: "Decode Instance 3 given a replacement pod beside its old one; version 2 runs 18 prefill and 3 decode with 0 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 14
+    note: "The new pods of decode Instances 3 and 3 are Ready; version 2 runs 18 prefill and 3 decode with 0 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder}
+      - member.readyOnTarget: {component: decoder, index: 3}
+  - tick: 15
+    note: "The old decode pod of Instance 3 has left rotation; it stands on version 2; version 2 runs 18 prefill and 4 decode"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 16
+    note: "Decode Instance 4 given a replacement pod beside its old one; version 2 runs 18 prefill and 4 decode with 0 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 17
+    note: "The new pods of decode Instances 4 and 4 are Ready; version 2 runs 18 prefill and 4 decode with 0 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+      - member.readyOnTarget: {component: decoder, index: 4}
+  - tick: 18
+    note: "The old decode pod of Instance 4 has left rotation; it stands on version 2; version 2 runs 18 prefill and 5 decode"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 19
+    note: "Decode Instance 5 given a replacement pod beside its old one; version 2 runs 18 prefill and 5 decode with 0 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 20
+    note: "The new pods of decode Instances 5 and 5 are Ready; version 2 runs 18 prefill and 5 decode with 0 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+      - member.readyOnTarget: {component: decoder, index: 5}
+  - tick: 21
+    note: "The old decode pod of Instance 5 has left rotation; it stands on version 2; version 2 runs 18 prefill and 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 22
+    note: "Prefill Instances 3 and 4 and decode Instance 6 given replacement pods beside their old ones; version 2 runs 18 prefill and 6 decode with 2 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: decoder, index: 6}
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 23
+    note: "The new pods of prefill Instances 3, 3, 4 and 4 are Ready; the new pods of decode Instances 6 and 6 are Ready; prefill Instance 5 given a replacement pod beside its old one; version 2 runs 18 prefill and 6 decode with 3 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 24
+    note: "The old prefill pods of Instances 3 and 4 have left rotation; they stand on version 2; the old decode pod of Instance 6 has left rotation; it stands on version 2; the new pod of prefill Instance 5 is Ready; version 2 runs 20 prefill and 7 decode with 1 prefill and 0 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 6}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 25
+    note: "The old prefill pod of Instance 5 has left rotation; it stands on version 2; version 2 runs 21 prefill and 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 26
+    note: "Prefill Instances 6 and 7 and decode Instance 7 given replacement pods beside their old ones; version 2 runs 21 prefill and 7 decode with 2 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 27
+    note: "The new pods of prefill Instances 6 and 7 are Ready; the new pod of decode Instance 7 is Ready; prefill Instance 8 given a replacement pod beside its old one; version 2 runs 6 prefill and 7 decode with 3 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 8}
+  - tick: 28
+    note: "The old prefill pods of Instances 6 and 7 have left rotation; they stand on version 2; the old decode pod of Instance 7 has left rotation; it stands on version 2; the new pod of prefill Instance 8 is Ready; version 2 runs 8 prefill and 8 decode with 1 prefill and 0 decode between versions"
+    events:
+      - clock.advance: 5s
+
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+      - member.readyOnTarget: {component: engine, index: 8}
+  - tick: 29
+    note: "The old prefill pod of Instance 8 has left rotation; it stands on version 2; version 2 runs 9 prefill and 8 decode"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 8}
+  - tick: 30
+    note: "Prefill Instances 9 and 10 and decode Instance 8 given replacement pods beside their old ones; version 2 runs 9 prefill and 8 decode with 2 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 9}
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.surgePodCreated: {component: decoder, index: 8}
+  - tick: 31
+    note: "The new pods of prefill Instances 9 and 10 are Ready; the new pod of decode Instance 8 is Ready; prefill Instance 11 given a replacement pod beside its old one; version 2 runs 9 prefill and 8 decode with 3 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.readyOnTarget: {component: decoder, index: 8}
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 32
+    note: "The old prefill pods of Instances 9 and 10 have left rotation; they stand on version 2; the old decode pod of Instance 8 has left rotation; it stands on version 2; the new pod of prefill Instance 11 is Ready; version 2 runs 11 prefill and 9 decode with 1 prefill and 0 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.oldPodsGone: {component: decoder, index: 8}
+      - member.readyOnTarget: {component: engine, index: 11}
+  - tick: 33
+    note: "The old prefill pod of Instance 11 has left rotation; it stands on version 2; version 2 runs 12 prefill and 9 decode"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 34
+    note: "Prefill Instances 12 and 13 and decode Instance 9 given replacement pods beside their old ones; version 2 runs 12 prefill and 9 decode with 2 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 12}
+      - member.surgePodCreated: {component: engine, index: 13}
+      - member.surgePodCreated: {component: decoder, index: 9}
+  - tick: 35
+    note: "The new pods of prefill Instances 12 and 13 are Ready; the new pod of decode Instance 9 is Ready; prefill Instance 14 given a replacement pod beside its old one; version 2 runs 12 prefill and 9 decode with 3 prefill and 1 decode between versions"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.readyOnTarget: {component: engine, index: 13}
+      - member.readyOnTarget: {component: decoder, index: 9}
+      - member.surgePodCreated: {component: engine, index: 14}
+  - tick: 36
+    note: "The old prefill pods of Instances 12 and 13 have left rotation; they stand on version 2; the old decode pod of Instance 9 has left rotation; it stands on version 2; the new pod of prefill Instance 14 is Ready; every decode Instance is on version 2 and the decode side converges; version 2 runs 14 prefill and 10 decode"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 13}
+      - member.oldPodsGone: {component: decoder, index: 9}
+      - member.readyOnTarget: {component: engine, index: 14}
+      - member.converged: {component: decoder}
+  - tick: 37
+    note: "The old prefill pod of Instance 14 has left rotation; it stands on version 2; every prefill Instance is on version 2 and the prefill side converges; version 2 runs 15 prefill and 10 decode"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 14}
+      - member.converged: {component: engine}
+  - tick: 38
+    note: "a quiet pass on the settled service"
+    events:
+      - clock.advance: 5s

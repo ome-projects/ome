@@ -1,0 +1,218 @@
+tick=1 note The fleet was created 15 s ago and has just reported Ready on version 1. Nothing rolls.
+tick=1 apply clock.advance by=15s now=t+15s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The operator edits the runtime the service inherits: a new image, which is version 2. The new image cannot be pulled.
+tick=2 apply clock.advance by=5s now=t+20s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 renderedFrom=runtime generation=0 now=t+20s
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-168f09ab readySince=t+15s op=op#1{type=Update step=Drain target=svc-a-engine-168f09ab reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab strategy=RecreatePod started=t+20s lastProgressAt=t+20s deadline=t+30m20s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note The version 1 leader of gang 0 leaves the endpoints. The engine deletes the version 1 pods of gang 0.
+tick=3 apply clock.advance by=1s now=t+21s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-leader-0 now=t+21s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=3 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note The version 1 pods of gang 0 are gone. The engine creates the version 2 pods of gang 0.
+tick=4 apply clock.advance by=2s now=t+23s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+23s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+23s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-leader-0 revision=168f09ab incarnation=2 ordinal=0
+tick=4 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-168f09ab readySince=t+15s op=op#1{type=Update step=Drain target=svc-a-engine-168f09ab reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab strategy=RecreatePod started=t+20s lastProgressAt=t+20s deadline=t+30m20s} announced=[GangSplitRisk@#2] precondition=ok
+tick=4 event Warning GangSplitRisk OMENative component=engine is a multi-node gang but its worker pods have no co-location podAffinity: the gang may be scheduled across separate network/NVLink/TPU topology domains, breaking the tightly-coupled collectives a multi-node runtime needs (NCCL/RCCL/NIXL all-reduce, multi-host TPU sessions). Set engine.topologyKey to the node label that identifies the required topology domain, or declare a worker podAffinity.
+tick=4 pod create name=svc-a-engine-0-worker-0 revision=168f09ab incarnation=2 ordinal=0
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note The rebuilt pods cannot pull their image and sit in imagepullbackoff; the old pods keep serving.
+tick=5 apply clock.advance by=5s now=t+28s
+tick=5 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0-0 now=t+28s
+tick=5 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-0-1 now=t+28s
+tick=5 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff now=t+28s
+tick=5 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-worker-0 reason=ImagePullBackOff now=t+28s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note The wait holds past the grace: the attempt ends and the retry record counts attempt 1.
+tick=6 apply timer.stuckPodGrace to=t+1m24s now=t+1m24s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 retryblock target=svc-a-engine-168f09ab persist nil→{state=Backoff attempts=1 nextRetryAt=t+2m24s reason=ImagePullBackOff}
+tick=6 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-168f09ab readySince=t+15s op=op#1{type=Update step=Parked target=svc-a-engine-168f09ab reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab waiting=RetryBlock strategy=RecreatePod started=t+20s lastProgressAt=t+20s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} announced=[GangSplitRisk@#2] precondition=ok
+tick=6 warn instanceFailed index=0 pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-168f09ab held for retry — fix the image/config and publish a corrected revision
+tick=6 pass result=after:5s
+tick=7 note The retry record comes due, so the attempt starts again toward the same revision.
+tick=7 apply timer.retryAt to=t+2m25s now=t+2m25s
+tick=7 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-168f09ab readySince=t+15s op=op#2{type=Update step=Drain target=svc-a-engine-168f09ab reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab strategy=RecreatePod started=t+2m25s lastProgressAt=t+2m25s deadline=t+32m25s} lastFailure={pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} announced=[GangSplitRisk@#2] precondition=ok
+tick=7 retryblock target=svc-a-engine-168f09ab persist {state=Backoff attempts=1 nextRetryAt=t+2m24s reason=ImagePullBackOff}→{state=RetryInProgress attempts=1 nextRetryAt=t+2m24s reason=ImagePullBackOff}
+tick=7 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab, incarnation=3)
+tick=7 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=7 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note The broken pods are gone, so gang 0 is rebuilt on version 2 again.
+tick=8 apply clock.advance by=5s now=t+2m30s
+tick=8 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+2m30s
+tick=8 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+2m30s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod create name=svc-a-engine-0-leader-0 revision=168f09ab incarnation=3 ordinal=0
+tick=8 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-168f09ab readySince=t+15s op=op#2{type=Update step=Drain target=svc-a-engine-168f09ab reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab strategy=RecreatePod started=t+2m25s lastProgressAt=t+2m25s deadline=t+32m25s} lastFailure={pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} announced=[GangSplitRisk@#3] precondition=ok
+tick=8 event Warning GangSplitRisk OMENative component=engine is a multi-node gang but its worker pods have no co-location podAffinity: the gang may be scheduled across separate network/NVLink/TPU topology domains, breaking the tightly-coupled collectives a multi-node runtime needs (NCCL/RCCL/NIXL all-reduce, multi-host TPU sessions). Set engine.topologyKey to the node label that identifies the required topology domain, or declare a worker podAffinity.
+tick=8 pod create name=svc-a-engine-0-worker-0 revision=168f09ab incarnation=3 ordinal=0
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note The rebuilt pods cannot pull their image and sit in imagepullbackoff; the old pods keep serving.
+tick=9 apply clock.advance by=5s now=t+2m35s
+tick=9 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0-0 now=t+2m35s
+tick=9 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-0-1 now=t+2m35s
+tick=9 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff now=t+2m35s
+tick=9 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-worker-0 reason=ImagePullBackOff now=t+2m35s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note The wait holds past the grace: the attempt ends and the retry record counts attempt 2.
+tick=10 apply timer.stuckPodGrace to=t+3m31s now=t+3m31s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 row=0 write no-op precondition=no-change
+tick=10 retryblock target=svc-a-engine-168f09ab persist {state=RetryInProgress attempts=1 nextRetryAt=t+2m24s reason=ImagePullBackOff}→{state=Backoff attempts=2 nextRetryAt=t+5m31s reason=ImagePullBackOff}
+tick=10 row=0 write incarnation=3 phase=Failed runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-168f09ab readySince=t+15s op=op#2{type=Update step=Parked target=svc-a-engine-168f09ab reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab waiting=RetryBlock strategy=RecreatePod started=t+2m25s lastProgressAt=t+2m25s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} announced=[GangSplitRisk@#3] precondition=ok
+tick=10 warn instanceFailed index=0 pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-168f09ab held for retry — fix the image/config and publish a corrected revision
+tick=10 pass result=after:5s
+tick=11 note The retry record comes due, so the attempt starts again toward the same revision.
+tick=11 apply timer.retryAt to=t+5m32s now=t+5m32s
+tick=11 row=0 write incarnation=4 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-168f09ab readySince=t+15s op=op#3{type=Update step=Drain target=svc-a-engine-168f09ab reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab strategy=RecreatePod started=t+5m32s lastProgressAt=t+5m32s deadline=t+35m32s} lastFailure={pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} announced=[GangSplitRisk@#3] precondition=ok
+tick=11 retryblock target=svc-a-engine-168f09ab persist {state=Backoff attempts=2 nextRetryAt=t+5m31s reason=ImagePullBackOff}→{state=RetryInProgress attempts=2 nextRetryAt=t+5m31s reason=ImagePullBackOff}
+tick=11 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab, incarnation=4)
+tick=11 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=11 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note The broken pods are gone, so gang 0 is rebuilt on version 2 again.
+tick=12 apply clock.advance by=5s now=t+5m37s
+tick=12 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+5m37s
+tick=12 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+5m37s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 pod create name=svc-a-engine-0-leader-0 revision=168f09ab incarnation=4 ordinal=0
+tick=12 row=0 write incarnation=4 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-168f09ab readySince=t+15s op=op#3{type=Update step=Drain target=svc-a-engine-168f09ab reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab strategy=RecreatePod started=t+5m32s lastProgressAt=t+5m32s deadline=t+35m32s} lastFailure={pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} announced=[GangSplitRisk@#4] precondition=ok
+tick=12 event Warning GangSplitRisk OMENative component=engine is a multi-node gang but its worker pods have no co-location podAffinity: the gang may be scheduled across separate network/NVLink/TPU topology domains, breaking the tightly-coupled collectives a multi-node runtime needs (NCCL/RCCL/NIXL all-reduce, multi-host TPU sessions). Set engine.topologyKey to the node label that identifies the required topology domain, or declare a worker podAffinity.
+tick=12 pod create name=svc-a-engine-0-worker-0 revision=168f09ab incarnation=4 ordinal=0
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note The rebuilt pods cannot pull their image and sit in imagepullbackoff; the old pods keep serving.
+tick=13 apply clock.advance by=5s now=t+5m42s
+tick=13 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0-0 now=t+5m42s
+tick=13 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-0-1 now=t+5m42s
+tick=13 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff now=t+5m42s
+tick=13 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-worker-0 reason=ImagePullBackOff now=t+5m42s
+tick=13 row=0 write no-op precondition=no-change
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note The wait holds past the grace: the attempt ends and the record is spent. The revision is held after three failed attempts; only a new revision ends it.
+tick=14 apply timer.stuckPodGrace to=t+6m38s now=t+6m38s
+tick=14 row=0 write no-op precondition=no-change
+tick=14 hold cleared
+tick=14 row=0 write no-op precondition=no-change
+tick=14 retryblock target=svc-a-engine-168f09ab persist {state=RetryInProgress attempts=2 nextRetryAt=t+5m31s reason=ImagePullBackOff}→{state=Held attempts=3 reason=ImagePullBackOff}
+tick=14 warn retryHeld target=svc-a-engine-168f09ab attempts=3 reason=ImagePullBackOff
+tick=14 row=0 write incarnation=4 phase=Failed runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-168f09ab readySince=t+15s op=op#3{type=Update step=Parked target=svc-a-engine-168f09ab reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-168f09ab waiting=Held strategy=RecreatePod started=t+5m32s lastProgressAt=t+5m32s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} announced=[GangSplitRisk@#4] precondition=ok
+tick=14 warn instanceFailed index=0 pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-168f09ab held for retry — fix the image/config and publish a corrected revision
+tick=14 pass result=after:5s
+tick=15 note The held roll takes the corrective edit at once: the operator edits the runtime again, a new image, which is version 3. Nothing of version 2 is created again.
+tick=15 apply clock.advance by=5s now=t+6m43s
+tick=15 apply spec.revision image=registry.example.com/runtime:v3 renderedFrom=runtime generation=0 now=t+6m43s
+tick=15 row=0 write incarnation=5 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-fd5cc74b readySince=t+15s op=op#4{type=Update step=Drain target=svc-a-engine-fd5cc74b reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-fd5cc74b strategy=RecreatePod started=t+6m43s lastProgressAt=t+6m43s deadline=t+36m43s} lastFailure={pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} announced=[GangSplitRisk@#4] precondition=ok
+tick=15 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-6aa62e83 -> svc-a-engine-fd5cc74b, incarnation=5)
+tick=15 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=15 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=15 hold cleared
+tick=15 retryblock target=svc-a-engine-168f09ab remove {state=Held attempts=3 reason=ImagePullBackOff}→nil
+tick=15 pass result=after:5s
+tick=16 note The broken pods of gang 0 are gone. The engine creates the version 3 pods of gang 0.
+tick=16 apply clock.advance by=2s now=t+6m45s
+tick=16 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+6m45s
+tick=16 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+6m45s
+tick=16 row=0 write no-op precondition=no-change
+tick=16 pod create name=svc-a-engine-0-leader-0 revision=fd5cc74b incarnation=5 ordinal=0
+tick=16 row=0 write incarnation=5 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-fd5cc74b readySince=t+15s op=op#4{type=Update step=Drain target=svc-a-engine-fd5cc74b reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-fd5cc74b strategy=RecreatePod started=t+6m43s lastProgressAt=t+6m43s deadline=t+36m43s} lastFailure={pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} announced=[GangSplitRisk@#5] precondition=ok
+tick=16 event Warning GangSplitRisk OMENative component=engine is a multi-node gang but its worker pods have no co-location podAffinity: the gang may be scheduled across separate network/NVLink/TPU topology domains, breaking the tightly-coupled collectives a multi-node runtime needs (NCCL/RCCL/NIXL all-reduce, multi-host TPU sessions). Set engine.topologyKey to the node label that identifies the required topology domain, or declare a worker podAffinity.
+tick=16 pod create name=svc-a-engine-0-worker-0 revision=fd5cc74b incarnation=5 ordinal=0
+tick=16 hold cleared
+tick=16 pass result=after:5s
+tick=17 note The scheduler binds the version 3 pods of gang 0 to their nodes.
+tick=17 apply clock.advance by=1s now=t+6m46s
+tick=17 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0-2 now=t+6m46s
+tick=17 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-0-3 now=t+6m46s
+tick=17 row=0 write no-op precondition=no-change
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note The version 3 pods of gang 0 report Ready and the leader enters the endpoints.
+tick=18 apply clock.advance by=15s now=t+7m1s
+tick=18 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+7m1s
+tick=18 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+7m1s
+tick=18 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+7m1s
+tick=18 row=0 write no-op precondition=no-change
+tick=18 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=18 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=18 row=0 write incarnation=5 phase=Ready runningRevision=svc-a-engine-fd5cc74b readySince=t+7m1s op=nil lastFailure={pod=svc-a-engine-0-leader-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} announced=[GangSplitRisk@#5] precondition=ok
+tick=18 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-fd5cc74b complete
+tick=18 hold cleared
+tick=18 pass result=after:3s
+tick=19 note The version 1 leader of gang 1 leaves the endpoints. The engine deletes the version 1 pods of gang 1.
+tick=19 apply clock.advance by=1s now=t+7m2s
+tick=19 apply endpoint.rotationOut[source] pod=svc-a-engine-1-leader-0 now=t+7m2s
+tick=19 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=19 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-fd5cc74b readySince=t+15s op=op#5{type=Update step=Drain target=svc-a-engine-fd5cc74b reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-fd5cc74b strategy=RecreatePod started=t+7m2s lastProgressAt=t+7m2s deadline=t+37m2s} precondition=ok
+tick=19 event Normal RecreateUpdateStarted OMENative component=engine instance=1 recreate (revision svc-a-engine-6aa62e83 -> svc-a-engine-fd5cc74b, incarnation=2)
+tick=19 pod status-patch name=svc-a-engine-1-leader-0 serving=True→False
+tick=19 pod status-patch name=svc-a-engine-1-worker-0 serving=True→False
+tick=19 pod delete name=svc-a-engine-1-leader-0 grace=default
+tick=19 pod delete name=svc-a-engine-1-worker-0 grace=default
+tick=19 hold cleared
+tick=19 pass result=after:5s
+tick=20 note The version 1 pods of gang 1 are gone. The engine creates the version 3 pods of gang 1.
+tick=20 apply clock.advance by=2s now=t+7m4s
+tick=20 apply pod.deleted[source] pod=svc-a-engine-1-leader-0 now=t+7m4s
+tick=20 apply pod.deleted[source] pod=svc-a-engine-1-worker-0 now=t+7m4s
+tick=20 row=1 write no-op precondition=no-change
+tick=20 pod create name=svc-a-engine-1-leader-0 revision=fd5cc74b incarnation=2 ordinal=0
+tick=20 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-fd5cc74b readySince=t+15s op=op#5{type=Update step=Drain target=svc-a-engine-fd5cc74b reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-fd5cc74b strategy=RecreatePod started=t+7m2s lastProgressAt=t+7m2s deadline=t+37m2s} announced=[GangSplitRisk@#2] precondition=ok
+tick=20 event Warning GangSplitRisk OMENative component=engine is a multi-node gang but its worker pods have no co-location podAffinity: the gang may be scheduled across separate network/NVLink/TPU topology domains, breaking the tightly-coupled collectives a multi-node runtime needs (NCCL/RCCL/NIXL all-reduce, multi-host TPU sessions). Set engine.topologyKey to the node label that identifies the required topology domain, or declare a worker podAffinity.
+tick=20 pod create name=svc-a-engine-1-worker-0 revision=fd5cc74b incarnation=2 ordinal=0
+tick=20 hold cleared
+tick=20 pass result=after:5s
+tick=21 note The scheduler binds the new pods of gang 1 to their nodes.
+tick=21 apply clock.advance by=1s now=t+7m5s
+tick=21 apply pod.scheduled[source] pod=svc-a-engine-1-leader-0 node=node-1-2 now=t+7m5s
+tick=21 apply pod.scheduled[source] pod=svc-a-engine-1-worker-0 node=node-1-3 now=t+7m5s
+tick=21 row=1 write no-op precondition=no-change
+tick=21 hold cleared
+tick=21 pass result=after:5s
+tick=22 note The version 3 pods of gang 1 report Ready and the leader enters the endpoints. Gang 1 now runs version 3.
+tick=22 apply clock.advance by=15s now=t+7m20s
+tick=22 apply pod.ready[source] pod=svc-a-engine-1-leader-0 now=t+7m20s
+tick=22 apply pod.ready[source] pod=svc-a-engine-1-worker-0 now=t+7m20s
+tick=22 apply endpoint.rotationIn[source] pod=svc-a-engine-1-leader-0 now=t+7m20s
+tick=22 row=1 write no-op precondition=no-change
+tick=22 pod status-patch name=svc-a-engine-1-leader-0 serving=absent→True
+tick=22 pod status-patch name=svc-a-engine-1-worker-0 serving=absent→True
+tick=22 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-fd5cc74b readySince=t+7m20s op=nil announced=[GangSplitRisk@#2] precondition=ok
+tick=22 event Normal RecreateUpdateCompleted OMENative component=engine instance=1 recreate to revision svc-a-engine-fd5cc74b complete
+tick=22 hold cleared
+tick=22 pass result=requeue
+tick=23 note A last pass on the settled Component changes nothing.
+tick=23 apply clock.advance by=5s now=t+7m25s
+tick=23 hold cleared
+tick=23 row=0 write no-op precondition=no-change
+tick=23 row=1 write no-op precondition=no-change
+tick=23 pass result=none

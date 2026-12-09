@@ -1,0 +1,37 @@
+scenario: twelve-prefill-eight-decode-ratio-group-at-twenty-the-manager-restarted-at-rest
+cells:
+  - run/NoRun/ctrl.crash/before
+intentional: >-
+  12 prefill and 8 decode single-pod Instances serving version 1; the group
+  the prefill and decode sides roll in one rollingUpdate group with
+  maintainRatio at tolerance 20, so neither side's share of version 2 runs
+  ahead of the other's by more than the tolerance and the serving ratio stays
+  within it; on the settled service, with nothing rolling the manager pod is
+  deleted and a fresh manager takes the Lease after 60 seconds; the new
+  manager reads every record back, opens nothing and the rows still read
+  Ready; nothing rolls, and no run opens
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: "10%"}}}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: "10%"}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    engine: {nodeName: node-b}
+    decoder: {nodeName: node-b}
+timeline:
+  - tick: 1
+    note: a settled service; 12 prefill, 8 decode pods serve version 1 and the group is first observed Idle; the group reads Idle
+  - tick: 2
+    note: the manager pod is deleted; the new manager waits 60s for the leader Lease, reads every record back from status and resumes; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 3
+    note: a quiet pass on the settled service; the group reads Idle
+    events:
+      - clock.advance: 5s

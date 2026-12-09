@@ -1,0 +1,126 @@
+tick=1 now=t+0s
+tick=1 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=1 engine replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=1 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving]
+tick=1 decoder replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=1 router pods 0fe9d3c2=[svc-a-router-0-default-0:Ready/serving svc-a-router-1-default-0:Ready/serving]
+tick=1 router replica current=0fe9d3c2 update=0fe9d3c2 replicas=2 ready=2 serving=2 updated=2
+tick=1 group phase=Idle anchor={decoder:4 engine:4 router:2} run=unpinned
+tick=1 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate decoder recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate decoder recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate router surge-start surges-already-open=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate router surge-start surges-already-open=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 now=t+0s
+tick=2 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=2 engine replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=2 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving]
+tick=2 decoder replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=2 router pods 0fe9d3c2=[svc-a-router-0-default-0:Ready/serving svc-a-router-1-default-0:Ready/serving]
+tick=2 router replica current=0fe9d3c2 update=e0d68213 replicas=2 ready=2 serving=2 updated=0
+tick=2 group phase=Surging anchor={decoder:4 engine:4 router:2} run=unpinned
+tick=2 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate decoder recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate decoder recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate router surge-start surges-already-open=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate router surge-start surges-already-open=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=3 now=t+0s
+tick=3 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=3 engine replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=3 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving]
+tick=3 decoder replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=3 router pods 0fe9d3c2=[svc-a-router-0-default-0:Ready/serving svc-a-router-1-default-0:Ready/serving]
+tick=3 router replica current=0fe9d3c2 update=e0d68213 replicas=2 ready=2 serving=2 updated=0
+tick=3 group phase=Surging anchor={decoder:4 engine:4 router:2} run=pinned
+tick=3 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=3 gate engine recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=3 gate decoder recreate-start pods-already-out=0 allow reason=""
+tick=3 gate decoder recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=3 gate router surge-start surges-already-open=0 allow reason=""
+tick=3 gate router surge-start surges-already-open=1 deny gate=Ratio reason="surge would skew cross-Component serving ratio past tolerance: router has 2 serving and 1 replacement open at 20% tolerance. Wait for the current replacements to finish or for serving capacity to recover."
+tick=4 now=t+0s
+tick=4 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=4 engine replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=4 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving]
+tick=4 decoder replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=4 router pods 0fe9d3c2=[svc-a-router-0-default-0:Ready/serving svc-a-router-1-default-0:Ready/serving] e0d68213=[svc-a-router-0-default-1:notReady/notServing]
+tick=4 router replica current=0fe9d3c2 update=e0d68213 replicas=2 ready=2 serving=2 updated=0
+tick=4 group phase=Surging anchor={decoder:4 engine:4 router:2} run=pinned
+tick=4 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=4 gate engine recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=4 gate decoder recreate-start pods-already-out=0 allow reason=""
+tick=4 gate decoder recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=4 gate router surge-start surges-already-open=0 deny gate=Ratio reason="surge would skew cross-Component serving ratio past tolerance: router has 2 serving and 1 replacement open at 20% tolerance. Wait for the current replacements to finish or for serving capacity to recover."
+tick=4 gate router surge-start surges-already-open=1 deny gate=Ratio reason="surge would skew cross-Component serving ratio past tolerance: router has 2 serving and 2 replacements open at 20% tolerance. Wait for the current replacements to finish or for serving capacity to recover."
+tick=5 now=t+0s
+tick=5 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=5 engine replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=5 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving]
+tick=5 decoder replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=5 router pods 0fe9d3c2=[svc-a-router-1-default-0:Ready/serving] e0d68213=[svc-a-router-0-default-1:Ready/serving]
+tick=5 router replica current=0fe9d3c2 update=e0d68213 replicas=2 ready=2 serving=2 updated=1
+tick=5 group phase=ScalingDown anchor={decoder:4 engine:4 router:2} run=pinned
+tick=5 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=5 gate engine recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=5 gate decoder recreate-start pods-already-out=0 allow reason=""
+tick=5 gate decoder recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=5 gate router surge-start surges-already-open=0 allow reason=""
+tick=5 gate router surge-start surges-already-open=1 deny gate=Ratio reason="surge would skew cross-Component serving ratio past tolerance: router has 2 serving and 1 replacement open at 20% tolerance. Wait for the current replacements to finish or for serving capacity to recover."
+tick=6 now=t+0s
+tick=6 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=6 engine replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=6 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving]
+tick=6 decoder replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=6 router pods 0fe9d3c2=[svc-a-router-1-default-0:Ready/serving] e0d68213=[svc-a-router-0-default-1:Ready/serving svc-a-router-1-default-1:notReady/notServing]
+tick=6 router replica current=0fe9d3c2 update=e0d68213 replicas=2 ready=2 serving=2 updated=1
+tick=6 group phase=ScalingDown anchor={decoder:4 engine:4 router:2} run=pinned
+tick=6 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=6 gate engine recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=6 gate decoder recreate-start pods-already-out=0 allow reason=""
+tick=6 gate decoder recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=6 gate router surge-start surges-already-open=0 deny gate=Ratio reason="surge would skew cross-Component serving ratio past tolerance: router has 2 serving and 1 replacement open at 20% tolerance. Wait for the current replacements to finish or for serving capacity to recover."
+tick=6 gate router surge-start surges-already-open=1 deny gate=Ratio reason="surge would skew cross-Component serving ratio past tolerance: router has 2 serving and 2 replacements open at 20% tolerance. Wait for the current replacements to finish or for serving capacity to recover."
+tick=7 now=t+0s
+tick=7 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=7 engine replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=7 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving]
+tick=7 decoder replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=7 router pods e0d68213=[svc-a-router-0-default-1:Ready/serving svc-a-router-1-default-1:Ready/serving]
+tick=7 router replica current=0fe9d3c2 update=e0d68213 replicas=2 ready=2 serving=2 updated=2
+tick=7 group phase=Shifting anchor={decoder:4 engine:4 router:2} run=pinned
+tick=7 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=7 gate engine recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=7 gate decoder recreate-start pods-already-out=0 allow reason=""
+tick=7 gate decoder recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=7 gate router surge-start surges-already-open=0 allow reason=""
+tick=7 gate router surge-start surges-already-open=1 deny gate=Ratio reason="surge would skew cross-Component serving ratio past tolerance: router has 2 serving and 1 replacement open at 20% tolerance. Wait for the current replacements to finish or for serving capacity to recover."
+tick=8 now=t+0s
+tick=8 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=8 engine replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=8 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving]
+tick=8 decoder replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=8 router pods e0d68213=[svc-a-router-0-default-1:Ready/serving svc-a-router-1-default-1:Ready/serving]
+tick=8 router replica current=e0d68213 update=e0d68213 replicas=2 ready=2 serving=2 updated=2
+tick=8 group phase=Idle anchor={decoder:4 engine:4 router:2} run=unpinned
+tick=8 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=8 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=8 gate decoder recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=8 gate decoder recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=8 gate router surge-start surges-already-open=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=8 gate router surge-start surges-already-open=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 now=t+0s
+tick=9 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=9 engine replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=9 decoder pods f332566b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving]
+tick=9 decoder replica current=f332566b update=f332566b replicas=4 ready=4 serving=4 updated=4
+tick=9 router pods e0d68213=[svc-a-router-0-default-1:Ready/serving svc-a-router-1-default-1:Ready/serving]
+tick=9 router replica current=e0d68213 update=e0d68213 replicas=2 ready=2 serving=2 updated=2
+tick=9 group phase=Idle anchor={decoder:4 engine:4 router:2} run=unpinned
+tick=9 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 gate decoder recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 gate decoder recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 gate router surge-start surges-already-open=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 gate router surge-start surges-already-open=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"

@@ -348,6 +348,8 @@ func (f *parkedDrainFixture) record(t *testing.T, uuid string) types.MigrationRe
 // request behind it is dispatched in the same pass: its surge index is
 // allocated while the parked record keeps its Draining phase and its
 // pods untouched.
+//
+// Cells: instance/Migrate/CreateSurge/spec.migrateRequest/before
 func TestReconcile_ParkedDrainTendsTheRecordAndDispatchesTheNext(t *testing.T) {
 	f := newParkedDrainFixture(t, true)
 	if _, err := workload.Reconcile(context.Background(), f.deps, f.input, f.plan, nil); err != nil {
@@ -649,6 +651,8 @@ func (f *teardownWaitFixture) requirePairKept(t *testing.T) {
 // pair's two rows and the record stay the move's. The operator raises the
 // count from 4 to 6: the two new Instances are created in the same pass.
 // The record still names its wait and keeps the pass's cadence.
+//
+// Cells: instance/Migrate/CreateSurge/spec.revision/before, instance/Migrate/SurgeTarget/spec.revision/before, instance/Migrate/CreateSurge/spec.replicasUp/before, instance/Migrate/SurgeTarget/spec.replicasUp/before
 func TestReconcile_MoveWaitingOnItsKubeletYieldsToThePushAndTheScaleUp(t *testing.T) {
 	t.Run("push", func(t *testing.T) {
 		f := newTeardownWaitFixture(t, 4, false)
@@ -724,6 +728,8 @@ func TestReconcile_MoveInFlightStillSerializesThePass(t *testing.T) {
 // full window measured from that pass. The move closes Failed only when
 // that window runs out, with the source back at Ready. The deadline step
 // the InferenceReplica reconciler runs around every pass runs here too.
+//
+// Cells: instance/Migrate/CreateSurge/spec.pauseTrue/before, instance/Migrate/CreateSurge/spec.unpause/before, instance/Migrate/SurgeTarget/spec.pauseTrue/before, instance/Migrate/SurgeTarget/spec.unpause/before, instance/Migrate/CreateSurge/timer.migrationDeadline/before
 func TestReconcile_MovePausedPastItsWindowKeepsTheMoveAndRunsAFreshWindow(t *testing.T) {
 	const move = "move-off-node"
 	const moved = int32(2)
@@ -852,6 +858,8 @@ func TestReconcile_MovePausedPastItsWindowKeepsTheMoveAndRunsAFreshWindow(t *tes
 // released and torn down, and the repair goes on untouched until its
 // rebuilt pod serves. A repair in flight consumes the pass, so the expiry
 // stands ahead of it.
+//
+// Cells: instance/Restart/Drain/timer.migrationDeadline/before, instance/Ready/timer.migrationDeadline/before, instance/Migrate/CreateSurge/timer.migrationDeadline/before, instance/Migrate/SurgeTarget/timer.migrationDeadline/before
 func TestReconcile_MoveDeadlineDueBesideARepairClosesTheMoveThatPass(t *testing.T) {
 	const move = "move-off-node"
 	const repaired, moved = int32(1), int32(2)
@@ -984,6 +992,8 @@ func TestReconcile_MoveDeadlineDueBesideARepairClosesTheMoveThatPass(t *testing.
 // both surge replacements are released the move starts on the next pass,
 // ahead of the roll's next surge, with its deadline measured from then,
 // and the push waits for the move as it always has.
+//
+// Cells: instance/Update/Surge/spec.migrateRequest/before, instance/Update/Surge/timer.migrationDeadline/before, instance/Ready/timer.migrationDeadline/before
 func TestReconcile_MoveRequestedDuringARollWaitsUntilNoSurgeIsInFlight(t *testing.T) {
 	const move = "move-off-node"
 	const moved = int32(2)
@@ -2001,6 +2011,8 @@ func afterTheFirstWord(text string) string {
 // pictures name the finalizer that holds the pod: a pod a finalizer
 // holds, a requeue or more past its deletion time, on either kind of
 // node, with or without a force-delete policy.
+//
+// Cells: instance/Migrate/CreateSurge/pod.terminating[source]/before
 func TestReconcile_WhatAMoveSaysAboutItsOldPod(t *testing.T) {
 	w, snap := newOldPodWorld(t)
 	seen := map[string]bool{}

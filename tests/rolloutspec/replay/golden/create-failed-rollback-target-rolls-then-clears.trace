@@ -1,0 +1,55 @@
+tick=1 note the gang's PodGroup is announced before its first member, and the Create pass materializes both
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-f21a855c started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 2 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=f21a855c incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=f21a855c incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the group's controller reference is rewritten to another owner; the PodGroup ownership check ends the attempt, Failed with its Create operation kept
+tick=2 apply gang.podGroup[OwnershipConflict] podGroup=svc-a-engine-0 state=OwnershipConflict now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold cleared
+tick=2 row=0 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-f21a855c started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=2 warn instanceFailed index=0 pod=nil reason=PodGroupOwnershipConflict: PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner
+tick=2 pass result=after:5s
+tick=3 note the Component is paused; the row rests, as it would without the pause
+tick=3 apply spec.pauseTrue paused=true freeze=false generation=1 now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 pass result=none
+tick=4 note the pod template moves to a second revision under the pause; the row rests
+tick=4 apply spec.revision image=registry.example.com/runtime:v2 generation=2 now=t+0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 pass result=none
+tick=5 note the pod template moves to a third revision under the pause; the row rests
+tick=5 apply spec.revision image=registry.example.com/runtime:v3 generation=3 now=t+0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 pass result=none
+tick=6 note the pause is cleared as the foreign group is deleted and the roll is pointed at the stored second revision, which the kept Create never built; the roll replaces the kept Create with a recreate at the revision it was pointed at, Phase A deletes the ended attempt's members, and the group is announced again under this owner
+tick=6 apply gang.podGroup[Deleted] podGroup=svc-a-engine-0 state=Deleted now=t+0s
+tick=6 apply spec.rollbackTarget[set] rollbackTo=registry.example.com/runtime:v2 generation=4 now=t+0s
+tick=6 apply spec.unpause paused=false freeze=false generation=5 now=t+0s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 podgroup create name=svc-a-engine-0
+tick=6 row=0 write incarnation=2 phase=Updating runningRevision=nil targetRevision=svc-a-engine-4925ac8e readySince=nil op=op#2{type=Update step=Drain target=svc-a-engine-4925ac8e reason=rebuild after a failed create -> svc-a-engine-4925ac8e strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=6 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (rebuild after a failed create -> svc-a-engine-4925ac8e, incarnation=2)
+tick=6 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=6 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the rollback target is released, so the roll target is the rendered third revision again; the release lands on the recreate in flight, which is retargeted at a bumped incarnation, and the Failed row it replaced reads nothing
+tick=7 apply spec.rollbackTarget[clear] rollbackTo=nil generation=6 now=t+0s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 row=0 write incarnation=3 phase=Updating runningRevision=nil targetRevision=svc-a-engine-032e263c readySince=nil op=op#2{type=Update step=Drain target=svc-a-engine-032e263c reason=rebuild after a failed create -> svc-a-engine-032e263c strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the ended attempt's members are gone, so Phase B rebuilds the gang at the rendered revision behind the re-announced group
+tick=8 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=8 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=8 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod create name=svc-a-engine-0-leader-0 revision=032e263c incarnation=3 ordinal=0
+tick=8 pod create name=svc-a-engine-0-worker-0 revision=032e263c incarnation=3 ordinal=0
+tick=8 hold cleared
+tick=8 pass result=after:5s

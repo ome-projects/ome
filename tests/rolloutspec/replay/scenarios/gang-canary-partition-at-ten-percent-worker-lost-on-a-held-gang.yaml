@@ -1,0 +1,171 @@
+# Twenty leader-and-worker gangs roll under RecreatePod at maxUnavailable 10
+# percent, two at a time, with a partition of 18 that a canary step projects:
+# the lowest eighteen gangs are held on version 1 while the last two move.
+# A worker of held gang 5 is lost while the step holds it: the roll may not
+# take a held gang, so leaving the loss to the roll would keep the gang out
+# for the length of the step, and the repair rebuilds it on version 1 instead.
+# Once the partition is cleared, the roll takes the rest two at a time.
+scenario: gang-canary-partition-at-ten-percent-worker-lost-on-a-held-gang
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+  - T-ready-restart
+  - T-restart-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/spec.revision/before
+  - instance/Ready/pod.deleted[source]/boundary@T-ready-restart
+  - instance/Ready/spec.partition/before
+  - instance/Restart/Drain/spec.partition/before
+  - instance/Update/Drain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 20
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "10%"
+    partition: 18
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 2h
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 16, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 17, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 18, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 19, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3-0}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3-1}
+    - {index: 4, runner: leader, ready: true, serving: true, routed: true, node: node-4-0}
+    - {index: 4, runner: worker, ready: true, serving: true, node: node-4-1}
+    - {index: 5, runner: leader, ready: true, serving: true, routed: true, node: node-5-0}
+    - {index: 5, runner: worker, ready: true, serving: true, node: node-5-1}
+    - {index: 6, runner: leader, ready: true, serving: true, routed: true, node: node-6-0}
+    - {index: 6, runner: worker, ready: true, serving: true, node: node-6-1}
+    - {index: 7, runner: leader, ready: true, serving: true, routed: true, node: node-7-0}
+    - {index: 7, runner: worker, ready: true, serving: true, node: node-7-1}
+    - {index: 8, runner: leader, ready: true, serving: true, routed: true, node: node-8-0}
+    - {index: 8, runner: worker, ready: true, serving: true, node: node-8-1}
+    - {index: 9, runner: leader, ready: true, serving: true, routed: true, node: node-9-0}
+    - {index: 9, runner: worker, ready: true, serving: true, node: node-9-1}
+    - {index: 10, runner: leader, ready: true, serving: true, routed: true, node: node-10-0}
+    - {index: 10, runner: worker, ready: true, serving: true, node: node-10-1}
+    - {index: 11, runner: leader, ready: true, serving: true, routed: true, node: node-11-0}
+    - {index: 11, runner: worker, ready: true, serving: true, node: node-11-1}
+    - {index: 12, runner: leader, ready: true, serving: true, routed: true, node: node-12-0}
+    - {index: 12, runner: worker, ready: true, serving: true, node: node-12-1}
+    - {index: 13, runner: leader, ready: true, serving: true, routed: true, node: node-13-0}
+    - {index: 13, runner: worker, ready: true, serving: true, node: node-13-1}
+    - {index: 14, runner: leader, ready: true, serving: true, routed: true, node: node-14-0}
+    - {index: 14, runner: worker, ready: true, serving: true, node: node-14-1}
+    - {index: 15, runner: leader, ready: true, serving: true, routed: true, node: node-15-0}
+    - {index: 15, runner: worker, ready: true, serving: true, node: node-15-1}
+    - {index: 16, runner: leader, ready: true, serving: true, routed: true, node: node-16-0}
+    - {index: 16, runner: worker, ready: true, serving: true, node: node-16-1}
+    - {index: 17, runner: leader, ready: true, serving: true, routed: true, node: node-17-0}
+    - {index: 17, runner: worker, ready: true, serving: true, node: node-17-1}
+    - {index: 18, runner: leader, ready: true, serving: true, routed: true, node: node-18-0}
+    - {index: 18, runner: worker, ready: true, serving: true, node: node-18-1}
+    - {index: 19, runner: leader, ready: true, serving: true, routed: true, node: node-19-0}
+    - {index: 19, runner: worker, ready: true, serving: true, node: node-19-1}
+timeline:
+  - tick: 1
+    note: "twenty gangs serve version 1 under a partition of 18; nothing rolls"
+  - tick: 2
+    note: "version 2 is pushed; the partition holds gangs 0 to 17 on version 1, and the budget of two admits gangs 18 and 19, whose leaders leave the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "both leaders leave the routed Service, so the two gangs' pods are deleted; the worker of held gang 5 is lost, and the repair takes the gang because the step holds it on its revision"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 18, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 19, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 5, runner: worker}}
+  - tick: 4
+    note: "the two gangs' old pods are gone, so they are rebuilt on version 2; gang 5's leader leaves the routed Service, so it is deleted ahead of the rebuild on version 1"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 18, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 18, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 19, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 19, runner: worker}}
+      - endpoint.rotationOut[source]: {pod: {index: 5, runner: leader}}
+  - tick: 5
+    note: "gang 5's leader is gone, so the gang is rebuilt whole on version 1 with a new set of pods"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5, runner: leader}}
+  - tick: 6
+    note: "the rebuilt members of gangs 18, 19 and 5 report Ready and their leaders enter rotation, so the two promote on version 2 and the repair completes on version 1"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 18, runner: leader}}
+      - pod.ready[source]: {pod: {index: 18, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 18, runner: leader}}
+      - pod.ready[source]: {pod: {index: 19, runner: leader}}
+      - pod.ready[source]: {pod: {index: 19, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 19, runner: leader}}
+      - pod.ready[source]: {pod: {index: 5, runner: leader}}
+      - pod.ready[source]: {pod: {index: 5, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 5, runner: leader}}
+  - tick: 7
+    note: "the step's partition is cleared, so the roll takes gangs 0 and 1, whose leaders leave the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 0}
+  - tick: 8
+    note: "both leaders leave the routed Service, so the two gangs' pods are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 9
+    note: "the old pods are gone, so gangs 0 and 1 are rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 10
+    note: "the rebuilt members report Ready and their leaders enter rotation, so gangs 0 and 1 promote; the roll goes on two at a time"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}

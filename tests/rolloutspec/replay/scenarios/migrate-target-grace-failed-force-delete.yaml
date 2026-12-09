@@ -1,0 +1,77 @@
+# OME resumes the move when the replacement gets a node, even if deletion has started.
+# After the force-delete timeout OME rebuilds it. The new pod waits for a node until the move expires.
+scenario: migrate-target-grace-failed-force-delete
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-failedmigratetarget-placed
+  - T-migratetarget-expired
+  - T-migrate-deadline-restore
+  - T-delete-done
+cells:
+  - instance/Failed/MigrateTarget/config.changed[forceDelete]/before
+  - instance/Failed/MigrateTarget/pod.scheduled[target]/before
+  - instance/Failed/MigrateTarget/pod.terminating[target]/before
+  - instance/Failed/MigrateTarget/pod.stuckTerminating/before
+  - instance/Migrate/SurgeTarget/timer.forceDelete[overdueSlack]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 10m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the scheduler finds the surge no node off node-0, so the scheduler hold is recorded on the surge row and both pair deadlines stop
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1}}
+  - tick: 5
+    note: the hold outlasts the configured grace, so the escalation writes the surge row Failed with its Migrate claim kept while the source keeps serving under its own claim
+    events:
+      - clock.advance: 11m
+  - tick: 6
+    note: the operator configures a force-delete policy, which arms the sweep for the next pass and writes nothing on the pair
+    events:
+      - config.changed[forceDelete]: {config: {forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 10m}}}
+  - tick: 7
+    note: OME sees placement and an external deletion together. It restores Creating while the pod waits for the kubelet to finish deletion.
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.terminating[target]: {pod: {index: 1}}
+      - pod.stuckTerminating: {pod: {index: 1}}
+  - tick: 8
+    note: The deletion timeout passes after the node disappears. OME force-deletes the old pod, rebuilds it and restarts both instance deadlines.
+    events:
+      - timer.forceDelete[overdueSlack]: {slack: 1s}
+  - tick: 9
+    note: The new pod is still unplaced and the move still has time.
+  - tick: 10
+    note: The move expires. OME releases the replacement and restores the source to Ready.
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 11
+    note: the released index is beyond the desired set, so the scale-down pipeline commits Phase Deleting on it
+  - tick: 12
+    note: The unplaced pod has no routed endpoint. OME requests deletion.
+  - tick: 13
+    note: The pod disappears and OME removes its status.
+    events:
+      - pod.deleted[source]: {pod: {index: 1}}

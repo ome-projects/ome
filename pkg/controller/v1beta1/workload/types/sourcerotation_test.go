@@ -22,6 +22,8 @@ func TestOperationSourceUnrouted(t *testing.T) {
 // the token: every other Waiting token names a wait an operator or
 // another controller owns and parks InstanceReadyTimeout, while this one
 // names a workload that is getting worse. The clock must keep running.
+//
+// Cells: instance/Update/Surge/pod.servingOff[source]/before
 func TestSourceUnroutedDoesNotParkTheDeadline(t *testing.T) {
 	op := &InstanceOperation{
 		Type:    InstanceOperationUpdate,

@@ -1,0 +1,74 @@
+tick=1 note the Ready gang is steady on its two serving members
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the worker is deleted out from under the Instance, so the repair opens a Restart over the gang and takes the leader out of serving
+tick=2 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 1 below desired 2 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod count 1 below desired 2 (incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=2 pass result=after:5s
+tick=3 note the leader leaves rotation, so the drain deletes it
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod delete name=svc-a-engine-0-leader-0 grace=default uidPrecondition=set
+tick=3 pass result=after:5s
+tick=4 note the old leader is gone, so both members are rebuilt as a new set
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-leader-0 revision=72a34684 incarnation=2 ordinal=0
+tick=4 pod create name=svc-a-engine-0-worker-0 revision=72a34684 incarnation=2 ordinal=0
+tick=4 pass result=after:5s
+tick=5 note the rebuilt leader comes up while the rebuilt worker crash-loops past the grace, so the repair is held at Failed with its operation preserved
+tick=5 apply clock.advance by=2m0s now=t+2m0s
+tick=5 apply pod.containersReady[source] pod=svc-a-engine-0-leader-0 now=t+2m0s
+tick=5 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-worker-0 reason=CrashLoopBackOff now=t+2m0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 1 below desired 2 started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-worker-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=5 warn instanceFailed index=0 pod=svc-a-engine-0-worker-0 reason=CrashLoopBackOff
+tick=5 pass result=after:5s
+tick=6 note the gang widens by a worker, which mints a new revision; the held repair yields the row to the roll, which rebuilds the gang in place: the broken set is not routed, so its drain converges at once and both members are deleted
+tick=6 apply spec.gangWidth[grow] workers=2 generation=1 now=t+2m0s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9e849dab readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-9e849dab reason=revision svc-a-engine-72a34684 -> svc-a-engine-9e849dab strategy=RecreatePod started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} lastFailure={pod=svc-a-engine-0-worker-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=6 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-72a34684 -> svc-a-engine-9e849dab, incarnation=3)
+tick=6 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=6 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note a pass while the deletes land writes the PodGroup for the gang of the new width and nothing else
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 podgroup update name=svc-a-engine-0
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the old members are gone, so the recreate rebuilds the gang with three members at the new revision and width
+tick=8 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+2m0s
+tick=8 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+2m0s
+tick=8 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod create name=svc-a-engine-0-leader-0 revision=9e849dab incarnation=3 ordinal=0
+tick=8 pod create name=svc-a-engine-0-worker-0 revision=9e849dab incarnation=3 ordinal=0
+tick=8 pod create name=svc-a-engine-0-worker-1 revision=9e849dab incarnation=3 ordinal=1
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note every rebuilt member reports Ready and the leader enters rotation, so the Instance promotes on the new revision at the new width
+tick=9 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+2m0s
+tick=9 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+2m0s
+tick=9 apply pod.ready[source] pod=svc-a-engine-0-worker-1 now=t+2m0s
+tick=9 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+2m0s
+tick=9 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=9 row=0 write no-op precondition=no-change
+tick=9 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=9 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=9 pod status-patch name=svc-a-engine-0-worker-1 serving=absent→True
+tick=9 row=0 write incarnation=3 phase=Ready runningRevision=svc-a-engine-9e849dab readySince=t+2m0s op=nil lastFailure={pod=svc-a-engine-0-worker-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=9 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-9e849dab complete
+tick=9 hold cleared
+tick=9 pass result=requeue

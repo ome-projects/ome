@@ -1,0 +1,62 @@
+# A gang surge failed on its deadline at the drain step with the replacement
+# short, both operations kept. The source gang's PodGroup then reports a
+# failed phase: at the drain step the pair is finalization-owned, so the
+# PodGroup pass neither classifies nor resets its groups, the phase is read
+# by nobody, and the continuation keeps waiting on the replacement.
+scenario: gang-draindeadline-source-podgroup-phase-failed
+arrows:
+  - T-empty-gang-surge-target
+  - T-surgedrain-deadline
+cells:
+  - instance/Failed/GangSurgeDrain/gang.podGroup[PhaseFailed]/before
+  - instance/Failed/GangSurgeTarget/gang.podGroup[PhaseFailed]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is announced before its first member, and both members are created
+  - tick: 5
+    note: both replacement members report Ready and the leader enters rotation, so the source advances to the drain and leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: the replacement worker's readiness regresses while the source is still published, so the pair is no longer fully serving
+    events:
+      - pod.containersNotReady[target]: {pod: {index: 1, runner: worker}}
+  - tick: 7
+    note: the deadline elapses with the replacement short, so the source is written Failed at its drain step and the replacement row Failed too, both operations kept
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 8
+    note: the source gang's PodGroup reports a failed phase; the finalization owns the pair's groups, so the reading is not judged and the continuation keeps waiting on the short replacement
+    events:
+      - gang.podGroup[PhaseFailed]: {instance: 0}
+  - tick: 9
+    note: the replacement's PodGroup reports a failed phase as well; it is read by nobody either
+    events:
+      - gang.podGroup[PhaseFailed]: {instance: 1}

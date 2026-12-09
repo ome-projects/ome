@@ -1,0 +1,58 @@
+scenario: two-routed-engines-canary-missing-key-stops-the-first-step-at-the-ready-timeout
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+intentional: >-
+  two engines behind two routers outside the unit under a four-step canary
+  (10, 30, 60 and 100 percent, 20-second pauses): one stable engine pod
+  (Instance 0) waits on a config key kept away before the push and leaves
+  rotation; the pushed revision reads the same key, so the first step's 1
+  staged Instance never becomes Ready; the capacity wait is clocked from when
+  it began, and once it outlives the ten-minute ready timeout the unit stops
+  Failed with the reason CapacityTimeout while the stable revision keeps
+  serving on the pods left; a later pass finds the stop standing and nothing
+  rolls back
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines behind two routers outside the unit; the unit reads Stable with no run
+  - tick: 2
+    note: the ConfigMap key one stable engine pod (Instance 0) reads is kept away, so the pod waits on it and leaves rotation; the Instance reads not Ready on version 1; nothing rolls, so the unit stays Stable
+    events:
+      - pod.stableGone: {component: engine, index: 0}
+  - tick: 3
+    note: the template changes; the pushed revision reads the same key
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the run opens with the unit recorded at version 2; the record starts at step 0, which holds 1 Instance of each member on version 1 and stages the rest, whose pods wait on the key and never become Ready
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: a minute in, the capacity wait holds with its clock; the stable side is one pod short and the staged pods still wait
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 6
+    note: the wait outlives the ten-minute ready timeout; the unit stops Failed with the reason CapacityTimeout, nothing rolls back, and the stable revision keeps serving on the pods it has left
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 7
+    note: a minute later the stop stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

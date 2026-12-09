@@ -1,0 +1,137 @@
+# A replacement leader gets a node while its worker waits. The leader can pull its image and change readiness.
+# OME resumes the move only when the worker also gets a node.
+scenario: migrate-target-grace-failed-gang-one-member-bound-the-other-unplaced
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-failedmigratetarget-placed
+  - T-migratetarget-promote
+  - T-migrate-complete
+cells:
+  - instance/Failed/MigrateTarget/pod.phaseTerminal[Unknown]/before
+  - instance/Failed/MigrateTarget/pod.waiting[ImagePullBackOff]/before
+  - instance/Failed/MigrateTarget/timer.stuckPodGrace/before
+  - instance/Failed/MigrateTarget/pod.containersReady[target]/before
+  - instance/Failed/MigrateTarget/pod.runningNotReady[target]/before
+  - instance/Failed/MigrateTarget/pod.containersNotReady[target]/before
+  - instance/Failed/MigrateTarget/pod.scheduled[target]/before
+  - instance/Migrate/SurgeTarget/pod.containersReady[target]/before
+  - instance/Migrate/SurgeTarget/pod.ready[target]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationIn[target]/before
+  - instance/Migrate/CreateSurge/endpoint.rotationOut[source]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationOut[source]/before
+  - instance/Migrate/CreateSurge/pod.deleted[source]/boundary@T-migrate-complete
+  - instance/Migrate/SurgeTarget/pod.deleted[source]/boundary@T-migratetarget-promote
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    unschedulableGrace: 10m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0}
+timeline:
+  - tick: 1
+    note: The source gang serves version 1 on node-0.
+  - tick: 2
+    note: The operator asks OME to move gang 0 off node-0. OME accepts the move and reserves index 1 for the replacement.
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 3
+    note: OME creates the replacement leader and worker at index 1.
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: The scheduler finds no room off node-0 for the gang. OME pauses both instance deadlines.
+    events:
+      - clock.advance: 5s
+      - pod.unschedulable[target]: {pod: {index: 1, runner: leader}}
+      - pod.unschedulable[target]: {pod: {index: 1, runner: worker}}
+  - tick: 5
+    note: The placement grace period expires. OME marks the replacement Failed while the source gang serves.
+    events:
+      - clock.advance: 11m
+  - tick: 6
+    note: The leader gets node-1 but cannot pull its image. The worker still needs a node, so the gang stays Failed.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 1, runner: leader}, message: node-1}
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 1, runner: leader}, message: "Back-off pulling image"}
+  - tick: 7
+    note: The leader's image pull still fails past its startup grace period. The unplaced worker keeps the gang waiting.
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 8
+    note: The leader pulls its image and reports ContainersReady. Its worker still needs a node, so OME leaves the serving gate alone.
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 1, runner: leader}}
+  - tick: 9
+    note: The leader loses container readiness while the worker still needs a node.
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[target]: {pod: {index: 1, runner: leader}}
+  - tick: 10
+    note: The leader keeps running without readiness. The worker still needs a node, so the gang stays Failed.
+    events:
+      - clock.advance: 5s
+      - pod.runningNotReady[target]: {pod: {index: 1, runner: leader}, slack: 1s}
+  - tick: 11
+    note: The replacement leader's kubelet stops reporting. Its worker still has no node, and the source keeps serving.
+    events:
+      - clock.advance: 5s
+      - pod.phaseTerminal[Unknown]: {pod: {index: 1, runner: leader}}
+  - tick: 12
+    note: The worker also gets node-1. OME restores Creating and keeps the gang's operation and placement failure.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 1, runner: worker}, message: node-1}
+  - tick: 13
+    note: Both members report ContainersReady. OME enables their serving gates.
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[target]: {pod: {index: 1, runner: worker}}
+  - tick: 14
+    note: Both pods report Ready and enter rotation. OME waits for both to count as available.
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: worker}}
+  - tick: 15
+    note: The whole replacement gang counts as available. OME starts draining gang 0.
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: The source leader leaves rotation. OME deletes both source pods.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 17
+    note: Both source pods disappear. OME promotes the replacement gang at index 1 on the source revision and completes the move.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 18
+    note: The replacement gang serves at index 1 off node-0.
+    events:
+      - clock.advance: 5s

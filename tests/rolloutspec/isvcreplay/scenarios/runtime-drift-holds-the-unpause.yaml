@@ -1,0 +1,71 @@
+scenario: runtime-drift-holds-the-unpause
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Surging/spec.pause/before
+  - coordination/Paused/spec.unpause/before
+  - revision/Pinned/Stable/runtime.drifted/before
+  - revision/Pinned/Stable/runtime.synced[annotation]/before
+  - run/Open/ir.converged/before
+intentional: >-
+  two engines with the service's own image, rendering a recorded revision of the
+  runtime the service names (spec.runtime.autoSync false). The operator pushes
+  version 2, the run opens, and the operator pauses the roll before any pod
+  moves. Someone edits the shared runtime, a drift the service does not render;
+  then the operator removes the pause. No pass runs while the drift stands, so
+  the group stays written Paused and the replica keeps the pause the projection
+  wrote: the roll does not resume. Once the operator writes a new
+  ome.io/runtime-sync value the next pass removes the pause from the replica,
+  the group reads Surging and the roll goes on to its end.
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1, autoSync: false}
+    components:
+      engine: {replicas: 2, image: registry.example.com/engine:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service that renders a recorded revision of its runtime records no run and an idle group
+  - tick: 2
+    note: the operator pushes version 2 of the service; the projection catches up one pass behind the edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/engine:v2}
+  - tick: 3
+    note: the pair is fresh and diverged, so the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the operator pauses the roll before any pod moves; the group reads Paused and the projection writes the pause onto the replica
+    events:
+      - spec.pause
+  - tick: 5
+    note: the shared runtime is edited while the roll is paused; the service renders its recorded revision, so no template moves, and the drift ends the pass before the rollout stages
+    events:
+      - runtime.drifted: {image: registry.example.com/runtime:v2}
+  - tick: 6
+    note: the operator removes the pause, but no pass runs while the drift stands, so the group stays written Paused and the replica keeps the pause; the roll does not resume
+    events:
+      - spec.unpause
+  - tick: 7
+    note: a resync while the drift stands runs no pass either
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: the operator writes a new ome.io/runtime-sync value; the pass runs again, the projection removes the pause from the replica and the group reads Surging
+    events:
+      - runtime.synced[annotation]
+  - tick: 9
+    note: the new-revision pods exist but are not Ready
+    events:
+      - member.surgePodCreated: {component: engine}
+  - tick: 10
+    note: every Instance stands Ready on version 2 and the old pods are gone
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 11
+    note: the replica promotes its current revision; the group reads Idle and the run closes Completed
+    events:
+      - member.converged: {component: engine}

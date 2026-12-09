@@ -1,0 +1,195 @@
+# The clock of this walk is the walk's own choice, not a cluster's. The leader
+# of a new gang is bound 1 s after its creation and its workers 1 s after the
+# leader, and the containers of a pod are ready 14 s after it is bound. OME
+# then opens the pod's serving gate, and the pod reports Ready 1 s later and
+# its leader enters the endpoints.
+# A pod the engine deletes leaves the endpoints and is gone 1 s after the
+# delete. The walk acts at the first pod of version 2. The walk raises the count 5 s
+# after the engine created that pod, while the gang is bound and its containers are
+# not ready yet. The lane runs no scheduler.
+# room/two-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod.yaml
+# declares the room, and the walk states by hand what the scheduler tells each pod. No
+# pod of this walk is told that no node fits.
+scenario: two-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Empty/spec.replicasUp/boundary@T-empty-create
+intentional: >-
+  Two gangs of a leader and one worker serve version 1 under RecreatePod with
+  maxSurge 0 and maxUnavailable 1. The cluster has room for 6 pods: the two
+  gangs and one gang for the scale-up. The operator pushes version 2. Five
+  seconds after the engine creates the two version 2 pods of gang 0, the
+  operator raises the count from two gangs to three. The engine opens the new
+  gang on version 2 at once, and the room for it is free.
+  Should a gang added during an update start on version 1 and wait for its turn?
+  Gang 0 resumes service before gang 2 first serves.
+  OME can drain gang 1 because gang 0 remains available.
+  After gang 2 serves, two of the three must stay available.
+  Each gang the roll deletes leaves at once: its leader leaves the endpoints
+  and all its pods are gone before the engine's next pass. The cluster serves
+  the PodGroup API, and the pods name no gang scheduler. So the engine writes
+  a PodGroup for each gang, and it warns that the default scheduler does not
+  hold a gang together: the Warning event `MaybeNoGangScheduler`. It records
+  the warning on the status line of the first gang whose PodGroup the pass
+  looks after. It writes the warning again when that gang is new or rebuilt,
+  and when that gang is deleted and the record moves to the next one. The
+  scheduler binds the leader of a new gang one second before its workers, and
+  the engine passes over the gang while it is bound in part. No pod of the
+  walk waits for a place: the engine creates a pod only once the room it
+  needs is free. The live pods never exceed 3 gangs' worth, and at least 1
+  gang serves at every tick. All three gangs are Ready on version 2 43 s
+  after the push.
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "Two gangs of a leader and one worker have served version 1 for 15 s. The cluster has room for 6 pods: the two gangs and one gang for the scale-up. Nothing rolls. The cluster serves the PodGroup API, so the engine creates a PodGroup for each gang. The pods name no gang scheduler, so the engine writes the Warning event `MaybeNoGangScheduler` and records it on the status line at index 0."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "5 s later the operator pushes version 2. The engine starts gang 0 toward version 2 and takes its two pods out of rotation."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "1 s later the version 1 leader of gang 0 leaves the endpoints. The engine deletes the two version 1 pods of gang 0. The engine writes the Warning event `MaybeNoGangScheduler` again and records it on the status line at index 0."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "1 s later the two version 1 pods of gang 0 are gone. The engine creates the two version 2 pods of gang 0."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: "1 s later the scheduler binds the version 2 leader of gang 0 to a node. The default scheduler binds one pod at a time, so the version 2 worker of gang 0 waits one second more. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+  - tick: 6
+    note: "1 s later the scheduler binds the version 2 worker of gang 0 to a node. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+  - tick: 7
+    note: "3 s later the operator raises the count from two gangs to three. The new pods of the roll are bound, and their containers are not ready yet. The engine opens a new gang at index 2 on version 2 and creates its two pods. The engine creates the PodGroup of the gang at index 2 before its pods."
+    events:
+      - clock.advance: 3s
+      - spec.replicasUp: {to: 3}
+  - tick: 8
+    note: "1 s later the scheduler binds the version 2 leader of gang 2 to a node. The version 2 worker of gang 2 is not bound yet. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 2, runner: leader}, message: node-2-0}
+  - tick: 9
+    note: "1 s later the scheduler binds the version 2 worker of gang 2 to a node. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 2, runner: worker}, message: node-2-1}
+  - tick: 10
+    note: "8 s later the containers of the version 2 leader of gang 0 are ready. The engine opens no serving gate yet: the containers of the version 2 worker of gang 0 are not ready."
+    events:
+      - clock.advance: 8s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: "1 s later the containers of the version 2 worker of gang 0 are ready. The engine opens the serving gates of the two version 2 pods of gang 0."
+    events:
+      - clock.advance: 1s
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 12
+    note: "1 s later the two version 2 pods of gang 0 report Ready, and the leader enters the endpoints. The two new pods are Ready, so gang 0 now runs version 2."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 13
+    note: "1 s later the engine passes again, after its own writes. OME starts updating gang 1 while gang 2 awaits its first service. The original two gangs can sustain one outage."
+    events:
+      - clock.advance: 1s
+  - tick: 14
+    note: "2 s later the containers of the version 2 leader of gang 2 are ready. The engine opens no serving gate yet: the containers of the version 2 worker of gang 2 are not ready. Gang 1 continues updating."
+    events:
+      - clock.advance: 2s
+      - pod.containersReady[source]: {pod: {index: 2, runner: leader}}
+  - tick: 15
+    note: "1 s later the containers of the version 2 worker of gang 2 are ready. The engine opens the serving gates of the two version 2 pods of gang 2."
+    events:
+      - clock.advance: 1s
+      - pod.containersReady[source]: {pod: {index: 2, runner: worker}}
+  - tick: 16
+    note: "1 s later the two version 2 pods of gang 2 report Ready, and the leader enters the endpoints. Gang 2 is Ready on version 2. Gang 1 is already updating and uses the one allowed outage."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+  - tick: 17
+    note: "1 s later the version 1 leader of gang 1 leaves the endpoints. The engine deletes the two version 1 pods of gang 1."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 18
+    note: "1 s later the two version 1 pods of gang 1 are gone. The engine creates the two version 2 pods of gang 1."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 19
+    note: "1 s later the scheduler binds the version 2 leader of gang 1 to a node. The version 2 worker of gang 1 is not bound yet. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-1-0}
+  - tick: 20
+    note: "1 s later the scheduler binds the version 2 worker of gang 1 to a node. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-1-1}
+  - tick: 21
+    note: "13 s later the containers of the version 2 leader of gang 1 are ready. The engine opens no serving gate yet: the containers of the version 2 worker of gang 1 are not ready."
+    events:
+      - clock.advance: 13s
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+  - tick: 22
+    note: "1 s later the containers of the version 2 worker of gang 1 are ready. The engine opens the serving gates of the two version 2 pods of gang 1."
+    events:
+      - clock.advance: 1s
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+  - tick: 23
+    note: "1 s later the two version 2 pods of gang 1 report Ready, and the leader enters the endpoints. The two new pods are Ready, so gang 1 now runs version 2."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 24
+    note: "5 s later a last pass changes nothing."
+    events:
+      - clock.advance: 5s

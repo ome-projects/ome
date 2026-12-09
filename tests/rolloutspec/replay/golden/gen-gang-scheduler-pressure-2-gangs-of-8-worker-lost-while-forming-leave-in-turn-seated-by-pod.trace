@@ -1,0 +1,266 @@
+tick=1 note 2 gangs serve version 1. The cluster holds exactly their 16 pods.
+tick=1 apply clock.advance by=15s now=t+15s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-96867d3a readySince=t+0s op=nil announced=[MaybeNoGangScheduler@#1] precondition=ok
+tick=1 event Warning MaybeNoGangScheduler OMENative component=engine created scheduler-plugins PodGroup objects but pod template's spec.schedulerName is "" (default kube-scheduler does not enforce PodGroup gang); set runtime.spec.schedulerName to a gang-aware scheduler (e.g. scheduler-plugins-scheduler) or install scheduler-plugins as a plugin in the default scheduler
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The operator marks the engine template. The revision moves on the annotation alone.
+tick=2 apply clock.advance by=5s now=t+20s
+tick=2 apply spec.revision annotations=[perm.test/rev:v2] generation=1 now=t+20s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-96867d3a targetRevision=svc-a-engine-f757bb79 readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-f757bb79 reason=revision svc-a-engine-96867d3a -> svc-a-engine-f757bb79 strategy=RecreatePod started=t+20s lastProgressAt=t+20s deadline=t+30m20s} announced=[MaybeNoGangScheduler@#1] precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-96867d3a -> svc-a-engine-f757bb79, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-1 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-2 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-3 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-4 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-5 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-6 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note Gang 0 leaves rotation. The engine deletes every pod of gang 0.
+tick=3 apply clock.advance by=1s now=t+21s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-leader-0 now=t+21s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-96867d3a targetRevision=svc-a-engine-f757bb79 readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-f757bb79 reason=revision svc-a-engine-96867d3a -> svc-a-engine-f757bb79 strategy=RecreatePod started=t+20s lastProgressAt=t+20s deadline=t+30m20s} announced=[MaybeNoGangScheduler@#2] precondition=ok
+tick=3 event Warning MaybeNoGangScheduler OMENative component=engine created scheduler-plugins PodGroup objects but pod template's spec.schedulerName is "" (default kube-scheduler does not enforce PodGroup gang); set runtime.spec.schedulerName to a gang-aware scheduler (e.g. scheduler-plugins-scheduler) or install scheduler-plugins as a plugin in the default scheduler
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=3 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=3 pod delete name=svc-a-engine-0-worker-1 grace=default
+tick=3 pod delete name=svc-a-engine-0-worker-2 grace=default
+tick=3 pod delete name=svc-a-engine-0-worker-3 grace=default
+tick=3 pod delete name=svc-a-engine-0-worker-4 grace=default
+tick=3 pod delete name=svc-a-engine-0-worker-5 grace=default
+tick=3 pod delete name=svc-a-engine-0-worker-6 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note The leader of gang 0 is gone.
+tick=4 apply clock.advance by=1s now=t+22s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+22s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note Every worker of gang 0 is gone.
+tick=5 apply clock.advance by=1s now=t+23s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+23s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-worker-1 now=t+23s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-worker-2 now=t+23s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-worker-3 now=t+23s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-worker-4 now=t+23s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-worker-5 now=t+23s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-worker-6 now=t+23s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod create name=svc-a-engine-0-leader-0 revision=f757bb79 incarnation=2 ordinal=0
+tick=5 pod create name=svc-a-engine-0-worker-0 revision=f757bb79 incarnation=2 ordinal=0
+tick=5 pod create name=svc-a-engine-0-worker-1 revision=f757bb79 incarnation=2 ordinal=1
+tick=5 pod create name=svc-a-engine-0-worker-2 revision=f757bb79 incarnation=2 ordinal=2
+tick=5 pod create name=svc-a-engine-0-worker-3 revision=f757bb79 incarnation=2 ordinal=3
+tick=5 pod create name=svc-a-engine-0-worker-4 revision=f757bb79 incarnation=2 ordinal=4
+tick=5 pod create name=svc-a-engine-0-worker-5 revision=f757bb79 incarnation=2 ordinal=5
+tick=5 pod create name=svc-a-engine-0-worker-6 revision=f757bb79 incarnation=2 ordinal=6
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note The scheduler binds the leader of the forming gang first.
+tick=6 apply clock.advance by=1s now=t+24s
+tick=6 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0-0 now=t+24s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note The scheduler binds the workers of the forming gang.
+tick=7 apply clock.advance by=1s now=t+25s
+tick=7 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-0-1 now=t+25s
+tick=7 apply pod.scheduled[source] pod=svc-a-engine-0-worker-1 node=node-0-2 now=t+25s
+tick=7 apply pod.scheduled[source] pod=svc-a-engine-0-worker-2 node=node-0-3 now=t+25s
+tick=7 apply pod.scheduled[source] pod=svc-a-engine-0-worker-3 node=node-0-4 now=t+25s
+tick=7 apply pod.scheduled[source] pod=svc-a-engine-0-worker-4 node=node-0-5 now=t+25s
+tick=7 apply pod.scheduled[source] pod=svc-a-engine-0-worker-5 node=node-0-6 now=t+25s
+tick=7 apply pod.scheduled[source] pod=svc-a-engine-0-worker-6 node=node-0-7 now=t+25s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note The worker of the forming gang is deleted by hand.
+tick=8 apply clock.advance by=1s now=t+26s
+tick=8 apply pod.deleted[source] pod=svc-a-engine-0-worker-6 now=t+26s
+tick=8 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod create name=svc-a-engine-0-worker-6 revision=f757bb79 incarnation=2 ordinal=6
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note The scheduler binds the missing worker again in its freed slot.
+tick=9 apply clock.advance by=1s now=t+27s
+tick=9 apply pod.scheduled[source] pod=svc-a-engine-0-worker-6 node=node-0-7 now=t+27s
+tick=9 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note The containers of gang 0 are ready.
+tick=10 apply clock.advance by=14s now=t+41s
+tick=10 apply pod.containersReady[source] pod=svc-a-engine-0-leader-0 now=t+41s
+tick=10 apply pod.containersReady[source] pod=svc-a-engine-0-worker-0 now=t+41s
+tick=10 apply pod.containersReady[source] pod=svc-a-engine-0-worker-1 now=t+41s
+tick=10 apply pod.containersReady[source] pod=svc-a-engine-0-worker-2 now=t+41s
+tick=10 apply pod.containersReady[source] pod=svc-a-engine-0-worker-3 now=t+41s
+tick=10 apply pod.containersReady[source] pod=svc-a-engine-0-worker-4 now=t+41s
+tick=10 apply pod.containersReady[source] pod=svc-a-engine-0-worker-5 now=t+41s
+tick=10 apply pod.containersReady[source] pod=svc-a-engine-0-worker-6 now=t+41s
+tick=10 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=10 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=10 pod status-patch name=svc-a-engine-0-worker-1 serving=absent→True
+tick=10 pod status-patch name=svc-a-engine-0-worker-2 serving=absent→True
+tick=10 pod status-patch name=svc-a-engine-0-worker-3 serving=absent→True
+tick=10 pod status-patch name=svc-a-engine-0-worker-4 serving=absent→True
+tick=10 pod status-patch name=svc-a-engine-0-worker-5 serving=absent→True
+tick=10 pod status-patch name=svc-a-engine-0-worker-6 serving=absent→True
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note Gang 0 reports Ready. Its leader enters the endpoints.
+tick=11 apply clock.advance by=1s now=t+42s
+tick=11 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+42s
+tick=11 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+42s
+tick=11 apply pod.ready[source] pod=svc-a-engine-0-worker-1 now=t+42s
+tick=11 apply pod.ready[source] pod=svc-a-engine-0-worker-2 now=t+42s
+tick=11 apply pod.ready[source] pod=svc-a-engine-0-worker-3 now=t+42s
+tick=11 apply pod.ready[source] pod=svc-a-engine-0-worker-4 now=t+42s
+tick=11 apply pod.ready[source] pod=svc-a-engine-0-worker-5 now=t+42s
+tick=11 apply pod.ready[source] pod=svc-a-engine-0-worker-6 now=t+42s
+tick=11 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+42s
+tick=11 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=11 row=0 write no-op precondition=no-change
+tick=11 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-f757bb79 readySince=t+42s op=nil announced=[MaybeNoGangScheduler@#2] precondition=ok
+tick=11 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-f757bb79 complete
+tick=11 hold cleared
+tick=11 pass result=after:3s
+tick=12 note Gang 1 leaves rotation. The engine deletes every pod of gang 1.
+tick=12 apply clock.advance by=1s now=t+43s
+tick=12 apply endpoint.rotationOut[source] pod=svc-a-engine-1-leader-0 now=t+43s
+tick=12 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=12 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-96867d3a targetRevision=svc-a-engine-f757bb79 readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-f757bb79 reason=revision svc-a-engine-96867d3a -> svc-a-engine-f757bb79 strategy=RecreatePod started=t+43s lastProgressAt=t+43s deadline=t+30m43s} precondition=ok
+tick=12 event Normal RecreateUpdateStarted OMENative component=engine instance=1 recreate (revision svc-a-engine-96867d3a -> svc-a-engine-f757bb79, incarnation=2)
+tick=12 pod status-patch name=svc-a-engine-1-leader-0 serving=True→False
+tick=12 pod status-patch name=svc-a-engine-1-worker-0 serving=True→False
+tick=12 pod status-patch name=svc-a-engine-1-worker-1 serving=True→False
+tick=12 pod status-patch name=svc-a-engine-1-worker-2 serving=True→False
+tick=12 pod status-patch name=svc-a-engine-1-worker-3 serving=True→False
+tick=12 pod status-patch name=svc-a-engine-1-worker-4 serving=True→False
+tick=12 pod status-patch name=svc-a-engine-1-worker-5 serving=True→False
+tick=12 pod status-patch name=svc-a-engine-1-worker-6 serving=True→False
+tick=12 pod delete name=svc-a-engine-1-leader-0 grace=default
+tick=12 pod delete name=svc-a-engine-1-worker-0 grace=default
+tick=12 pod delete name=svc-a-engine-1-worker-1 grace=default
+tick=12 pod delete name=svc-a-engine-1-worker-2 grace=default
+tick=12 pod delete name=svc-a-engine-1-worker-3 grace=default
+tick=12 pod delete name=svc-a-engine-1-worker-4 grace=default
+tick=12 pod delete name=svc-a-engine-1-worker-5 grace=default
+tick=12 pod delete name=svc-a-engine-1-worker-6 grace=default
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note The leader of gang 1 is gone.
+tick=13 apply clock.advance by=1s now=t+44s
+tick=13 apply pod.deleted[source] pod=svc-a-engine-1-leader-0 now=t+44s
+tick=13 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=13 row=1 write no-op precondition=no-change
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note Every worker of gang 1 is gone.
+tick=14 apply clock.advance by=1s now=t+45s
+tick=14 apply pod.deleted[source] pod=svc-a-engine-1-worker-0 now=t+45s
+tick=14 apply pod.deleted[source] pod=svc-a-engine-1-worker-1 now=t+45s
+tick=14 apply pod.deleted[source] pod=svc-a-engine-1-worker-2 now=t+45s
+tick=14 apply pod.deleted[source] pod=svc-a-engine-1-worker-3 now=t+45s
+tick=14 apply pod.deleted[source] pod=svc-a-engine-1-worker-4 now=t+45s
+tick=14 apply pod.deleted[source] pod=svc-a-engine-1-worker-5 now=t+45s
+tick=14 apply pod.deleted[source] pod=svc-a-engine-1-worker-6 now=t+45s
+tick=14 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=14 row=1 write no-op precondition=no-change
+tick=14 pod create name=svc-a-engine-1-leader-0 revision=f757bb79 incarnation=2 ordinal=0
+tick=14 pod create name=svc-a-engine-1-worker-0 revision=f757bb79 incarnation=2 ordinal=0
+tick=14 pod create name=svc-a-engine-1-worker-1 revision=f757bb79 incarnation=2 ordinal=1
+tick=14 pod create name=svc-a-engine-1-worker-2 revision=f757bb79 incarnation=2 ordinal=2
+tick=14 pod create name=svc-a-engine-1-worker-3 revision=f757bb79 incarnation=2 ordinal=3
+tick=14 pod create name=svc-a-engine-1-worker-4 revision=f757bb79 incarnation=2 ordinal=4
+tick=14 pod create name=svc-a-engine-1-worker-5 revision=f757bb79 incarnation=2 ordinal=5
+tick=14 pod create name=svc-a-engine-1-worker-6 revision=f757bb79 incarnation=2 ordinal=6
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 note The scheduler binds the leader of gang 1 first.
+tick=15 apply clock.advance by=1s now=t+46s
+tick=15 apply pod.scheduled[source] pod=svc-a-engine-1-leader-0 node=node-1-0 now=t+46s
+tick=15 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=15 row=1 write no-op precondition=no-change
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 note The scheduler binds the workers of gang 1.
+tick=16 apply clock.advance by=1s now=t+47s
+tick=16 apply pod.scheduled[source] pod=svc-a-engine-1-worker-0 node=node-1-1 now=t+47s
+tick=16 apply pod.scheduled[source] pod=svc-a-engine-1-worker-1 node=node-1-2 now=t+47s
+tick=16 apply pod.scheduled[source] pod=svc-a-engine-1-worker-2 node=node-1-3 now=t+47s
+tick=16 apply pod.scheduled[source] pod=svc-a-engine-1-worker-3 node=node-1-4 now=t+47s
+tick=16 apply pod.scheduled[source] pod=svc-a-engine-1-worker-4 node=node-1-5 now=t+47s
+tick=16 apply pod.scheduled[source] pod=svc-a-engine-1-worker-5 node=node-1-6 now=t+47s
+tick=16 apply pod.scheduled[source] pod=svc-a-engine-1-worker-6 node=node-1-7 now=t+47s
+tick=16 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=16 row=1 write no-op precondition=no-change
+tick=16 hold cleared
+tick=16 pass result=after:5s
+tick=17 note The containers of gang 1 are ready.
+tick=17 apply clock.advance by=14s now=t+1m1s
+tick=17 apply pod.containersReady[source] pod=svc-a-engine-1-leader-0 now=t+1m1s
+tick=17 apply pod.containersReady[source] pod=svc-a-engine-1-worker-0 now=t+1m1s
+tick=17 apply pod.containersReady[source] pod=svc-a-engine-1-worker-1 now=t+1m1s
+tick=17 apply pod.containersReady[source] pod=svc-a-engine-1-worker-2 now=t+1m1s
+tick=17 apply pod.containersReady[source] pod=svc-a-engine-1-worker-3 now=t+1m1s
+tick=17 apply pod.containersReady[source] pod=svc-a-engine-1-worker-4 now=t+1m1s
+tick=17 apply pod.containersReady[source] pod=svc-a-engine-1-worker-5 now=t+1m1s
+tick=17 apply pod.containersReady[source] pod=svc-a-engine-1-worker-6 now=t+1m1s
+tick=17 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=17 row=1 write no-op precondition=no-change
+tick=17 pod status-patch name=svc-a-engine-1-leader-0 serving=absent→True
+tick=17 pod status-patch name=svc-a-engine-1-worker-0 serving=absent→True
+tick=17 pod status-patch name=svc-a-engine-1-worker-1 serving=absent→True
+tick=17 pod status-patch name=svc-a-engine-1-worker-2 serving=absent→True
+tick=17 pod status-patch name=svc-a-engine-1-worker-3 serving=absent→True
+tick=17 pod status-patch name=svc-a-engine-1-worker-4 serving=absent→True
+tick=17 pod status-patch name=svc-a-engine-1-worker-5 serving=absent→True
+tick=17 pod status-patch name=svc-a-engine-1-worker-6 serving=absent→True
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note Gang 1 reports Ready. Its leader enters the endpoints.
+tick=18 apply clock.advance by=1s now=t+1m2s
+tick=18 apply pod.ready[source] pod=svc-a-engine-1-leader-0 now=t+1m2s
+tick=18 apply pod.ready[source] pod=svc-a-engine-1-worker-0 now=t+1m2s
+tick=18 apply pod.ready[source] pod=svc-a-engine-1-worker-1 now=t+1m2s
+tick=18 apply pod.ready[source] pod=svc-a-engine-1-worker-2 now=t+1m2s
+tick=18 apply pod.ready[source] pod=svc-a-engine-1-worker-3 now=t+1m2s
+tick=18 apply pod.ready[source] pod=svc-a-engine-1-worker-4 now=t+1m2s
+tick=18 apply pod.ready[source] pod=svc-a-engine-1-worker-5 now=t+1m2s
+tick=18 apply pod.ready[source] pod=svc-a-engine-1-worker-6 now=t+1m2s
+tick=18 apply endpoint.rotationIn[source] pod=svc-a-engine-1-leader-0 now=t+1m2s
+tick=18 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=18 row=1 write no-op precondition=no-change
+tick=18 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-f757bb79 readySince=t+1m2s op=nil precondition=ok
+tick=18 event Normal RecreateUpdateCompleted OMENative component=engine instance=1 recreate to revision svc-a-engine-f757bb79 complete
+tick=18 hold cleared
+tick=18 pass result=requeue
+tick=19 note A quiet pass. Every gang serves version 2 and nothing is held.
+tick=19 apply clock.advance by=5s now=t+1m7s
+tick=19 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=19 hold cleared
+tick=19 row=0 write no-op precondition=no-change
+tick=19 row=1 write no-op precondition=no-change
+tick=19 pass result=none

@@ -1,0 +1,61 @@
+scenario: two-sides-start-while-runners-warm
+cells: ["revision/Settled/replica.targetBumped[spec]/before"]
+initial:
+  replicas:
+    engine: {nodeName: node-a}
+    decoder: {nodeName: node-a}
+  service:
+    pairingProtocol: pair-v1
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+    components:
+      engine:
+        replicas: 6
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 3, maxUnavailable: 0}}
+      decoder:
+        replicas: 2
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+  config: {requeue: 10s, ratioTolerancePercent: 5, instanceReadyTimeout: 30m}
+timeline:
+  - tick: 1
+  - tick: 2
+    events:
+      - clock.advance: 5s
+      - spec.pairingProtocol: {protocol: null}
+  - tick: 3
+  - tick: 4
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0, containerWaiting: ContainerCreating}
+  - tick: 5
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, containerWaiting: ContainerCreating}
+      - member.surgePodCreated: {component: engine, index: 1, containerWaiting: ContainerCreating}
+  - tick: 6
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0, containersOnly: true}
+  - tick: 8
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0, containersOnly: true}
+      - member.readyOnTarget: {component: engine, index: 1, containersOnly: true}
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 9
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.surgeSourceDraining: {component: decoder, index: 0}
+  - tick: 10
+    events:
+      - clock.advance: 5s
+      - member.surgeSourceDraining: {component: engine, index: 0}
+      - member.surgeSourceDraining: {component: engine, index: 1}

@@ -1,0 +1,122 @@
+scenario: prefill-decode-surge-twelve-eight-decoder-only-change
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - revision/Settled/run.open[stableFromSettledCurrent]/before
+  - coordination/Surging/ratio.met/before
+  - coordination/ScalingDown/ratio.met/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/Shifting/member.converged/before
+intentional: >-
+  the reference shape of 12 prefill beside 8 decode, both sides
+  SurgeThenDrain at maxSurge 10 percent, in one rollingUpdate group with
+  maintainRatio at tolerance 20; the decode template alone changes, so the
+  prefill side keeps its template with every Instance on the one revision it
+  runs; the ratio rule paces the decoder against a side that has nothing to
+  start and admits each decode surge, one at a time at 10 percent of 8,
+  while no prefill pod moves; the group's own reading of the ratio names no
+  held start on a member the gate will never be asked about, so the status
+  never carries surgeHeldByRatio and no RatioSkewRejected is recorded; the
+  run closes Completed with the prefill side still on version 1
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: "10%"}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; 12 prefill and 8 decode pods serve version 1 and the group is first observed Idle with its ratio anchor at 12:8
+  - tick: 2
+    note: the decode template alone changes; the projection writes the new generation after the run layer read the replicas, so the open waits one pass; the prefill side keeps its template with every Instance on the one revision it runs, so the group's reading of the ratio names no held start
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the decoder's pair is fresh and diverged, so the run opens with the engine recorded at the revision it already runs; the group reads Surging on the decoder alone and surgeHeldByRatio stays off
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: decode Instance 0 is given a replacement pod on version 2 beside its old one, one at a time at 10 percent of 8; the ratio rule admits the start against a prefill side that has nothing to start; no prefill pod moves
+    events:
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: the new pod of decode Instance 0 is Ready and the old pod is gone; Instance 0 serves version 2 (1 of 8); the group names no held start on the prefill side, whose progress of 12 of 12 is not a start the gate will be asked about
+    events:
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: decode Instance 1 is given a replacement pod on version 2 beside its old one, one at a time at 10 percent of 8; the ratio rule admits the start against a prefill side that has nothing to start; no prefill pod moves
+    events:
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 7
+    note: the new pod of decode Instance 1 is Ready and the old pod is gone; Instance 1 serves version 2 (2 of 8); the group names no held start on the prefill side, whose progress of 12 of 12 is not a start the gate will be asked about
+    events:
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 8
+    note: decode Instance 2 is given a replacement pod on version 2 beside its old one, one at a time at 10 percent of 8; the ratio rule admits the start against a prefill side that has nothing to start; no prefill pod moves
+    events:
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 9
+    note: the new pod of decode Instance 2 is Ready and the old pod is gone; Instance 2 serves version 2 (3 of 8); the group names no held start on the prefill side, whose progress of 12 of 12 is not a start the gate will be asked about
+    events:
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 10
+    note: decode Instance 3 is given a replacement pod on version 2 beside its old one, one at a time at 10 percent of 8; the ratio rule admits the start against a prefill side that has nothing to start; no prefill pod moves
+    events:
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 11
+    note: the new pod of decode Instance 3 is Ready and the old pod is gone; Instance 3 serves version 2 (4 of 8); the group names no held start on the prefill side, whose progress of 12 of 12 is not a start the gate will be asked about
+    events:
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 12
+    note: decode Instance 4 is given a replacement pod on version 2 beside its old one, one at a time at 10 percent of 8; the ratio rule admits the start against a prefill side that has nothing to start; no prefill pod moves
+    events:
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 13
+    note: the new pod of decode Instance 4 is Ready and the old pod is gone; Instance 4 serves version 2 (5 of 8); the group names no held start on the prefill side, whose progress of 12 of 12 is not a start the gate will be asked about
+    events:
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 14
+    note: decode Instance 5 is given a replacement pod on version 2 beside its old one, one at a time at 10 percent of 8; the ratio rule admits the start against a prefill side that has nothing to start; no prefill pod moves
+    events:
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 15
+    note: the new pod of decode Instance 5 is Ready and the old pod is gone; Instance 5 serves version 2 (6 of 8); the group names no held start on the prefill side, whose progress of 12 of 12 is not a start the gate will be asked about
+    events:
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 16
+    note: decode Instance 6 is given a replacement pod on version 2 beside its old one, one at a time at 10 percent of 8; the ratio rule admits the start against a prefill side that has nothing to start; no prefill pod moves
+    events:
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 17
+    note: the new pod of decode Instance 6 is Ready and the old pod is gone; Instance 6 serves version 2 (7 of 8); the group names no held start on the prefill side, whose progress of 12 of 12 is not a start the gate will be asked about
+    events:
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 18
+    note: decode Instance 7 is given a replacement pod on version 2 beside its old one, one at a time at 10 percent of 8; the ratio rule admits the start against a prefill side that has nothing to start; no prefill pod moves
+    events:
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 19
+    note: the new pod of decode Instance 7 is Ready and the old pod is gone; Instance 7 serves version 2 (8 of 8); the group names no held start on the prefill side, whose progress of 12 of 12 is not a start the gate will be asked about
+    events:
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 20
+    note: the decoder replica promotes its current revision; the group reads Idle and the run closes Completed with the prefill side still on version 1
+    events:
+      - member.converged: {component: decoder}
+  - tick: 21
+    note: a resync after the close changes nothing
+    events:
+      - ctrl.resync

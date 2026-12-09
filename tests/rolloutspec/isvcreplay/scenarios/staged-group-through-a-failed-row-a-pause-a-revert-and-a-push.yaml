@@ -1,0 +1,192 @@
+scenario: staged-group-through-a-failed-row-a-pause-a-revert-and-a-push
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.staged/before
+  - coordination/Idle/member.readyOnTarget/before
+  - coordination/Idle/member.surgePodCreated/before
+  - coordination/Staged/ctrl.resync/before
+  - coordination/Staged/spec.partition[cleared]/before
+  - coordination/Shifting/member.surgePodCreated/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/Idle/spec.partition[set]/before
+  - coordination/Staged/member.failed/before
+  - coordination/Failed/member.recovered/before
+  - coordination/Staged/member.targetChanged[first]/before
+  - coordination/Surging/member.staged/before
+  - coordination/Staged/member.rollback[inFlight]/before
+  - coordination/Staged/spec.pause/before
+  - coordination/Paused/spec.unpause/before
+  - coordination/Staged/member.surgePodCreated/before
+  - coordination/Staged/member.converged/before
+  - coordination/Staged/spec.groupEdited[groupRemoved]/before
+  - run/Closed/spec.revision[revert]/before
+  - revision/Behind/replica.targetBumped[spec]/before
+intentional: >-
+  a group read at its staged shape in the same pass as the push enters at
+  Staged; a cleared partition reads Shifting until the held Instance is
+  rebuilt; a Failed row and a pause each take the group away and give it
+  back; a push of a further revision reads Surging until the shape holds
+  on the new revision; a template returned to its current revision reads
+  Idle at once; the held Instance rebuilt beyond the staged shape reads
+  Waiting; a partition cleared as the whole roll completes in one pass
+  reads Idle; and a group edited away while Staged is observed Staged
+  again when it returns
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, partition: 1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service under a partition of one; the group is first observed Idle
+  - tick: 2
+    note: the template edit lands and Instance 1 stands Ready on the new revision in the same pass while Instance 0 is held on the old one; the group enters at Staged
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 3
+    note: a resync keeps the group Staged; the run layer reads a group resting Staged as no pending work
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the partition is cleared; the held Instance has not moved yet, so the group reads Shifting
+    events:
+      - spec.partition[cleared]: {component: engine}
+  - tick: 5
+    note: the held Instance is rebuilt on the new revision with its pod not Ready; the group reads Waiting
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 6
+    note: every new pod is Ready and no old pod remains; the group reads ScalingDown
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 7
+    note: the replica promotes its current revision; the group reads Idle
+    events:
+      - member.converged: {component: engine}
+  - tick: 8
+    note: a partition of one is set on the idle group; nothing rolls and the group stays Idle
+    events:
+      - spec.partition[set]: {component: engine, to: 1}
+  - tick: 9
+    note: a third revision is pushed and Instance 1 stands Ready on it in the same pass while Instance 0 is held; the group enters at Staged
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 10
+    note: Instance 1 fails while the group rests Staged; the group reads Failed
+    events:
+      - member.failed: {component: engine, index: 1}
+  - tick: 11
+    note: the row recovers; the shape holds and the group rests Staged again
+    events:
+      - member.recovered: {component: engine, index: 1}
+  - tick: 12
+    note: a fourth revision is pushed while the group rests Staged; no Instance is on it yet, so the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v4}
+  - tick: 13
+    note: Instance 1 stands Ready on the fourth revision while Instance 0 is held on the second; the shape holds and the group rests Staged
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 14
+    note: a resync keeps the group Staged; no run is open, since Instance 1 moved in the pass that first read the push fresh, and the rows resting at the shape the partition asks for open none
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: the template returns to the revision the held Instance runs; Instance 1 stands on the fourth revision, so the replica clears its current revision and the roll back of Instance 1 is in flight, and the shape holds by count, one Instance on the target under the partition of one, so the group keeps Staged
+    events:
+      - member.rollback: {component: engine}
+  - tick: 16
+    note: the fourth revision is pushed again; Instance 1 already stands Ready on it and Instance 0 is held, so the group enters at Staged
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v4}
+  - tick: 17
+    note: the operator pauses while the group rests Staged
+    events:
+      - spec.pause
+  - tick: 18
+    note: the pause is removed; the group rests Staged again
+    events:
+      - spec.unpause
+  - tick: 19
+    note: a fifth revision is pushed while the group rests Staged; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v5}
+  - tick: 20
+    note: Instance 1 stands Ready on the fifth revision while Instance 0 is held; the group rests Staged
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 21
+    note: a resync keeps the group Staged; no run is open, as after the fourth revision
+    events:
+      - ctrl.resync
+  - tick: 22
+    note: the partition is cleared and the held Instance is rebuilt on the fifth revision with its pod not Ready; the group reads Waiting
+    events:
+      - spec.partition[cleared]: {component: engine}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 23
+    note: every new pod is Ready and no old pod remains; the group reads ScalingDown
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 24
+    note: the replica promotes its current revision; the group reads Idle
+    events:
+      - member.converged: {component: engine}
+  - tick: 25
+    note: a partition of one is set again on the idle group
+    events:
+      - spec.partition[set]: {component: engine, to: 1}
+  - tick: 26
+    note: a sixth revision is pushed and Instance 1 stands Ready on it in the same pass while Instance 0 is held; the group enters at Staged
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v6}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 27
+    note: the partition is cleared and the held Instance is rebuilt and the replica promotes its current revision in the same pass; the group reads Idle
+    events:
+      - spec.partition[cleared]: {component: engine}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.converged: {component: engine}
+  - tick: 28
+    note: a partition of one is set again on the idle group
+    events:
+      - spec.partition[set]: {component: engine, to: 1}
+  - tick: 29
+    note: a seventh revision is pushed and Instance 1 stands Ready on it in the same pass while Instance 0 is held; the group enters at Staged
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v7}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 30
+    note: the group is edited away while Staged; its entry is pruned
+    events:
+      - spec.planEdit: {groups: []}
+  - tick: 31
+    note: the group is declared again; it starts Unobserved and is written Staged
+    events:
+      - spec.planEdit: {groups: [{components: [engine], blueGreen: {}}]}
+  - tick: 32
+    note: a resync keeps the group Staged
+    events:
+      - ctrl.resync

@@ -1,0 +1,59 @@
+# A controller restarted long after the owner was deleted finds an Instance
+# draining out of the desired set, a move whose surge is still coming up,
+# and a move whose surge the scheduler grace failed with its claim kept.
+# The teardown deadline elapsed before any of it was observed, so the
+# release purges every row and every migration record in one stroke. The
+# deadline is then observed again on an owner that is gone, and the
+# surviving pods leave by other hands: each late signal lands on a slot
+# that holds no row and advances nothing.
+scenario: teardown-deadline-observed-again-move-and-delete-shapes
+arrows:
+
+cells:
+  - instance/Delete/Drain/timer.teardownDeadline/after@T-delete-teardown-deadline
+  - instance/Delete/Drain/pod.deleted[source]/after@T-delete-teardown-deadline
+  - instance/Migrate/CreateSurge/timer.teardownDeadline/after@T-migrate-teardown-deadline
+  - instance/Migrate/CreateSurge/pod.deleted[source]/after@T-migrate-teardown-deadline
+  - instance/Migrate/SurgeTarget/timer.teardownDeadline/after@T-migratetarget-teardown-deadline
+  - instance/Failed/MigrateTarget/timer.teardownDeadline/after@T-failedmigratetarget-teardown-deadline
+initial:
+  spec:
+    replicas: 5
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    scaleDownRequeueInterval: 30s
+    teardownDeadline: 10m
+    migrationAudit: {maxInFlight: 2, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Deleting, runningRevision: current, readySince: 0s, operation: {type: Delete, step: Drain}}
+    - {index: 1, phase: Migrating, runningRevision: current, readySince: 0s, operation: {type: Migrate, step: CreateSurge, surgeIndex: 2, requestUUID: migration-1}}
+    - {index: 2, phase: Creating, operation: {type: Migrate, step: CreateSurge, surgeIndex: 1, requestUUID: migration-1}}
+    - {index: 3, phase: Migrating, runningRevision: current, readySince: 0s, operation: {type: Migrate, step: CreateSurge, surgeIndex: 4, requestUUID: migration-2}}
+    - {index: 4, phase: Failed, operation: {type: Migrate, step: CreateSurge, surgeIndex: 3, requestUUID: migration-2}}
+  migrations:
+    - {uuid: migration-1, instance: 1, surgeIndex: 2, fromNode: node-1, reason: NodeDrain}
+    - {uuid: migration-2, instance: 3, surgeIndex: 4, fromNode: node-3, reason: NodeDrain}
+  pods:
+    - {index: 0, node: node-0, ready: true}
+    - {index: 1, node: node-1, ready: true, serving: true, routed: true}
+    - {index: 2, node: node-2}
+    - {index: 3, node: node-3, ready: true, serving: true, routed: true}
+    - {index: 4}
+timeline:
+  - tick: 1
+    note: the owner was deleted and its teardown deadline has elapsed before this pass observes either, so the release runs ahead of any pass and every row and record goes with the owner
+    events:
+      - spec.teardown[deleted]: {}
+      - timer.teardownDeadline: {slack: 1s}
+  - tick: 2
+    note: the deadline is observed again on an owner that is gone as the draining pod and the moving source leave by other hands; the finalizer was removed once, no slot holds a row, and nothing reconciles
+    events:
+      - timer.teardownDeadline: {slack: 1s}
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}

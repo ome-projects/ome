@@ -1,0 +1,374 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+classes:
+  - class: "I1/below-floor[Create/CreatePods,Failed,Update/InPlace]"
+    means: "the held first batch's Instances whose repair stopped, beside an Instance whose refused pod is deleted and created again under restart policy None and an in-place patch still rolling; the hold and the refusal, not the patch's one allowed Instance, took the set below the serving minimum"
+    scenarios:
+      - node-fault-thirty-instances-in-place-ten-percent-restart-none-serving-pod-refused-out-of-cpu-while-the-roll-is-held
+      - node-fault-twelve-instances-in-place-ten-percent-restart-none-serving-pod-refused-node-affinity-while-the-roll-is-held
+  - class: "I1/below-floor[Create/CreatePods,Failed]"
+    means: "an Instance whose repair stopped beside a scale-up still coming up; the crash took the set below the serving minimum and the new Instance adds nothing until its pod serves"
+    scenarios:
+      - node-fault-thirty-instances-in-place-ten-percent-restart-none-serving-pod-refused-out-of-cpu-while-the-roll-is-held
+      - node-fault-twelve-instances-in-place-ten-percent-restart-none-serving-pod-refused-node-affinity-while-the-roll-is-held
+  - class: "I1/below-floor[Create/CreatePods,Update/Drain]"
+    means: "a recreate's one allowed drain beside an Instance the Create pass rebuilds from nothing after it lost its only pod; the loss, not the drain, took the set below the serving minimum, and the rebuilt Instance adds nothing until its pod serves"
+    scenarios:
+      - gen-node-faults-twenty-four-recreate-first-bound-pod-lost
+      - gen-node-faults-twenty-four-recreate-first-loss-before-binding
+      - gen-node-faults-twenty-four-recreate-first-loss-with-binding
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-evicted-as-the-first-old-pod-leaves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-evicted-as-the-push-lands
+      - node-fault-sixteen-instances-recreate-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-push-lands
+  - class: "I1/below-floor[Create/CreatePods,Update/InPlace]"
+    means: "an in-place step's one allowed pod out of rotation beside an Instance the Create pass rebuilds at the target after the kubelet refused its only pod; the refusal, not the roll, took the set below the serving minimum, and the rebuild runs under the slot that outage already holds"
+    scenarios:
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-serving-pod-refused-evicted-as-the-push-lands
+      - node-fault-twenty-four-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+  - class: "I1/below-floor[Create/CreatePods,Update/Surge,Update/SurgeDrain]"
+    means: "a deleted node took serving pods during a surge update. The replacements are starting while the update continues on other Instances"
+    scenarios:
+      - gen-node-faults-twenty-four-surge-last-both-pods-lost
+      - gen-node-faults-twenty-four-surge-last-peers-lost
+  - class: "I1/below-floor[Create/CreatePods]"
+    means: "Instances created for the first time, or rebuilt from nothing after a loss, serve nothing until their pods come up"
+    scenarios:
+      - gen-node-faults-twenty-four-recreate-first-bound-pod-lost
+      - gen-node-faults-twenty-four-recreate-first-loss-before-binding
+      - gen-node-faults-twenty-four-recreate-first-loss-with-binding
+      - gen-node-faults-twenty-four-surge-last-both-pods-lost
+      - gen-node-faults-twenty-four-surge-last-peers-lost
+      - node-fault-eight-instances-surge-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-as-the-push-lands
+      - node-fault-eight-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-newest-new-pod-refused-unexpected-admission-error-while-the-second-canary-step-serves
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-node-deleted-under-a-serving-pod-as-the-push-lands
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-as-the-first-old-pod-leaves
+      - node-fault-four-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-sixteen-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-ten-instances-surge-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-push-lands
+      - node-fault-ten-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-thirty-instances-surge-ten-percent-restart-none-serving-pod-refused-node-affinity-while-the-second-canary-step-serves
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-at-the-first-new-pod
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-while-the-roll-is-held
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-node-affinity-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-out-of-cpu-at-the-first-new-pod
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-as-the-push-lands
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-while-the-roll-is-held
+  - class: "I1/below-floor[Failed,Restart/Drain]"
+    means: "an Instance whose repair stopped beside another rebuilt after losing its pod; the crash and the loss took the set below the serving minimum"
+    scenarios:
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-roll-is-held
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-roll-is-held
+  - class: "I1/below-floor[Failed,Update/Drain,Update/InPlace]"
+    means: "the held first batch's Instances whose repair stopped, beside a drained Instance rebuilt by a recreate (its pod gone, nothing left to patch) and an in-place patch still rolling; the hold and the drain took the set below the serving minimum"
+    scenarios:
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-while-the-roll-is-held
+  - class: "I1/below-floor[Failed,Update/Drain]"
+    means: "a recreate's one allowed drain beside an Instance whose repair stopped; the crash, not the drain, took the set below the serving minimum"
+    scenarios:
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-while-the-roll-is-held
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-roll-is-held
+  - class: "I1/below-floor[Failed,Update/InPlace]"
+    means: "an in-place attempt's one allowed pod out of rotation beside an Instance whose repair stopped; the crash, not the patch, took the set below the serving minimum"
+    scenarios:
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-roll-is-held
+      - node-fault-twelve-instances-in-place-ten-percent-restart-none-serving-pod-refused-node-affinity-while-the-roll-is-held
+  - class: "I1/below-floor[Failed]"
+    means: "an Instance whose promoted pod crashed on a held revision stays Failed until the retry schedule or the operator moves it"
+    scenarios:
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-roll-is-held
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-roll-is-held
+  - class: "I1/below-floor[Pending,Update/Drain]"
+    means: "a single-pod Instance whose only pod was deleted while another Instance's recreate is open, written Pending for the loss by the status publication: the loss, not the drain, took the set below the serving minimum; the restart policy leaves the row off the roll target alone, and the Create pass rebuilds that Instance next on the target under the slot its own outage holds"
+    scenarios:
+      - gen-node-faults-twenty-four-recreate-first-bound-pod-lost
+      - gen-node-faults-twenty-four-recreate-first-loss-before-binding
+      - gen-node-faults-twenty-four-recreate-first-loss-with-binding
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-evicted-as-the-first-old-pod-leaves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-evicted-as-the-push-lands
+      - node-fault-sixteen-instances-recreate-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-push-lands
+  - class: "I1/below-floor[Pending,Update/InPlace]"
+    means: "a single-pod Instance whose only pod the kubelet refused while another Instance's in-place step is open; the row is written Pending at the end of the pass of the refusal and the Create pass rebuilds it on the next"
+    scenarios:
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-serving-pod-refused-evicted-as-the-push-lands
+      - node-fault-twenty-four-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+  - class: "I1/below-floor[Pending,Update/Surge,Update/SurgeDrain]"
+    means: "a deleted node took serving pods during a surge update. Some affected Instances are still waiting for replacements"
+    scenarios:
+      - gen-node-faults-twenty-four-surge-last-both-pods-lost
+      - gen-node-faults-twenty-four-surge-last-peers-lost
+  - class: "I1/below-floor[Pending]"
+    means: "a kept Instance written Pending for losing its only pod is the one Instance short of the serving minimum once the scale-down wave has removed the retired Instance; the Create pass rebuilds it on the next pass"
+    scenarios:
+      - node-fault-eight-instances-surge-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-as-the-push-lands
+      - node-fault-eight-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-node-deleted-under-a-serving-pod-as-the-push-lands
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-as-the-first-old-pod-leaves
+      - node-fault-four-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-sixteen-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-ten-instances-surge-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-push-lands
+      - node-fault-ten-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-at-the-first-new-pod
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-while-the-roll-is-held
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-node-affinity-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-out-of-cpu-at-the-first-new-pod
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-as-the-push-lands
+  - class: "I1/below-floor[Ready,Update/Drain]"
+    means: "a Ready Instance whose pod crashed out of rotation on its own, serving between crashes on a held revision, beside the corrected roll's recreate of an Instance that served nothing; the crashes, not the roll, took the set below the serving minimum"
+    scenarios:
+      - node-fault-four-gangs-of-three-workers-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-at-the-first-new-pod
+  - class: "I1/below-floor[Restart/Drain]"
+    means: "a restart drains a pod that had already crashed out of rotation or could not start again, and the shortfall predates the drain; or under RecreateInstanceOnPodRestart the restart rebuilds an Instance whose restarted runner serves again, and that rebuild itself takes the serving pod out of rotation; or the restart rebuilds an Instance that lost a pod to a deletion from outside the engine, and what is left of a gang, its leader included, leaves rotation with the drain; when the deleted pod is the gang's leader, the gang already serves nothing before the drain; or a restart rebuilds an Instance whose pod the force-delete policy freed on a lost node, which on a gang also takes the members that are left, a serving leader among them, out of rotation until the rebuilt gang serves; or a restart rebuilds a gang that a stopped pass left partly created, and that gang served nothing before the drain"
+    scenarios:
+      - gen-node-faults-fifteen-idle-node-loss
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-at-idle
+      - node-fault-eight-instances-surge-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-while-the-second-canary-step-serves
+      - node-fault-four-instances-surge-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-second-canary-step-serves
+      - node-fault-sixteen-instances-surge-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-while-the-roll-is-held
+      - node-fault-ten-instances-recreate-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-at-idle
+  - class: "I1/below-floor[Update/SurgeDrain]"
+    means: "a surge replacement read Ready with its serving gate set but not yet listed by the routed endpoints, while the source has already left the serving gate: the step moves on the pods' conditions, not on the endpoints, so for that pass the Instance serves nothing routed, under a zero unavailable budget too; the serving minimum would hold if the source kept its gate until the endpoints list the replacement"
+    scenarios:
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-newest-new-pod-refused-node-affinity-as-the-first-old-pod-leaves
+  - class: "I1/below-floor[Update/Surge]"
+    means: "a crashed Instance re-surges toward the fix; its slot served nothing when the surge opened"
+    scenarios:
+      - gen-node-faults-twenty-four-surge-last-old-pod-lost
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-serving-pod-refused-out-of-cpu-at-the-last-instance
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-while-the-roll-is-held
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-evicted-at-the-last-instance
+      - node-fault-twenty-instances-surge-ten-percent-restart-none-serving-pod-refused-evicted-at-the-last-instance
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    means: "the create pass made or replaced the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - gen-node-faults-twenty-four-recreate-first-bound-pod-lost
+      - gen-node-faults-twenty-four-recreate-first-loss-before-binding
+      - gen-node-faults-twenty-four-recreate-first-loss-with-binding
+      - gen-node-faults-twenty-four-surge-last-both-pods-lost
+      - gen-node-faults-twenty-four-surge-last-peers-lost
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-evicted-as-the-first-old-pod-leaves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-evicted-as-the-push-lands
+      - node-fault-eight-instances-recreate-ten-percent-restart-none-node-drained-under-a-serving-pod-at-idle
+      - node-fault-eight-instances-surge-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-as-the-push-lands
+      - node-fault-eight-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-fifteen-instances-in-place-ten-percent-restart-none-node-drained-under-a-serving-pod-at-idle
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-newest-new-pod-refused-unexpected-admission-error-while-the-second-canary-step-serves
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-node-deleted-under-a-serving-pod-as-the-push-lands
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-as-the-first-old-pod-leaves
+      - node-fault-four-gangs-of-three-workers-recreate-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-at-idle
+      - node-fault-four-gangs-of-three-workers-surge-ten-percent-restart-none-newest-new-pod-refused-evicted-while-the-second-canary-step-serves
+      - node-fault-four-gangs-of-three-workers-surge-ten-percent-restart-none-serving-pod-refused-node-affinity-while-the-roll-is-held
+      - node-fault-four-instances-recreate-ten-percent-restart-none-newest-new-pod-refused-evicted-at-the-last-instance
+      - node-fault-four-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-sixteen-instances-recreate-ten-percent-restart-none-newest-new-pod-refused-node-affinity-while-the-second-canary-step-serves
+      - node-fault-sixteen-instances-recreate-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-sixteen-instances-recreate-ten-percent-restart-none-serving-pod-refused-evicted-while-the-second-canary-step-serves
+      - node-fault-sixteen-instances-recreate-ten-percent-restart-none-serving-pod-refused-node-affinity-at-idle
+      - node-fault-sixteen-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-ten-instances-surge-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-push-lands
+      - node-fault-ten-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-thirty-instances-in-place-ten-percent-restart-none-serving-pod-refused-out-of-cpu-while-the-roll-is-held
+      - node-fault-thirty-instances-surge-ten-percent-restart-none-serving-pod-refused-node-affinity-while-the-second-canary-step-serves
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-serving-pod-refused-evicted-as-the-push-lands
+      - node-fault-twelve-instances-in-place-ten-percent-restart-none-serving-pod-refused-node-affinity-while-the-roll-is-held
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-push-lands
+      - node-fault-twelve-instances-recreate-ten-percent-restart-none-serving-pod-refused-evicted-while-the-second-canary-step-serves
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-at-the-first-new-pod
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-while-the-roll-is-held
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-node-affinity-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-out-of-cpu-at-the-first-new-pod
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-as-the-push-lands
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-while-the-roll-is-held
+      - node-fault-twenty-four-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twenty-four-instances-recreate-ten-percent-restart-none-node-deleted-under-a-serving-pod-at-idle
+      - node-fault-twenty-four-instances-recreate-ten-percent-restart-none-node-drained-under-a-serving-pod-at-idle
+      - node-fault-twenty-instances-recreate-ten-percent-restart-none-node-drained-under-a-serving-pod-at-idle
+  - class: "I4/podcount-differs[Restart/Drain]"
+    means: "the restart deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - gen-node-faults-fifteen-idle-node-loss
+      - node-fault-eight-instances-in-place-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-at-the-last-instance
+      - node-fault-eight-instances-in-place-ten-percent-rebuilt-whole-newest-new-pod-refused-unexpected-admission-error-at-the-last-instance
+      - node-fault-eight-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-the-last-instance
+      - node-fault-eight-instances-in-place-ten-percent-rebuilt-whole-serving-pod-refused-out-of-cpu-at-idle
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-evicted-while-the-second-canary-step-serves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-at-the-last-instance
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-at-idle
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-idle
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-evicted-at-idle
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-out-of-cpu-at-idle
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-out-of-cpu-while-the-second-canary-step-serves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-unexpected-admission-error-while-the-second-canary-step-serves
+      - node-fault-eight-instances-surge-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-while-the-second-canary-step-serves
+      - node-fault-four-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-idle
+      - node-fault-four-instances-surge-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-second-canary-step-serves
+      - node-fault-sixteen-instances-in-place-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-at-the-last-instance
+      - node-fault-sixteen-instances-surge-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-while-the-roll-is-held
+      - node-fault-ten-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-idle
+      - node-fault-ten-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-unexpected-admission-error-while-the-second-canary-step-serves
+      - node-fault-ten-instances-recreate-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-at-idle
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-newest-new-pod-refused-unexpected-admission-error-at-the-last-instance
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-the-last-instance
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-roll-is-held
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-node-affinity-while-the-second-canary-step-serves
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-unexpected-admission-error-at-the-last-instance
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-at-idle
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-idle
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-roll-is-held
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-unexpected-admission-error-at-idle
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-unexpected-admission-error-while-the-second-canary-step-serves
+      - node-fault-twenty-four-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-out-of-cpu-while-the-second-canary-step-serves
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - gen-node-faults-twenty-four-recreate-first-bound-pod-lost
+      - gen-node-faults-twenty-four-recreate-first-loss-before-binding
+      - gen-node-faults-twenty-four-recreate-first-loss-with-binding
+      - node-fault-eight-instances-in-place-ten-percent-rebuilt-whole-newest-new-pod-refused-node-affinity-at-the-first-new-pod
+      - node-fault-eight-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-the-last-instance
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-evicted-as-the-first-old-pod-leaves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-evicted-at-the-first-new-pod
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-evicted-while-the-second-canary-step-serves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-at-the-first-new-pod
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-at-the-last-instance
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-the-first-new-pod
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-the-last-instance
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-evicted-as-the-first-old-pod-leaves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-evicted-as-the-push-lands
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-out-of-cpu-at-the-first-new-pod
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-out-of-cpu-at-the-last-instance
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-out-of-cpu-while-the-second-canary-step-serves
+      - node-fault-eight-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-unexpected-admission-error-while-the-second-canary-step-serves
+      - node-fault-fifteen-instances-in-place-ten-percent-rebuilt-whole-newest-new-pod-refused-node-affinity-at-the-first-new-pod
+      - node-fault-fifteen-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-evicted-while-the-roll-is-held
+      - node-fault-fifteen-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-node-affinity-at-the-first-new-pod
+      - node-fault-four-gangs-of-three-workers-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-four-gangs-of-three-workers-in-place-ten-percent-rebuilt-whole-serving-pod-refused-out-of-cpu-as-the-first-old-pod-leaves
+      - node-fault-four-gangs-of-three-workers-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-at-the-first-new-pod
+      - node-fault-four-gangs-of-three-workers-recreate-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-at-the-first-new-pod
+      - node-fault-four-instances-recreate-ten-percent-restart-none-newest-new-pod-refused-evicted-at-the-last-instance
+      - node-fault-sixteen-instances-in-place-ten-percent-rebuilt-whole-newest-new-pod-refused-unexpected-admission-error-at-the-first-new-pod
+      - node-fault-sixteen-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-node-affinity-at-the-first-new-pod
+      - node-fault-sixteen-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-at-the-first-new-pod
+      - node-fault-sixteen-instances-recreate-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-at-the-first-new-pod
+      - node-fault-sixteen-instances-recreate-ten-percent-restart-none-newest-new-pod-refused-node-affinity-while-the-second-canary-step-serves
+      - node-fault-sixteen-instances-recreate-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-sixteen-instances-recreate-ten-percent-restart-none-serving-pod-refused-evicted-while-the-second-canary-step-serves
+      - node-fault-sixteen-instances-recreate-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-at-the-first-new-pod
+      - node-fault-ten-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-unexpected-admission-error-while-the-second-canary-step-serves
+      - node-fault-thirty-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-node-affinity-at-the-first-new-pod
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-newest-new-pod-refused-evicted-at-the-first-new-pod
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-while-the-roll-is-held
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-the-first-new-pod
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-the-last-instance
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-while-the-roll-is-held
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-serving-pod-refused-out-of-cpu-at-the-last-instance
+      - node-fault-twelve-instances-in-place-ten-percent-rebuilt-whole-serving-pod-refused-unexpected-admission-error-at-the-first-new-pod
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-node-affinity-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-node-affinity-while-the-roll-is-held
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-node-affinity-while-the-second-canary-step-serves
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-at-the-first-new-pod
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-unexpected-admission-error-at-the-first-new-pod
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-unexpected-admission-error-at-the-last-instance
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-the-first-new-pod
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-at-the-last-instance
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-while-the-roll-is-held
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-push-lands
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-roll-is-held
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-unexpected-admission-error-at-the-first-new-pod
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-unexpected-admission-error-at-the-last-instance
+      - node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-unexpected-admission-error-while-the-second-canary-step-serves
+      - node-fault-twelve-instances-recreate-ten-percent-restart-none-serving-pod-refused-evicted-at-the-first-new-pod
+      - node-fault-twelve-instances-recreate-ten-percent-restart-none-serving-pod-refused-evicted-while-the-second-canary-step-serves
+      - node-fault-twenty-four-instances-in-place-ten-percent-rebuilt-whole-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twenty-four-instances-in-place-ten-percent-restart-none-newest-new-pod-refused-node-affinity-while-the-roll-is-held
+      - node-fault-twenty-four-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-evicted-at-the-first-new-pod
+      - node-fault-twenty-four-instances-recreate-ten-percent-rebuilt-whole-serving-pod-refused-out-of-cpu-while-the-second-canary-step-serves
+      - node-fault-twenty-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-unexpected-admission-error-at-the-first-new-pod
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - node-fault-four-gangs-of-three-workers-surge-ten-percent-restart-none-newest-new-pod-refused-evicted-while-the-second-canary-step-serves
+      - node-fault-four-gangs-of-three-workers-surge-ten-percent-restart-none-node-deleted-under-a-serving-pod-at-the-last-instance
+      - node-fault-four-gangs-of-three-workers-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-four-gangs-of-three-workers-surge-ten-percent-restart-none-serving-pod-refused-node-affinity-while-the-roll-is-held
+  - class: "I4/podcount-differs[Update/SurgeDrain]"
+    means: "the drain deleted the source pods this pass; the published count trails by one pass"
+    scenarios:
+      - gen-node-faults-twenty-four-surge-last-both-pods-lost
+      - gen-node-faults-twenty-four-surge-last-peers-lost
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-newest-new-pod-refused-node-affinity-as-the-first-old-pod-leaves
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - gen-node-faults-twenty-four-surge-last-both-pods-lost
+      - gen-node-faults-twenty-four-surge-last-old-pod-lost
+      - gen-node-faults-twenty-four-surge-last-peers-lost
+      - node-fault-eight-instances-surge-ten-percent-rebuilt-whole-newest-new-pod-refused-out-of-cpu-while-the-second-canary-step-serves
+      - node-fault-eight-instances-surge-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-as-the-push-lands
+      - node-fault-eight-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-newest-new-pod-refused-unexpected-admission-error-while-the-second-canary-step-serves
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-node-deleted-under-a-serving-pod-as-the-push-lands
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-serving-pod-refused-out-of-cpu-at-the-last-instance
+      - node-fault-fifteen-instances-surge-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-as-the-first-old-pod-leaves
+      - node-fault-four-instances-surge-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-while-the-second-canary-step-serves
+      - node-fault-four-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-sixteen-instances-surge-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-while-the-roll-is-held
+      - node-fault-sixteen-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-ten-instances-surge-ten-percent-rebuilt-whole-serving-pod-refused-node-affinity-as-the-push-lands
+      - node-fault-ten-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-first-old-pod-leaves
+      - node-fault-thirty-instances-surge-ten-percent-restart-none-serving-pod-refused-node-affinity-while-the-second-canary-step-serves
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-newest-new-pod-refused-evicted-at-the-last-instance
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-newest-new-pod-refused-node-affinity-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-newest-new-pod-refused-out-of-cpu-at-the-first-new-pod
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-newest-new-pod-refused-unexpected-admission-error-while-the-roll-is-held
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-as-the-push-lands
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-at-the-first-new-pod
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-at-the-last-instance
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-node-drained-under-a-serving-pod-while-the-roll-is-held
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-evicted-at-the-last-instance
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-node-affinity-as-the-first-old-pod-leaves
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-out-of-cpu-at-the-first-new-pod
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-as-the-push-lands
+      - node-fault-twelve-instances-surge-ten-percent-restart-none-serving-pod-refused-unexpected-admission-error-while-the-roll-is-held
+      - node-fault-twenty-instances-surge-ten-percent-restart-none-serving-pod-refused-evicted-at-the-last-instance

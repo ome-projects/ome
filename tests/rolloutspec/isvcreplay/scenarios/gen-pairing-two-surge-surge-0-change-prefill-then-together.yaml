@@ -1,0 +1,88 @@
+scenario: gen-pairing-two-surge-surge-0-change-prefill-then-together
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/Shifting/member.readyOnTarget/before
+  - coordination/Shifting/member.surgePodCreated/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/pairing.drainHeld[noPartner]/before
+  - revision/Settled/replica.targetBumped[spec]/before
+intentional: >-
+  The protocol changes from pair-v1 to pair-v2 in one service edit. The runner images stay the same.
+  One blueGreen group rolls 2 prefill pods and 2 decode pods.
+  Both runners wait 40 seconds before they can report Ready.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: 'registry.example.com/runtime:v1', updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      decoder: {replicas: 2, image: 'registry.example.com/runtime:v1', updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+    pairingProtocol: pair-v1
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: The two sides serve the starting revision.
+  - tick: 2
+    note: The operator sets the protocol to pair-v2.
+    events:
+      - clock.advance: 5s
+      - spec.pairingProtocol: {protocol: pair-v2}
+  - tick: 3
+    note: The replicas publish the changed revisions.
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: The replacement for prefill 0 starts. The replacement for decode 0 starts.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: The new prefill pod 0 is Ready and takes traffic.
+    events:
+      - clock.advance: 40s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 6
+    note: The new decode pod 0 is Ready and takes traffic.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 7
+    note: The old prefill pod 0 leaves rotation and is deleted. The old decode pod 0 leaves rotation and is deleted.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 8
+    note: The replacement for prefill 1 starts. The replacement for decode 1 starts.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 9
+    note: The new prefill pod 1 is Ready and takes traffic. The new decode pod 1 is Ready and takes traffic.
+    events:
+      - clock.advance: 40s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 10
+    note: The old prefill pod 1 leaves rotation and is deleted. The old decode pod 1 leaves rotation and is deleted.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 11
+    note: The two replicas publish their current revisions.
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 12
+    note: The service stays on the final revision.
+    events:
+      - clock.advance: 5s

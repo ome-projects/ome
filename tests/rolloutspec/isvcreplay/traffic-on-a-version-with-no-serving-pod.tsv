@@ -1,0 +1,22 @@
+# The walks of the InferenceService replay lane whose recording shows a share of traffic
+# on a version with no serving pod while another version serves,
+# one line per finding.
+# TestTrafficPublicationsMatchTheirRecordedFindings reads this file. It keeps a listed walk only
+# while its recording shows the findings written here, word for word, and
+# no other.
+#
+# A line has five columns, with a tab between them. The first is the walk.
+# The second is the kind of step behind the finding, a key of
+# unbackedShareKinds in traffic_behind_pods_test.go. The third is the finding as the
+# test words it. The fourth is the reason the lane keeps the recording.
+# The fifth reads "undecided" when the finding shows what the engine does
+# and no rule of the lock says what it should do, and "none" on every
+# other line.
+walk	kind	finding	reason	decision
+flush-fails-at-each-run-boundary	status-write-fails	tick 8: engine sends 100% of its traffic to svc-a-engine-rev-f332566b, which has 0 pod(s) and none serving, while 2 pod(s) of another version serve	The walk makes the status write of tick 8 fail. The pods are on the next version by that tick, and the table the pass computed is not stored. The next pass writes it. One poll shows the share, and the reading fails only on the second five-second poll in a row.	none
+one-gang-finishes-after-traffic-reaches-its-new-version	waiting-for-routed-endpoint	tick 8: engine sends 100% of its traffic to svc-a-engine-rev-2079b7e7, which has 0 pod(s) and none serving, while 1 pod(s) of another version serve	The four replacement pods are Ready. Their leader has no routed endpoint yet. The open rollout keeps its last shares until the endpoint appears.	none
+one-gang-finishes-after-traffic-reaches-its-new-version	waiting-for-routed-endpoint	tick 9: engine sends 100% of its traffic to svc-a-engine-rev-2079b7e7, which has 0 pod(s) and none serving, while 1 pod(s) of another version serve	The four replacement pods are Ready. Their leader has no routed endpoint yet. The open rollout keeps its last shares until the endpoint appears.	none
+runtime-drift-during-a-push-holds-the-traffic	drifted-runtime-ends-pass	tick 5: engine sends 100% of its traffic to svc-a-engine-rev-f16834fb, which has 0 pod(s) and none serving, while 4 pod(s) of another version serve	The service records a revision of its runtime, and the walk edits the live runtime while a push is under way. While the two differ the controller ends every pass before the stage that writes the table, as it does at tick 5. The push finishes on the pods, and the table keeps the version they left.	undecided
+runtime-drift-during-a-push-holds-the-traffic	drifted-runtime-ends-pass	tick 6: engine sends 100% of its traffic to svc-a-engine-rev-f16834fb, which has 0 pod(s) and none serving, while 4 pod(s) of another version serve	The service records a revision of its runtime, and the walk edits the live runtime while a push is under way. While the two differ the controller ends every pass before the stage that writes the table, as it does at tick 6. The push finishes on the pods, and the table keeps the version they left.	undecided
+runtime-drift-holds-the-push-while-the-stable-revision-is-collected	drifted-runtime-ends-pass	tick 5: engine sends 100% of its traffic to svc-a-engine-rev-f16834fb, which has 0 pod(s) and none serving, while 4 pod(s) of another version serve	The service records a revision of its runtime, and the walk edits the live runtime while a push is under way. While the two differ the controller ends every pass before the stage that writes the table, as it does at tick 5. The push finishes on the pods, and the table keeps the version they left.	undecided
+runtime-drift-holds-the-push-while-the-stable-revision-is-collected	drifted-runtime-ends-pass	tick 6: engine sends 100% of its traffic to svc-a-engine-rev-f16834fb, which has 0 pod(s) and none serving, while 4 pod(s) of another version serve	The service records a revision of its runtime, and the walk edits the live runtime while a push is under way. While the two differ the controller ends every pass before the stage that writes the table, as it does at tick 6. The push finishes on the pods, and the table keeps the version they left.	undecided

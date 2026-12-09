@@ -1,0 +1,128 @@
+scenario: pd-three-engine-push-manual-re-push-at-step-0
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/target.new[runOpen]/before
+  - run/Open/spec.revision[new]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/pass.resync/before
+  - canary/Serving/Manual/capacity.reached[primary]/before
+  - canary/Staging/Final/pass.resync/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  three engines and three decoders, each a single pod standing in for a gang of
+  one leader and one worker under a four-step canary (10, 30, 60 and 100
+  percent) with a manual gate at every step but the last; the engine alone is
+  pushed; version 3 is pushed while step 0 serves; the run closes and a fresh
+  one opens toward version 3 with the record reset to step 0, and the canary
+  then walks every step to version 3; the fresh run carries version 1 as its
+  stable revision (a second push that opens over an unfinished canary keeps the
+  stable revision of the run it replaces); every Instance of the engine ends on
+  version 3 serving and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 3, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {}}
+            - {capacity: "30%", traffic: 30, pause: {}}
+            - {capacity: "60%", traffic: 60, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of three engines and three decoders, each a single pod standing in for a gang of one leader and one worker; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 2 Instances of the engine on the stable revision and stages the rest at 10 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (1 of the engine on version 2); the split serves at 10 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the template changes to version 3, pushed while the split serves; the pass that first sees it waits for the projection
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: the run toward version 2 closes and a fresh run opens toward version 3 with the stable revision carried; the bind resets the record to step 0, so the Instances on version 2 roll on toward version 3 as the steps release them; the fresh run carries version 1 as its stable revision
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the next pass projects step 0's partition, which keeps 2 Instances of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: step 0's staged Instances are Ready (1 of the engine on version 3); the split serves at 10 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 9
+    note: the operator promotes the step; the record advances to step 1
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 10
+    note: the next pass projects step 1's partition, which keeps 2 Instances of the engine on the stable revision; the step's capacity already stands from the step before, so the split serves at 30 percent at once and the step holds for a promote
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the capacity count confirms step 1 (1 of the engine on version 3); the split stays at 30 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 12
+    note: the operator promotes the step; the record advances to step 2
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 13
+    note: the next pass projects step 2's partition, which keeps 1 Instance of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: step 2's staged Instances are Ready (2 of the engine on version 3); the split serves at 60 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 15
+    note: the operator promotes the step; the record advances to step 3
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 16
+    note: the next pass projects step 3's partition, which keeps 1 Instance of the engine on the stable revision; the step's capacity already stands from the step before, so 100 percent shifts onto version 3 at once and the held Instances drain with no window
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: the capacity count confirms the last step (2 of the engine on version 3); the done mark is set and the held Instances are released to roll
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 18
+    note: a pass after the done mark writes nothing; the released Instances are rolling
+    events:
+      - ctrl.resync
+  - tick: 19
+    note: the released Instances rolled; every Instance of the engine stands on version 3, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 20
+    note: the run closes Completed
+    events:
+      - ctrl.resync
+  - tick: 21
+    note: the replicas promote their current revision; a converged read after the close changes nothing
+    events:
+      - member.converged: {component: engine}
+  - tick: 22
+    note: a resync a minute after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -1,0 +1,43 @@
+tick=1 note three prefill pods serve version 1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the decoder exhausts its retries on version 2 and holds the prefill rollout
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=2 apply gate.deny[Held] gate=Held now=t+0s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=deny gate=Held reason=The decoder stopped after 3 failed image pulls.
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=deny gate=Held reason=The decoder stopped after 3 failed image pulls.
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=deny gate=Held reason=The decoder stopped after 3 failed image pulls.
+tick=2 hold gate=Held target=svc-a-engine-6f8b1e6c reason=The decoder stopped after 3 failed image pulls.
+tick=2 pass result=after:3s
+tick=3 note the operator requests a fourth prefill and its hold names the empty slot
+tick=3 apply spec.replicasUp replicas=4 generation=2 now=t+0s
+tick=3 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=deny gate=Held reason=The decoder stopped after 3 failed image pulls.
+tick=3 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=deny gate=Held reason=The decoder stopped after 3 failed image pulls.
+tick=3 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=deny gate=Held reason=The decoder stopped after 3 failed image pulls.
+tick=3 hold gate=Held target=svc-a-engine-6f8b1e6c reason=The decoder stopped after 3 failed image pulls.
+tick=3 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=deny gate=Held reason=The decoder stopped after 3 failed image pulls.
+tick=3 hold gate=Held target=svc-a-engine-6f8b1e6c reason=The decoder stopped after 3 failed image pulls. Instance 3 waits as an empty slot until the roll resumes.
+tick=3 pass result=after:3s
+tick=4 note the slot stays empty while the decoder holds the rollout
+tick=4 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=deny gate=Held reason=The decoder stopped after 3 failed image pulls.
+tick=4 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=deny gate=Held reason=The decoder stopped after 3 failed image pulls.
+tick=4 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=deny gate=Held reason=The decoder stopped after 3 failed image pulls.
+tick=4 hold gate=Held target=svc-a-engine-6f8b1e6c reason=The decoder stopped after 3 failed image pulls.
+tick=4 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=deny gate=Held reason=The decoder stopped after 3 failed image pulls.
+tick=4 hold gate=Held target=svc-a-engine-6f8b1e6c reason=The decoder stopped after 3 failed image pulls. Instance 3 waits as an empty slot until the roll resumes.
+tick=4 pass result=after:3s
+tick=5 note the operator releases the decoder and the fourth prefill starts on version 2
+tick=5 apply gate.allow gate=Held now=t+0s
+tick=5 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=5 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=5 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=5 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=5 hold cleared
+tick=5 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=5 row=3 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Create step=CreatePods target=svc-a-engine-6f8b1e6c started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=5 event Normal InstanceCreated OMENative component=engine instance=3 materialized; 1 pod(s) requested
+tick=5 pod create name=svc-a-engine-3-default-0 revision=6f8b1e6c incarnation=1 ordinal=0
+tick=5 pass result=after:5s

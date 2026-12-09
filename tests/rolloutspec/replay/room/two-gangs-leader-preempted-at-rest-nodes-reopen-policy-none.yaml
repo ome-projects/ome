@@ -1,0 +1,13 @@
+scenario: two-gangs-leader-preempted-at-rest-nodes-reopen-policy-none
+room:
+  # A NoSchedule taint is what keeps the new leader out. It closes every node
+  # to the service's pods on tick 2, the tick of the preemption, and it is
+  # removed on tick 8, where the walk places the waiting leader. Under
+  # restart policy None the worker stands, so the new leader is the one pod
+  # that waits. Every node is filled but the preempted leader's, which keeps
+  # spare room, so the walk names no number of places.
+  others:
+    - who: the NoSchedule taint that closes every node to the service's pods
+      takes: all
+      from: 2
+      until: 8

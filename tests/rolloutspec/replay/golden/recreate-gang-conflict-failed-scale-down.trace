@@ -1,0 +1,56 @@
+tick=1 note both gangs are Ready on their own nodes behind their own PodGroups
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the pod template changes and the strategy rebuilds both gangs in place of surging, so Phase A takes their serving gates down
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-9af65970 reason=revision svc-a-engine-72a34684 -> svc-a-engine-9af65970 strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-72a34684 -> svc-a-engine-9af65970, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=allow
+tick=2 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-9af65970 reason=revision svc-a-engine-72a34684 -> svc-a-engine-9af65970 strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=1 recreate (revision svc-a-engine-72a34684 -> svc-a-engine-9af65970, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-1-leader-0 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-1-worker-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the second gang's PodGroup is rewritten to another owner, so the gang verdict stamps that Instance Failed with its recreate kept while the first keeps draining
+tick=3 apply gang.podGroup[OwnershipConflict] podGroup=svc-a-engine-1 state=OwnershipConflict now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 row=1 write incarnation=2 phase=Failed runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-9af65970 reason=revision svc-a-engine-72a34684 -> svc-a-engine-9af65970 strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-1 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=3 warn instanceFailed index=1 pod=nil reason=PodGroupOwnershipConflict: PodGroup svc-a-engine-1 is controlled by StatefulSet/other-owner, not by this owner
+tick=3 pass result=after:5s
+tick=4 note the operator halves the replica count, and the scale-down wave admits the Failed index, whose kept recreate pins nothing, so the Delete operation replaces it
+tick=4 apply spec.replicasDown replicas=1 generation=2 now=t+0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=1 write incarnation=2 phase=Deleting runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#3{type=Delete step=Drain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-1 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=4 pass result=requeue
+tick=5 note the reduction is observed again, and the admission was committed once per wave
+tick=5 apply spec.replicasDown replicas=1 generation=2 now=t+0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pass result=none
+tick=6 note the retired gang's leader leaves rotation, so the drain issues both deletes
+tick=6 apply endpoint.rotationOut[source] pod=svc-a-engine-1-leader-0 now=t+0s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pod delete name=svc-a-engine-1-leader-0 grace=default uidPrecondition=set
+tick=6 pod delete name=svc-a-engine-1-worker-0 grace=default uidPrecondition=set
+tick=6 pass result=none
+tick=7 note both members are gone, so the retired row leaves the owner's status while the first gang keeps draining
+tick=7 apply pod.deleted[source] pod=svc-a-engine-1-leader-0 now=t+0s
+tick=7 apply pod.deleted[source] pod=svc-a-engine-1-worker-0 now=t+0s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=1 remove incarnation=2 phase=Deleting runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#3{type=Delete step=Drain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-1 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=7 pass result=requeue

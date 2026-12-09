@@ -1,0 +1,63 @@
+scenario: prefill-decode-two-two-canary-stopped-with-the-decoder-never-ready-decoder-scaled-up-stays-stopped
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+  - canary/Failed/spec.replicas[up]/before
+intentional: >-
+  two engines and two decoders in one canary group stop Failed because the
+  decoder's image cannot be pulled; the operator scales the decoder to four:
+  the stop holds every Instance where it stands, the new decoder Instances
+  come up on the revision the replica projects, and the stop is re-read at
+  the new count with nothing re-evaluated
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines and two decoders; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands; the decoder image cannot be pulled
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds one engine Instance on the stable revision and stages one; one decoder Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged engine Instances are Ready; the decoder canary never comes up, so the step waits
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: a minute in, the wait holds with its clock
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 6
+    note: the wait outlives the ready timeout; the unit stops Failed with the reason CapacityTimeout and the stable revision keeps serving
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 7
+    note: the operator scales the decoder to four; the stop stands and is re-read at the new count, which puts every decoder Instance on the stable side
+    events:
+      - clock.advance: 1m
+      - spec.replicas[up]: {component: decoder, to: 4}
+  - tick: 8
+    note: the decoder canary pod that never pulled is gone, since the partition re-read at the new count stages no decoder Instance; the new decoder Instances come up Ready on version 1 and the stop stands
+    events:
+      - pod.rejectedGone: {component: decoder}
+  - tick: 9
+    note: a minute later the stop stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

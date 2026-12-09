@@ -1,0 +1,181 @@
+# Three gangs of a leader and seven workers, the decode side of a wide
+# prefill/decode tier, roll under RecreatePod with no budget set: the
+# Component's restart policy is left unset, so the multi-pod default rebuilds
+# a gang that loses a member. At rest, gang 1 loses one worker: the whole
+# gang of eight pods is drained and rebuilt. Then a push lands: with no
+# budget every gang is admitted at once, so all three leave the serving gate
+# together and the side serves nothing until the new sets come up. While they
+# come up, the rebuilt leader of gang 2 is lost and is created again under
+# the same name. Every gang then serves version 2.
+scenario: gang-wide-no-budget-worker-lost-at-rest-then-a-push-takes-all-three
+arrows:
+  - T-ready-restart
+  - T-restart-ready
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/pod.deleted[source]/boundary@T-ready-restart
+  - instance/Restart/Drain/endpoint.rotationOut[source]/before
+  - instance/Restart/Drain/pod.deleted[source]/before
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 3
+    workers: 7
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 3h
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ordinal: 0, ready: true, serving: true, node: node-0-1}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-0-2}
+    - {index: 0, runner: worker, ordinal: 2, ready: true, serving: true, node: node-0-3}
+    - {index: 0, runner: worker, ordinal: 3, ready: true, serving: true, node: node-0-4}
+    - {index: 0, runner: worker, ordinal: 4, ready: true, serving: true, node: node-0-5}
+    - {index: 0, runner: worker, ordinal: 5, ready: true, serving: true, node: node-0-6}
+    - {index: 0, runner: worker, ordinal: 6, ready: true, serving: true, node: node-0-7}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ordinal: 0, ready: true, serving: true, node: node-1-1}
+    - {index: 1, runner: worker, ordinal: 1, ready: true, serving: true, node: node-1-2}
+    - {index: 1, runner: worker, ordinal: 2, ready: true, serving: true, node: node-1-3}
+    - {index: 1, runner: worker, ordinal: 3, ready: true, serving: true, node: node-1-4}
+    - {index: 1, runner: worker, ordinal: 4, ready: true, serving: true, node: node-1-5}
+    - {index: 1, runner: worker, ordinal: 5, ready: true, serving: true, node: node-1-6}
+    - {index: 1, runner: worker, ordinal: 6, ready: true, serving: true, node: node-1-7}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ordinal: 0, ready: true, serving: true, node: node-2-1}
+    - {index: 2, runner: worker, ordinal: 1, ready: true, serving: true, node: node-2-2}
+    - {index: 2, runner: worker, ordinal: 2, ready: true, serving: true, node: node-2-3}
+    - {index: 2, runner: worker, ordinal: 3, ready: true, serving: true, node: node-2-4}
+    - {index: 2, runner: worker, ordinal: 4, ready: true, serving: true, node: node-2-5}
+    - {index: 2, runner: worker, ordinal: 5, ready: true, serving: true, node: node-2-6}
+    - {index: 2, runner: worker, ordinal: 6, ready: true, serving: true, node: node-2-7}
+timeline:
+  - tick: 1
+    note: "three wide gangs serve version 1; nothing rolls"
+  - tick: 2
+    note: "a worker of gang 1 is lost; the multi-pod default rebuilds the whole gang, so its leader leaves the serving gate and the side serves two of three"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 3}}
+  - tick: 3
+    note: "gang 1's leader leaves the routed Service, so its seven remaining pods are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 4
+    note: "gang 1's old pods are gone, so the gang is rebuilt whole with a new set of pods"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 4}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 5}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 6}}
+  - tick: 5
+    note: "gang 1's eight pods report Ready and its leader enters rotation, so the repair completes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 3}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 4}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 5}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: "version 2 is pushed; with no budget set every gang is admitted at once, so all three leaders leave the serving gate and the side serves nothing"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 7
+    note: "every leader leaves the routed Service, so all twenty-four pods are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 8
+    note: "the old pods are gone, so every gang is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 3}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 4}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 5}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 3}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 4}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 5}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 6}}
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 3}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 4}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 5}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 6}}
+  - tick: 9
+    note: "the rebuilt leader of gang 2 is lost before it reports Ready; the attempt creates it again under the same name"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+  - tick: 10
+    note: "every rebuilt member reports Ready and every leader enters rotation, so every gang promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 3}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 4}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 5}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 3}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 4}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 5}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker, ordinal: 2}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker, ordinal: 3}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker, ordinal: 4}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker, ordinal: 5}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker, ordinal: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+  - tick: 11
+    note: "a quiet pass; the side serves version 2"
+    events:
+      - clock.advance: 5s

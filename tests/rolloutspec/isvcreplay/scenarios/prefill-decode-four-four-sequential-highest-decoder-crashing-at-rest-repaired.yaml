@@ -1,0 +1,45 @@
+scenario: prefill-decode-four-four-sequential-highest-decoder-crashing-at-rest-repaired
+cells:
+  - coordination/Idle/member.failed/before
+  - coordination/Failed/member.recovered/before
+intentional: >-
+  4 engines and 4 decoders behind 2 routers under a Sequential chain of one
+  blueGreen group per side, the engine first serve version 1 with nothing
+  rolling; the decoder's Instance 3 crashes at every start and its row reads
+  Failed; the group that lists it reads Failed; the repair rebuilds that
+  Instance on its running revision, asks no group gate and surges nothing, so
+  its row reads Ready again; the group reads Idle again; a resync after the
+  repair changes nothing: every Instance serves its running revision, no run
+  is open and the routers keep their pods
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+      - components: [decoder]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 4 engines and 4 decoders behind 2 routers serve version 1; the group is first observed Idle"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the decoder's Instance 3 crashes at every start: its row reads Failed naming CrashLoopBackOff; the group reads Failed"
+    events:
+      - clock.advance: 5s
+      - member.failed: {component: decoder, index: 3, reason: CrashLoopBackOff}
+  - tick: 3
+    note: "the repair rebuilds the decoder's Instance 3 on its running revision: the row reads Ready again; the group reads Idle again"
+    events:
+      - clock.advance: 5s
+      - member.recovered: {component: decoder, index: 3}
+  - tick: 4
+    note: "a resync after the repair changes nothing: every row Ready with no operation open and no run open"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

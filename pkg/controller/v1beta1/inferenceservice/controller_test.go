@@ -50,6 +50,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 	lws "sigs.k8s.io/lws/api/leaderworkerset/v1"
@@ -70,6 +71,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/traffic/translators/envoygateway"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/status"
 	isvcutils "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/utils"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/obsmetrics"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
@@ -79,6 +81,593 @@ import (
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 	"sigs.k8s.io/ome/pkg/validation"
 )
+
+func subdomainReconciler(t *testing.T) (*InferenceServiceReconciler, *v1beta1.InferenceService) {
+	t.Helper()
+	isvc := referencingService("engine-a", "router-a")
+	isvc.Finalizers = []string{inferenceServiceFinalizer}
+	isvc.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{Type: v1beta1.IngressReady, Status: v1.ConditionTrue})
+	replica := func(name string, role v1beta1.ComponentType, count int32) *v1beta1.InferenceReplica {
+		ir := runnersReplica(name, role, 8080)
+		ir.Spec.Replicas = &count
+		ir.Status.Replicas, ir.Status.ReadyReplicas, ir.Status.ServingReplicas = count, count, count
+		return ir
+	}
+	r := newReplicaPortWaitReconciler(t, isvc, replica("engine-a", v1beta1.EngineComponent, 8), replica("router-a", v1beta1.RouterComponent, 1))
+	require.NoError(t, gatewayapiv1.Install(r.Scheme))
+	configs := r.Clientset.CoreV1().ConfigMaps(constants.OMENamespace)
+	cfg, err := configs.Get(t.Context(), constants.InferenceServiceConfigMapName, metav1.GetOptions{})
+	require.NoError(t, err)
+	cfg.Data[controllerconfig.IngressConfigKeyName] = `{"enableGatewayAPI":true,"perISVCSubdomain":true,"omeIngressGateway":"team-a/gateway","ingressDomain":"example.com","domainTemplate":"{{.Name}}.{{.IngressDomain}}","urlScheme":"https"}`
+	_, err = configs.Update(t.Context(), cfg, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	return r, isvc
+}
+
+func acceptServiceRoute(t *testing.T, r *InferenceServiceReconciler, key client.ObjectKey) *gatewayapiv1.HTTPRoute {
+	t.Helper()
+	route := &gatewayapiv1.HTTPRoute{}
+	require.NoError(t, r.Get(t.Context(), key, route))
+	route.Status.Parents = []gatewayapiv1.RouteParentStatus{{
+		ParentRef: route.Spec.ParentRefs[0],
+		Conditions: []metav1.Condition{{Type: string(gatewayapiv1.RouteConditionAccepted),
+			Status: metav1.ConditionTrue, ObservedGeneration: route.Generation}},
+	}}
+	require.NoError(t, r.Update(t.Context(), route))
+	return route
+}
+
+func TestRefusedRouteIsReportedBeforeRetry(t *testing.T) {
+	for _, owner := range []string{"", "other-service"} {
+		t.Run("owner="+owner, func(t *testing.T) {
+			r, isvc := subdomainReconciler(t)
+			route := &gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: isvc.Name, Namespace: isvc.Namespace}}
+			ownerText := "no controller owner"
+			if owner != "" {
+				ref := *metav1.NewControllerRef(isvc, v1beta1.SchemeGroupVersion.WithKind("InferenceService"))
+				ref.Name, ref.UID = owner, "other-uid"
+				route.OwnerReferences = []metav1.OwnerReference{ref}
+				ownerText = string(ref.UID)
+			}
+			require.NoError(t, r.Create(t.Context(), route))
+			key := client.ObjectKeyFromObject(isvc)
+			for range 2 {
+				_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+				require.ErrorContains(t, err, key.String())
+				require.ErrorContains(t, err, ownerText)
+				stored := &gatewayapiv1.HTTPRoute{}
+				require.NoError(t, r.APIReader.Get(t.Context(), key, stored))
+				require.Equal(t, route.ResourceVersion, stored.ResourceVersion)
+				live := &v1beta1.InferenceService{}
+				require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+				condition := live.Status.GetCondition(v1beta1.IngressReady)
+				require.NotNil(t, condition)
+				assert.Equal(t, v1.ConditionFalse, condition.Status)
+				assert.Equal(t, "HttpRouteNotReady", condition.Reason)
+				assert.Contains(t, condition.Message, key.String())
+				assert.Contains(t, condition.Message, ownerText)
+			}
+			require.NoError(t, r.Delete(t.Context(), route))
+			_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+			require.NoError(t, err)
+			replacement := acceptServiceRoute(t, r, key)
+			require.True(t, metav1.IsControlledBy(replacement, isvc))
+			_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+			require.NoError(t, err)
+			live := &v1beta1.InferenceService{}
+			require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+			require.True(t, live.Status.IsConditionReady(v1beta1.IngressReady))
+		})
+	}
+}
+
+func TestEarlyRouteStatusReportsReadinessChangesOnce(t *testing.T) {
+	r, isvc := subdomainReconciler(t)
+	key := client.ObjectKeyFromObject(isvc)
+	reconcile := func() error {
+		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+		return err
+	}
+	require.NoError(t, reconcile())
+	route := acceptServiceRoute(t, r, key)
+	require.NoError(t, reconcile())
+	live := &v1beta1.InferenceService{}
+	require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+	require.True(t, live.Status.IsReady())
+
+	recorder := &recordedEvents{}
+	r.Recorder = recorder
+	require.NoError(t, r.Delete(t.Context(), route))
+	other := &gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+	require.NoError(t, r.Create(t.Context(), other))
+	for range 2 {
+		require.ErrorContains(t, reconcile(), "no controller owner")
+	}
+	require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+	require.False(t, live.Status.IsReady())
+	count := 0
+	for _, event := range recorder.lines {
+		if strings.Contains(event, string(InferenceServiceNotReadyState)) {
+			count++
+		}
+	}
+	require.Equal(t, 1, count)
+}
+
+func TestDeletingRouteReportsOneNotReadyEventWithCacheLag(t *testing.T) {
+	r, isvc := subdomainReconciler(t)
+	key := client.ObjectKeyFromObject(isvc)
+	reconcile := func() {
+		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+	}
+	reconcile()
+	route := acceptServiceRoute(t, r, key)
+	reconcile()
+	cached := &v1beta1.InferenceService{}
+	require.NoError(t, r.Get(t.Context(), key, cached))
+	require.True(t, cached.Status.IsReady())
+	route.Finalizers = []string{"example.com/cleanup"}
+	require.NoError(t, r.Update(t.Context(), route))
+	require.NoError(t, r.Delete(t.Context(), route))
+
+	keepServiceInCache(r, cached)
+	recorder := &recordedEvents{}
+	r.Recorder = recorder
+	reconcile()
+	live := &v1beta1.InferenceService{}
+	require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+	require.False(t, live.Status.IsReady())
+	require.Equal(t, 1, strings.Count(strings.Join(recorder.lines, "\n"), string(InferenceServiceNotReadyState)+":"), "%v", recorder.lines)
+}
+
+func keepServiceInCache(r *InferenceServiceReconciler, cached *v1beta1.InferenceService) {
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if service, ok := obj.(*v1beta1.InferenceService); ok && k == client.ObjectKeyFromObject(cached) {
+				cached.DeepCopyInto(service)
+				return nil
+			}
+			return c.Get(ctx, k, obj, opts...)
+		},
+	})
+}
+
+func TestReplicaReadinessEventsWithDelayedServiceCache(t *testing.T) {
+	for _, route := range []string{"dedicated", "disabled"} {
+		t.Run(route, func(t *testing.T) {
+			checkReplicaEventsWithDelayedCache(t, route, "")
+		})
+	}
+}
+
+func TestReplicaReadinessEventsAfterAnInterruptedPass(t *testing.T) {
+	for _, failure := range []string{"status", "service", "cache"} {
+		t.Run(failure, func(t *testing.T) {
+			checkReplicaEventsWithDelayedCache(t, "disabled", failure)
+		})
+	}
+}
+
+func checkReplicaEventsWithDelayedCache(t *testing.T, route, failure string) {
+	t.Helper()
+	r, isvc := subdomainReconciler(t)
+	if route == "disabled" {
+		configs := r.Clientset.CoreV1().ConfigMaps(constants.OMENamespace)
+		cm, err := configs.Get(t.Context(), constants.InferenceServiceConfigMapName, metav1.GetOptions{})
+		require.NoError(t, err)
+		cm.Data[controllerconfig.IngressConfigKeyName] = `{"disableIngressCreation":true}`
+		_, err = configs.Update(t.Context(), cm, metav1.UpdateOptions{})
+		require.NoError(t, err)
+	}
+	key := client.ObjectKeyFromObject(isvc)
+	reconcile := func() {
+		t.Helper()
+		_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+		require.NoError(t, err)
+	}
+	reconcile()
+	if route == "dedicated" {
+		acceptServiceRoute(t, r, key)
+	}
+	reconcile()
+	cached := &v1beta1.InferenceService{}
+	require.NoError(t, r.APIReader.Get(t.Context(), key, cached))
+	require.True(t, cached.Status.IsReady())
+	keepServiceInCache(r, cached)
+
+	recorder := &recordedEvents{}
+	r.Recorder = recorder
+	initialSamples := recoverySamples(t, key)
+	for _, serving := range []int32{0, 8} {
+		replica := &v1beta1.InferenceReplica{}
+		replicaKey := client.ObjectKey{Name: "engine-a", Namespace: key.Namespace}
+		require.NoError(t, r.Get(t.Context(), replicaKey, replica))
+		replica.Status.ReadyReplicas, replica.Status.ServingReplicas = serving, serving
+		require.NoError(t, r.Update(t.Context(), replica))
+		for attempt := range 2 {
+			if failure != "" && attempt == 0 {
+				failPassAfterReplicaChange(t, r, key, serving, failure)
+			} else {
+				reconcile()
+			}
+			live := &v1beta1.InferenceService{}
+			require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+			require.True(t, live.Status.IsConditionReady(v1beta1.IngressReady))
+			require.Equal(t, serving > 0, live.Status.IsReady())
+		}
+		// The cache sees this change before the replica reports its next serving count.
+		require.NoError(t, r.APIReader.Get(t.Context(), key, cached))
+	}
+	events := strings.Join(recorder.lines, "\n")
+	require.Equal(t, 1, strings.Count(events, string(InferenceServiceNotReadyState)+":"), events)
+	require.Equal(t, 1, strings.Count(events, string(InferenceServiceReadyState)+":"), events)
+	require.Equal(t, initialSamples+1, recoverySamples(t, key))
+}
+
+func failPassAfterReplicaChange(t *testing.T, r *InferenceServiceReconciler, key client.ObjectKey, serving int32, failure string) {
+	t.Helper()
+	store := r.Client
+	defer func() { r.Client = store }()
+	saved := func(ctx context.Context) bool {
+		live := &v1beta1.InferenceService{}
+		require.NoError(t, r.APIReader.Get(ctx, key, live))
+		counts := live.Status.Components[v1beta1.EngineComponent].Lifecycle
+		return counts != nil && counts.ServingReplicas == serving
+	}
+	refused := errors.New("request refused after the replica status write")
+	r.Client = interceptor.NewClient(store.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*v1.Service); ok && failure == "service" && saved(ctx) {
+				return refused
+			}
+			if _, ok := obj.(*v1beta1.InferenceService); ok && failure == "cache" && k == key && saved(ctx) {
+				return refused
+			}
+			return c.Get(ctx, k, obj, opts...)
+		},
+		SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, obj client.Object, opts ...client.SubResourceUpdateOption) error {
+			if _, ok := obj.(*v1beta1.InferenceService); ok && sub == "status" && failure == "status" && saved(ctx) {
+				return refused
+			}
+			return c.SubResource(sub).Update(ctx, obj, opts...)
+		},
+	})
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	require.ErrorContains(t, err, refused.Error())
+}
+
+func recoverySamples(t *testing.T, key client.ObjectKey) uint64 {
+	t.Helper()
+	families, err := ctrlmetrics.Registry.Gather()
+	require.NoError(t, err)
+	for _, family := range families {
+		if family.GetName() != "ome_isvc_time_to_ready_seconds" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			labels := map[string]string{}
+			for _, label := range metric.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			if labels["namespace"] == key.Namespace && labels["isvc"] == key.Name && labels["deploy_kind"] == obsmetrics.DeployKindUpdate {
+				return metric.GetHistogram().GetSampleCount()
+			}
+		}
+	}
+	return 0
+}
+
+func TestReplicaStatusWithNullIngress(t *testing.T) {
+	ctx := t.Context()
+	isvc := referencingService("engine-a", "")
+	replica := runnersReplica("engine-a", v1beta1.EngineComponent, 8080)
+	replica.Spec.Replicas = ptr.To[int32](4)
+	replica.Status.Replicas, replica.Status.ReadyReplicas, replica.Status.ServingReplicas = 4, 4, 4
+	r := newReplicaPortWaitReconciler(t, isvc, replica)
+	configs := r.Clientset.CoreV1().ConfigMaps(constants.OMENamespace)
+	cm, err := configs.Get(ctx, constants.InferenceServiceConfigMapName, metav1.GetOptions{})
+	require.NoError(t, err)
+	cm.Data[controllerconfig.IngressConfigKeyName] = "null"
+	_, err = configs.Update(ctx, cm, metav1.UpdateOptions{})
+	require.NoError(t, err)
+	key := client.ObjectKeyFromObject(isvc)
+	require.NoError(t, r.Get(ctx, key, isvc))
+	p := &servicePass{reconciler: r, isvc: isvc, base: canary.NewBase(isvc), pendingRequeue: ctrl.Result{Requeue: true},
+		deploymentMode: constants.OMENative, resolved: &render.Resolved{Modes: map[v1beta1.ComponentType]constants.DeploymentModeType{v1beta1.EngineComponent: constants.OMENative}}}
+	_, err = p.loadServiceConfig(ctx)
+	require.NoError(t, err)
+	next, err := p.flushRequeueingPass(ctx)
+	require.NoError(t, err)
+	require.False(t, next)
+	require.True(t, p.result.Requeue)
+	require.NoError(t, r.APIReader.Get(ctx, key, isvc))
+	require.EqualValues(t, 4, isvc.Status.Components[v1beta1.EngineComponent].Lifecycle.ServingReplicas)
+}
+
+func TestReplicaStatusEventsFollowTheModelRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		referenced bool
+		ingress    string
+		overrides  map[string]string
+		events     bool
+	}{
+		{"owned engine without a gateway", false, "{}", nil, false},
+		{"referenced engine with a shared hostname", true, `{"enableGatewayAPI":true}`, nil, false},
+		{"route creation disabled on the service", true, `{"enableGatewayAPI":true,"perISVCSubdomain":true}`, map[string]string{constants.IngressDisableCreation: "true"}, false},
+		{"shared hostname set on the service", true, `{"enableGatewayAPI":true,"perISVCSubdomain":true}`, map[string]string{constants.IngressPerISVCSubdomain: "false"}, false},
+		{"invalid ingress settings", true, "{", nil, false},
+		{"dedicated hostname without a gateway", true, `{"perISVCSubdomain":true}`, nil, false},
+		{"dedicated hostname set on the service", false, `{"enableGatewayAPI":true}`, map[string]string{constants.IngressPerISVCSubdomain: "true"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkReplicaStatusEvents(t, tc.referenced, tc.ingress, tc.overrides, tc.events)
+		})
+	}
+}
+
+func checkReplicaStatusEvents(t *testing.T, referenced bool, ingress string, overrides map[string]string, wantEvents bool) {
+	t.Helper()
+	ctx := t.Context()
+	service := &v1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "model-a", Namespace: "team-a", Annotations: overrides},
+		Spec:       v1beta1.InferenceServiceSpec{Engine: &v1beta1.EngineSpec{}},
+	}
+	if referenced {
+		service.Spec = v1beta1.InferenceServiceSpec{ReplicaRefs: &v1beta1.ReplicaRefs{Engine: []string{"engine-a"}}}
+	}
+	service.Status.SetCondition(v1beta1.IngressReady, &knapis.Condition{Status: v1.ConditionTrue})
+	role := v1beta1.EngineComponent
+	replica := &v1beta1.InferenceReplica{
+		ObjectMeta: metav1.ObjectMeta{Name: irprojector.RoleReplicaName(service, role), Namespace: service.Namespace},
+		Spec: v1beta1.InferenceReplicaSpec{
+			Component: role, Replicas: ptr.To[int32](4),
+		},
+	}
+	if !referenced {
+		replica.Spec.ParentRef = &v1beta1.ParentReference{Name: service.Name}
+	}
+	config := &v1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: constants.InferenceServiceConfigMapName, Namespace: constants.OMENamespace},
+		Data:       map[string]string{controllerconfig.IngressConfigKeyName: ingress},
+	}
+	store := fakeclient.New(t, fakeclient.WithObjects(service, replica), fakeclient.WithStatusSubresource(service, replica))
+	clientset := fake.NewSimpleClientset(config)
+	events := &recordedEvents{}
+	pass := &servicePass{
+		reconciler: &InferenceServiceReconciler{Client: store, APIReader: store, Clientset: clientset, Recorder: events},
+		resolved:   &render.Resolved{Modes: map[v1beta1.ComponentType]constants.DeploymentModeType{role: constants.OMENative}},
+		isvc:       service,
+	}
+	key := client.ObjectKeyFromObject(service)
+	_, err := pass.loadServiceConfig(ctx)
+	require.NoError(t, err)
+	before := recoverySamples(t, key)
+	for _, serving := range []int32{0, 4, 0, 4} {
+		replica.Status.Replicas = 4
+		replica.Status.ReadyReplicas, replica.Status.ServingReplicas = serving, serving
+		require.NoError(t, store.Status().Update(ctx, replica))
+		next, err := pass.aggregateReplicaStatus(ctx)
+		require.NoError(t, err)
+		require.True(t, next)
+		require.NoError(t, store.Get(ctx, key, service))
+		require.Equal(t, serving, service.Status.Components[role].Lifecycle.ServingReplicas)
+		require.Equal(t, serving > 0, service.Status.IsReady())
+	}
+	require.Len(t, clientset.Actions(), 1, "replica status reads the ConfigMap loaded for this pass")
+	require.Equal(t, before+2, recoverySamples(t, key))
+	if wantEvents {
+		require.Len(t, events.lines, 3)
+		assert.Contains(t, events.lines[0], string(InferenceServiceReadyState)+":")
+		assert.Contains(t, events.lines[1], string(InferenceServiceNotReadyState)+":")
+		assert.Contains(t, events.lines[2], string(InferenceServiceReadyState)+":")
+	} else {
+		require.Empty(t, events.lines)
+	}
+}
+
+func TestRefusedRouteRetriesAConflictingStatusWrite(t *testing.T) {
+	r, isvc := subdomainReconciler(t)
+	key := client.ObjectKeyFromObject(isvc)
+	route := &gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}
+	require.NoError(t, r.Create(t.Context(), route))
+	refuse := true
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if refuse && sub == "status" && client.ObjectKeyFromObject(obj) == key {
+				refuse = false
+				return apierrors.NewConflict(v1beta1.Resource("inferenceservices"), key.Name, errors.New("another status write"))
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	require.True(t, apierrors.IsConflict(err), "%v", err)
+	require.ErrorContains(t, err, "no controller owner")
+	live := &v1beta1.InferenceService{}
+	require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+	require.True(t, live.Status.IsConditionReady(v1beta1.IngressReady))
+	_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	require.ErrorContains(t, err, key.String())
+	require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+	condition := live.Status.GetCondition(v1beta1.IngressReady)
+	require.NotNil(t, condition)
+	require.Equal(t, v1.ConditionFalse, condition.Status)
+	require.Contains(t, condition.Message, key.String())
+}
+
+func TestRouteRefusalKeepsReadinessForEditedIngress(t *testing.T) {
+	r, isvc := subdomainReconciler(t)
+	key := client.ObjectKeyFromObject(isvc)
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+	route := acceptServiceRoute(t, r, key)
+	_, err = r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+	cached := &v1beta1.InferenceService{}
+	require.NoError(t, r.Get(t.Context(), key, cached))
+	require.True(t, cached.Status.IsConditionReady(v1beta1.IngressReady))
+	require.NoError(t, r.Delete(t.Context(), route))
+	require.NoError(t, r.Create(t.Context(), &gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace}}))
+
+	live := cached.DeepCopy()
+	if live.Annotations == nil {
+		live.Annotations = map[string]string{}
+	}
+	live.Annotations[constants.IngressDisableCreation] = "true"
+	require.NoError(t, r.Update(t.Context(), live))
+	require.Equal(t, cached.Generation, live.Generation)
+	p := &servicePass{reconciler: r, isvc: cached, ingressDeploymentMode: constants.OMENative,
+		isvcConfig: &controllerconfig.InferenceServicesConfig{}}
+	_, err = p.reconcileIngress(t.Context())
+	require.ErrorContains(t, err, "no controller owner")
+	require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+	require.True(t, live.Status.IsConditionReady(v1beta1.IngressReady))
+}
+
+func TestRouteRetryPublishesTheAcceptedAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name, annotation, value string
+		changesRoute            bool
+	}{
+		{"domain", constants.IngressDomain, "new.example.com", true},
+		{"scheme", constants.IngressURLScheme, "http", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, isvc := subdomainReconciler(t)
+			key := client.ObjectKeyFromObject(isvc)
+			reconcile := func() {
+				_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+				require.NoError(t, err)
+			}
+			reconcile()
+			acceptServiceRoute(t, r, key)
+			reconcile()
+			live := &v1beta1.InferenceService{}
+			require.NoError(t, r.Get(t.Context(), key, live))
+			require.True(t, live.Status.IsConditionReady(v1beta1.IngressReady))
+			if live.Annotations == nil {
+				live.Annotations = map[string]string{}
+			}
+			live.Annotations[tc.annotation] = tc.value
+			require.NoError(t, r.Update(t.Context(), live))
+			live = serviceAfterRouteRetry(t, r, key)
+			if tc.changesRoute {
+				require.False(t, live.Status.IsConditionReady(v1beta1.IngressReady))
+				acceptServiceRoute(t, r, key)
+				live = serviceAfterRouteRetry(t, r, key)
+			}
+			require.True(t, live.Status.IsConditionReady(v1beta1.IngressReady))
+			route := &gatewayapiv1.HTTPRoute{}
+			require.NoError(t, r.Get(t.Context(), key, route))
+			require.NotNil(t, live.Status.URL)
+			require.NotEmpty(t, live.Status.Addresses)
+			assert.Equal(t, string(route.Spec.Hostnames[0]), live.Status.URL.Host)
+			assert.Equal(t, string(route.Spec.Hostnames[0]), live.Status.Addresses[0].URL.Host)
+			if !tc.changesRoute {
+				assert.Equal(t, tc.value, live.Status.URL.Scheme)
+				assert.Equal(t, tc.value, live.Status.Address.URL.Scheme)
+				assert.Equal(t, tc.value, live.Status.Addresses[0].URL.Scheme)
+			}
+		})
+	}
+}
+
+func serviceAfterRouteRetry(t *testing.T, r *InferenceServiceReconciler, key client.ObjectKey) *v1beta1.InferenceService {
+	t.Helper()
+	live := &v1beta1.InferenceService{}
+	require.NoError(t, r.Get(t.Context(), key, live))
+	p := &servicePass{reconciler: r, isvc: live, base: canary.NewBase(live), hadTrafficTargets: true,
+		deploymentMode: constants.OMENative, ingressDeploymentMode: constants.OMENative,
+		pendingRequeue: ctrl.Result{Requeue: true}, isvcConfig: &controllerconfig.InferenceServicesConfig{},
+		resolved: &render.Resolved{Modes: map[v1beta1.ComponentType]constants.DeploymentModeType{
+			v1beta1.EngineComponent: constants.OMENative, v1beta1.RouterComponent: constants.OMENative,
+		}}}
+	next, err := p.flushRequeueingPass(t.Context())
+	require.NoError(t, err)
+	require.False(t, next)
+	require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+	return live
+}
+
+func TestRequeueReportsADeletingRouteUntilItsReplacementIsAccepted(t *testing.T) {
+	r, isvc := subdomainReconciler(t)
+	key := client.ObjectKeyFromObject(isvc)
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+	require.NoError(t, err)
+	requeue := func() *knapis.Condition {
+		t.Helper()
+		condition := serviceAfterRouteRetry(t, r, key).Status.GetCondition(v1beta1.IngressReady)
+		require.NotNil(t, condition)
+		return condition
+	}
+	route := acceptServiceRoute(t, r, key)
+	require.Equal(t, v1.ConditionTrue, requeue().Status)
+	route.Finalizers = []string{"example.com/cleanup"}
+	require.NoError(t, r.Update(t.Context(), route))
+	require.NoError(t, r.Delete(t.Context(), route))
+	for range 2 {
+		condition := requeue()
+		require.Equal(t, v1.ConditionFalse, condition.Status)
+		require.Contains(t, condition.Message, key.String())
+	}
+	require.NoError(t, r.Get(t.Context(), key, route))
+	route.Finalizers = nil
+	require.NoError(t, r.Update(t.Context(), route))
+	require.Equal(t, v1.ConditionFalse, requeue().Status)
+	recorder := &recordedEvents{}
+	r.Recorder = recorder
+	acceptServiceRoute(t, r, key)
+	for range 2 {
+		require.Equal(t, v1.ConditionTrue, requeue().Status)
+	}
+	require.Equal(t, 1, strings.Count(strings.Join(recorder.lines, "\n"), string(InferenceServiceReadyState)+":"))
+}
+
+func TestDeletingRouteIsReportedWhenAnotherResourceFails(t *testing.T) {
+	for _, cause := range []string{"policy write", "service read"} {
+		t.Run(cause, func(t *testing.T) {
+			r, isvc := subdomainReconciler(t)
+			key := client.ObjectKeyFromObject(isvc)
+			reconcile := func() error {
+				_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key})
+				return err
+			}
+			require.NoError(t, reconcile())
+			route := acceptServiceRoute(t, r, key)
+			require.NoError(t, reconcile())
+			live := &v1beta1.InferenceService{}
+			require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+			require.True(t, live.Status.IsConditionReady(v1beta1.IngressReady))
+			route.Finalizers = []string{"example.com/cleanup"}
+			require.NoError(t, r.Update(t.Context(), route))
+			require.NoError(t, r.Delete(t.Context(), route))
+			r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if _, policy := obj.(*unstructured.Unstructured); policy && cause == "policy write" {
+						return errors.New(cause)
+					}
+					return c.Update(ctx, obj, opts...)
+				},
+				Get: func(ctx context.Context, c client.WithWatch, k client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+					if _, service := obj.(*v1.Service); service && k == key && cause == "service read" {
+						return errors.New(cause)
+					}
+					return c.Get(ctx, k, obj, opts...)
+				},
+			})
+			for range 2 {
+				require.ErrorContains(t, reconcile(), cause)
+				require.NoError(t, r.APIReader.Get(t.Context(), key, live))
+				condition := live.Status.GetCondition(v1beta1.IngressReady)
+				require.NotNil(t, condition)
+				assert.Equal(t, v1.ConditionFalse, condition.Status)
+				assert.Contains(t, condition.Message, key.String())
+			}
+		})
+	}
+}
 
 func TestSubdomainKeepsPolicyOnOwnedRoutesUntilTheyDisappear(t *testing.T) {
 	isvc := &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{
@@ -1639,6 +2228,8 @@ func TestUpdateStatusKeepsTheLiveCanaryRecordOverAStalePass(t *testing.T) {
 // survives beside the cleared record. The pass after reads the copy the
 // clearing pass found, which still carries the record, and writes it back
 // the same way.
+//
+// Cells: revision/Settled/read.staleCopy[coordinationOwnedEmpty]/before, revision/Pinned/Stable/read.staleCopy[coordinationOwnedEmpty]/before, revision/Pinned/NoStable/read.staleCopy[coordinationOwnedEmpty]/before, revision/Empty/read.staleCopy[coordinationOwned]/before
 func TestUpdateStatusWritesAnEmptyCopyOverACoordinationOwnedRecord(t *testing.T) {
 	g := gomega.NewGomegaWithT(t)
 	scheme := runtime.NewScheme()
@@ -3643,6 +4234,8 @@ func TestRunCompletionPublishesOnlyItsOwnTraffic(t *testing.T) {
 // pass computed, and the pass's own copy reads them from here on, so its
 // coordination step compares against the live entry. The same holds for a
 // run opened on a copy from before the operator paused the group.
+//
+// Cells: coordination/Idle/flush.staleOverwrite/before, coordination/Paused/flush.staleOverwrite/before
 func TestRunBoundaryFlushKeepsTheLiveGroupEntryOverAStalePass(t *testing.T) {
 	for _, tc := range runBoundaryCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4934,6 +5527,8 @@ var (
 // member. A phase the live entry does not hold is a transition and takes the
 // pass's time. The working copy shares the entries the flush writes, so it
 // reads the kept instants too.
+//
+// Cells: coordination/Idle/ctrl.staleRead[phaseRegressed]/before, coordination/SeqAwaiting/ctrl.staleRead[phaseRegressed]/before
 func TestFlushKeepsTheLivePhaseTimeOverAStalePass(t *testing.T) {
 	f := newStaleCopyFlush(t)
 	idle := groupShape{phase: v1beta1.CoordinationPhaseIdle, composite: "Idle"}

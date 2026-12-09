@@ -1,0 +1,863 @@
+# Cells for Create/CreatePods — the write-ahead marker an Instance carries
+# from the moment its Creating status commits until the pass promotes it to
+# Ready, retires it, or the escalation pass fails it.
+#
+# Two properties shape most of the outcomes below. First, the Create pass is
+# the last op pass to run and it is its own detector: it re-lists pods every
+# reconcile and acts on the diff, so an event that merely changes the pod set
+# is absorbed inside the same attempt instead of moving the row. Second, the
+# promote clears the one bar every path shares: the pod set is complete, every
+# pod is PodReady, and the minReadySeconds window has elapsed. Each of those is
+# only one guard of the bar, so none of them commits the promote on its own.
+#
+# Two edges leave this state under another pass's ownership: a shrink makes
+# the index a scale-down extra even mid-create (T-create-scaledown), and a
+# gang that keeps a survivor is claimed by the restart pass, which runs
+# before Create (T-create-gang-restart).
+cells:
+  - state: Create/CreatePods
+    event: pod.scheduled
+    variants: [source]
+    outcome: ignore
+    note: binding is a counter observation; the pass still waits for the whole set to clear the promote bar, and the only side effect is that an ungated pod restarts the parked operation deadline from admission
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileGatedDeadlines_RestartsOnUngate, TestEscalation_SchedulingRetry_MemberLeftPendingIsWrittenAfterTheWait], kind: [], replay: [hold-unschedulable-then-gang, hold-unschedulable-then-nodeunknown, gang-member-left-pending-is-asked-again, gang-member-ruled-out-is-asked-again]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.containersReady
+    variants: [source]
+    windows: [before]
+    outcome: ignore
+    note: on ContainersReady the pass writes the serving gate on each pod that reports it (a pod status write, no row write), so that the kubelet can fold the gate into PodReady; the row stays in CreatePods until the pass that observes PodReady promotes it
+    placement: kind
+    coverage: {cluster: [], unit: [TestCreate_AllPodsReady_FlipsServingAndMarksReady, TestCreate_AllPodsExistButNotReady_HoldsCreating], kind: [], replay: [create-containers-ready-then-ready-promotes]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.containersReady
+    variants: [source]
+    windows: [boundary, after]
+    outcome: ignore
+    note: the gate is already written and the Ready mutation is idempotent, returning no-change once the row is Ready with no operation, so a repeat observation of the same readiness writes nothing; when ContainersReady and Ready arrive in one report the observation lands at the boundary of the promote
+    placement: cluster
+    coverage: {cluster: [], unit: [TestCreate_BatchedReadyPromotionsUseOneMutationBatch], kind: [], replay: [create-containers-ready-and-pod-ready-in-one-report]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.ready
+    variants: [source]
+    windows: [before]
+    outcome: transition
+    to: Ready
+    guard: the observation completes the set — every expected pod exists, every one of them is PodReady with the serving gate folded in, and the minReadySeconds window has elapsed; a partial or not-yet-available set leaves the row in CreatePods and requeues
+    note: the promote commits Phase Ready with the operation cleared, stamping RunningRevision only when every pod carries the target revision hash; the serving gate was written by the pass that saw ContainersReady, or by this one when both conditions arrive in one report. Create shares the one promote bar with every other path (the engine promotes on PodReady, one pass after ContainersReady)
+    placement: kind
+    coverage: {cluster: [], unit: [TestCreate_AllPodsReady_FlipsServingAndMarksReady, TestCreate_PromotionWaitsOutTheWindowAndRequeuesAtItsRemainder], kind: [], replay: [create-containers-ready-and-pod-ready-in-one-report, create-containers-ready-then-ready-promotes]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.ready
+    variants: [source]
+    windows: [boundary, after]
+    outcome: ignore
+    note: the Ready mutation is idempotent and returns no-change once the row is already Ready with no operation, so a repeat observation of the same readiness writes nothing
+    placement: cluster
+    coverage: {cluster: [], unit: [TestCreate_BatchedReadyPromotionsUseOneMutationBatch], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.servingOn
+    variants: [source]
+    outcome: ignore
+    note: the promote is what flips the gate, so observing it back is a no-op; a pod already serving is skipped when the next pass re-walks the set
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-gate-signals-ignored]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.servingOff
+    variants: [source]
+    outcome: ignore
+    note: a freshly created pod is rendered with the lifecycle hold in place, so the gate is already off; another writer re-adding a hold is simply re-cleared when the pass promotes
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-gate-signals-ignored]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.deleted
+    variants: [source]
+    windows: [before]
+    outcome: transition
+    to: Restart/Drain
+    guard: RecreateInstanceOnPodRestart, a multi-pod Instance that still has a surviving member, no RetryBlock denying the rebuild revision, and the attempt's pinned revision still the roll target
+    note: partial gang loss hands the whole Instance to the restart pass, which runs ahead of Create and which the create gate defers to; an attempt pinned to a superseded revision is not repaired - the restart pass yields it and the Create pass retires it into a fresh attempt at the target (T-create-retire-superseded); every other shape — single pod, total loss, or a policy without instance recreate — stays in this state and the missing pod is re-created inside the same attempt at the same operation and deadline, unless a Held block denies the revision that pod would carry
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_RecreateInstance_DefersPartialGangToRestart, TestCreate_NonRecreatePolicy_SelfHealsMissingPod, TestCreate_PartialPods_CreatesOnlyMissing, TestCreate_RetryBlockHeld_DeniesRemainderOfInFlightAttempt, TestRepairYieldsToTarget], kind: [], replay: [T-create-gang-restart]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.deleted
+    variants: [source]
+    windows: [boundary, after]
+    outcome: ignore
+    note: the restart hand-off is re-derived from the live pod read on every pass, so a deletion observed while it commits changes nothing; the row either already carries the Restart operation or the next pass re-selects it
+    placement: cluster
+    coverage: {cluster: [], unit: [TestCreate_RecreateInstance_DefersInterruptedGangMaterialization], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.waiting
+    variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError]
+    windows: [before]
+    outcome: escalate
+    to: Failed
+    guard: the pod has held the reason past the stuck-pod grace and the pod set is not fully serving; a shorter dwell keeps the attempt polling
+    note: a Create attempt is always disposable, so the fast escalator routes it through the disposition, which records a RetryBlock against the attempt's pinned revision and clears the operation in one write; the pin is what keeps a corrective revision from being charged for the bad one
+    invariants: [one.operation.per.instance]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDispose_WorkloadCaused_EachReason, TestDispose_PinnedCreateUsesAttemptRevisionAfterCorrectiveEdit, TestEscalateStuckPodFailures_DisposesSinglePodWorkloadCaused, TestMissingKey_ScaleUpBesideTheParkedRepair_NewInstanceWaitsOnTheKey], kind: [], replay: [T-create-stuck, four-instances-one-broken-by-config-key-missing-scaled-up-to-five-new-instance-waits-on-the-key, two-gangs-one-broken-by-config-key-missing-scaled-up-to-three-new-instance-waits-on-the-key]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.waiting
+    variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError]
+    windows: [boundary, after]
+    outcome: ignore
+    note: the escalation pass skips a row that already reads Failed, so the same wedged pod raises the operator event exactly once
+    placement: cluster
+    coverage: {cluster: [], unit: [TestExpireOperations_AlreadyFailedNoOp], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.waiting
+    variants: [CreateContainerError, CrashLoopBackOff, RunContainerError]
+    windows: [before]
+    outcome: escalate
+    to: Failed
+    guard: the pod has held the reason past the stuck-pod grace and the pod set is not fully serving
+    note: these reasons are terminal for the stuck check and are not blamed on the revision outright. A runtime start rejection (CreateContainerError, RunContainerError) is ambiguous between a bad revision and bad hardware, so the node is blamed only for a revision some Instance has served (a row whose RunningRevision is the attempt's target, a sibling serving it now or this Instance before the attempt) — then the disposition records a relocation directive when migration is automatic, the attempt sits on one resolvable node, the budget allows and the ladder has not Held the revision (a Held revision is the failure itself, so no node is blamed, no exclusion is recorded, and the attempt ends terminal with the Held block left as it is); a revision nobody has served is its own suspect, so the attempt disposes terminal with no node blame and leaves no exclusion for a corrected revision to inherit. A crash loop is the workload's failure wherever the revision serves — a container that keeps exiting does so on any node — so it never earns a directive, at any attempt number and in any ladder state, and spends none of the relocation budget; it reads the same under either face the pass catches it in, parked in CrashLoopBackOff or Running again between two crashes with the restarts on its status, for a single pod and for a gang alike. Either way the operation is cleared and the row stamps Failed. A terminal disposition counts the attempt on the target revision's RetryBlock toward lifecycle.updateRetry.maxAttempts like any failed attempt, so the Create is paced by the block and denied once the revision is Held; with no updateRetry configured it writes no RetryBlock and the Create pass re-materializes the row on the next pass
+    placement: unit
+    coverage: {cluster: [], unit: [TestExpireOperations_SinglePodNodeFaultRecordsDirective, TestExpireOperations_SinglePodCrashLoopRecordsNoDirective, TestExpireOperations_GangLeaderCrashLoopRecordsNoDirective, TestDispose_RelocationDirective_GPUCase, TestDispose_CrashLoopOnServedRevisionTakesTheLadder, TestDispose_GangLeaderCrashLoopBlamesNoNode, TestDispose_Terminal, TestDispose_Terminal_WaveCountsOnTheLadder, TestFirstCrashLoopingPod_ReadsBothFacesOfTheLoop, TestDispose_HeldRevisionBlamesNoNode], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.waiting
+    variants: [CreateContainerError, CrashLoopBackOff, RunContainerError]
+    windows: [boundary, after]
+    outcome: ignore
+    note: an already-Failed row is skipped by the escalation pass and a relocation directive is deduplicated on replay, so a repeat observation adds nothing
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDispose_RelocationDirective_ReplayDedup], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.waiting
+    variants: [DeadlineExceeded]
+    outcome: defer
+    note: this reason is not in the terminal waiting set the fast escalator matches, so there is no fast path; the pod keeps its name slot, the pass cannot replace it, and the attempt runs out on the operation deadline instead
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-deadline-exceeded-waits]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.containerRestart
+    outcome: ignore
+    note: restart evidence is Ready-gated — a container that dies while the Instance is still forming is the ordinary boot path, and the trigger only compares restarts against ReadySince, which this row has not stamped yet
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-container-restart-ignored]}
+    status: decided
+
+  - {state: Create/CreatePods, event: pod.causeRemoved, outcome: ignore, note: "The operator clears the fault outside OME. The replay records that action without changing a pod.", placement: unit, coverage: {cluster: [], unit: [TestApplyCauseRemovedRecordsTheRemovalAndChangesNothing], kind: []}, status: decided}
+  - state: Create/CreatePods
+    event: pod.uidRotated
+    outcome: defer
+    note: the pass addresses pods by name, so a same-name replacement is adopted on the next list; only a rotation that lands between this pass's list and its serving-gate write trips the identity guard, which fails the promote and retries it on the requeue
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-pod-signals-mid-create]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.stuckTerminating
+    outcome: defer
+    note: the pod read is not filtered on deletionTimestamp, so a wedged terminating pod still occupies its name slot and the pass sees nothing missing to create; the attempt converges when the pod goes - on its kubelet, or on the Component pass's force-delete sweep once its node is provably dead under a configured policy - or when the operation deadline elapses
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-stuck-terminating-swept]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.nodeLost
+    outcome: defer
+    note: "a node that stopped reporting produces no fast evidence of its own for a pod that never reached Ready. A pod of the attempt that never ran a container is removed by the Create pass's never-run sweep once the node has read NotReady or carried the unreachable taint for the configured force-delete policy's threshold, and the same attempt rebuilds the name; with no policy, or on a node that keeps reporting, the pass keeps polling and the operation deadline is what ends the attempt, at which point the disposition may record a relocation directive so the rebuild is steered off the suspect node, provided the revision has served on some Instance. A pod of the attempt that had reached Ready before its node went silent has its Ready withdrawn by the control plane and is freed by the silent-kubelet sweep at the policy's threshold, as a Ready row's pod is (see Ready/pod.nodeLost), and the same attempt rebuilds the name. A pod of the attempt bound to a Node that no longer exists is removed at once, with or without a policy, and the same attempt rebuilds the name"
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDispose_RelocationDirective_GPUCase, TestUpdate_ANewPodThatNeverRanOnANodeThatStoppedReportingIsBuiltAgainElsewhere], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.schedulingGated
+    outcome: defer
+    note: a pod queued by an external admission authority is waiting, not stuck — the parking step zeroes the operation deadline on the gate-enter and the escalation pass runs none of its deadline steps on the row, so the deadline never ends an attempt that queues. When no pod of the attempt is refused or held by a node that stopped reporting, the hold pass also retires the attempt's recorded placement wait, so a refusal after the next admission starts a fresh grace. A pod being deleted does not count. A pod refused beside a gated one keeps its grace running, so a gang that a queue admitted only in part is failed once the grace passes
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileGatedDeadlines_ParksGatedInstance, TestGatedInstance_NotFailedByDeadlineBackstop, TestEscalation_AdmissionGatedInstance_DeadlineSkipped, TestEscalation_UnschedulableGatedRequeueStartsAFreshGrace, TestPlacementWait_PodBackBehindTheGate_RetiresTheStart, TestPlacementWait_DeletingGatedPod_KeepsTheStart, TestEscalation_UnschedulableBesideAQueuedMemberFailsPastGrace], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.evicted
+    outcome: transition
+    to: Create/CreatePods
+    guard: an evicted pod, terminal, occupies one of the attempt's target names, the attempt's own deadline has not elapsed, and its outstanding expectations are satisfied
+    note: an eviction is a terminal pod on one of the attempt's names, recycled at once like any dead occupant (T-create-recycle-evicted) - the recycle counted on the operation and paced by the same-target retry ladder, the kubelet's message onto LastFailure, TerminalPodRecycled - and the name is recreated inside the same attempt once the delete is observed; a gang that keeps a survivor under RecreateInstanceOnPodRestart hands off to the restart pass instead
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-gang-member-evicted-recycled]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.revision
+    windows: [before]
+    outcome: transition
+    to: Create/CreatePods
+    guard: the attempt's pinned revision is not the roll target and is not the revision a canary step keeps its stable side on, or an unpinned attempt's pod label proves it belongs to another revision; and the attempt is a first materialization, a promoted Instance's rebuild at a roll target, or a promoted Instance's rebuild of its whole set at the revision it served with no live pod runtime-ready, while the Component is not paused, the Instance is off the roll's held side and the pushed revision carries no retry record (ops/create.go createAttemptRetargetable, refillTakesTheTarget)
+    note: a superseded spec is not a failure of the retired revision, so the half-built attempt is retired straight into a fresh Create at the new target — the operation is replaced in one write with no Failed phase, no failure event and no RetryBlock, for a single pod and for a gang alike, and for a promoted Instance's rebuild at a roll target as for a first materialization - the attempt renders a revision other than the one the Instance served, so its set is the attempt's own and has never served (this includes the Create pass's rebuild of an Instance that lost its only pod). An attempt whose pin still matches is untouched and finishes, and five shapes are held back from retirement — an attempt whose pods are all runtime-ready is one promote from serving, so it promotes and the update machinery rolls it through a surge instead; a promoted Instance's refill beside a member that is up keeps the revision that member runs, since retiring it would put two revisions in one set or tear down a member that serves, which is the update machinery's business; a promoted Instance's refill at the revision it served is finished as it is under a pause, which withholds a new operation, and whenever the pushed revision carries a retry record - a backoff not yet due, a backoff that is due, an attempt under way, or the record Held - because a revision whose last attempt failed is not one to move a refill onto, so the refill finishes on the revision it ran, as a lost row is rebuilt there under a roll held on its target (createRevision), and the roll takes the Instance once its schedule admits a start (refillTakesTheTarget), and on the roll's held side (the canary step's projected partition or the user's), whose refill joins the revision the hold keeps; and a retirement onto a revision the RetryBlock currently denies is deferred, because the replacement is a fresh attempt that gate would refuse, which would tear the old attempt down with nothing to take its place; and an attempt whose target revision is the one a canary step keeps its stable side on is finished while the step holds, since the step's roll, not the Create pass, moves the Instance onto the roll target. A promoted Instance rebuilding its whole set at the revision it served, with no live pod runtime-ready, is retired like a first materialization — nothing of the revision it served is up, so building that revision first would only make the roll wait on a pod it is about to replace (on the decode side of a 12:8 roll at 10 percent, whose budget is one, the retirement builds the pushed revision once, and the budget's hold waits on that pod alone). The pods the retired attempt leaves behind are the fresh attempt's to clear whether or not the Instance served before — it takes a still-routed one out of rotation first and deletes it on a later pass, so a gang is never mixed-revision and no pod is dropped while it is still carrying traffic
+    invariants: [one.operation.per.instance]
+    placement: cluster
+    coverage:
+      cluster: []
+      unit:
+        - TestCreate_SupersededAttempt_ReplacedByFreshAttempt
+        - TestCreate_FreshAttemptRecreatesRetiredPodsAtItsRevision
+        - TestCreate_RuntimeReadyAttemptPromotesRatherThanRetiring
+        - TestCreate_RetargetOntoBlockedRevisionDefersRetirement
+        - TestCreate_PromotedInstanceAttemptUnderAMovedTarget
+        - TestCreate_RebuildOffTheServedRevisionIsRetiredWithTheTarget
+        - TestCreate_BatchesSupersededAttemptRetirement
+        - TestCreate_CorrectiveEditDuringPartialGangDoesNotMixRevisions
+        - TestCreate_CorrectiveEditDoesNotAdoptUnpinnedPartialGang
+        - TestCreate_StableSideAttemptFinishesWhileTheStepHoldsAndIsRetiredOnRelease
+      kind: []
+      replay: [create-superseded, ready-podless-a-pass-before-the-roll-is-refilled-first, ready-podless-under-a-push-that-never-serves-is-rebuilt-at-the-fix, ready-podless-under-a-push-that-never-serves-is-rebuilt-at-the-fix-under-none, create-pending-retarget-rendered-from-runtime]
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.revision
+    windows: [boundary, after]
+    outcome: ignore
+    note: the replacement mutation is preconditioned on the incarnation and the exact operation id and target, so it no-ops once the attempt has already been replaced, and a further move is picked up by the fresh attempt on the next pass
+    placement: cluster
+    coverage: {cluster: [], unit: [TestCreate_AdoptsUnpinnedAttemptWithoutPods], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.annotationOnly
+    outcome: ignore
+    note: excluded annotations and labels are outside the hashed template, so the target revision is unchanged and the attempt keeps its pin
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-pod-signals-mid-create]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.strategy
+    outcome: ignore
+    note: the Create pass renders and promotes identically under every update strategy; the new strategy first matters on the first update after this Instance reaches Ready
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-spec-edits-ignored]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.replicasUp
+    outcome: ignore
+    note: new indices are materialized as their own rows and this attempt is untouched; the per-pass scale-up pod batch may hold the new indices for a later wave, which never stalls an attempt already committed
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_BatchedFreshStartsHonorConfiguredCapAndCommitBeforePods, TestCreate_BatchedWavesAdvancePastOversizedGangAndConverge], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.replicasDown
+    windows: [before]
+    outcome: transition
+    to: Delete/Drain
+    guard: the index is beyond the new desired set and the scale-down wave admits it
+    note: scale-down selection runs before every other pass and does not exempt a Creating row, so an index that leaves the desired set mid-create is drained and removed rather than finished; a wave that defers the victim leaves the row in CreatePods untouched for that pass
+    placement: unit
+    coverage: {cluster: [], unit: [TestPlan_ScaleDown_SelectsExtras, TestReconcileFreshScaleDownAdmissionEndsThePass], kind: [], replay: [create-scaledown]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.replicasDown
+    windows: [boundary, after]
+    outcome: ignore
+    note: the scale-down admission and the Delete stamp land in one status transaction, and a deferred victim receives no lifecycle mutation at all, so there is no half-applied shape for a late observation to act on
+    placement: cluster
+    coverage: {cluster: [], unit: [TestExecuteActiveScaleDownExcludesDeferredExtrasFromEscalation], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.pauseTrue
+    outcome: ignore
+    note: pause blocks new operations and new steps, never a step already under way, so a half-built set is completed at its pinned revision and promoted; holding a complete set unpromoted would leave the Instance with nothing serving, which is exactly what a pause may not do. The hold applies to the next operation, and an attempt the pass would retire rather than finish is that next operation — a first materialization committed to a revision the Component no longer converges to is left exactly where it is and retired on the unpause, since replacing it is a new attempt. A Create attempt never carries the Paused token — what the pause holds is the operation after it, not this one
+    placement: unit
+    coverage: {cluster: [], unit: [TestPlan_Paused_RepairRunsFleetChangesDoNot, TestPlan_Create_AlwaysPlanned], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.pauseFreeze
+    outcome: ignore
+    note: the in-flight create finishes at its pinned revision exactly as under a standard pause; what freeze adds is that the restart pass no longer repairs a gang that loses a member mid-materialization
+    placement: unit
+    coverage: {cluster: [], unit: [TestPlan_Paused_RepairRunsFleetChangesDoNot], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.unpause
+    outcome: ignore
+    note: a committed attempt the pause let finish is already done; one the pause left alone because the pass would retire it is retired on the first unpaused pass, and an index with no row at all is materialized then. A resuming attempt keeps the operation and the pinned revision it was never stripped of, and a deadline parked by a hold re-arms with a full window measured from the unpause rather than from the original start, so the hold does not eat the attempt's budget
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileGatedDeadlines_RestartsOnUngate], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.teardown
+    windows: [before]
+    outcome: transition
+    to: Delete/Drain
+    guard: the owner carries a deletionTimestamp, so the planned index set is treated as empty and every observed index becomes a scale-down extra
+    note: teardown bypasses the pause gate and every op pass including escalation; the mid-create row is drained by the scale-down pipeline like any other, and its pods are deleted rather than allowed to finish coming up
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_Teardown_DeletesEveryObservedInstance, TestReconcile_Teardown_IgnoresPaused], kind: [], replay: [create-teardown]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.teardown
+    windows: [boundary, after]
+    outcome: ignore
+    note: teardown is re-derived from the owner's deletionTimestamp on every reconcile and the Delete stamp is idempotent, so a late observation re-enters the same branch with nothing left to do
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_Teardown_PodlessInstances_RemovedAndDone], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.migrateRequest
+    outcome: defer
+    note: a fresh migration record refuses to stamp Migrating unless the source is a steady Ready with a recorded running revision, precisely so a mid-create stamp cannot deadlock the Create pass; the record stays Accepted, ownership is not taken, and the pass falls through so the attempt can converge first
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-migrate-request-waits, manager-restart-move-requested-while-the-instance-is-created]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.partition
+    outcome: ignore
+    note: the partition hold is evaluated only inside the update selection, so it can hold a revision roll but never a materialization; a held index still gets its pods created and promoted. An attempt whose target revision is the one a canary step keeps its stable side on is finished while the step holds and retired toward the roll target once the step releases the Component
+    placement: unit
+    coverage: {cluster: [], unit: [TestPlan_Update_HeldByPartition, TestCreate_StableSideAttemptFinishesWhileTheStepHoldsAndIsRetiredOnRelease], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.releaseHeldRevision
+    outcome: defer
+    note: the mailbox rewrites the Component's RetryBlock and never touches a row; a Held block denies every pod at its revision, including the ones this attempt has yet to create, so the release is what lets the attempt finish its set on the next pass (pkg/controller/v1beta1/inferencereplica/release_held.go)
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_RetryBlockReleased_RebuildsMissingMember], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: gate.deny
+    variants: [Held]
+    outcome: defer
+    note: the pods an attempt has not created yet are pods at the held revision like any other, so a block that goes Held while this attempt is mid-materialization stops the rest of its set. The attempt is not parked - nothing records an external wait - so its own deadline stays the backstop that ends the wedge, which is what fails the row through the record rather than holding it open
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_RetryBlockHeld_DeniesMissingMemberRebuild], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: timer.operationDeadline
+    windows: [before]
+    outcome: escalate
+    to: Failed
+    guard: the deadline elapsed, the operation carries no external waiting token and no pod of the attempt is held by an admission scheduling gate, and the pod set is not fully serving
+    note: the broad backstop for an attempt that never converges; a Create attempt is always disposable, so the disposition classifies it — RetryBlock against the pinned revision for a workload-caused pod, a relocation directive for a single-node failure a node can cause on a revision some Instance has served and the ladder has not Held (never for a crash loop, which is the workload's failure wherever it runs and counts on the ladder instead), terminal otherwise — and clears the operation so the next pass can start fresh. An attempt the disposition leaves un-disposed still records the blamed pod's workload-caused waiting reason on LastFailure when one exists, so the cause survives the teardown that deletes the pod. Where no container named a failure but a pod ran every container without ever reporting ContainersReady, the evidence names that pod, its first unready container and the readiness condition's own message under reason ContainersNotReady; the branch is unchanged by it, since readiness limbo is ambiguous between the revision and the node and so charges no ladder. The other readiness limbo is named the same way — a pod whose containers all run and report ContainersReady but whose Ready condition never follows, because a readiness gate it declares stays unsatisfied, is recorded under reason ReadinessGateNotSatisfied with the unsatisfied gates and the Ready condition's own message. It is equally evidence only — the gate can be one nobody owns, one a second writer holds, or the serving gate this pass has not written — so it selects no branch and relocation keeps first try. Only an attempt with none of these kinds of evidence falls back to the bare DeadlineExceeded diagnostic. An op pass that errors elsewhere in the Component does not suppress this stamp - the end-of-pass escalation runs after every eligible pass and re-derives its evidence per Instance from the snapshot, so a rejected or shed write on another row cannot hold this one past its timeout
+    invariants: [one.operation.per.instance]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestEscalation_DeadlineElapsedBelowDesiredServing_StillEscalates, TestExpireOperations_GangCreateDisposed, TestExpireOperations_GangLeaderCrashLoopRecordsNoDirective, TestEscalation_DeadlineWithRunningNotReadyPod_NamesTheProbe, TestEscalation_DeadlineWithCrashLoopPod_KeepsAmbiguousBlame, TestExecuteErroredSiblingKeepsRelocationFirstTry, TestDispose_HeldRevisionBlamesNoNode], kind: [], replay: [T-create-deadline, scale-up-under-a-roll-first-attempt-lost-is-rebuilt-under-the-roll, scale-up-under-a-roll-first-attempt-lost-waits-on-the-held-record, scale-up-under-a-roll-stopped-rebuild-lost-is-rebuilt-under-the-roll, scale-up-under-a-canary-step-first-attempt-lost-is-rebuilt-on-the-stable-side, scale-up-under-a-canary-step-first-attempt-lost-waits-on-the-held-stable-record]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: timer.operationDeadline
+    windows: [boundary, after]
+    outcome: ignore
+    note: the deadline stamp no-ops on a row that is already Failed or whose operation has since been cleared, so a promote that landed first keeps the Instance Ready and the elapsed deadline is simply dropped
+    placement: cluster
+    coverage: {cluster: [], unit: [TestExpireOperations_AlreadyFailedNoOp, TestExpireOperations_NoOperationUntouched, TestExpireOperations_ExactBoundary], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: timer.minReady
+    outcome: defer
+    note: the elapsed window releases the last promote guard but commits nothing by itself; the next pass re-checks that the set is complete and every pod PodReady before stamping Ready
+    placement: cluster
+    coverage: {cluster: [], unit: [TestCreate_PromotionWaitsOutTheWindowAndRequeuesAtItsRemainder], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: timer.expectationsTTL
+    outcome: ignore
+    note: an expired expectation reads as satisfied, which only removes a throttle — the next pass re-lists, creates whatever is genuinely missing, and tolerates AlreadyExists when the watch was merely late
+    placement: sim
+    coverage: {cluster: [], unit: [TestCreate_IdempotentOnAlreadyExists], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: ctrl.crash
+    outcome: ignore
+    note: the operation is committed before any pod create precisely so a crash is recoverable from status alone; the rebuilt pass re-lists pods, creates only the missing ones and promotes from observation, except that a gang under RecreateInstanceOnPodRestart found with some of its pods and not all goes whole to the restart pass, which rebuilds it (the pod.deleted row of this state); the lost expectation cache costs nothing but a throttle
+    placement: kind
+    coverage: {cluster: [], unit: [TestCreate_RecreateInstance_DefersInterruptedGangMaterialization], kind: [], replay: [manager-restart-move-requested-while-the-instance-is-created, manager-restart-scale-up-instance-cannot-be-placed]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: ctrl.staleRead
+    outcome: defer
+    note: outstanding create expectations hold the pod create until the watch catches up, so a lagging cache does not produce a duplicate; if the expectation is already gone the duplicate create is absorbed as AlreadyExists instead
+    placement: sim
+    coverage: {cluster: [], unit: [TestCreate_IdempotentOnAlreadyExists], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: api.conflict
+    outcome: defer
+    note: every status and readiness-gate write re-reads its object inside a conflict-retry loop, so a losing write is re-applied against fresh state; an exhausted loop returns the error, the committed Creating row and its created pods are left in place, and the attempt continues on the requeue
+    placement: sim
+    coverage: {cluster: [], unit: [TestCreate_BatchedCreatingPersistenceFailureCreatesNoPods, TestCreate_BatchedReadyPersistenceFailureRestoresFailFastServingPrefix], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: api.alreadyExists
+    outcome: ignore
+    note: a create that races the watch cache is tolerated — the expectation is released and the pod already in the apiserver is adopted by name, because the name is derived from the index, runner and ordinal rather than generated
+    placement: sim
+    coverage: {cluster: [], unit: [TestCreate_IdempotentOnAlreadyExists], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: api.notFound
+    outcome: ignore
+    note: a missing owner is reported as owner-gone and ends the pass without any further write, which is the correct outcome while the owner is being collected; a pod read that 404s is simply absent from the next list and re-created. The PodGroup API removed from the cluster answers the gang's group read with NotFound, in the PodGroup pass and in the surge callback alike - neither writes a group, the Component publishes GangSchedulingUnavailable=True, and the members are created on the key their pods carry, as on a cluster without the API; a transient failure of that read is not this reading and ends the pass with its error
+    placement: cluster
+    coverage: {cluster: [], unit: [TestCreate_BatchedMissingStatusOwnerCreatesNoPods, TestEnsurePodGroups_TheAPIRemovedIsFoundOnTheLiveReadAndTheGangKeepsItsPodsKey, TestEnsureSurgePodGroup_TheAPIRemovedIsFoundOnTheLiveReadAndTheSurgeKeepsItsPodsKey], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: api.quotaDenied
+    outcome: defer
+    note: a ResourceQuota refusal is classified as capacity-blocked rather than returned opaquely - the committed Creating row and the pods earlier passes created are left alone, the refusal is recorded on the operation and the InstanceReadyTimeout deadline parks on that pass, while the QuotaExceeded waiting token names the wait from the next one. The record is retired by the first pass whose creates all land, which re-arms the deadline from that moment and releases the token on the pass after; the pass itself ends quietly on the create requeue instead of escalating controller-runtime backoff. A set of more than one pod is created only when the namespace's quotas leave room for all of it; when the room is short, nothing is created, the refusal is recorded the same way and the wait names the set's size; a refusal the apiserver gives after part of the set was admitted retires the members that pass created, so a gang that cannot start whole holds nothing. While the set is short no member exists, so a reader of the Instance's admission (a Single placement race over the gang) sees nothing admitted; the members appear together once the quotas have room and are admitted from there
+    placement: cluster
+    coverage: {cluster: [], unit: [TestCreate_BatchedPodCreateFailureStopsAndRollsBackUnattemptedInstances, TestCreate_BatchedPodCreateFailureRestoresPriorUnattemptedStatus, TestCreate_GangUnderAQuotaShortOfTheGang_CreatesNoMemberUntilTheRoomExists], kind: [gang_kind_test.go]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.unschedulable
+    variants: [source]
+    outcome: defer
+    guard: the row is not fully serving and its operation carries no other authority's waiting token except an operator pause, which a fact about the Instance takes the row from; the hold lasts while lifecycle.unschedulableGracePeriod is unconfigured or unelapsed, and past it the attempt is failed environment-caused
+    note: the hold pass reads PodScheduled=False/Unschedulable off the live pods and records the Unschedulable waiting token on the operation, which parks the InstanceReadyTimeout clock; the scheduler's own message lands on LastFailure once per hold, edge-triggered on the held state so message churn writes nothing, unless the row already carries a record naming a container - the exit of a pod the rebuild answers - which the wait leaves in place for the retry schedule while the token alone names the wait (status/observed.go RecordWaiting). The pod with no placement is chosen by name, so a gang with several records the same one every pass. Past the configured grace - measured from the PodScheduled transition, not from pod creation - the attempt is failed with the scheduler's message and no RetryBlock, because no revision can conjure a node. A pod with the queue-name label whose PodScheduled time is no later than its creation may still carry its queue gate's time. For such a pod, the first pass that sees the refusal records the start of the attempt's placement wait on the operation. An exit record the row keeps on LastFailure cannot block that write. The grace runs from that start, also while another pod of the attempt still waits behind its gate. When the rebuild carried node exclusions for its revision, the grace also releases them, since the scheduler's verdict says no other node had room, so the next rebuild may land on the blamed node again (one Normal NodeExclusionReleased event; the relocation budget the directives spent stays spent). The token is released once the pod is placed or gone. Beside the hold, a pod of a multi-pod Instance that has waited past lifecycle.schedulingRetry.after - measured from the ruling - is written with a small record so a scheduler queue that lost track of the pod queues it again, the k-th write after k times the wait and never past maxAttempts; the queue leaves a pod it still holds where it is, the row keeps its hold and its stopped clock, and no write lands in the pass whose grace ends the attempt. With no schedulingRetry block set nothing is written
+    placement: kind
+    coverage: {cluster: [], unit: [TestPodUnschedulable, TestUnschedulableSinceTheGate, TestDispose_UnschedulableRebuildReleasesNodeExclusion, TestEscalation_UnschedulablePastGraceReleasesTheExclusion, TestEscalation_UnschedulablePodRecordsHold, TestEscalation_UnschedulableHoldIsEdgeTriggered, TestEscalation_UnschedulableHoldClearedOnSchedule, TestEscalation_UnschedulablePastGraceFailsEnvironmentCaused, TestEscalation_UnschedulableWithoutGraceNeverEscalates, TestEscalation_UnschedulableGraceRunsFromCondition, TestEscalation_UnschedulableGatedPodGraceRunsFromTheVerdict, TestEscalation_UnschedulableGatedGangWorkerIsHeldOnAdmission, TestEscalation_UnschedulableGatedHoldIsEdgeTriggered, TestEscalation_UnschedulableBesideAQueuedMemberFailsPastGrace, TestEscalation_UnschedulableUngatedPodKeepsItsConditionTime, TestReconcileGatedDeadlines_ParksUnschedulableInstance, TestEscalation_UnschedulableHoldIgnoresMessageChurn, TestEscalation_UnschedulableYieldsToAnotherWaitingToken, TestEscalation_UnschedulableGraceWarnsAfterAHoldWasRecorded, TestEscalation_UnschedulableHoldClearedWhenPodDeleted, TestEscalation_UnschedulableSupersededLeftoverIsSilent, TestEscalation_GangUnschedulableArrivesOnMemberPods, TestEscalation_PodHoldWinsOverGangHold, TestPreemptedPod_ReturnsAndSaysWhyUntilPlaced, TestEscalation_SchedulingRetry_RuledOutMemberIsWrittenAndKeepsItsHold, TestEscalation_SchedulingRetry_WaitRunsFromTheSchedulersRuling, TestEscalation_SchedulingRetry_PastTheGraceNothingIsWrittenAndTheAttemptEnds], kind: [], replay: [hold-unschedulable-then-gang, hold-gang-then-unschedulable, hold-nodeunknown-then-unschedulable, hold-unschedulable-then-nodeunknown, hold-nodeunknown-with-unschedulable, gang-member-ruled-out-is-asked-again, manager-restart-scale-up-instance-cannot-be-placed]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.containersNotReady
+    variants: [source]
+    outcome: defer
+    note: losing ContainersReady drops the pod below the first guard of the one promote bar every path shares, so a regression only re-opens the wait inside the same attempt; inferencereplica/watches.go enqueues on the flip, ops/create.go re-lists and finds the set incomplete, and the operation deadline stays the bound
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-pod-signals-mid-create]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.terminating
+    variants: [source]
+    outcome: defer
+    note: a pod being deleted is gone for the promote whatever its readiness says - the kubelet keeps a terminating container answering its probe through the grace period while the pod is already out of its Service - so the shared promote readings (AllPodsRuntimeReady and PodSetPromotable in workload/query/discover.go) leave it out of the set they judge and the attempt waits on a short set; the object still holds its name, so nothing is re-created until it is gone, and then the same attempt re-creates it
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_TerminatingReadyPodIsNotPromoted], kind: [], replay: [create-pod-signals-mid-create, create-terminating-ready-pod-waits]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: pod.phaseTerminal
+    variants: [Failed, Succeeded]
+    windows: [before]
+    outcome: transition
+    to: Create/CreatePods
+    guard: the dead pod occupies one of the attempt's target names, the attempt's deadline has not elapsed, and its outstanding expectations are satisfied
+    note: query.IsTerminalPod makes a dead pod absent for the missing-pod diff, so the target reads as missing and ops/terminal_pod_replacement.go deletes the occupant - expectation recorded before the delete - with the dead pod's diagnostics captured onto LastFailure and a TerminalPodRecycled warning; the create itself is withheld this pass and the name is rebuilt once the delete is observed. Repeat recycles inside one attempt follow the same-target retry ladder from Operation.RetryCount, and past the deadline nothing is recycled because escalation owns the attempt
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_RecycleRefusedPastDeadline, TestCreate_RecycleWithoutPolicyIsImmediate, TestCreate_RecyclesSucceededTerminalPod, TestCreate_RecyclesTerminalPodThenRecreates, TestCreate_RecyclesWholeTerminalGangTogether, TestCreate_TerminalPodIsMissing], kind: [], replay: [T-create-recycle-terminal]}
+    status: decided
+  - state: Create/CreatePods
+    event: pod.phaseTerminal
+    variants: [Failed, Succeeded]
+    windows: [boundary, after]
+    outcome: defer
+    note: the recycle is a pod delete that leaves phase and step where they are, so a re-observed terminal phase lands on the same row and is either paced by the ladder or satisfied by the delete already in flight
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_RecyclePacedByRetryLadder, TestCreate_RecyclesSucceededTerminalPod], kind: []}
+    status: decided
+  - state: Create/CreatePods
+    event: pod.phaseTerminal
+    variants: [Unknown]
+    outcome: defer
+    guard: node death is proven - the Node object is gone, or has carried an unreachable taint or a NotReady condition past the threshold - and a force-delete policy is configured; with neither, the row holds instead of acting
+    note: an Unknown pod is never recycled by name, because the node has stopped reporting rather than the pod having died and a returning kubelet may still be running it. It is routed to the force-delete sweep instead, the same authority pod.nodeLost answers to, which deletes it only on proven node death under a configured force-delete policy; until then the operation carries a NodeUnknown waiting token with its deadline parked, so the hold is visible rather than silently spending the attempt's budget, and the rebuild resumes on the resulting absence
+    placement: kind
+    coverage: {cluster: [], unit: [TestCreate_UnknownPhasePodRoutesToTheForceDeleteSweep, TestCreate_UnknownPhasePodKeepsThePassRequeuing, TestNodeUnknown_HoldsATargetNameASilentNodeKeeps], kind: [], replay: [hold-nodeunknown-then-unschedulable, hold-unschedulable-then-nodeunknown, nodeunknown-force-delete, hold-nodeunknown-with-unschedulable]}
+    status: decided
+  - state: Create/CreatePods
+    event: pod.admitted
+    outcome: ignore
+    note: escalation/deadline.go ReconcileGatedDeadlines restarts the parked deadline at now plus InstanceReadyTimeout on the gate-exit edge, so admission only re-arms the clock the gate-enter zeroed and the row stays in CreatePods
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileGatedDeadlines_RestartsOnUngate], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: gang.podGroup
+    variants: [Terminating]
+    outcome: defer
+    guard: the attempt is in flight, the pod set is not fully serving, and no other authority except an operator pause already holds the operation's waiting token
+    note: the deterministic name is still occupied by an object being collected, so no member may be created against it - every pod is stamped with that name and would enlist in a group this owner does not yet control. The PodGroup pass classifies the name before writing anything and the create choke point withholds the whole set, while the hold pass records the PodGroupTerminating waiting token, which parks the InstanceReadyTimeout clock. The wait resolves itself - the group is announced again on the pass after the old object is gone - so it never escalates. A pod-level Unschedulable hold takes the token first when both apply, because that one is the wait an operator has configured a grace for
+    invariants: [podgroup.before.pods]
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_TerminatingPodGroupHoldsWithoutPods, TestEscalation_GangTerminatingParksWithoutEscalating, TestEscalation_GangHoldIsEdgeTriggered, TestEscalation_GangHoldTakesOverFromClearedPodToken, TestEnsurePodGroupsWithState_ForeignCollisionAndTerminatingGate], kind: [], replay: [hold-unschedulable-then-gang, hold-gang-then-unschedulable]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: gang.podGroup
+    variants: [OwnershipConflict]
+    outcome: escalate
+    to: Failed
+    guard: an attempt is in flight to end and the pod set is not fully serving
+    note: a deterministic name held by a controller that is not this owner is the one PodGroup state nothing here resolves, so the attempt ends on it - LastFailure carries PodGroupOwnershipConflict naming the foreign controller, Phase goes Failed and the Operation is preserved, with no deadline on it, for the abandon path. ENVIRONMENT-CAUSED - no corrected pod template frees a name someone else owns - so no RetryBlock is recorded. The verdict is scoped to this row - the PodGroup pass records the collision and finishes the other gangs rather than aborting the Component - and the warning is withheld on a row already Failed for this reason, so an unresolved collision announces itself once
+    placement: unit
+    coverage: {cluster: [], unit: [TestEscalation_GangOwnershipConflictFailsOnlyItsRow, TestEnsurePodGroupsWithState_ForeignCollisionAndTerminatingGate], kind: [], replay: [gang-podgroup-ownership-conflict]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: gang.podGroup
+    variants: [Deleted]
+    outcome: ignore
+    note: EnsurePodGroups runs before any pod create on every pass and inferencereplica/watches.go podGroupPredicate admits the delete event, so the deterministic name is re-created in the same pass, ahead of the pods that reference it; any gang waiting token the row was carrying is released in the same pass, before another authority's mark, so a row handing over from one wait to another never spends a pass unheld
+    invariants: [podgroup.before.pods]
+    placement: kind
+    coverage: {cluster: [], unit: [TestEscalation_GangHoldClearedOnceCollected], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: gang.podGroup
+    variants: [PhaseFailed]
+    outcome: defer
+    guard: the index is planned and its outcome belongs to this machine - a Delete or Migrate operation owns its own group and is skipped
+    note: the gang scheduler's Failed phase is absorbing - its controller stops reconciling the object and the PodGroup pass only reconciles labels, ownership and size - so the group can never be admitted again under that name. The pass deletes it and builds a fresh one on the next reconcile, withholding members meanwhile, and emits one PodGroupReset warning carrying the group's own failure message. The row itself is untouched - no phase change, no waiting token, no RetryBlock - because a failure that resets itself must not end an attempt, or the reset and the rebuild would chase each other through Failed forever. A member pod still phase Failed holds the reset back - the group's phase is derived from its members, so rebuilding around one would earn the replacement the same verdict - and the create pass recycles that pod first
+    placement: unit
+    coverage: {cluster: [], unit: [TestEscalation_GangFailedNeitherHoldsNorEnds, TestCreate_TerminalMemberRecycledWhileGangBlocked, TestGang_FailedPodGroupIsResetNotEscalated, TestGang_FailedPodGroupResetWaitsForTerminalMemberRecycle], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: gang.podGroup
+    variants: [Unschedulable, ScheduleTimeout]
+    outcome: defer
+    note: neither reading exists on the PodGroup the controller watches - the vendored gang scheduler writes no Unknown phase and no ScheduleStartTime, and PodGroupStatus distinguishes only "fewer members than minMember exist yet" from "they exist and are being placed", which is the ordinary shape of a healthy gang coming up. A gang that cannot be placed reaches this controller on its MEMBER PODS instead, as PodScheduled=False with reason Unschedulable written by the coscheduling plugin, and the pod-level scheduler hold parks the clock on that (see pod.unschedulable)
+    placement: unit
+    coverage: {cluster: [], unit: [TestObserveGang_SchedulingPhasesReportNothing], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: endpoint.rotationIn
+    variants: [source]
+    outcome: ignore
+    note: ops/create.go reads no EndpointSlice — the drain helpers are wired into the update, restart, migrate and delete passes only — so rotation into the routed Service is a consequence of the promote's serving-gate write, never an input to it
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-gate-signals-ignored]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: endpoint.rotationOut
+    variants: [source]
+    outcome: ignore
+    note: rotation out is equally unread by the Create pass; a pod that leaves the routed Service while the Instance is forming changes nothing because the promote keys on the pod's own PodReady condition and its minReadySeconds window, not on its endpoint
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-gate-signals-ignored]}
+    status: decided
+
+  - {state: Create/CreatePods, event: spec.gangWidth, variants: [grow, shrink], windows: [before], outcome: transition, to: Create/CreatePods, guard: "as for spec.revision: the attempt's pinned revision is not the roll target", note: "the width is part of the revision, so the edit is spec.revision: the half-built attempt is retired straight into a fresh Create at the new revision, which renders the new width, and the retired members are deleted; an attempt whose pin already matches is unaffected (pkg/controller/v1beta1/workload/ops/create.go)", placement: cluster, coverage: {cluster: [], unit: [TestGangWidth_EditCutsANewRevision], kind: [], replay: [create-width-grow, create-pod-signals-mid-create]}, status: decided}
+  - {state: Create/CreatePods, event: spec.gangWidth, variants: [grow, shrink], windows: [boundary, after], outcome: ignore, note: "as for spec.revision at this window: the replacement is preconditioned on the attempt's identity, so it no-ops once the attempt has been replaced, and a further move is picked up by the fresh attempt on the next pass", placement: cluster, coverage: {cluster: [], unit: [TestGangWidth_EditCutsANewRevision], kind: [], replay: []}, status: decided}
+  - {state: Create/CreatePods, event: spec.gangWidth, variants: [runnerSetChanged], outcome: n/a, reason: "adding or removing a Runner rewrites the hashed worker template, so the edit reaches this state as spec.revision", status: decided}
+
+  - state: Create/CreatePods
+    event: spec.policyTuning
+    variants: [instanceReadyTimeout]
+    outcome: ignore
+    note: ops/create.go stamps Operation.Deadline once at operation entry and never re-stamps it, so a changed timeout leaves the in-flight clock alone; it first applies to the next operation, to the gate-exit re-arm in deadline.go; the PodGroup's ScheduleTimeoutSeconds is the placement grace, not this timeout, so the change never reaches the group
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-pod-signals-mid-create]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.policyTuning
+    variants: [restartPolicy, migrationPolicy, minReadySeconds, markNotReady]
+    outcome: ignore
+    note: none of these knobs is read while a Create attempt is in flight — restartPolicy gates the gang-loss hand-off in ops/restart.go from the next pass on, migrationPolicy only the disposition branch at failure time, and minReadySeconds and markNotReady belong to availability and drain paths the create promote never runs
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-spec-edits-ignored]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.rollbackTarget
+    windows: [before]
+    outcome: transition
+    to: Create/CreatePods
+    guard: the roll target moves to a revision the in-flight attempt is not pinned to; an attempt already pinned to that revision, or a rollback naming a ControllerRevision that has been collected, leaves the row untouched
+    note: inferencereplica/reconciler.go resolves Pacing.RollbackToRevision into the roll target handed to the ops passes, and ops/create.go retires any Creating attempt whose Operation.TargetRevision is not that target and restarts it at the pinned revision in the same write (CreateAttemptSuperseded) — the retirement T-create-retire-superseded describes, reached without a spec hash change; the row never passes through Failed and no RetryBlock is recorded
+    invariants: [one.operation.per.instance]
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-rollback-retires-pinned-attempt]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: spec.rollbackTarget
+    windows: [boundary, after]
+    outcome: ignore
+    note: the retirement mutation is preconditioned on the incarnation, the operation id and the attempt's target, so it no-ops once the row has left Creating or the attempt has been replaced
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-rollback-at-promote]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: config.changed
+    outcome: ignore
+    note: lifecycle config is resolved per pass from the short-TTL cache in inferencereplica/reconciler.go and consulted only at the next decision point, so no knob rewrites a committed attempt; a shortened stuckPodGrace lets the very next pass escalate a pod that was already wedged, a new requeue cadence paces the very next wake-up of an attempt still coming up, and a new gangScheduleTimeout is applied by the next PodGroup ensure. teardownDeadline, forceDelete, scaleDownInterval, updateRetry, autoMigrateBudget, audit and retryBlockHistoryLimit matter only on paths a Creating row reaches later
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-pod-signals-mid-create]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: ctrl.resync
+    outcome: ignore
+    note: the Create pass is its own detector — every tick of the create requeue interval re-lists pods and re-derives the same missing set and promote decision — so a reconcile with nothing changed writes nothing
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-gate-signals-ignored]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: api.invalid
+    outcome: escalate
+    to: Failed
+    guard: the rejected write is a pod create, whose object is a faithful render of the attempt's target revision
+    note: a 422 on a pod create is permanent - the same revision reproduces it byte for byte - so the attempt ends here rather than at the deadline. The rejection classifies as workload-caused - LastFailure carries InvalidPodSpec plus the apiserver's own explanation, a RetryBlock is recorded against the attempt's target revision before the operation is cleared, and Phase goes Failed in one write. A corrected revision is admitted immediately; the held one is not
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_InvalidPodSpec_FailsOnlyTheRejectedInstance], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: api.throttled
+    outcome: defer
+    note: a shed create is classified as throttled and nothing is written - no failure accounting, no deadline change. The server's Retry-After is deposited on the pass pacing, which floors the requeue, so the attempt wakes on the server's own schedule rather than on controller-runtime backoff; the operation deadline keeps running through the shedding unless a pod of the attempt is admission-gated
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_Throttled_HonorsServerDelay], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: api.namespaceTerminating
+    outcome: escalate
+    to: Failed
+    note: no create can succeed in a terminating namespace, so the attempt ends on the first rejection instead of burning the deadline. The rejection classifies as environment-caused - LastFailure carries NamespaceTerminating plus the apiserver's message, the operation is cleared and Phase goes Failed - and no revision is blamed, so the retry ladder stays clean for the same revision in a healthy namespace
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_NamespaceTerminating_FailsWithoutBlamingTheRevision], kind: []}
+    status: decided
+  - {state: Create/CreatePods, event: api.admissionUnavailable, outcome: defer, note: "a pod create the apiserver cannot take to its admission webhook is a wait, not a failure: the attempt keeps its operation, the row records the wait (AdmissionUnavailable on the operation, the apiserver's own words on LastFailure) and the InstanceReadyTimeout deadline is set aside on that pass; one warning names the webhook once per episode, later refused passes write nothing, and the create is retried on the operation's own interval. The wait is released on the first pass whose creates all land. A gang's set stops at the first member refused, so no member stands until admission answers", placement: sim, coverage: {cluster: [], unit: [TestCreate_AdmissionUnavailable_SaysWhyTheRollWaits, TestCreateFreshIndices_AdmissionUnavailable_OnScaleUpSaysWhy, TestSeededRowsAnswerTheirEvents/Create-CreatePods-api.admissionUnavailable], kind: [], replay: []}, status: decided}
+  - {state: Create/CreatePods, event: api.admissionRestored, outcome: defer, note: "the restore changes no row by itself: the waiting attempt's next create goes through admission, which releases the wait and restores the set-aside deadline, and the row moves on when its own step lands (the Instance is promoted once its pods are Ready)", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Create-CreatePods-api.admissionRestored], kind: [], replay: [four-instances-scaled-up-to-five-admission-unreachable-as-the-scale-lands-restored-once-the-hold-is-recorded, four-instances-scaled-up-to-five-admission-unreachable-as-the-scale-lands-restored-after-the-hold-window, two-gangs-scaled-up-to-three-admission-unreachable-as-the-scale-lands-restored-once-the-hold-is-recorded, two-gangs-scaled-up-to-three-admission-unreachable-as-the-scale-lands-restored-after-the-hold-window]}, status: decided}
+
+  - state: Create/CreatePods
+    event: timer.stuckPodGrace
+    windows: [before]
+    outcome: escalate
+    to: Failed
+    guard: a pod of the attempt already holds one of the terminal waiting reasons when the grace elapses and the pod set is not fully serving; the elapsed grace by itself only arms the check
+    note: the grace is measured from the start of the pod's waiting episode - its creation, or the moment its containers last stopped being ready - by the stuck-pod evidence in escalation/escalation.go, which reports a pod held in a terminal kubelet waiting reason past it, and escalation.go routes a disposable Create attempt through the disposition, which records a RetryBlock against the pinned revision or a relocation directive and clears the operation in one write
+    invariants: [one.operation.per.instance]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestEscalateStuckPodFailures_DisposesSinglePodWorkloadCaused], kind: [], replay: [T-create-stuckgrace]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: timer.stuckPodGrace
+    windows: [boundary, after]
+    outcome: ignore
+    note: escalation/escalation.go skips a row that already reads Failed and a disposed attempt no longer carries an operation, so a later grace tick on the same wedged pod writes nothing
+    placement: cluster
+    coverage: {cluster: [], unit: [TestExpireOperations_AlreadyFailedNoOp], kind: []}
+    status: decided
+
+  - state: Create/CreatePods
+    event: timer.forceDelete
+    outcome: ignore
+    note: the Component pass sweeps every Terminating pod of the Component ahead of the verb passes, so a wedged occupant of one of the attempt's names is force-deleted once its node is gone or unreachable past the threshold and the pod is past its own deadline plus the slack (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period), and the attempt rebuilds the name on the resulting absence; the Create operation itself reads neither clock (pkg/controller/v1beta1/workload/reconcile.go)
+    placement: sim
+    coverage: {cluster: [], unit: [TestUnreachableInsideGrace, TestForceDelete_InsideGrace_UnreachableNodeSkipsTheGracePeriod, TestForceDelete_InsideGrace_CacheScreensAndTheLiveNodeDecides], kind: [], replay: [create-stuck-terminating-swept]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: timer.teardownDeadline
+    windows: [before]
+    outcome: transition
+    to: Empty
+    guard: the owner carries a deletionTimestamp, the configured teardown deadline has elapsed since it, and the teardown finalizer is still held; with no deadline configured teardown holds strictly instead and the row stays in CreatePods
+    note: inferencereplica/teardown.go warns TeardownDeadlineExceeded and releases the finalizer, so the owner object and every InstanceStatus row it carried are purged in one delete and the mid-create pods are left to background GC
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-teardown-deadline]}
+    status: decided
+
+  - state: Create/CreatePods
+    event: timer.teardownDeadline
+    windows: [boundary, after]
+    outcome: ignore
+    note: the finalizer release is idempotent and the owner is gone once it lands, so a late observation of the elapsed deadline finds no object left to act on
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-teardown-deadline]}
+    status: decided
+
+  # --- kubelet admission and slow readiness ---------------------------------
+  - state: Create/CreatePods
+    event: pod.admissionRejected
+    windows: [before]
+    outcome: transition
+    to: Create/CreatePods
+    guard: the rejected pod holds one of the attempt's target names, the attempt's deadline has not elapsed, and its outstanding expectations are satisfied
+    note: a rejection is phase Failed, so query.IsTerminalPod reads the name as missing and ops/terminal_pod_replacement.go deletes the occupant with the expectation recorded first; terminalPodTermination captures the pod-level status.reason onto LastFailure, so the kubelet's refusal is legible rather than a bare PodFailed. The create is withheld this pass and the name is rebuilt once the delete is observed, paced inside the attempt by the same-target retry ladder. Environment-caused throughout - the node's capacity accounting refused a pod the revision renders correctly, so no RetryBlock is charged
+    placement: kind
+    coverage: {cluster: [], unit: [TestQueryPodAdmissionRejected], kind: [], replay: [create-admission-rejected-reobserved]}
+    status: decided
+  - state: Create/CreatePods
+    event: pod.admissionRejected
+    windows: [boundary, after]
+    outcome: defer
+    note: the recycle is a pod delete that leaves phase and step where they are, so a re-observed rejection lands on the same row and is either paced by the ladder or satisfied by the delete already in flight
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [create-admission-rejected-reobserved]}
+    status: decided
+  - state: Create/CreatePods
+    event: pod.runningNotReady
+    variants: [source]
+    outcome: defer
+    note: a readiness wait is evidence, never a decision input - the promote needs every pod PodReady with its minReadySeconds window elapsed and simply keeps returning, so the attempt's operation deadline is the only exit. What changes is what that exit records - the deadline disposition names the limbo pod, its first unready container and the readiness condition's message under reason ContainersNotReady instead of a bare DeadlineExceeded, and names the unsatisfied readiness gates under reason ReadinessGateNotSatisfied for the other limbo, where the containers are ready and only the gate keeps the pod out of its Service. The blame is unaffected - readiness limbo is ambiguous between the revision and the node, so it is excluded from the workload-caused set and the relocation branch still runs first where its conditions hold. A pod set with any container parked in a waiting state suppresses the classification outright, because the kubelet already named that failure (pkg/controller/v1beta1/workload/ops/create.go, pkg/controller/v1beta1/workload/escalation/deadline.go)
+    placement: kind
+    coverage: {cluster: [], unit: [TestPodRunningNotReady_ExcludesWaitingContainers, TestEscalation_DeadlineWithRunningNotReadyPod_NamesTheProbe, TestEscalation_RunningNotReadyBeforeDeadline_Untouched], kind: []}
+    status: decided
+
+  # --- Failed/Create (planned): a Create attempt ended by the gang verdict
+  # with its committed operation kept. The engine resolves this shape to
+  # Failed. Entered through the parent cell Create/CreatePods ·
+  # gang.podGroup[OwnershipConflict]. "source" is a pod of the attempt's set.
+  #
+  # No pass re-drives the row at the revision the ended attempt pinned: the
+  # Create pass leaves it, podless or standing, and the update trigger
+  # withholds the pinned revision, so no surge or recreate opens to it, no
+  # podless restamp cycles against the foreign name, and a set that comes up
+  # is adopted by nobody. The row leaves through a lost member under
+  # RecreateInstanceOnPodRestart, a revision other than the pinned one - a
+  # recreate in place under every strategy, since a never-promoted row has
+  # no source for a surge to keep - the reset mailbox, a scale-down or the
+  # teardown. Each cell below says what its event does on its own.
+  - {state: Failed/Create, event: pod.scheduled, variants: [source], outcome: ignore, note: "binding is observation only; the verdict is about the PodGroup name, not the nodes, and nothing reads a bound member on a row no pass re-drives", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.unschedulable, variants: [source], outcome: ignore, note: "the hold pass skips a row nobody owns and the escalation pass skips a Failed row; a member withheld by the foreign name was never created at all", placement: unit, coverage: {cluster: [], unit: [TestRun_SkipsRowsNoFactMayTouch], kind: []}, status: decided}
+  - {state: Failed/Create, event: pod.containersReady, variants: [source], outcome: ignore, note: "the update trigger reads a Failed row with no running revision through its pods, but not one keeping an attempt the verdict ended: a set that is complete, on the target and runtime-ready under a group another controller owns is this controller's neither to adopt nor to promote, so the trigger withholds the revision the ended attempt pinned and the Create pass leaves the row, which stays Failed with its Create kept until the reset mailbox or a corrective revision", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [TestDetectUpdate_VerdictEndedAttemptRollsOnlyTowardAnotherRevision, TestCreate_AttemptEndedByTheGangVerdictIsLeftAlone, TestDetectUpdate_BackfillAdoptsRuntimeReadyPods, TestDetectUpdate_BackfillRefusesWedgedPods], kind: [], replay: [create-failed-members-ready-stay-failed]}, status: decided}
+  - {state: Failed/Create, event: pod.containersNotReady, variants: [source], outcome: ignore, note: "the regression writes nothing of its own and withdraws no exit: a set on the target that is not runtime-ready is not the roll's, since no pass re-drives a row the verdict ended at the pinned revision, so readiness moves counters and nothing else (see ctrl.resync)", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations, create-failed-members-ready-stay-failed]}, status: decided}
+  - {state: Failed/Create, event: pod.ready, variants: [source], outcome: ignore, note: "PodReady on members under a group another controller owns moves counters and nothing else; no adoption and no roll reads it on a row no pass re-drives", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.servingOn, variants: [source], outcome: ignore, note: "a never-promoted set carries no serving gate of this controller's writing; a gate another writer sets moves the counters and nothing else", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.servingOff, variants: [source], outcome: ignore, note: "serving loss on a never-promoted set moves counters and nothing else", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.terminating, variants: [source], outcome: defer, note: "a pod on its way out holds its name, so the Create pass reads nothing missing; the set it leaves is not the roll's, since no pass re-drives a row the verdict ended at the pinned revision; its loss is read once it is gone (pod.deleted)", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations, create-failed-terminal-member-rolled]}, status: decided}
+  - {state: Failed/Create, event: pod.deleted, variants: [source], windows: [before], outcome: transition, to: Restart/Drain, guard: "RecreateInstanceOnPodRestart, at least one member alive but fewer than expected, no RetryBlock denying the rebuild, and the pinned revision still the roll target", note: "a kept Create claim is one the lost-member trigger admits, and the committed Create step proves the set was once complete, so a gang left with a survivor is rebuilt as a whole carrying the pinned revision, under a plain pause too (T-failedcreate-member-lost). With no pod left the row is still no fresh start - it claims the create verb, and the Create pass leaves an attempt the verdict ended rather than restamping it - so it rests until the reset mailbox or a corrective revision, whatever the foreign name does (see gang.podGroup[Deleted]); a Held block on the pinned revision changes nothing of that", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-member-lost-rebuilt, create-failed-pause-repair-runs, create-failed-podless-restamp-loop, create-failed-held-revision-rests]}, status: decided}
+  - {state: Failed/Create, event: pod.deleted, variants: [source], windows: [boundary, after], outcome: ignore, note: "the loss is consumed once; after the re-arm lands the row is Restarting, and with no pod left the row rests as it is", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-member-lost-rebuilt]}, status: decided}
+  - {state: Failed/Create, event: pod.phaseTerminal, variants: [Failed, Succeeded], outcome: defer, note: "a dead pod is absent for the Create pass's missing-pod diff, but the pass leaves an attempt the verdict ended: a gang left with a live member is the restart pass's under RecreateInstanceOnPodRestart, and otherwise the dead member holds its name until the recreate a corrective revision opens drains it or the reset deletes it. Nothing of a kept Create is recycled", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-terminal-member-rolled, create-failed-dead-set-rolled]}, status: decided}
+  - {state: Failed/Create, event: pod.phaseTerminal, variants: [Unknown], outcome: ignore, note: "phase Unknown is not terminal, so the member is neither counted as lost nor recycled; the name is freed only by the force-delete sweep on proven node death; nothing on the row waits on it", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.waiting, outcome: ignore, note: "the escalation pass skips a Failed row; the recorded reason is the verdict's and is refreshed only when it was the generic deadline, which it is not; a member parked in a waiting reason is read by no pass on a row the verdict ended", invariants: [failed.is.sticky], placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.admissionRejected, outcome: defer, note: "a rejection is phase Failed and is read as a dead member, which nothing recycles on a kept Create; the refused occupant holds its name until the recreate a corrective revision opens drains it or the reset deletes it", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-dead-set-rolled]}, status: decided}
+  - {state: Failed/Create, event: pod.containerRestart, outcome: ignore, note: "restart evidence is read against ReadySince and only for a Ready row", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.causeRemoved, outcome: ignore, note: "The operator clears the fault outside OME. The replay records that action without changing a pod.", placement: unit, coverage: {cluster: [], unit: [TestApplyCauseRemovedRecordsTheRemovalAndChangesNothing], kind: []}, status: decided}
+  - {state: Failed/Create, event: pod.runningNotReady, variants: [source], outcome: ignore, note: "no clock runs on a Failed row, and readiness is read by nobody on a row the verdict ended: a member running without readiness makes the set neither the adoption's nor the roll's at the pinned revision", placement: cluster, coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Failed-Create-pod.runningNotReady[source]"], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.uidRotated, outcome: ignore, note: "pod identity is re-read from the live list on the next pass", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.stuckTerminating, outcome: defer, note: "the force-delete sweep judges the pod on its own evidence and only under a configured policy, whatever row it belongs to; the row reads the set as it is, the terminating member still holding its name", placement: kind, coverage: {cluster: [], unit: [TestForceDelete_DrainedPodNoOperationWaitsOnIsSweptAtThePolicyBoundary, TestSweepStuckTerminatingPods_VisitsEveryBucketInOrderAndWakesOnTheEarliestBoundary], kind: []}, status: decided}
+  - {state: Failed/Create, event: pod.nodeLost, variants: [UnreachableTaint, NodeNotReady], outcome: ignore, note: "a node that stopped reporting reaches the row through its pods and the force-delete sweep", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.nodeLost, variants: [NodeGone], windows: [before], outcome: transition, to: Restart/Drain, note: "the member on a Node that no longer exists is removed on the pass that observes it, and a kept Create claim is one the lost-member trigger admits: the gang is rebuilt as a whole carrying the revision the claim records and the survivor is drained, as when the member is deleted (T-failedcreate-member-lost)", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-leader-node-deleted-rebuilt]}, status: decided}
+  - {state: Failed/Create, event: pod.nodeLost, variants: [NodeGone], windows: [boundary, after], outcome: ignore, note: "the loss is consumed once; after the rebuild lands the row is Restarting, and with no pod left the row rests as it is", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-leader-node-deleted-rebuilt]}, status: decided}
+  - {state: Failed/Create, event: pod.schedulingGated, outcome: ignore, note: "the deadline parking step applies to transient phases only; a Failed row has no clock to park", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.admitted, outcome: ignore, note: "the deadline reconciler restarts a parked clock only for a transient phase", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: pod.evicted, outcome: ignore, note: "an eviction is a terminal pod on one of the set's names, a dead member nothing recycles on a kept Create; the occupant holds its name until the recreate a corrective revision opens drains it or the reset deletes it", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-dead-set-rolled]}, status: decided}
+  - {state: Failed/Create, event: gang.podGroup, variants: [Terminating], outcome: defer, note: "the PodGroup pass withholds the members the attempt would place while the name is collected; no token is recorded on a row nobody owns", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnAFailedRowAreInert], kind: []}, status: decided}
+  - {state: Failed/Create, event: gang.podGroup, variants: [OwnershipConflict], outcome: ignore, note: "the collision that ended the attempt stands; the escalation pass skips a Failed row and the warning was withheld once the row read Failed for this reason. Nothing re-drives the row against the same foreign name - no roll of a standing set at the pinned revision, no restamp of a podless one - so an unresolved collision announces itself once", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [TestEscalation_GangOwnershipConflictFailsOnlyItsRow, TestGangVerdict_FailedCreateOpensNoSurgeToTheSameRevision], kind: [], replay: [create-failed-unready-set-rolled, create-failed-podless-restamp-loop]}, status: decided}
+  - {state: Failed/Create, event: gang.podGroup, variants: [Deleted], outcome: ignore, note: "the ensure pass re-creates the group from the plan under this owner in the same pass, which ends the verdict and stops the members being withheld, but nothing re-drives the attempt the verdict ended: the Create pass leaves it, podless or standing, and the update trigger withholds the revision it pinned, so a freed name re-drives nothing and the row resumes through the reset mailbox or a corrective revision", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [TestGangVerdict_FailedCreateOpensNoSurgeToTheSameRevision, TestCreate_AttemptEndedByTheGangVerdictIsLeftAlone], kind: [], replay: [create-failed-name-freed, create-failed-podless-restamp-loop, create-failed-group-deleted-set-rolled]}, status: decided}
+  - {state: Failed/Create, event: gang.podGroup, variants: [PhaseFailed], outcome: defer, note: "the PodGroup pass resets a failed group for a planned index; the row's phase and kept operation are untouched", placement: unit, coverage: {cluster: [], unit: [TestGang_FailedPodGroupIsResetNotEscalated], kind: []}, status: decided}
+  - {state: Failed/Create, event: gang.podGroup, variants: [Unschedulable, ScheduleTimeout], outcome: ignore, note: "the vendored gang scheduler reports neither reading at group level; an unplaceable gang reaches the row on its member pods", placement: cluster, coverage: {cluster: [], unit: [TestObserveGang_SchedulingPhasesReportNothing], kind: []}, status: decided}
+  - {state: Failed/Create, event: endpoint.rotationIn, variants: [source], outcome: ignore, note: "rotation moves counters; no exit reads them", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: endpoint.rotationOut, variants: [source], outcome: ignore, note: "rotation moves counters; no exit reads them", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: spec.revision, windows: [before], outcome: transition, to: Update/Drain, guard: "the roll target is a revision other than the one the kept Create pinned and no RetryBlock denies it, whatever the pod set says", note: "the superseded-attempt retirement reads only a Creating row, so the kept Create is not retired; the update trigger reads the pin instead and rolls the row toward any other revision as a fresh start at the corrective revision. The row keeps no serving source, so it is read as a disposed start with none: a recreate in place under every strategy, SurgeThenDrain included, never a gang surge beside the failed gang, the kept Create replaced (T-failedcreate-corrective); while the name stays foreign the verdict ends the new attempt the same way, once", placement: unit, coverage: {cluster: [], unit: [TestGangVerdict_CorrectiveRevisionResumesTheFailedCreate, TestDetectUpdate_VerdictEndedAttemptRollsOnlyTowardAnotherRevision], kind: [], replay: [create-failed-corrective-revision, create-failed-name-freed, create-failed-corrective-surge]}, status: decided}
+  - {state: Failed/Create, event: spec.revision, windows: [boundary, after], outcome: ignore, note: "the corrective edit is consumed once; after the roll's stamp lands the row is that attempt's", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-corrective-surge, create-failed-corrective-revision, create-failed-name-freed, create-failed-corrective-then-a-second-edit]}, status: decided}
+  - {state: Failed/Create, event: spec.annotationOnly, outcome: ignore, note: "excluded annotations and labels are kept out of the revision hash, so the target stands", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-spec-and-config-edits]}, status: decided}
+  - {state: Failed/Create, event: spec.strategy, outcome: ignore, note: "a strategy edit mints no revision and re-drives nothing on a row the verdict ended, and it chooses no mechanism either: the roll a corrective revision opens re-enters an Instance that never ran a revision as a recreate in place under every strategy, SurgeThenDrain included, so the edit writes nothing now and changes nothing later", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-spec-and-config-edits, create-failed-resync]}, status: decided}
+  - {state: Failed/Create, event: spec.gangWidth, variants: [grow, shrink], windows: [before], outcome: transition, to: Update/Drain, guard: "as for spec.revision: the roll target is a revision other than the one the kept Create pinned and no RetryBlock denies it, whatever the pod set says", note: "the width is part of the revision, so the edit is spec.revision: the standing set still reads whole at the width its revision recorded and nothing refills or trims it in place; the row rolls toward the width-bearing revision as the spec.revision rows of this state resolve - a recreate in place under every strategy, SurgeThenDrain included, so Update/Drain is the one destination (T-failedcreate-corrective), the kept Create replaced - and the new attempt renders the new width; a pause holds the roll, which is what the cited golden shows, and a second edit back to the pinned width leaves nothing to re-drive", placement: cluster, coverage: {cluster: [], unit: [TestGangWidth_EditCutsANewRevision], kind: [], replay: [create-failed-paused-spec-and-config-edits]}, status: decided}
+  - {state: Failed/Create, event: spec.gangWidth, variants: [grow, shrink], windows: [boundary, after], outcome: ignore, note: "as for spec.revision at this window: the corrective edit is consumed once; after the roll's stamp lands the row is that attempt's", placement: cluster, coverage: {cluster: [], unit: [TestGangWidth_EditCutsANewRevision], kind: [], replay: []}, status: decided}
+  - {state: Failed/Create, event: spec.gangWidth, variants: [runnerSetChanged], outcome: n/a, reason: "adding or removing a Runner rewrites the hashed worker template, so the edit reaches this state as spec.revision", status: decided}
+  - {state: Failed/Create, event: spec.replicasUp, outcome: ignore, note: "a scale-up adds fresh indices, materialized once the Create pass runs, and leaves this row's index as it was", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-spec-and-config-edits]}, status: decided}
+  - {state: Failed/Create, event: spec.replicasDown, windows: [before], outcome: transition, to: Delete/Drain, guard: "the index is beyond the new desired set and the scale-down wave admits it", note: "an in-flight Create pins nothing in the plan (T-failedcreate-scaledown)", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-scaledown]}, status: decided}
+  - {state: Failed/Create, event: spec.replicasDown, windows: [boundary, after], outcome: ignore, note: "the admission is committed once per wave", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-scaledown]}, status: decided}
+  - {state: Failed/Create, event: spec.pauseTrue, outcome: ignore, note: "a paused Create pass finishes only a committed Creating row, which this is not, the paused update selection starts nothing on a row that claims the create verb, and no pass re-drives the row at the pinned revision paused or not, so the row rests; the lost-member repair keeps running", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-pause-repair-runs, create-failed-paused-restart-policy-flip, create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: spec.pauseFreeze, outcome: ignore, note: "a frozen pause additionally suspends the repair; only the status-only truth pass runs and the row rests", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-pause-freeze-then-unpause, create-failed-paused-spec-and-config-edits]}, status: decided}
+  - {state: Failed/Create, event: spec.unpause, outcome: defer, note: "clearing the pause only un-parks the passes; none of them re-drives a row the verdict ended at the pinned revision, so the row stays until a revision other than the pinned one, the reset mailbox or a lost member under RecreateInstanceOnPodRestart", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-pause-freeze-then-unpause, create-failed-paused-set-observations, create-failed-rollback-pin-rolls]}, status: decided}
+  - {state: Failed/Create, event: spec.teardown, windows: [before], outcome: transition, to: Delete/Drain, guard: "the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra", note: "teardown ignores the failure; the Delete operation replaces the kept Create (T-failedcreate-teardown)", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-teardown]}, status: decided}
+  - {state: Failed/Create, event: spec.teardown, windows: [boundary, after], outcome: ignore, note: "the Delete stamp is committed once", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-teardown]}, status: decided}
+  - {state: Failed/Create, event: spec.migrateRequest, outcome: defer, note: "a source that is not steady Ready defers the move without taking ownership: the record stays Accepted on a row no pass re-drives, and it closes at its own deadline naming a surge that was never allocated", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-migrate-request-waits]}, status: decided}
+  - {state: Failed/Create, event: spec.resetInstances, windows: [before], outcome: transition, to: Failed, guard: "no pod of the Instance is still in the serving rotation", note: "the reset owns a kept Create: every pod is live-listed and deleted with the expectation recorded before each delete, then the operation is cleared through the MutateInstance seam with Phase and LastFailure kept, so the row lands in the fresh-start shape the Create pass rebuilds once the name is free (T-failedcreate-reset)", placement: unit, coverage: {cluster: [], unit: [TestConsumeResetInstances_RepairOwnedTargets_Reset, TestClearFailedInstanceOperation], kind: []}, status: decided}
+  - {state: Failed/Create, event: spec.resetInstances, windows: [boundary, after], outcome: ignore, note: "the mailbox is consumed before the workload input is built, so at most one reset runs per pass; a request re-delivered while another edge commits finds nothing left to tear down and is answered as a skip", placement: unit, coverage: {cluster: [], unit: [TestConsumeResetInstances_ParkedAndKeptCreate_RedeliveryIsNoOp], kind: []}, status: decided}
+  - {state: Failed/Create, event: spec.releaseHeldRevision, outcome: defer, note: "the mailbox rewrites the Component's RetryBlock and never touches a row; no exit of this row at the pinned revision is gated by a block, so a release of the pinned revision changes nothing here, and a release of a corrected revision lets the roll toward it begin on the next pass (inferencereplica/release_held.go)", placement: unit, coverage: {cluster: [], unit: [TestConsumeReleaseHeld_LeavesInstanceRowsUntouched], kind: []}, status: decided}
+  - {state: Failed/Create, event: spec.partition, outcome: defer, note: "a row with an empty running revision is off the target and so a partition candidate: held, the row rests with no RolloutHold recorded; released, it rests all the same, since no pass re-drives it at the pinned revision, and the partition reaches only the roll a corrective revision opens (ops/update.go PartitionHeldIndices)", placement: unit, coverage: {cluster: [], unit: [TestPartitionHeldIndices], kind: [], replay: [create-failed-paused-spec-and-config-edits]}, status: decided}
+  - {state: Failed/Create, event: spec.rollbackTarget, windows: [before], outcome: transition, to: Update/Drain, guard: "the resolved roll target is a revision other than the one the kept Create pinned and no RetryBlock denies it, whatever the pod set says", note: "the override only moves the roll target, and the row leaves through the roll only toward a revision other than the one the kept Create pinned: a recreate in place under every strategy, exactly as for a corrective revision, with the kept Create replaced (T-failedcreate-corrective). A pin onto the revision the attempt built changes nothing of its own", placement: unit, coverage: {cluster: [], unit: [TestDetectUpdate_VerdictEndedAttemptRollsOnlyTowardAnotherRevision], kind: [], replay: [create-failed-rollback-pin-rolls]}, status: decided}
+  - {state: Failed/Create, event: spec.rollbackTarget, windows: [boundary, after], outcome: ignore, note: "the override is consumed once", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-rollback-pin-rolls, create-failed-rollback-target-rolls-then-clears]}, status: decided}
+  - {state: Failed/Create, event: spec.policyTuning, variants: [restartPolicy], outcome: defer, note: "the lost-member re-arm fires only under RecreateInstanceOnPodRestart, so the knob arms or disarms it for the next pass", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-restart-policy-flip]}, status: decided}
+  - {state: Failed/Create, event: spec.policyTuning, variants: [migrationPolicy, instanceReadyTimeout, minReadySeconds, markNotReady], outcome: ignore, note: "none is read for a row that already failed; the ready timeout is read by the next attempt a corrective revision or a reset opens", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-spec-and-config-edits]}, status: decided}
+  - {state: Failed/Create, event: config.changed, outcome: ignore, note: "no edit writes the row; the ladder, the grace, the cadence and the gang schedule clamp are read afresh by the next pass and the next attempt", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-spec-and-config-edits]}, status: decided}
+  - {state: Failed/Create, event: gate.allow, outcome: ignore, note: "the Create pass does not consult the coordination update gate and no roll opens at the pinned revision to consult it; the roll a corrective revision opens consults it inside the pass that already decided to, and an allow only removes a denial", placement: unit, coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Failed-Create-gate.allow"], kind: [], replay: [create-failed-unready-set-rolled]}, status: decided}
+  - {state: Failed/Create, event: gate.deny, variants: [Held], outcome: ignore, note: "a Held block on the pinned revision denies nothing the row would otherwise do: the kept attempt answers to no gate, since the Create pass leaves an attempt the verdict ended whatever the block says and no roll opens at the pinned revision, so the row rests as it would without the block, until the reset mailbox or a corrected revision; a Held block on that corrected revision denies the roll toward it as it denies any fresh start, with no time bound", invariants: [retryblock.gates.fresh.attempts], placement: unit, coverage: {cluster: [], unit: [TestCreate_AttemptEndedByTheGangVerdictIsLeftAlone], kind: [], replay: [create-failed-held-revision-rests]}, status: decided}
+  - {state: Failed/Create, event: gate.deny, variants: [RetryBlock], outcome: ignore, note: "no roll opens at the pinned revision and the Create pass leaves the kept attempt, so a Backoff block not yet due, or a peer's attempt under the one authorization, denies nothing of this row's and the row rests as it would without the block; the roll a corrective revision opens is a fresh start that revision's ladder gates, with the remaining wait as the requeue", invariants: [retryblock.gates.fresh.attempts], placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-ladder-gates-roll]}, status: decided}
+  - {state: Failed/Create, event: gate.deny, variants: [Plan, Pairing, Ratio, Sequential, Budget], outcome: ignore, note: "nothing at the pinned revision consults the gate or charges the budget, since no roll opens there; only the roll a corrective revision opens is gated and budget-charged, as the fresh start of a Failed row with a non-Update operation, recording its hold and re-evaluating on the requeue", placement: unit, coverage: {cluster: [], unit: [TestPlan_Update_StartingFresh_FailedByOperationType], kind: [], replay: [create-failed-unready-set-rolled]}, status: decided}
+  - {state: Failed/Create, event: timer.operationDeadline, outcome: ignore, note: "the kept operation carries no deadline, so no clock of this row elapses; the escalation pass skips a Failed row and nothing restamps the attempt", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: timer.minReady, outcome: ignore, note: "no promote waits on the row, and no adoption reads it", placement: cluster, coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Failed-Create-timer.minReady"], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: timer.retryAt, outcome: ignore, note: "the kept attempt is no fresh start for the ladder to admit and no roll of the standing set opens at the pinned revision, so a Backoff block coming due admits nothing of this row's and the row rests; the roll a corrective revision opens is the fresh start that revision's due block admits, flipping to RetryInProgress at the attempt stamp", invariants: [retryblock.gates.fresh.attempts], placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-ladder-gates-roll]}, status: decided}
+  - {state: Failed/Create, event: timer.expectationsTTL, outcome: ignore, note: "a lapsed expectation reads as satisfied and removes a throttle on nothing of this row's, since no pass creates or deletes for it at the pinned revision", placement: sim, coverage: {cluster: [], unit: [TestExpectations_DeadlineForcesSatisfied], kind: [], replay: [create-failed-rests-as-a-siblings-repair-delete-goes-unobserved]}, status: decided}
+  - {state: Failed/Create, event: timer.stuckPodGrace, outcome: ignore, note: "the fast escalator skips a row already stamped Failed", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: timer.forceDelete, outcome: ignore, note: "the Component sweep acts on a stuck pod, not on the row", placement: unit, coverage: {cluster: [], unit: [TestSweepStuckTerminatingPods_VisitsEveryBucketInOrderAndWakesOnTheEarliestBoundary], kind: []}, status: decided}
+  - {state: Failed/Create, event: timer.teardownDeadline, windows: [before], outcome: transition, to: Empty, guard: "the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held", note: "the release is phase-blind: the row is purged with the owner (T-failedcreate-teardown-deadline)", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-teardown-deadline]}, status: decided}
+  - {state: Failed/Create, event: timer.teardownDeadline, windows: [boundary, after], outcome: ignore, note: "the finalizer is removed once", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-teardown-deadline]}, status: decided}
+  - {state: Failed/Create, event: ctrl.crash, outcome: ignore, note: "the kept operation and the recorded verdict are persisted; the next manager reads the same row and re-drives nothing", placement: kind, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: ctrl.staleRead, outcome: ignore, note: "every mutation out of Failed re-reads the row and re-checks the identity it expected", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-paused-set-observations]}, status: decided}
+  - {state: Failed/Create, event: ctrl.resync, outcome: ignore, note: "a tick re-reads the PodGroup, the pods and the clocks and writes nothing: the update trigger reads a Failed row with no running revision through its pods, but not one keeping an attempt the verdict ended, for which it withholds the revision the ended attempt pinned, and the Create pass leaves the row podless or standing; so no surge opens to the same revision, no second gang is built beside the failed one, no podless row is restamped Creating and a set that comes up is adopted by nobody. The row leaves through a lost member under RecreateInstanceOnPodRestart, a revision other than the pinned one, the reset mailbox, a scale-down or the teardown", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [TestGangVerdict_FailedCreateOpensNoSurgeToTheSameRevision, TestDetectUpdate_VerdictEndedAttemptRollsOnlyTowardAnotherRevision, TestCreate_AttemptEndedByTheGangVerdictIsLeftAlone], kind: [], replay: [create-failed-resync, create-failed-unready-set-rolled, create-failed-podless-restamp-loop, create-failed-terminal-member-rolled, create-failed-dead-set-rolled]}, status: decided}
+  - {state: Failed/Create, event: api.conflict, outcome: defer, note: "status writers re-read and re-apply under conflict retry", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-scaledown]}, status: decided}
+  - {state: Failed/Create, event: api.alreadyExists, outcome: ignore, note: "a resting row issues no create of its own, so an already-taken name answers nobody until the recreate a corrective revision opens or the rebuild after a reset creates; there a member found existing satisfies the missing-pod diff", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-api-answers-wait]}, status: decided}
+  - {state: Failed/Create, event: api.notFound, outcome: ignore, note: "a resting row deletes nothing of its own; a missing pod is read as missing on the next pass", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-api-answers-wait]}, status: decided}
+  - {state: Failed/Create, event: api.quotaDenied, outcome: ignore, note: "a resting row issues no create, so a quota refusal is consumed by nobody until the recreate a corrective revision opens or the rebuild after a reset creates, where it is recorded on that attempt's operation", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-api-answers-wait]}, status: decided}
+  - {state: Failed/Create, event: api.invalid, outcome: defer, note: "the rejection classifier is reached only from a pod create or an in-place pod patch, and a resting row issues neither; a 422 on a status write leaves the pass through the generic error path, and a refused create lands on the attempt a corrective revision or a reset opens", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-api-answers-wait]}, status: decided}
+  - {state: Failed/Create, event: api.throttled, outcome: defer, note: "a shed status write is retried under controller-runtime backoff; a shed create is the next attempt's, which it paces on the server's delay", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-api-answers-wait]}, status: decided}
+  - {state: Failed/Create, event: api.namespaceTerminating, outcome: defer, note: "a resting row issues no create; the refusal lands on whatever attempt opens next, and the teardown that follows owns the row", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-api-answers-wait]}, status: decided}
+  - {state: Failed/Create, event: api.admissionUnavailable, outcome: ignore, note: "a resting row issues no create, so the outage is met by nobody until the recreate a corrective revision opens or the rebuild after a reset creates, where the wait is recorded on that attempt", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Failed-Create-api.admissionUnavailable], kind: [], replay: []}, status: decided}
+  - {state: Failed/Create, event: api.admissionRestored, outcome: ignore, note: "no wait stands on this row, so the restore changes nothing; the next create any pass issues goes through admission", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Failed-Create-api.admissionRestored], kind: [], replay: []}, status: decided}
+
+
+  # --- a clock that belongs to another attempt, another record or no
+  # operation lands on these rows and moves nothing ---
+  - {state: Create/CreatePods, event: timer.retryAt, outcome: ignore, note: "the retry record is asked once, when a fresh start is admitted; a create already holds its attempt, so a record coming due opens nothing on this row and the pass leaves it as it is", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [gang-surgedrain-replacement-lost-rollback-fresh-start, idle-pending-evicted-recycled-with-due-block, parked-never-promoted-set-gone-retry-rebuilds]}, status: decided}
+  - {state: Failed/Create, event: timer.migrationDeadline, outcome: ignore, note: "a move recorded for an Instance whose create stands ended is never taken up, since a move waits on a steady Ready source; at the record's own deadline the expiry closes the record Failed and this row is untouched", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [create-failed-migrate-request-waits]}, status: decided}
+
+  # --- clocks of another Instance landing on this row: a repair's retry that came due
+  # beside a roll, a repair or a retirement, and a move's deadline that came due beside
+  # a roll or a repair; the pass answers the clock on the row it belongs to ---
+  - {state: Create/CreatePods, event: timer.repairRetry, outcome: ignore, note: "the retry that comes due is the clock of another Instance whose repair stopped; the restart pass starts that repair again and this row's create keeps waiting for its pod", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [repair-retry-due-beside-a-scale-up-and-a-lost-pod]}, status: decided}
+  - {state: Create/CreatePods, event: timer.migrationDeadline, outcome: ignore, note: "the deadline that comes due is a move record's; the expiry runs ahead of the restart pass and closes the move on its own rows in the pass the deadline comes due, while this row's create keeps waiting for its pod", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [move-deadline-due-beside-a-repair-and-a-scale-up]}, status: decided}
+
+  # --- Create/CreatePods: another Instance's start held while this attempt builds its pods ---
+  - {state: Create/CreatePods, event: gate.deny, variants: [Plan, Pairing, Ratio, Sequential, Budget], outcome: ignore, note: "the hold is another Instance's start held; the Create pass consults no gate, and an open Create attempt is driven on whatever the gate answers. The per-Component budget counts the Instance this row rebuilds as one down outside the roll when it served before: the rebuild of an Instance that lost its pods under a roll opens under the slot its own outage already holds and keeps it until the pod serves, so while its pod comes up a start on a serving Instance waits and the hold names the budget; an Instance this row builds for the first time, a scale-up's, never served and holds no slot, so the roll goes on beside it (pass_update.go updateAdmission, ops/update.go InstanceNotServingOutsideRoll)", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [ready-podless-under-a-pause-rebuilt-when-the-roll-resumes, ready-podless-under-a-pause-of-repairs-rebuilt-when-the-roll-resumes, ready-podless-under-a-pause-of-repairs-rebuilt-beside-the-rolls-next-start, ready-podless-under-a-pause-while-the-push-is-in-backoff]}, status: decided}

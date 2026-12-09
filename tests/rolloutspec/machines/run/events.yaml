@@ -1,0 +1,35 @@
+# Events the run layer answers to, as it reads them: the spec family through
+# the InferenceReplica revision pairs read live, the canary family through
+# the persisted unit record and rollout phase, the coordination family through
+# the persisted group phase, the verb family through annotations, the policy
+# family through the referenced RolloutPolicy objects (cached for the view,
+# live for a pin), and the controller and apiserver families through the
+# pass's own cached copy and its status flush.
+events:
+  - {id: spec.revision, family: spec, variants: [new, newOverAFinishedRoll, revert, rejected], description: "a grouped member's target revision changes: to a hash no run has pinned (new), to a new target after all members finished the canary (newOverAFinishedRoll), back to the revision its Instances run while some still trail (revert), or to the hash its own canary unit rolled back (rejected)"}
+  - {id: spec.planEdit, family: spec, variants: [inlineBody, membersChanged, pacing, groupShape, allGroupsRemoved], description: "an inline progression body changes in a way the gates do not read live (a canary or blue-green body, or the progression kind), a group's members change under an unchanged body and count, a rolling or blue-green group's pacing changes (its ratio rule, maintainRatio with its tolerance, or a rolling group's maxSurge and maxUnavailable), the number of spec groups changes, or spec.rollout is removed"}
+  - {id: spec.modeSwitch, family: spec, variants: [lastMember, otherMembersRemain], description: "a recorded member's Component leaves the OMENative mode, or the spec, and with it every rollout group in the same write, as admission requires; it was the last recorded member still in the mode, or other recorded members remain"}
+  - {id: policy.changed, family: policy, description: a referenced RolloutPolicy body changes while it still resolves}
+  - {id: policy.unresolved, family: policy, variants: [notFound, invalid, mismatch, featureDisabled, providerUnbound, composedInvalid], description: "a group's reference stops resolving: the policy is missing, its body fails validation, its progression kind disagrees with the group, the policy feature is not enabled, the composed canary names an unbound metric provider, or the composed body fails validation"}
+  - {id: policy.resolved, family: policy, description: a reference that failed to resolve resolves again}
+  - {id: ir.stale, family: ir, description: "a replica has yet to report the requested pod templates, or its spec still describes an older service generation. A replica without a template hash must report its current generation"}
+  - {id: ir.missing, family: ir, description: a grouped member has no InferenceReplica object}
+  - {id: ir.converged, family: ir, description: "a member's current revision equals its target with no Instance trailing"}
+  - {id: ir.straggling, family: ir, description: "a member's revision pair agrees but Instances still trail it (updated below replicas)"}
+  - {id: ir.staged, family: ir, variants: [grouped, sequential], description: "a member's replica rests at the shape its partition asks for: the Instances the partition lets move are Ready on the target, the held ones Ready on the prior revision, its Ready condition reads Staged, and its revision pair still diverges (the current revision cleared while an Instance is off the target); in a blueGreen or rollingUpdate group (grouped), whose coordination phase reads Staged on the flush after, or in a Sequential chain (sequential), whose group reads the member as done for the next turn and the chain as complete, never as Staged"}
+  - {id: canary.progress, family: canary, description: "the unit's step counter advances short of the ladder's end"}
+  - {id: canary.completed, family: canary, description: "the unit's ladder is done and its primary reads the Stable phase"}
+  - {id: canary.rolledBack, family: canary, variants: [inFlight, settled], description: "the unit's record names a rejected revision: the revert is still draining (phase RollingBack) or complete (phase RolledBack)"}
+  - {id: canary.failed, family: canary, description: the unit parks at its step with a Failed marker or phase while the stable revision keeps serving}
+  - {id: canary.parked, family: canary, description: "the unit's rollback found no stable revision to return to and parked with the rejected hash recorded"}
+  - {id: canary.resumed, family: canary, description: "the resume verb names a unit's rejected revision: the executor clears the rejection while a member still targets that revision, and refuses the verb when none does"}
+  - {id: coord.staged, family: coordination, description: the coordination group owning a member resting at its partition rests Staged}
+  - {id: coord.settled, family: coordination, description: the coordination group owning a member reports Idle}
+  - {id: verb.repin, family: verb, variants: [matching, mismatched, unchanged, emptyPlan, unrenderable], description: "the repin annotation is present: its value is now or the fresh render's digest (matching), another digest (mismatched), the fresh render equals the pinned digests and names the recorded members (unchanged), the fresh render has no groups (emptyPlan), or the source does not render (unrenderable)"}
+  - {id: verb.rollback, family: verb, description: the rollback annotation is written}
+  - {id: ctrl.runLost, family: controller, description: "the pin is gone while a unit's record still holds a ladder short of its end, a record past its last step whose cutover has not landed (the pre-canary stable identity still on record, the primary not yet reading Stable), or a revert still draining: status loss, an upgrade from a controller without the run model, or a dropped flush"}
+  - {id: ctrl.staleRead, family: controller, variants: [missesOpen, missesClose, missesRepin], description: "the pass's cached InferenceService predates the flush that opened, closed, or repinned the run"}
+  - {id: ctrl.resync, family: controller, description: "a pass with nothing changed (periodic requeue, informer resync)"}
+  - {id: ctrl.crash, family: controller, description: "the manager process restarts between two passes: the new manager waits for the leader Lease, then its first pass reads the recorded run, the unit records, the policies and the replicas back from the apiserver with nothing kept in memory"}
+  - {id: api.flushFailed, family: apiserver, variants: [afterOpen, afterClose, afterRepinConsumed], description: "the status flush that follows a run boundary fails with a non-conflict error: after an open or retarget, after a close, or after the repin verb was already removed"}
+  - {id: api.conflict, family: apiserver, description: the status flush hits a 409 and is rebased onto the live object}

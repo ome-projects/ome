@@ -1,0 +1,29 @@
+tick=1 note the operator halves the replica count, and the retired gang is admitted into a Delete operation
+tick=1 apply spec.replicasDown replicas=1 generation=1 now=t+0s
+tick=1 row=1 write incarnation=1 phase=Deleting runningRevision=svc-a-engine-ea24b5ba readySince=t+0s op=op#1{type=Delete step=Drain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 pass result=requeue
+tick=2 note the gang is widened by one worker, which mints a new revision, and the draining Instance is not resized
+tick=2 apply spec.gangWidth[grow] workers=2 generation=2 now=t+0s
+tick=2 row=1 write no-op precondition=no-change
+tick=2 pod status-patch name=svc-a-engine-1-leader-0 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-1-worker-0 serving=True→False
+tick=2 pass result=after:30s
+tick=3 note the retired leader leaves rotation, so the wave deletes the two members it has
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-1-leader-0 now=t+0s
+tick=3 row=1 write no-op precondition=no-change
+tick=3 pod delete name=svc-a-engine-1-leader-0 grace=default uidPrecondition=set
+tick=3 pod delete name=svc-a-engine-1-worker-0 grace=default uidPrecondition=set
+tick=3 pass result=after:30s
+tick=4 note both members are gone and the row leaves the owner's status
+tick=4 apply pod.deleted[source] pod=svc-a-engine-1-leader-0 now=t+0s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-1-worker-0 now=t+0s
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=1 remove incarnation=1 phase=Deleting runningRevision=svc-a-engine-ea24b5ba readySince=t+0s op=op#1{type=Delete step=Drain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=4 pass result=requeue
+tick=5 note with the wave clear, the Instance that stays is off the new target, so it claims a replacement gang of the new width at the freed index
+tick=5 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=5 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-19fb3ad5 readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-19fb3ad5 strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=5 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-19fb3ad5 readySince=nil op=op#3{type=Update step=GangSurgeTarget target=svc-a-engine-19fb3ad5 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=5 event Normal RecreateUpdateStarted OMENative component=engine instance=0 gang surge to revision svc-a-engine-19fb3ad5 (surge-index=1)
+tick=5 hold cleared
+tick=5 pass result=after:5s

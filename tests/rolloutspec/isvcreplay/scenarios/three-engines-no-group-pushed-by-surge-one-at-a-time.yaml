@@ -1,0 +1,77 @@
+scenario: three-engines-no-group-pushed-by-surge-one-at-a-time
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  Three engines serve version 1, with no rollout group and no other Component.
+  The operator pushes version 2 and the engine rolls one Instance at a time by
+  surge, so three pods serve throughout. A rollout run is the record OME opens
+  for one roll of a rollout group. With no group OME opens no run and records no
+  group event. The engine's own budget sets the batch, and the service reads
+  settled once the replica promotes its revision. The Instance lane reads the
+  batch itself. For three engine gangs with no group this walk holds one reading
+  alone, that OME opens no run.
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service. Three engine pods serve version 1, and no rollout group stands in front of them."
+  - tick: 2
+    note: "Version 2 is pushed on the engine template alone, and the replica's spec moves."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "With no rollout group OME opens no run and records nothing. The replica rolls under its own budget, and the service publishes what it reports."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Round 1 starts. The new pod of engine Instance 0 is created beside the old one, which keeps serving."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "Round 1 serves. Engine Instance 0 serves version 2 and its old pod is gone."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 6
+    note: "Round 2 starts. The new pod of engine Instance 1 is created beside the old one, which keeps serving."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 7
+    note: "Round 2 serves. Engine Instance 1 serves version 2 and its old pod is gone."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 8
+    note: "Round 3 starts. The new pod of engine Instance 2 is created beside the old one, which keeps serving."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 9
+    note: "Round 3 serves. Engine Instance 2 serves version 2 and its old pod is gone."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 10
+    note: "The pushed replica promotes its current revision. With no group there was no run to close."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 11
+    note: "A quiet pass after the promotion changes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "A resync finds the replica settled on version 2. OME still opens no run."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

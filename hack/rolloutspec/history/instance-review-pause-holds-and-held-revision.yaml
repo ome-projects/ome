@@ -1,0 +1,102 @@
+# Rules for the instance-machine cells below.
+#
+# A global pause freezes repair, not the record of why a row waits. The
+# hold authorities that carry a fact keep recording and releasing their
+# holds on a paused row: the scheduler's Unschedulable verdict, a PodGroup
+# name being collected, a name a silent node still holds. Only the repair
+# they would otherwise decide is withheld.
+#
+# A Held RetryBlock denies every pod at the held revision, not only the
+# first attempt at it. The Create pass's fill of a member a row lost, and
+# the remainder of an attempt already materializing, are held on the same
+# record as a fresh start. The milder states (a backoff still running, the
+# one-at-a-time authorization) govern the opening of an attempt only.
+#
+# Update/GangSurgeTargetCleanup pod.waiting. The stuck classifier skips a
+# pod carrying a deletionTimestamp, so the reading is open exactly while
+# the retirement has landed no delete: the delete refused by the
+# apiserver, withheld on the surge bucket's unsatisfied expectations, or
+# never issued because the claim no longer matches the source's target.
+# Nothing retires the row on a stuck reading in those windows: the marker
+# outlives the wedge until an admitted delete or the operation deadline
+# ends it. So the arrow T-gangcleanup-stuck-failed is reachable, and the
+# cell is split the way the state's own timer.stuckPodGrace cell is: before
+# goes to Failed on the seven terminal kubelet reasons, boundary and after
+# are ignore because the escalation pass skips an already-Failed row, and
+# DeadlineExceeded stays ignore because the classifier never matches a
+# reason the deadline backstop wrote. The stamp is diagnostic: the cleanup
+# claim matches on revision and step, never phase.
+#
+# The gang surge has the drain wait of the single-pod surge: the source
+# gang's serving gate is cleared on one pass and its pods are deleted on
+# the pass that observes every routed member out of the per-revision routed
+# Service. A Failed row recognises its pods' revision by the revision-hash
+# label the renderer stamps, so a row whose live pods already run the
+# target is adopted onto it instead of opening a second attempt against
+# pods that already serve it.
+#
+# That adoption has one shape: every pod is on the target AND
+# runtime-ready. An unhealthy or stuck pod carrying the target revision is
+# a row to recover, not a row to stamp, so it takes the ordinary roll. The
+# RetryBlock ladder keeps counting the attempt through to Held, and the
+# rebuild that recreates the pod moves it off its suspect node.
+#
+# Selectors match the cells files exactly: an empty variants, windows or
+# transition matches all of them.
+history:
+
+  # --- cells-create.yaml ---
+  - {state: Create/CreatePods, event: pod.unschedulable, variants: [source], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+  - {state: Create/CreatePods, event: gang.podGroup, variants: [Terminating], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+
+  # --- cells-migrate.yaml ---
+  - {state: Migrate/CreateSurge, event: pod.unschedulable, variants: [], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+  - {state: Migrate/SurgeTarget, event: pod.unschedulable, variants: [], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+
+  # --- cells-restart.yaml ---
+  - {state: Restart/Drain, event: pod.unschedulable, variants: [source], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+  - {state: Restart/Drain, event: gang.podGroup, variants: [Terminating], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+  - {state: Restart/Drain, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+
+  # --- cells-update-gang.yaml ---
+  - {state: Update/GangSurgeTarget, event: pod.unschedulable, variants: [target], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+  - {state: Update/GangSurgeTarget, event: gang.podGroup, variants: [Terminating], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+  - {state: Update/GangSurgeTargetCleanup, event: pod.waiting, variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError], windows: [before], transition: "", decision: "While a gang replacement under removal has no delete accepted yet, a pod of it that cannot start still fails the Instance. Once the Instance is Failed, the same report changes nothing."}
+
+  # --- cells-update-inplace-recreate.yaml ---
+  - {state: Update/InPlace, event: pod.unschedulable, variants: [source], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+  - {state: Update/Drain, event: pod.unschedulable, variants: [source], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+  - {state: Update/Drain, event: gang.podGroup, variants: [Terminating], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+
+  # --- cells-update-surge.yaml ---
+  - {state: Update/Surge, event: pod.unschedulable, variants: [], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+  - {state: Update/SurgeDrain, event: pod.unschedulable, variants: [], windows: [], transition: "", decision: "During a pause OME still records and clears the reason an Instance waits, and withholds only the action it would take. Such reasons are a pod the scheduler cannot place and a PodGroup that is still terminating."}
+
+
+  # --- cells-noop.yaml ---
+  - {state: Pending, event: gate.deny, variants: [Held], windows: [], transition: "", decision: "A held revision blocks every new pod at that revision, not only a fresh attempt. That includes the refill of a lost member and the rest of an attempt already under way."}
+  - {state: Pending, event: pod.deleted, variants: [source], windows: [], transition: "", decision: "A held revision blocks every new pod at that revision, not only a fresh attempt. That includes the refill of a lost member and the rest of an attempt already under way."}
+  - {state: Pending, event: spec.releaseHeldRevision, variants: [], windows: [], transition: "", decision: "A held revision blocks every new pod at that revision, not only a fresh attempt. That includes the refill of a lost member and the rest of an attempt already under way."}
+  - {state: Pending, event: timer.retryAt, variants: [], windows: [before], transition: "", decision: "A held revision blocks every new pod at that revision, not only a fresh attempt. That includes the refill of a lost member and the rest of an attempt already under way."}
+  - {state: Ready, event: gate.deny, variants: [Held], windows: [], transition: "", decision: "A held revision blocks every new pod at that revision, not only a fresh attempt. That includes the refill of a lost member and the rest of an attempt already under way."}
+  - {state: Ready, event: pod.deleted, variants: [source], windows: [before], transition: "", decision: "A held revision blocks every new pod at that revision, not only a fresh attempt. That includes the refill of a lost member and the rest of an attempt already under way."}
+
+  # --- cells-create.yaml ---
+  - {state: Create/CreatePods, event: gate.deny, variants: [Held], windows: [], transition: "", decision: "A held revision blocks every new pod at that revision, not only a fresh attempt. That includes the refill of a lost member and the rest of an attempt already under way."}
+  - {state: Create/CreatePods, event: spec.releaseHeldRevision, variants: [], windows: [], transition: "", decision: "A held revision blocks every new pod at that revision, not only a fresh attempt. That includes the refill of a lost member and the rest of an attempt already under way."}
+  - {state: Create/CreatePods, event: pod.deleted, variants: [source], windows: [before], transition: "", decision: "A held revision blocks every new pod at that revision, not only a fresh attempt. That includes the refill of a lost member and the rest of an attempt already under way."}
+
+  # --- cells-failed.yaml ---
+  - {state: Failed, event: gate.deny, variants: [Held], windows: [], transition: "", decision: "A held revision blocks every new pod at that revision, not only a fresh attempt. That includes the refill of a lost member and the rest of an attempt already under way."}
+
+
+  # --- cells-update-gang.yaml ---
+  - {state: Update/GangSurgeTarget, event: endpoint.rotationOut, variants: [source], windows: [], transition: "", decision: "A gang surge takes the old gang out of rotation on one pass. It deletes the old pods only on the pass that sees every routed member out of the Service, as the single-pod surge does."}
+
+  # --- cells-failed.yaml ---
+  - {state: Failed, event: pod.containersReady, variants: [source], windows: [], transition: "", decision: "A Failed Instance reads each pod's revision from its revision hash label. When its live pods already run the target, it takes that revision and starts no second attempt."}
+
+
+  # --- cells-failed.yaml ---
+  - {state: Failed, event: pod.containersNotReady, variants: [source], windows: [], transition: "", decision: "A Failed Instance takes the target revision without a roll only when every pod is on the target and ready to run. A pod on the target that is not healthy gets the ordinary roll and its retries."}
+  - {state: Failed, event: pod.runningNotReady, variants: [], windows: [], transition: "", decision: "A Failed Instance takes the target revision without a roll only when every pod is on the target and ready to run. A pod on the target that is not healthy gets the ordinary roll and its retries."}

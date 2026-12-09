@@ -1,0 +1,53 @@
+scenario: prefill-decode-four-four-two-routers-no-group-scale-down-pod-evicted-twice
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  The operator scales 4 engine Instances down to 3 as Instance 0 loses
+  its pod. OME retires Instance 0 and keeps the other engine pods serving.
+  All pods of the routers and decoders keep serving version 1.
+  A second eviction takes the pod of Instance 1. Its replacement restores the requested count.
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: four engines and four decoders behind two routers serve version 1. No group is declared and no run is open."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The engine still reports every group while the service requests fewer groups and pod 0 disappears."
+    events:
+      - clock.advance: 5s
+      - ir.stale: {component: engine, lag: status}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - spec.replicas[down]: {component: engine, to: 3}
+  - tick: 3
+    note: "The replica reads its smaller count and selects which group to remove."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 4
+    note: "A second eviction takes the pod of surviving engine Instance 1."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+  - tick: 5
+    note: "OME creates a replacement pod for engine Instance 1."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 6
+    note: "The rebuilt pod is Ready on version 1, and the engine serves its count of three again."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 7
+    note: "Every remaining Instance serves version 1 after a resync."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

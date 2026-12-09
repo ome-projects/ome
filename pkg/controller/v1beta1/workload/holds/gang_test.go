@@ -25,6 +25,8 @@ func gangInput(in types.ReconcileInput, idx int32, state types.GangState, messag
 // explanation on LastFailure, and releases the token once the name is
 // usable again. A group the scheduler FAILED is not a wait at all — the
 // PodGroup pass rebuilds it.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[Terminating]/before
 func TestGang_RecordsAndReleasesTheNameWait(t *testing.T) {
 	const message = "podgroup svc-a-engine-0 is terminating"
 

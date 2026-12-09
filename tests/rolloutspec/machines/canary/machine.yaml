@@ -1,0 +1,20 @@
+machine: canary
+scope: one canary unit (the router, or engine plus decoder) of one OMENative InferenceService, as the canary executor drives it through its record (status.components[<primary>].canary), the primary's rolloutPhase and the pinned run
+frozen: false
+invariants:
+  - id: exec.order.fixed
+    statement: "the executor evaluates one pass in a fixed order - pause, record repair, resume, the end of a roll the operator took back, the live re-arm, the rollback hold or request, the Failed hold, the done sentinel, the run-lost hold, arming, the crash park, the capacity gate, the pre-step hold, the traffic write, the step gate - and a cell whose outcome follows from that order rather than from the state alone cites this invariant"
+  - id: one.verb.one.effect
+    statement: an applied operator verb leaves a record in status (PromotedThrough, RolledBackRevisionHash, the Failed marker) that keeps a copy of the annotation still visible after the flush inert; the controller removes the annotation only after the status write that carries its effect has landed
+  - id: stable.never.reinferred
+    statement: the record's stable revision is seeded once, from the run pin, the replica's current revision or the live pod set, and is then preserved across re-arms and never re-inferred until the cutover completes
+  - id: revert.whole.unit
+    statement: a rollback reverts every member of the unit and reads complete only when no pod of any member with a stable identity runs a revision other than its stable one, ready or not
+  - id: phase.is.input
+    statement: the state is resolved from the record and the primary's last projected rolloutPhase together; the phase supplies what the record does not carry (the split has served, the drain is open, the revert is complete), so a pass reads the phase it wrote on an earlier pass
+  - id: unpinned.never.steps
+    statement: without a pinned rollout run the executor neither arms a canary nor re-arms toward a new target; it only services the holds it already sits in
+  - id: pair.kept.through.the.change
+    statement: "under a pairing-protocol change on a prefill/decode unit the two pairing gates hold the members' starts and drains the way they hold a blueGreen group's: a surging member's old pod stays in rotation until a pod of the other member serves the new protocol, and no start takes a member below its pairable minimum, its desired count less its own maxUnavailable, since a canary group carries no budget of its own; the executor still stages each step through the members' partitions and waits for every member's capacity, the hold is the replica's under the Pairing gate, the batch step paces the two sides' starts beside the pairing gates (sides.move.together), and the serving band, the group budgets and the Sequential gate do not read the unit"
+  - id: sides.move.together
+    statement: "on a prefill/decode unit the engine's and the decoder's starts inside a step, and inside a revert, are paced by the coordination batch step, the same rule a plain roll of the pair follows, over the Instances the step's partition lets move (every Instance under a revert): the two sides' batches are planned to the operator's ratio tolerance, the side lifecycle.prefillDecodeRoll.firstSide names moves first inside each batch and the other side's starts of the batch wait until the named side's new Instances serve, so no step and no revert leaves one side far ahead of the other; the executor still stages the step through each member's partition and waits for every member's capacity, the hold is the replica's under the Ratio gate, and beside the batch step only the two pairing gates read the unit"

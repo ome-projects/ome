@@ -1,0 +1,101 @@
+scenario: sequential-wait-elapses-while-the-finished-member-is-not-ready
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.targetChanged[later]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/SeqAwaiting/member.converged/before
+  - coordination/SeqAwaiting/member.capacityLost[newRevision]/before
+  - coordination/SeqAwaiting/timer.soak/before
+  - coordination/SeqAwaiting/ctrl.resync/before
+  - coordination/SeqAwaiting/member.readyOnTarget/before
+intentional: >-
+  locks the decided behaviour of a Sequential wait whose window elapses
+  while the finished member is not Ready: the next member starts the
+  moment the finished member is Ready again, and the window never starts
+  over. A chain of decoder then engine with a five-minute wait after the
+  decoder: the decoder finishes at t+1m and the group records that instant
+  as its finish; at t+4m every decoder pod leaves readiness, so the group
+  names the decoder as not Ready and holds the engine; the window elapses
+  at t+6m with the decoder still not Ready, and the group keeps holding
+  the engine with a reason that says the decoder must be Ready; at t+7m
+  the decoder's pods are Ready again and the engine starts in that pass,
+  six minutes after the decoder finished instead of five
+initial:
+  service:
+    components:
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [decoder]
+        soak: 5m
+      - components: [engine]
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the two single-Component groups collapse into one Sequential group, first observed Idle
+  - tick: 2
+    note: the decoder's template is edited alone; the decoder rolls first and the group reads decoder.Surging
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens; nothing changes for the group
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the engine's template is edited while the decoder reads Surging; the later member's edit is observed and deferred, and the group keeps decoder.Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: both decoder Instances are rebuilt on the new revision with their pods not in rotation yet; the group reads decoder.Waiting
+    events:
+      - member.surgePodCreated: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.capacityLost[newRevision]: {component: decoder}
+  - tick: 6
+    note: one minute in, both decoder pods are Ready with no old pod left; the decoder reads done for its turn before its replica promotes, the group records this instant as the decoder's finish and the five-minute window holds the group Awaiting the engine
+    events:
+      - clock.advance: 1m
+      - member.readyOnTarget: {component: decoder}
+      - member.recovered: {component: decoder, index: 0}
+      - member.recovered: {component: decoder, index: 1}
+  - tick: 7
+    note: the decoder's replica promotes its current revision; the recorded finish stands and the group keeps Awaiting
+    events:
+      - member.converged: {component: decoder}
+  - tick: 8
+    note: at t+4m every decoder pod leaves readiness; the decoder's Ready condition turns False, the group names it as not Ready and holds the engine on it, and the window runs on from the recorded finish
+    events:
+      - clock.advance: 3m
+      - member.capacityLost[newRevision]: {component: decoder}
+  - tick: 9
+    note: the window elapses at t+6m with the decoder still not Ready; the group keeps Awaiting and says the engine starts once the decoder is Ready
+    events:
+      - timer.soak: {slack: 1s}
+  - tick: 10
+    note: a resync half a minute later changes nothing while the decoder is not Ready
+    events:
+      - clock.advance: 30s
+      - ctrl.resync
+  - tick: 11
+    note: at t+7m the decoder's pods are Ready again and its Ready condition turns True; the window elapsed meanwhile, so the engine starts in this pass and the group reads engine.Surging
+    events:
+      - clock.advance: 29s
+      - member.readyOnTarget: {component: decoder}
+      - member.recovered: {component: decoder, index: 0}
+      - member.recovered: {component: decoder, index: 1}
+  - tick: 12
+    note: both engine Instances are rebuilt on the new revision with their pods not in rotation yet; the group reads engine.Waiting
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.capacityLost[newRevision]: {component: engine}
+  - tick: 13
+    note: the engine's new pods are Ready with no old pod left, so every engine Instance stands Ready on the target and the chain reads complete; the group reads Idle while the replica's promotion waits for its next publication
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 14
+    note: the engine's replica promotes its current revision; the group keeps Idle and the run closes
+    events:
+      - member.converged: {component: engine}

@@ -1,0 +1,67 @@
+scenario: four-instances-one-broken-by-image-cannot-be-pulled-policy-none-scaled-up-to-five
+cells:
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/pod.waiting[ImagePullBackOff]/before
+  - instance/Restart/Drain/spec.replicasUp/before
+  - instance/Ready/spec.replicasUp/before
+intentional: >-
+  four Instances serve version 1 under restart policy None when Instance 0's
+  pod set is broken by an image that cannot be pulled; once the status reports
+  the Instance broken the operator scales the Component up to 5: a new
+  Instance comes up on the running revision while the broken one is rebuilt by
+  the repair and serves again; nothing surges above the ceiling and no
+  Instance is rebuilt by the scale
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: four Instances have served version 1 for two minutes; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the pod of Instance 0 is pointed at an image that cannot be pulled: the kubelet stops the runner, the pull fails and the pod sits in ImagePullBackOff, out of the endpoints; it serves nothing; the pod is two minutes old, past the grace a pod gets to come up, so the crash-loop repair opens a Restart on Instance 0 at once, deleting its pod set to rebuild it, and the status reports the Instance broken"
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0}, message: "manifest unknown"}
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 3
+    note: "the operator scales from 4 to 5 while Instance 0 is being rebuilt: its old pod set is gone, so the repair creates the rebuilt set, and a new Instance 4 is created on the running revision; nothing settled is touched"
+    events:
+      - spec.replicasUp: {to: 5}
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "the rebuilt pod set of Instance 0 and the new Instance's pod set are Ready and in rotation, so both promote; five serve on the running revision"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+  - tick: 5
+    note: "a quiet pass: every Instance is Ready with no operation open; the repair was recorded once and nothing surged"
+    events:
+      - clock.advance: 5s

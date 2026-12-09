@@ -1,0 +1,60 @@
+# A first create whose pod cannot pull its image: the pull fails past the
+# start grace, the attempt ends, and version 1 is held for the operator
+# after its one allowed attempt. The manager restarts on that hold and waits
+# 60s for the leader Lease. The new manager's first pass reads the hold back
+# from the retry record and the row and starts no new attempt; the
+# operator's corrected image is what moves the Instance again.
+scenario: manager-restart-create-cannot-pull-then-fixed
+arrows:
+  - T-empty-create
+  - T-failed-corrective-recreate
+  - T-drain-ready
+cells:
+  - instance/Failed/ctrl.crash/before
+  - instance/Failed/spec.revision/before
+intentional: >-
+  the hold on version 1 is a retry record in status, so a restarted manager
+  neither retries the image that cannot be pulled nor counts the failure a
+  second time; only a new revision ends the hold
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+timeline:
+  - tick: 1
+    note: "the index is planned and no row exists, so the Create pass opens the attempt"
+  - tick: 2
+    note: "the pod is still booting two minutes on, which is longer than the grace but proves nothing on its own"
+    events:
+      - clock.advance: 2m
+  - tick: 3
+    note: "the pull fails on a pod already older than the grace, so the attempt ends on the pass that first reads the reason and version 1 is held after its one allowed attempt"
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0}, message: "manifest unknown"}
+  - tick: 4
+    note: "the manager restarts on the hold and waits 60s for the leader Lease; the new manager's first pass reads the hold back and starts no new attempt"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 5
+    note: "ten minutes later nothing has moved: the hold still waits for the operator"
+    events:
+      - clock.advance: 10m
+  - tick: 6
+    note: "the operator corrects the image to version 2; the Instance starts again toward the corrected revision"
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 7
+    note: "the pod that could not pull is gone, so the attempt creates the pod of version 2"
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 8
+    note: "the new pod becomes Ready and enters rotation, so the Instance promotes onto version 2"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

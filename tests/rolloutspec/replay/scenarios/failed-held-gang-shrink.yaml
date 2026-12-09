@@ -1,0 +1,42 @@
+# A gang stopped at Failed with no operation and its target Held is
+# narrowed by a worker. The narrower width is a new revision, a different
+# retry subject than the held one, so the roll claims a replacement gang of
+# the new width at once; the surplus member goes with the stopped attempt's set when
+# the source drains.
+scenario: failed-held-gang-shrink
+arrows:
+  - T-failed-corrective-surge
+  - T-empty-gang-surge-target
+cells:
+  - instance/Failed/spec.gangWidth[shrink]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 2
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+  rows:
+    - {index: 0, phase: Failed, runningRevision: current}
+  pods:
+    - {index: 0, runner: leader}
+    - {index: 0, runner: worker, ordinal: 0}
+    - {index: 0, runner: worker, ordinal: 1}
+  retryBlocks:
+    - {revision: current, state: Held, attemptsStarted: 1, reason: ImagePullBackOff}
+timeline:
+  - tick: 1
+    note: the gang is parked at Failed behind a Held target with its three members still present
+  - tick: 2
+    note: the gang narrows by a worker, which mints a new revision the hold does not deny; the roll claims a replacement gang of the new width at index 1
+    events:
+      - spec.gangWidth[shrink]: {to: 1}
+  - tick: 3
+    note: the replacement's PodGroup is announced and its two members are created at the new revision, while the parked set stands

@@ -1,0 +1,113 @@
+scenario: sixteen-prefill-eight-decode-canary-stopped-at-the-last-step-holds-the-roll
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/pass.resync/before
+  - canary/Staging/Final/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+  - canary/Failed/capacity.reached[primary]/before
+  - canary/Failed/capacity.reached[secondary]/before
+  - run/Open/canary.failed/before
+intentional: >-
+  16 prefill and 8 decode single pods roll through the four-step timed canary
+  (10, 30, 60 and 100 percent, a 20 second wait at each step) in one canary
+  group; at the final step's staging, with 10 prefill and 5 decode on version 2
+  and 5 and 2 more to move before the cutover, the capacity wait outlives the
+  ready timeout and the unit stops Failed with CapacityTimeout; the stop holds
+  the roll where it stands: the next pass projects a partition that holds every
+  Instance of both members, so no side stands another Instance on version 2, the
+  split stays at 60 percent to version 2 as the stop left it, the Instances
+  still on version 1 keep serving and the status reads Failed until the operator
+  acts; the walk lets the step's own timeout elapse
+initial:
+  service:
+    components:
+      engine: {replicas: 16, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of 16 prefill and 8 decode; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the canary starts at step 0, which stages 2 prefill (partition 14) and 1 decode (partition 7)
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's Instances are Ready on both members; the split serves at 10 percent and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the wait elapsed; the record moves to step 1, which stages 5 prefill and 3 decode
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the projection writes step 1's partitions (11 and 5) onto the replicas; the step waits for its capacity
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: step 1's Instances are Ready; the split serves at 30 percent and the 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 8
+    note: the wait elapsed; the record moves to step 2, which stages 10 prefill and 5 decode
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 9
+    note: the projection writes step 2's partitions (6 and 3) onto the replicas; the step waits for its capacity
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: step 2's Instances are Ready; the split serves at 60 percent and the 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 11
+    note: the wait elapsed; the record moves to the final step, which stages 15 prefill and 7 decode, and the capacity wait is clocked
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 12
+    note: the projection writes the final step's partitions (1 and 1) and releases the remaining Instances to the workload; the dispatch waits one pass for the replicas' status to catch up with that write
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the status is fresh again; the final step is short (5 more prefill and 2 more decode would be needed, none of the released Instances has come up), the wait is clocked and the split stays at 60 to 40 on the pods that serve
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the released Instances never come up and the wait outlives the ready timeout; the unit stops Failed with CapacityTimeout and publishes the hold event, the split standing at 60 to 40 on the pods that serve
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 15
+    note: the pass after the stop projects a partition of 16 on the engine and 8 on the decoder, every Instance held on the revision it runs
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: the workload is asked to stand the released Instances on version 2; nothing is above the hold, so no Instance of either member moves and the split still reads 60 to 40
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 17
+    note: a minute later the stop stands; the unit comes back at the slower cadence of a stopped unit, the Instances still on version 1 keep serving and the split stays as the stop left it; nothing rolls back
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

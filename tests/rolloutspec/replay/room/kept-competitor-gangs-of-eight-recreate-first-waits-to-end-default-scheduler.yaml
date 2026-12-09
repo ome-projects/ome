@@ -1,0 +1,12 @@
+scenario: kept-competitor-gangs-of-eight-recreate-first-waits-to-end-default-scheduler
+room:
+  # Every node's spare CPU is filled, so the cluster holds exactly 16 pods:
+  # 2 gangs of 8. The competing gang is as wide as one gang of the service.
+  # It waited in the scheduler's queue, and it takes the room the pods
+  # deleted on tick 4 leave. It stays to the end of the walk, so no pod of
+  # the waiting gang is ever placed.
+  places: 16
+  others:
+    - who: a competing gang of 8 pods
+      takes: 8
+      from: 4

@@ -216,6 +216,8 @@ func runPauseGateCase(t *testing.T, tc pauseGateCase) {
 }
 
 // A paused group may finish an open batch under its usual ordering and budgets.
+//
+// Cells: coordination/Paused/ratio.batchWait[firstSide]/before, coordination/Paused/ratio.batchWait[previousBatch]/before, coordination/Paused/budget.unavailableExhausted/before
 func TestEvaluatePauseGate_APauseLetsTheOpenBatchFinish(t *testing.T) {
 	t.Parallel()
 	var cases []pauseGateCase
@@ -228,6 +230,8 @@ func TestEvaluatePauseGate_APauseLetsTheOpenBatchFinish(t *testing.T) {
 }
 
 // The two prefill starts finish batch 1 after its decoder serves. Both sides then wait for the resume.
+//
+// Cells: coordination/Paused/ratio.batchWait[firstSide]/before
 func TestEvaluatePauseGate_NothingStartsAfterTheFinishedBatch(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent

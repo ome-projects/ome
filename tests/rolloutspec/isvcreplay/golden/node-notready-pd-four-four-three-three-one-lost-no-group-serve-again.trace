@@ -1,0 +1,64 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b]
+tick=0 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-f332566b observedGeneration=1 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b]
+tick=0 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@0fe9d3c2 1:Ready@0fe9d3c2]
+tick=1 note A settled service. Four prefill and four decode Instances serve version 1 behind two routers. No rollout group is declared.
+tick=1 pass cache=live generation=1
+tick=1 event Normal ConsiderCoordinationGroup InferenceService has 3 OMENative Components ([engine decoder router]) but no spec.rollout.coordination block declared; consider adding a coord group to define rollout behavior across them
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2 stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note The kubelet of one node stops. In this one tick the pods of prefill Instances 1, 2 and 3, decode Instances 1, 2 and 3 and router 1 stop serving: every pod of the service on that node. 1 of 4 prefill Instances, 1 of 4 decode Instances and 1 of 2 routers serve. No revision changes, so no run opens. The engine keeps the row Ready until the kubelet returns or the policy frees the pod, as the Instance walks of this loss show.
+tick=2 apply member.capacityLost[oldRevision] component=engine instance=1 revision=registry.example.com/runtime:v1 pods=1 now=t+0s
+tick=2 apply member.capacityLost[oldRevision] component=engine instance=2 revision=registry.example.com/runtime:v1 pods=1 now=t+0s
+tick=2 apply member.capacityLost[oldRevision] component=engine instance=3 revision=registry.example.com/runtime:v1 pods=1 now=t+0s
+tick=2 apply member.capacityLost[oldRevision] component=decoder instance=1 revision=registry.example.com/runtime:v1 pods=1 now=t+0s
+tick=2 apply member.capacityLost[oldRevision] component=decoder instance=2 revision=registry.example.com/runtime:v1 pods=1 now=t+0s
+tick=2 apply member.capacityLost[oldRevision] component=decoder instance=3 revision=registry.example.com/runtime:v1 pods=1 now=t+0s
+tick=2 apply member.capacityLost[oldRevision] component=router instance=1 revision=registry.example.com/router:v1 pods=1 now=t+0s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=4 ready=4 serving=1 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b]
+tick=2 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-f332566b observedGeneration=1 replicas=4 ready=4 serving=1 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b]
+tick=2 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=2 ready=2 serving=1 updated=2 updatedReady=2 rows=[0:Ready@0fe9d3c2 1:Ready@0fe9d3c2]
+tick=2 pass cache=live generation=1
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note Two minutes pass with the node down. A resync changes nothing. No run is open and the same counts serve.
+tick=3 apply clock.advance by=2m0s now=t+2m0s
+tick=3 apply ctrl.resync now=t+2m0s
+tick=3 pass cache=live generation=1
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note The kubelet is started again and the same pods serve again. Every Instance is ready on version 1.
+tick=4 apply member.readyOnTarget component=engine pods=1 now=t+2m0s
+tick=4 apply member.readyOnTarget component=engine pods=1 now=t+2m0s
+tick=4 apply member.readyOnTarget component=engine pods=1 now=t+2m0s
+tick=4 apply member.readyOnTarget component=decoder pods=1 now=t+2m0s
+tick=4 apply member.readyOnTarget component=decoder pods=1 now=t+2m0s
+tick=4 apply member.readyOnTarget component=decoder pods=1 now=t+2m0s
+tick=4 apply member.readyOnTarget component=router pods=1 now=t+2m0s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b]
+tick=4 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-f332566b observedGeneration=1 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b]
+tick=4 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@0fe9d3c2 1:Ready@0fe9d3c2]
+tick=4 pass cache=live generation=1
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none

@@ -1,0 +1,464 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=20 ready=20 serving=20 updated=20 updatedReady=20 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=0 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-f332566b observedGeneration=1 replicas=10 ready=10 serving=10 updated=10 updatedReady=10 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b]
+tick=1 note a settled service; 20 prefill, 10 decode pods serve version 1
+tick=1 pass cache=live generation=1
+tick=1 event Normal ConsiderCoordinationGroup InferenceService has 2 OMENative Components ([engine decoder]) but no spec.rollout.coordination block declared; consider adding a coord group to define rollout behavior across them
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note version 2 is pushed on the prefill and decode templates; its pods will never report Ready
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+5s
+tick=2 apply spec.revision[new] component=decoder image=registry.example.com/runtime:v2 generation=3 now=t+5s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=20 ready=20 serving=20 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=2 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-46e64ada observedGeneration=1 replicas=10 ready=10 serving=10 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b]
+tick=2 pass cache=live generation=3
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→3 generation=1→2
+tick=2 ir patch name=svc-a-decoder stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→3 generation=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 flush which=final result=written statusWrites=1 run=same groups=none
+tick=2 pass result=none
+tick=3 note prefill Instances 0 and 1 get their replacement pods beside the old ones; decode Instance 0 gets its replacement pod beside its old one
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+10s
+tick=3 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+10s
+tick=3 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v2 now=t+10s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=20 ready=20 serving=20 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Updating@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=3 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-46e64ada observedGeneration=2 replicas=10 ready=10 serving=10 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b]
+tick=3 pass cache=live generation=3
+tick=3 service create name=svc-a-engine-rev-46e64ada stage=coordination
+tick=3 service create name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=3 service create name=svc-a-decoder-rev-46e64ada stage=coordination
+tick=3 service create name=svc-a-decoder-rev-46e64ada-headless stage=coordination
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note the readiness timeout passes with no pod of version 2 Ready: the first batch's attempts fail, each row reads Failed, and the roll is held on the failed revision
+tick=4 apply clock.advance by=1m30s now=t+1m40s
+tick=4 apply member.failed component=engine index=0 phase=Failed reason=DeadlineExceeded now=t+1m40s
+tick=4 apply member.failed component=engine index=1 phase=Failed reason=DeadlineExceeded now=t+1m40s
+tick=4 apply member.failed component=decoder index=0 phase=Failed reason=DeadlineExceeded now=t+1m40s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=20 ready=20 serving=20 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Failed@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=4 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-46e64ada observedGeneration=2 replicas=10 ready=10 serving=10 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b]
+tick=4 pass cache=live generation=3
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note the node under the pod of decode Instance 9 is cordoned and drained; the pod is evicted and the Instance serves nothing
+tick=5 apply clock.advance by=5s now=t+1m45s
+tick=5 apply member.capacityLost[oldRevision] component=decoder instance=9 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m45s
+tick=5 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-46e64ada observedGeneration=2 replicas=10 ready=9 serving=9 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Pending@f332566b]
+tick=5 pass cache=live generation=3
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none
+tick=6 note the fix push lands version 3 on the prefill and decode templates; the failed rows, the lost Instance and the rest are to roll onto it
+tick=6 apply clock.advance by=5s now=t+1m50s
+tick=6 apply spec.revision[new] component=engine image=registry.example.com/runtime:v3 generation=4 now=t+1m50s
+tick=6 apply spec.revision[new] component=decoder image=registry.example.com/runtime:v3 generation=5 now=t+1m50s
+tick=6 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=2 replicas=20 ready=20 serving=20 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Failed@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=6 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=2 replicas=10 ready=9 serving=9 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Pending@f332566b]
+tick=6 pass cache=live generation=5
+tick=6 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v2→registry.example.com/runtime:v3 parentGen=3→5 generation=2→3
+tick=6 ir patch name=svc-a-decoder stage=project image=registry.example.com/runtime:v2→registry.example.com/runtime:v3 parentGen=3→5 generation=2→3
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none
+tick=7 note decode Instance 9 gets its pod on the pushed revision without a consult, since it serves nothing; the failed attempts of prefill Instances 0 and 1 are retargeted: their pods of the held revision go and new ones start on the pushed revision; the failed attempts of decode Instance 0 are retargeted: their pods of the held revision go and new ones start on the pushed revision
+tick=7 apply clock.advance by=5s now=t+1m55s
+tick=7 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v3 now=t+1m55s
+tick=7 apply member.capacityLost[oldRevision] component=engine instance=0 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m55s
+tick=7 apply member.capacityLost[newRevision] component=engine instance=0 revision=registry.example.com/runtime:v2 pods=1 gone now=t+1m55s
+tick=7 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+1m55s
+tick=7 apply member.capacityLost[oldRevision] component=engine instance=1 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m55s
+tick=7 apply member.capacityLost[newRevision] component=engine instance=1 revision=registry.example.com/runtime:v2 pods=1 gone now=t+1m55s
+tick=7 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+1m55s
+tick=7 apply member.capacityLost[oldRevision] component=decoder instance=0 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m55s
+tick=7 apply member.capacityLost[newRevision] component=decoder instance=0 revision=registry.example.com/runtime:v2 pods=1 gone now=t+1m55s
+tick=7 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v3 now=t+1m55s
+tick=7 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=18 serving=18 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Updating@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=7 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=8 serving=8 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Updating@f332566b]
+tick=7 pass cache=live generation=5
+tick=7 service create name=svc-a-engine-rev-e65039dd stage=coordination
+tick=7 service create name=svc-a-engine-rev-e65039dd-headless stage=coordination
+tick=7 service delete name=svc-a-engine-rev-46e64ada stage=coordination
+tick=7 service delete name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=7 service create name=svc-a-decoder-rev-e65039dd stage=coordination
+tick=7 service create name=svc-a-decoder-rev-e65039dd-headless stage=coordination
+tick=7 service delete name=svc-a-decoder-rev-46e64ada stage=coordination
+tick=7 service delete name=svc-a-decoder-rev-46e64ada-headless stage=coordination
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=7 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none
+tick=8 note the new pods of prefill Instances 0 and 1 are Ready and the old ones are gone; each stands on the new revision
+tick=8 apply clock.advance by=5s now=t+2m0s
+tick=8 apply member.readyOnTarget component=engine pods=1 now=t+2m0s
+tick=8 apply member.oldPodsGone component=engine instance=0 removed=0 now=t+2m0s
+tick=8 apply member.readyOnTarget component=engine pods=1 now=t+2m0s
+tick=8 apply member.oldPodsGone component=engine instance=1 removed=0 now=t+2m0s
+tick=8 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=2 updatedReady=2 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=8 pass cache=live generation=5
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=8 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=8 flush which=final result=written statusWrites=1 run=same groups=none
+tick=8 pass result=none
+tick=9 note the new pods of decode Instances 0 and 9 are Ready and the old ones are gone; each stands on the new revision; prefill Instances 2 and 3 get their replacement pods beside the old ones
+tick=9 apply clock.advance by=5s now=t+2m5s
+tick=9 apply member.readyOnTarget component=decoder pods=1 now=t+2m5s
+tick=9 apply member.oldPodsGone component=decoder instance=0 removed=0 now=t+2m5s
+tick=9 apply member.readyOnTarget component=decoder pods=1 now=t+2m5s
+tick=9 apply member.oldPodsGone component=decoder instance=9 removed=0 now=t+2m5s
+tick=9 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m5s
+tick=9 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m5s
+tick=9 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=2 updatedReady=2 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Updating@f332566b 3:Updating@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=9 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=2 updatedReady=2 rows=[0:Ready@e65039dd 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=9 pass cache=live generation=5
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=9 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=9 flush which=final result=written statusWrites=1 run=same groups=none
+tick=9 pass result=none
+tick=10 note the new pods of prefill Instances 2 and 3 are Ready and the old ones are gone; each stands on the new revision; decode Instance 1 gets its replacement pod beside its old one
+tick=10 apply clock.advance by=5s now=t+2m10s
+tick=10 apply member.readyOnTarget component=engine pods=1 now=t+2m10s
+tick=10 apply member.oldPodsGone component=engine instance=2 removed=1 now=t+2m10s
+tick=10 apply member.readyOnTarget component=engine pods=1 now=t+2m10s
+tick=10 apply member.oldPodsGone component=engine instance=3 removed=1 now=t+2m10s
+tick=10 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v3 now=t+2m10s
+tick=10 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=4 updatedReady=4 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=10 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=2 updatedReady=2 rows=[0:Ready@e65039dd 1:Updating@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=10 pass cache=live generation=5
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=10 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=10 flush which=final result=written statusWrites=1 run=same groups=none
+tick=10 pass result=none
+tick=11 note prefill Instances 4 and 5 get their replacement pods beside the old ones
+tick=11 apply clock.advance by=5s now=t+2m15s
+tick=11 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m15s
+tick=11 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m15s
+tick=11 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=4 updatedReady=4 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Updating@f332566b 5:Updating@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=11 pass cache=live generation=5
+tick=11 coordination conditions RolloutCoordinationReady=absent
+tick=11 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=11 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=11 flush which=final result=short-circuit
+tick=11 pass result=none
+tick=12 note the new pods of prefill Instances 4 and 5 are Ready and the old ones are gone; each stands on the new revision; the new pod of decode Instance 1 is Ready and its old one is gone; it stands on the new revision
+tick=12 apply clock.advance by=5s now=t+2m20s
+tick=12 apply member.readyOnTarget component=engine pods=1 now=t+2m20s
+tick=12 apply member.oldPodsGone component=engine instance=4 removed=1 now=t+2m20s
+tick=12 apply member.readyOnTarget component=engine pods=1 now=t+2m20s
+tick=12 apply member.oldPodsGone component=engine instance=5 removed=1 now=t+2m20s
+tick=12 apply member.readyOnTarget component=decoder pods=1 now=t+2m20s
+tick=12 apply member.oldPodsGone component=decoder instance=1 removed=1 now=t+2m20s
+tick=12 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=6 updatedReady=6 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=12 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=3 updatedReady=3 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=12 pass cache=live generation=5
+tick=12 coordination conditions RolloutCoordinationReady=absent
+tick=12 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=12 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=12 flush which=final result=written statusWrites=1 run=same groups=none
+tick=12 pass result=none
+tick=13 note prefill Instances 6 and 7 get their replacement pods beside the old ones; decode Instance 2 gets its replacement pod beside its old one
+tick=13 apply clock.advance by=5s now=t+2m25s
+tick=13 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m25s
+tick=13 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m25s
+tick=13 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v3 now=t+2m25s
+tick=13 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=6 updatedReady=6 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Updating@f332566b 7:Updating@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=13 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=3 updatedReady=3 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Updating@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=13 pass cache=live generation=5
+tick=13 coordination conditions RolloutCoordinationReady=absent
+tick=13 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=13 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=13 flush which=final result=short-circuit
+tick=13 pass result=none
+tick=14 note the new pods of prefill Instances 6 and 7 are Ready and the old ones are gone; each stands on the new revision
+tick=14 apply clock.advance by=5s now=t+2m30s
+tick=14 apply member.readyOnTarget component=engine pods=1 now=t+2m30s
+tick=14 apply member.oldPodsGone component=engine instance=6 removed=1 now=t+2m30s
+tick=14 apply member.readyOnTarget component=engine pods=1 now=t+2m30s
+tick=14 apply member.oldPodsGone component=engine instance=7 removed=1 now=t+2m30s
+tick=14 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=8 updatedReady=8 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=14 pass cache=live generation=5
+tick=14 coordination conditions RolloutCoordinationReady=absent
+tick=14 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=14 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=14 flush which=final result=written statusWrites=1 run=same groups=none
+tick=14 pass result=none
+tick=15 note the new pod of decode Instance 2 is Ready and its old one is gone; it stands on the new revision; prefill Instances 8 and 9 get their replacement pods beside the old ones
+tick=15 apply clock.advance by=5s now=t+2m35s
+tick=15 apply member.readyOnTarget component=decoder pods=1 now=t+2m35s
+tick=15 apply member.oldPodsGone component=decoder instance=2 removed=1 now=t+2m35s
+tick=15 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m35s
+tick=15 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m35s
+tick=15 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=8 updatedReady=8 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Updating@f332566b 9:Updating@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=15 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=4 updatedReady=4 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=15 pass cache=live generation=5
+tick=15 coordination conditions RolloutCoordinationReady=absent
+tick=15 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=15 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=15 flush which=final result=written statusWrites=1 run=same groups=none
+tick=15 pass result=none
+tick=16 note the new pods of prefill Instances 8 and 9 are Ready and the old ones are gone; each stands on the new revision; decode Instance 3 gets its replacement pod beside its old one
+tick=16 apply clock.advance by=5s now=t+2m40s
+tick=16 apply member.readyOnTarget component=engine pods=1 now=t+2m40s
+tick=16 apply member.oldPodsGone component=engine instance=8 removed=1 now=t+2m40s
+tick=16 apply member.readyOnTarget component=engine pods=1 now=t+2m40s
+tick=16 apply member.oldPodsGone component=engine instance=9 removed=1 now=t+2m40s
+tick=16 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v3 now=t+2m40s
+tick=16 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=10 updatedReady=10 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=16 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=4 updatedReady=4 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Updating@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=16 pass cache=live generation=5
+tick=16 coordination conditions RolloutCoordinationReady=absent
+tick=16 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=16 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=16 flush which=final result=written statusWrites=1 run=same groups=none
+tick=16 pass result=none
+tick=17 note prefill Instances 10 and 11 get their replacement pods beside the old ones
+tick=17 apply clock.advance by=5s now=t+2m45s
+tick=17 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m45s
+tick=17 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m45s
+tick=17 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=10 updatedReady=10 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Updating@f332566b 11:Updating@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=17 pass cache=live generation=5
+tick=17 coordination conditions RolloutCoordinationReady=absent
+tick=17 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=17 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=17 flush which=final result=short-circuit
+tick=17 pass result=none
+tick=18 note the new pods of prefill Instances 10 and 11 are Ready and the old ones are gone; each stands on the new revision; the new pod of decode Instance 3 is Ready and its old one is gone; it stands on the new revision
+tick=18 apply clock.advance by=5s now=t+2m50s
+tick=18 apply member.readyOnTarget component=engine pods=1 now=t+2m50s
+tick=18 apply member.oldPodsGone component=engine instance=10 removed=1 now=t+2m50s
+tick=18 apply member.readyOnTarget component=engine pods=1 now=t+2m50s
+tick=18 apply member.oldPodsGone component=engine instance=11 removed=1 now=t+2m50s
+tick=18 apply member.readyOnTarget component=decoder pods=1 now=t+2m50s
+tick=18 apply member.oldPodsGone component=decoder instance=3 removed=1 now=t+2m50s
+tick=18 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=12 updatedReady=12 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Ready@e65039dd 11:Ready@e65039dd 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=18 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=5 updatedReady=5 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=18 pass cache=live generation=5
+tick=18 coordination conditions RolloutCoordinationReady=absent
+tick=18 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=18 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=18 flush which=final result=written statusWrites=1 run=same groups=none
+tick=18 pass result=none
+tick=19 note prefill Instances 12 and 13 get their replacement pods beside the old ones; decode Instance 4 gets its replacement pod beside its old one
+tick=19 apply clock.advance by=5s now=t+2m55s
+tick=19 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m55s
+tick=19 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+2m55s
+tick=19 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v3 now=t+2m55s
+tick=19 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=12 updatedReady=12 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Ready@e65039dd 11:Ready@e65039dd 12:Updating@f332566b 13:Updating@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=19 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=5 updatedReady=5 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Updating@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=19 pass cache=live generation=5
+tick=19 coordination conditions RolloutCoordinationReady=absent
+tick=19 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=19 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=19 flush which=final result=short-circuit
+tick=19 pass result=none
+tick=20 note the new pods of prefill Instances 12 and 13 are Ready and the old ones are gone; each stands on the new revision
+tick=20 apply clock.advance by=5s now=t+3m0s
+tick=20 apply member.readyOnTarget component=engine pods=1 now=t+3m0s
+tick=20 apply member.oldPodsGone component=engine instance=12 removed=1 now=t+3m0s
+tick=20 apply member.readyOnTarget component=engine pods=1 now=t+3m0s
+tick=20 apply member.oldPodsGone component=engine instance=13 removed=1 now=t+3m0s
+tick=20 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=14 updatedReady=14 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Ready@e65039dd 11:Ready@e65039dd 12:Ready@e65039dd 13:Ready@e65039dd 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=20 pass cache=live generation=5
+tick=20 coordination conditions RolloutCoordinationReady=absent
+tick=20 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=20 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=20 flush which=final result=written statusWrites=1 run=same groups=none
+tick=20 pass result=none
+tick=21 note the new pod of decode Instance 4 is Ready and its old one is gone; it stands on the new revision; prefill Instances 14 and 15 get their replacement pods beside the old ones
+tick=21 apply clock.advance by=5s now=t+3m5s
+tick=21 apply member.readyOnTarget component=decoder pods=1 now=t+3m5s
+tick=21 apply member.oldPodsGone component=decoder instance=4 removed=1 now=t+3m5s
+tick=21 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+3m5s
+tick=21 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+3m5s
+tick=21 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=14 updatedReady=14 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Ready@e65039dd 11:Ready@e65039dd 12:Ready@e65039dd 13:Ready@e65039dd 14:Updating@f332566b 15:Updating@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=21 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=6 updatedReady=6 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=21 pass cache=live generation=5
+tick=21 coordination conditions RolloutCoordinationReady=absent
+tick=21 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=21 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=21 flush which=final result=written statusWrites=1 run=same groups=none
+tick=21 pass result=none
+tick=22 note the new pods of prefill Instances 14 and 15 are Ready and the old ones are gone; each stands on the new revision; decode Instance 5 gets its replacement pod beside its old one
+tick=22 apply clock.advance by=5s now=t+3m10s
+tick=22 apply member.readyOnTarget component=engine pods=1 now=t+3m10s
+tick=22 apply member.oldPodsGone component=engine instance=14 removed=1 now=t+3m10s
+tick=22 apply member.readyOnTarget component=engine pods=1 now=t+3m10s
+tick=22 apply member.oldPodsGone component=engine instance=15 removed=1 now=t+3m10s
+tick=22 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v3 now=t+3m10s
+tick=22 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=16 updatedReady=16 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Ready@e65039dd 11:Ready@e65039dd 12:Ready@e65039dd 13:Ready@e65039dd 14:Ready@e65039dd 15:Ready@e65039dd 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=22 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=6 updatedReady=6 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Updating@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=22 pass cache=live generation=5
+tick=22 coordination conditions RolloutCoordinationReady=absent
+tick=22 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=22 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=22 flush which=final result=written statusWrites=1 run=same groups=none
+tick=22 pass result=none
+tick=23 note prefill Instances 16 and 17 get their replacement pods beside the old ones
+tick=23 apply clock.advance by=5s now=t+3m15s
+tick=23 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+3m15s
+tick=23 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+3m15s
+tick=23 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=16 updatedReady=16 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Ready@e65039dd 11:Ready@e65039dd 12:Ready@e65039dd 13:Ready@e65039dd 14:Ready@e65039dd 15:Ready@e65039dd 16:Updating@f332566b 17:Updating@f332566b 18:Ready@f332566b 19:Ready@f332566b]
+tick=23 pass cache=live generation=5
+tick=23 coordination conditions RolloutCoordinationReady=absent
+tick=23 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=23 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=23 flush which=final result=short-circuit
+tick=23 pass result=none
+tick=24 note the new pods of prefill Instances 16 and 17 are Ready and the old ones are gone; each stands on the new revision; the new pod of decode Instance 5 is Ready and its old one is gone; it stands on the new revision
+tick=24 apply clock.advance by=5s now=t+3m20s
+tick=24 apply member.readyOnTarget component=engine pods=1 now=t+3m20s
+tick=24 apply member.oldPodsGone component=engine instance=16 removed=1 now=t+3m20s
+tick=24 apply member.readyOnTarget component=engine pods=1 now=t+3m20s
+tick=24 apply member.oldPodsGone component=engine instance=17 removed=1 now=t+3m20s
+tick=24 apply member.readyOnTarget component=decoder pods=1 now=t+3m20s
+tick=24 apply member.oldPodsGone component=decoder instance=5 removed=1 now=t+3m20s
+tick=24 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=18 updatedReady=18 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Ready@e65039dd 11:Ready@e65039dd 12:Ready@e65039dd 13:Ready@e65039dd 14:Ready@e65039dd 15:Ready@e65039dd 16:Ready@e65039dd 17:Ready@e65039dd 18:Ready@f332566b 19:Ready@f332566b]
+tick=24 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=7 updatedReady=7 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=24 pass cache=live generation=5
+tick=24 coordination conditions RolloutCoordinationReady=absent
+tick=24 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=24 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=24 flush which=final result=written statusWrites=1 run=same groups=none
+tick=24 pass result=none
+tick=25 note prefill Instances 18 and 19 get their replacement pods beside the old ones; decode Instance 6 gets its replacement pod beside its old one
+tick=25 apply clock.advance by=5s now=t+3m25s
+tick=25 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+3m25s
+tick=25 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 now=t+3m25s
+tick=25 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v3 now=t+3m25s
+tick=25 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=18 updatedReady=18 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Ready@e65039dd 11:Ready@e65039dd 12:Ready@e65039dd 13:Ready@e65039dd 14:Ready@e65039dd 15:Ready@e65039dd 16:Ready@e65039dd 17:Ready@e65039dd 18:Updating@f332566b 19:Updating@f332566b]
+tick=25 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=7 updatedReady=7 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Updating@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=25 pass cache=live generation=5
+tick=25 coordination conditions RolloutCoordinationReady=absent
+tick=25 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=25 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=25 flush which=final result=short-circuit
+tick=25 pass result=none
+tick=26 note the new pods of prefill Instances 18 and 19 are Ready and the old ones are gone; each stands on the new revision
+tick=26 apply clock.advance by=5s now=t+3m30s
+tick=26 apply member.readyOnTarget component=engine pods=1 now=t+3m30s
+tick=26 apply member.oldPodsGone component=engine instance=18 removed=1 now=t+3m30s
+tick=26 apply member.readyOnTarget component=engine pods=1 now=t+3m30s
+tick=26 apply member.oldPodsGone component=engine instance=19 removed=1 now=t+3m30s
+tick=26 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=20 updatedReady=20 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Ready@e65039dd 11:Ready@e65039dd 12:Ready@e65039dd 13:Ready@e65039dd 14:Ready@e65039dd 15:Ready@e65039dd 16:Ready@e65039dd 17:Ready@e65039dd 18:Ready@e65039dd 19:Ready@e65039dd]
+tick=26 pass cache=live generation=5
+tick=26 service delete name=svc-a-engine-rev-f332566b stage=coordination
+tick=26 service delete name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=26 coordination conditions RolloutCoordinationReady=absent
+tick=26 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=26 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=26 flush which=final result=written statusWrites=1 run=same groups=none
+tick=26 pass result=none
+tick=27 note the new pod of decode Instance 6 is Ready and its old one is gone; it stands on the new revision; every prefill Instance is on the new revision and the prefill side converges
+tick=27 apply clock.advance by=5s now=t+3m35s
+tick=27 apply member.readyOnTarget component=decoder pods=1 now=t+3m35s
+tick=27 apply member.oldPodsGone component=decoder instance=6 removed=1 now=t+3m35s
+tick=27 apply member.converged component=engine revision=registry.example.com/runtime:v3 now=t+3m35s
+tick=27 publish component=engine current=svc-a-engine-e65039dd update=svc-a-engine-e65039dd observedGeneration=3 replicas=20 ready=20 serving=20 updated=20 updatedReady=20 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd 10:Ready@e65039dd 11:Ready@e65039dd 12:Ready@e65039dd 13:Ready@e65039dd 14:Ready@e65039dd 15:Ready@e65039dd 16:Ready@e65039dd 17:Ready@e65039dd 18:Ready@e65039dd 19:Ready@e65039dd]
+tick=27 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=8 updatedReady=8 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=27 pass cache=live generation=5
+tick=27 coordination conditions RolloutCoordinationReady=absent
+tick=27 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=27 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=27 flush which=final result=written statusWrites=1 run=same groups=none
+tick=27 pass result=none
+tick=28 note decode Instance 7 gets its replacement pod beside its old one
+tick=28 apply clock.advance by=5s now=t+3m40s
+tick=28 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v3 now=t+3m40s
+tick=28 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=8 updatedReady=8 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Updating@f332566b 8:Ready@f332566b 9:Ready@e65039dd]
+tick=28 pass cache=live generation=5
+tick=28 coordination conditions RolloutCoordinationReady=absent
+tick=28 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=28 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=28 flush which=final result=short-circuit
+tick=28 pass result=none
+tick=29 note the pods started last pass are still coming up
+tick=29 apply clock.advance by=5s now=t+3m45s
+tick=29 pass cache=live generation=5
+tick=29 coordination conditions RolloutCoordinationReady=absent
+tick=29 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=29 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=29 flush which=final result=short-circuit
+tick=29 pass result=none
+tick=30 note the new pod of decode Instance 7 is Ready and its old one is gone; it stands on the new revision
+tick=30 apply clock.advance by=5s now=t+3m50s
+tick=30 apply member.readyOnTarget component=decoder pods=1 now=t+3m50s
+tick=30 apply member.oldPodsGone component=decoder instance=7 removed=1 now=t+3m50s
+tick=30 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=9 updatedReady=9 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@f332566b 9:Ready@e65039dd]
+tick=30 pass cache=live generation=5
+tick=30 coordination conditions RolloutCoordinationReady=absent
+tick=30 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=30 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=30 flush which=final result=written statusWrites=1 run=same groups=none
+tick=30 pass result=none
+tick=31 note decode Instance 8 gets its replacement pod beside its old one
+tick=31 apply clock.advance by=5s now=t+3m55s
+tick=31 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v3 now=t+3m55s
+tick=31 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=9 updatedReady=9 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Updating@f332566b 9:Ready@e65039dd]
+tick=31 pass cache=live generation=5
+tick=31 coordination conditions RolloutCoordinationReady=absent
+tick=31 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=31 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=31 flush which=final result=short-circuit
+tick=31 pass result=none
+tick=32 note the pods started last pass are still coming up
+tick=32 apply clock.advance by=5s now=t+4m0s
+tick=32 pass cache=live generation=5
+tick=32 coordination conditions RolloutCoordinationReady=absent
+tick=32 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=32 revisions component=decoder ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=32 flush which=final result=short-circuit
+tick=32 pass result=none
+tick=33 note the new pod of decode Instance 8 is Ready and its old one is gone; it stands on the new revision
+tick=33 apply clock.advance by=5s now=t+4m5s
+tick=33 apply member.readyOnTarget component=decoder pods=1 now=t+4m5s
+tick=33 apply member.oldPodsGone component=decoder instance=8 removed=1 now=t+4m5s
+tick=33 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=10 updatedReady=10 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd]
+tick=33 pass cache=live generation=5
+tick=33 service delete name=svc-a-decoder-rev-f332566b stage=coordination
+tick=33 service delete name=svc-a-decoder-rev-f332566b-headless stage=coordination
+tick=33 coordination conditions RolloutCoordinationReady=absent
+tick=33 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=33 revisions component=decoder ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=33 flush which=final result=written statusWrites=1 run=same groups=none
+tick=33 pass result=none
+tick=34 note every decode Instance is on the new revision and the decode side converges
+tick=34 apply clock.advance by=5s now=t+4m10s
+tick=34 apply member.converged component=decoder revision=registry.example.com/runtime:v3 now=t+4m10s
+tick=34 publish component=decoder current=svc-a-decoder-e65039dd update=svc-a-decoder-e65039dd observedGeneration=3 replicas=10 ready=10 serving=10 updated=10 updatedReady=10 rows=[0:Ready@e65039dd 1:Ready@e65039dd 2:Ready@e65039dd 3:Ready@e65039dd 4:Ready@e65039dd 5:Ready@e65039dd 6:Ready@e65039dd 7:Ready@e65039dd 8:Ready@e65039dd 9:Ready@e65039dd]
+tick=34 pass cache=live generation=5
+tick=34 coordination conditions RolloutCoordinationReady=absent
+tick=34 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=34 revisions component=decoder ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=34 flush which=final result=short-circuit
+tick=34 pass result=none
+tick=35 note a quiet pass on the settled service
+tick=35 apply clock.advance by=5s now=t+4m15s
+tick=35 pass cache=live generation=5
+tick=35 coordination conditions RolloutCoordinationReady=absent
+tick=35 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=35 revisions component=decoder ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=35 flush which=final result=short-circuit
+tick=35 pass result=none

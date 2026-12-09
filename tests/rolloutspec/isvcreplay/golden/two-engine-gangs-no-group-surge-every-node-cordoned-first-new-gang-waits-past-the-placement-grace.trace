@@ -1,0 +1,87 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=1 note A settled service: 2 engine gangs serve version 1 and nothing rolls.
+tick=1 apply clock.advance by=15s now=t+15s
+tick=1 pass cache=live generation=1
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note Every node is cordoned, and the operator pushes version 2. The pass carries the new template to the engine replica.
+tick=2 apply clock.advance by=5s now=t+20s
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+20s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=2 pass cache=live generation=2
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 flush which=final result=written statusWrites=1 run=same groups=none
+tick=2 pass result=none
+tick=3 note The engine side builds the replacement of gang 0 as a row of its own at index 2. The scheduler finds no node for it, and its row names the wait Unschedulable. Both old gangs keep serving version 1.
+tick=3 apply clock.advance by=2s now=t+22s
+tick=3 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 replacement=2 waiting=Unschedulable now=t+22s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Creating@nil]
+tick=3 pass cache=live generation=2
+tick=3 service create name=svc-a-engine-rev-46e64ada stage=coordination
+tick=3 service create name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note 60 seconds on the wait stands. Both old gangs serve version 1.
+tick=4 apply clock.advance by=1m0s now=t+1m22s
+tick=4 pass cache=live generation=2
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note 119 seconds after the wait showed, 1 second short of the placement grace, nothing has changed.
+tick=5 apply clock.advance by=59s now=t+2m21s
+tick=5 pass cache=live generation=2
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none
+tick=6 note The placement grace of 2 minutes has passed. The engine side ends the try as the cluster's doing: gang 0 and its replacement row read Failed with reason Unschedulable. No retry record is written, and gang 0 still serves version 1.
+tick=6 apply clock.advance by=2s now=t+2m23s
+tick=6 apply member.failed component=engine index=0 phase=Failed reason=Unschedulable now=t+2m23s
+tick=6 apply member.failed component=engine index=2 phase=Failed reason=Unschedulable now=t+2m23s
+tick=6 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Failed@nil]
+tick=6 pass cache=live generation=2
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none
+tick=7 note The refused replacement gang is being torn down. Both old gangs keep serving version 1.
+tick=7 apply clock.advance by=1s now=t+2m24s
+tick=7 pass cache=live generation=2
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none
+tick=8 note The replacement gang is gone. Gang 0 reads Ready on version 1 again, and no retry record counts the ended try.
+tick=8 apply clock.advance by=2s now=t+2m26s
+tick=8 apply member.surgeFailed component=engine index=0 revision=registry.example.com/runtime:v2 replacement=2 reason=Unschedulable now=t+2m26s
+tick=8 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=8 pass cache=live generation=2
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=8 flush which=final result=short-circuit
+tick=8 pass result=none
+tick=9 note The engine side starts a fresh surge for gang 0: the wait was the cluster's doing, so no backoff holds the roll. The new replacement gang finds no node either.
+tick=9 apply clock.advance by=2s now=t+2m28s
+tick=9 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 replacement=2 waiting=Unschedulable now=t+2m28s
+tick=9 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Creating@nil]
+tick=9 pass cache=live generation=2
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=9 flush which=final result=short-circuit
+tick=9 pass result=none
+tick=10 note 30 seconds on the second wait stands. Both old gangs serve version 1, and version 2 has no serving pod.
+tick=10 apply clock.advance by=30s now=t+2m58s
+tick=10 pass cache=live generation=2
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=10 flush which=final result=short-circuit
+tick=10 pass result=none

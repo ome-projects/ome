@@ -1,0 +1,44 @@
+# A surge replacement never comes up and the roll is ended, leaving the row Failed
+# with its source still serving. A corrective edit names a revision the held
+# block does not deny, so the surge re-commits at the new target.
+scenario: failed-corrective-surge
+arrows:
+  - T-ready-surge
+  - T-surge-stuck
+  - T-failed-corrective-surge
+cells:
+  - instance/Failed/spec.revision/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the source becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: the pod template changes, so the rollout surges a replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement is still booting two minutes on, which is longer than the grace but proves nothing on its own
+    events:
+      - clock.advance: 2m
+  - tick: 5
+    note: the pull wedges on a replacement already older than the grace, so the escalation disposes the surge
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, ordinal: 1}, message: "manifest unknown"}
+  - tick: 6
+    note: the operator corrects the image, and the surge re-commits at the revision the held block does not name
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v3}

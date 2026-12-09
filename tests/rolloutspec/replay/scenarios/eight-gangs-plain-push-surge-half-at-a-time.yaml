@@ -1,0 +1,150 @@
+# Eight gangs of two pushed under SurgeThenDrain, surge budget 50%, four of eight: four whole
+# replacement gangs at a time in two batches, never more than twelve gangs.
+scenario: eight-gangs-plain-push-surge-half-at-a-time
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-surgedrain-gang-complete
+  - T-gangtarget-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/SurgeDrain/pod.deleted[source]/before
+  - instance/Update/GangSurgeTarget/pod.deleted[source]/before
+  - instance/Update/GangSurgeTarget/endpoint.rotationOut[source]/before
+initial:
+  spec:
+    replicas: 8
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "50%"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, ready: true, serving: true}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, ready: true, serving: true}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 2, runner: worker, ready: true, serving: true}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 3, runner: worker, ready: true, serving: true}
+    - {index: 4, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 4, runner: worker, ready: true, serving: true}
+    - {index: 5, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 5, runner: worker, ready: true, serving: true}
+    - {index: 6, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 6, runner: worker, ready: true, serving: true}
+    - {index: 7, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 7, runner: worker, ready: true, serving: true}
+timeline:
+  - tick: 1
+    note: all eight gangs of two members serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; a gang cannot surge inside its own index, so the surge budget of 50% lets gangs 0, 1, 2 and 3 claim the lowest free index each and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the members of the replacement gangs at indexes 8, 9, 10 and 11 are created on the pass after the claim
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the replacement gangs at indexes 8, 9, 10 and 11 report Ready and the leaders enter rotation, so gangs 0, 1, 2 and 3 advance to the drain and leave the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 8, runner: leader}}
+      - pod.ready[target]: {pod: {index: 8, runner: worker}}
+      - pod.ready[target]: {pod: {index: 9, runner: leader}}
+      - pod.ready[target]: {pod: {index: 9, runner: worker}}
+      - pod.ready[target]: {pod: {index: 10, runner: leader}}
+      - pod.ready[target]: {pod: {index: 10, runner: worker}}
+      - pod.ready[target]: {pod: {index: 11, runner: leader}}
+      - pod.ready[target]: {pod: {index: 11, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 8, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 9, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 10, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 11, runner: leader}}
+  - tick: 5
+    note: the leaders of gangs 0, 1, 2 and 3 leave rotation, which is the guard the drain waits on, so the whole source gangs are deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 3, runner: leader}}
+  - tick: 6
+    note: the source pods of gangs 0, 1, 2 and 3 are gone, so the source rows are removed and the replacement indexes 8, 9, 10 and 11 are the Instances
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 3, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 3, runner: worker}}
+  - tick: 7
+    note: the budget is free again, so gangs 4, 5, 6 and 7 claim the lowest free index
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: the members of the replacement gangs at indexes 0, 1, 2 and 3 are created on the pass after the claim
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the replacement gangs at indexes 0, 1, 2 and 3 report Ready and the leaders enter rotation, so gangs 4, 5, 6 and 7 advance to the drain and leave the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, runner: leader}}
+      - pod.ready[target]: {pod: {index: 0, runner: worker}}
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - pod.ready[target]: {pod: {index: 3, runner: leader}}
+      - pod.ready[target]: {pod: {index: 3, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, runner: leader}}
+  - tick: 10
+    note: the leaders of gangs 4, 5, 6 and 7 leave rotation, which is the guard the drain waits on, so the whole source gangs are deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 5, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 6, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 7, runner: leader}}
+  - tick: 11
+    note: the source pods of gangs 4, 5, 6 and 7 are gone, so the source rows are removed and the replacement indexes 0, 1, 2 and 3 are the Instances
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 4, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 5, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 5, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 6, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 6, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 7, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 7, runner: worker}}
+  - tick: 12
+    note: a quiet pass; every gang serves version 2 at its replacement index and nothing is held
+    events:
+      - clock.advance: 5s

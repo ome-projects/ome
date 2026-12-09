@@ -1,0 +1,47 @@
+scenario: waiting-group-keeps-waiting-when-its-new-pods-leave-readiness
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.surgePodCreated/before
+  - coordination/Waiting/member.capacityLost[newRevision]/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/ScalingDown/member.converged/before
+intentional: >-
+  the phase counts the Instance rows on the target revision and reads the
+  pods only for their readiness: two engines are rebuilt on version 2 in
+  one pass with their pods not Ready, so the group reads Waiting; both
+  pods then disappear while their rows keep version 2, and the group keeps
+  Waiting with 2 Instances updated and 0 of them Ready instead of returning
+  to Surging, which it reads only when no row is counted on the target;
+  the pods rebuilt and Ready move it on to ScalingDown and the promotion
+  to Idle
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed and both Instances are rebuilt on it in the same pass with their pods not Ready; the group enters at Waiting
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 3
+    note: both version 2 pods disappear while their rows keep version 2; the replica publishes 2 updated and 0 updatedReady and the group keeps Waiting
+    events:
+      - member.capacityLost[newRevision]: {component: engine, gone: true}
+  - tick: 4
+    note: the pods are rebuilt and Ready with no old pod left; the group reads ScalingDown
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 5
+    note: the replica promotes its current revision; the group reads Idle
+    events:
+      - member.converged: {component: engine}

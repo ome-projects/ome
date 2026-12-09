@@ -1,0 +1,169 @@
+# Four single-pod Instances serve version 1 under SurgeThenDrain with maxSurge 1 and maxUnavailable 1.
+# Version 2 is pushed and its first pod breaks: a runner that exits after Ready. The roll holds on a retry record with the reason in the status.
+# The operator switches the strategy to RecreatePod while the roll is held,
+# then pushes version 3, the fix. The broken pod is deleted, nothing of version 2 is created again,
+# every Instance is rebuilt in turn under RecreatePod and ends on version 3 with nothing held.
+scenario: four-instances-surge-to-recreate-held-by-a-runner-that-exits-after-ready-then-fixed
+arrows:
+  - T-ready-surge
+  - T-ready-recreate
+  - T-drain-ready
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Ready/spec.strategy/before
+  - instance/Ready/spec.revision/before
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "every Instance serves version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 is pushed; Instance 0 surges a replacement, the push's first pod"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the replacement reports ContainersReady"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 4
+    note: "the replacement reports Ready and enters rotation, so the source leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: "the source leaves rotation and is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 6
+    note: "the source is gone, so Instance 0 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 7
+    note: "the runner exits after Ready and crash-loops; the Instance no longer serves, so the budget holds the next start"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: "Error"}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+  - tick: 8
+    note: "the hold names the budget: Instance 0 is not serving"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "the operator switches the update strategy from SurgeThenDrain to RecreatePod while the roll is held"
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {strategy: RecreatePod}
+  - tick: 10
+    note: "the roll stays held under the new strategy"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the fix push lands under RecreatePod; Instance 0 is taken first and leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 12
+    note: "the crashing pod of Instance 0 leaves rotation, so it is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 13
+    note: "the crashing pod is gone, so Instance 0 is rebuilt on version 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 14
+    note: "the rebuilt pod of Instance 0 reports Ready and enters rotation, so it promotes on version 3"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 15
+    note: "with the published counters caught up, the budget admits Instance 1, so its pod leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "the pod of Instance 1 leaves rotation, so it is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 17
+    note: "the old pod is gone, so Instance 1 is rebuilt on version 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 18
+    note: "the rebuilt pod of Instance 1 reports Ready and enters rotation, so it promotes on version 3"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 19
+    note: "with the published counters caught up, the budget admits Instance 2, so its pod leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: "the pod of Instance 2 leaves rotation, so it is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 21
+    note: "the old pod is gone, so Instance 2 is rebuilt on version 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 22
+    note: "the rebuilt pod of Instance 2 reports Ready and enters rotation, so it promotes on version 3"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 23
+    note: "with the published counters caught up, the budget admits Instance 3, so its pod leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: "the pod of Instance 3 leaves rotation, so it is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 25
+    note: "the old pod is gone, so Instance 3 is rebuilt on version 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 26
+    note: "the rebuilt pod of Instance 3 reports Ready and enters rotation, so it promotes on version 3"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 27
+    note: "a quiet pass; every Instance serves version 3 and nothing is held"
+    events:
+      - clock.advance: 5s

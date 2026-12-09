@@ -1,0 +1,70 @@
+# One Instance serves and the operator asks it off its node under a move
+# deadline of five minutes and a placement grace of one minute. The
+# replacement finds no node, so after the grace its row is written Failed
+# with the move kept, and the move waits for its deadline with the source
+# still serving. Half a minute before the deadline the manager restarts and
+# waits 60s for the leader Lease. The deadline passed during the wait, so
+# the new manager's first pass closes the move: the source is restored on
+# its node and the replacement's index is retired.
+scenario: manager-restart-held-move-deadline-elapses-during-the-lease-wait
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-failedmigratetarget-expired
+  - T-migrate-deadline-restore
+cells:
+  - instance/Failed/MigrateTarget/ctrl.crash/boundary@T-failedmigratetarget-expired
+intentional: >-
+  the move's deadline is on its record, so a restart that outlives it ends
+  the move on the new manager's first pass; the source, which never stopped
+  serving, is restored as Ready and the unplaced replacement is removed by
+  the scale-down that follows
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    migrationMode: Auto
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 5m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 1m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: "the index is planned and no row exists, so the Create pass opens the attempt"
+  - tick: 2
+    note: "the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node"
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: "the operator asks the Instance off node-0; the request is admitted with a five-minute deadline and the pair is established"
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: "the scheduler finds the replacement no node off node-0, so the hold is recorded on the replacement's row"
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1}}
+  - tick: 5
+    note: "the hold outlasts the placement grace, so the replacement's row is written Failed with the move kept while the source keeps serving"
+    events:
+      - clock.advance: 2m
+  - tick: 6
+    note: "two and a half minutes on, half a minute before the move's deadline, nothing has changed and the pass writes nothing"
+    events:
+      - clock.advance: 2m30s
+  - tick: 7
+    note: "the manager restarts and waits 60s for the leader Lease; the deadline passed during the wait, so the new manager's first pass closes the move, restores the source as Ready on node-0 and frees the replacement's index"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 8
+    note: "the freed index is beyond the desired count, so the scale-down retires it and deletes the unplaced pod"
+  - tick: 9
+    note: "the unplaced pod is gone, so the retired row leaves the owner's status and one Ready Instance remains"
+    events:
+      - pod.deleted[source]: {pod: {index: 1}}

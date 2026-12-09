@@ -1,0 +1,167 @@
+scenario: gen-pd-batch-six-two-recreate-three-one-slow-decode-rollback-prefill-first
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/ScalingDown/member.readyOnTarget/before
+  - coordination/ScalingDown/member.surgePodCreated/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+intentional: >-
+  An operator pushes version 2 on 6 prefill and 2 decode pods by changing one
+  annotation on both templates. Both sides rebuild their pods with RecreatePod,
+  3 prefill and 1 decode at a time (their own maxUnavailable 3 of 6 and 1 of 2),
+  in one rollingUpdate group over engine and decoder that names maxUnavailable
+  50 percent, above both sides' steps. The operator's settings name no side
+  first, as the chart ships them. The decode pods start late: a new decode pod
+  is Ready 9 ticks (45 seconds) after its create, and a new prefill pod after 4
+  ticks (20 seconds). When the first replacement serves (the 3 prefill pods of
+  batch 1, while the decode pod of batch 1 still starts) the operator sets both
+  templates back to version 1. The 3 prefill and 1 decode that never left
+  version 1 keep serving; the rest move back in one batch a side and every pod
+  ends on version 1. In this walk the prefill controller acts one pass before
+  the decode controller in every batch. Where an Instance moves off the middle
+  revision, the walk names the leaving pods' revision by its ControllerRevision
+  name, since every revision shares the image and the image alone names no
+  revision. The old pod goes down before its replacement starts, as drain-first
+  orders it. The stand-in stages what the gate admits. The gate probe asks the
+  engine's own update gate about each side's next start on every tick. Every
+  staged start was admitted on the tick before, and every side left still was
+  held.
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 3}}}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1, env: [{name: TEST_STARTUP_DELAY, value: "40"}], updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: "50%"}
+  config: {requeue: 10s, parkedRequeue: 1m, ratioTolerancePercent: 5}
+  replicas:
+    engine: {nodeName: node-a}
+    decoder: {nodeName: node-b}
+timeline:
+  - tick: 1
+    note: "The service is settled. 6 prefill pods and 2 decode pods serve version 1, and the group is first seen Idle."
+  - tick: 2
+    note: "An operator pushes version 2 on both templates by changing one annotation on each. The steps are 3 prefill and 1 decode a batch. The group reads Surging."
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: "v2"}, decoder: {perm.test/rev: "v2"}}}
+  - tick: 3
+    note: "The run opens and records the plan. No pod goes down before the record."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Batch 1 starts. prefill Instances 0, 1 and 2 go down, and their new pods start. The decode side's controller acts on the next pass. Version 2 serves on 0 prefill and 0 decode pods."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 5
+    note: "The decode side follows one pass behind. decode Instance 0 goes down, and its new pod starts. Version 2 serves on 0 prefill and 0 decode pods."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 6
+    note: "Nothing changes while the new pods start. Version 2 serves on 0 prefill and 0 decode pods."
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "Nothing changes while the new pods start. Version 2 serves on 0 prefill and 0 decode pods."
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "The new pods of prefill Instances 0, 1 and 2 are Ready and serve version 2. Version 2 serves on 3 prefill and 0 decode pods."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 9
+    note: "The first replacement serves, so the operator sets both templates back to version 1 while decode Instance 0 still starts toward version 2. Version 1 serves on 3 prefill and 1 decode pods."
+    events:
+      - clock.advance: 5s
+      - member.rollback: {component: engine}
+      - member.rollback: {component: decoder}
+  - tick: 10
+    note: "The run reads the new target; nothing moves on this pass."
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "The way back starts. prefill Instances 0, 1, 2 go down, and their new pods start. The decode side's controller acts on the next pass. Version 1 serves on 3 prefill and 1 decode pods."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 0, gone: true, image: svc-a-engine-0b6ec1f4}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost: {component: engine, index: 1, gone: true, image: svc-a-engine-0b6ec1f4}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost: {component: engine, index: 2, gone: true, image: svc-a-engine-0b6ec1f4}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 12
+    note: "The decode side follows one pass behind. decode Instance 0 goes down, and its new pod starts. Version 1 serves on 3 prefill and 1 decode pods."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 0, gone: true, image: svc-a-decoder-bb20c8bb}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 13
+    note: "Nothing changes while the new pods start. Version 1 serves on 3 prefill and 1 decode pods."
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "Nothing changes while the new pods start. Version 1 serves on 3 prefill and 1 decode pods."
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "The new pods of prefill Instances 0, 1, 2 are Ready and serve version 1. Version 1 serves on 6 prefill and 1 decode pods."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.converged: {component: engine}
+  - tick: 16
+    note: "Nothing changes while the new pods start. Version 1 serves on 6 prefill and 1 decode pods."
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: "Nothing changes while the new pods start. Version 1 serves on 6 prefill and 1 decode pods."
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: "Nothing changes while the new pods start. Version 1 serves on 6 prefill and 1 decode pods."
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: "Nothing changes while the new pods start. Version 1 serves on 6 prefill and 1 decode pods."
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: "Nothing changes while the new pods start. Version 1 serves on 6 prefill and 1 decode pods."
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: "The new pod of decode Instance 0 is Ready and serves version 1. Version 1 serves on 6 prefill and 2 decode pods."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.converged: {component: decoder}
+  - tick: 22
+    note: "A quiet pass on the settled service."
+    events:
+      - clock.advance: 5s

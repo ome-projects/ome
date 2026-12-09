@@ -1,0 +1,28 @@
+scenario: reference-engines-canary-drain3-forty-with-four-routers-no-rollout-group-engine-scaled-down-to-thirty-nine
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  a reference shape seen whole: 40 engine Instances drain-first at
+  maxUnavailable 3%, 4 router Instances surging at maxSurge 10%; the service
+  declares no rollout group; the engine side is scaled from 40 to 39 at steady
+  state; the highest Instance goes and the survivors keep their pods and keep
+  serving; no side falls below its serving minimum and no side runs more pods
+  than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 40, image: registry.example.com/runtime:v1}
+      router: {replicas: 4, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 40 engine, 4 router pods serve version 1
+  - tick: 2
+    note: the operator scales the engine side from 40 to 39 at steady state; the highest Instance goes
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 39}
+  - tick: 3
+    note: a pass on the settled service
+    events:
+      - clock.advance: 5s

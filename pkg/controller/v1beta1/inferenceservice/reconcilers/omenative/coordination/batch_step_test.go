@@ -686,6 +686,7 @@ func batchGroupPhaseUnder(policy v1beta1.CoordinationPolicy, members map[v1beta1
 }
 
 // Increasing or decreasing the prefill count changes how many starts fit in the current batch.
+// Cells: coordination/ScalingDown/spec.replicas[up]/before, coordination/ScalingDown/spec.replicas[down]/before, coordination/Shifting/spec.replicas[up]/before, coordination/Shifting/spec.replicas[down]/before
 func TestEvaluateUpdateGate_BatchStepReadsTheStepFromTheResizedCount(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
@@ -735,6 +736,8 @@ func TestEvaluateUpdateGate_BatchStepReadsTheStepFromTheResizedCount(t *testing.
 // the new version is Ready and the old ones still serve, so the group reads
 // ScalingDown, and the prefill side's next start waits for the decode
 // side's second batch while the decode side's own next start is admitted.
+//
+// Cells: coordination/ScalingDown/ratio.batchWait[previousBatch]/before
 func TestEvaluateUpdateGate_BatchStepHoldsBetweenBatchesWhileTheGroupReadsScalingDown(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
@@ -2308,6 +2311,41 @@ func TestPrefillRetryWaitsForOtherStartsInItsGroup(t *testing.T) {
 			wait := "batch 2 waits for " + string(tc.waitFor) + " batch 1"
 			if allowed || gate != tc.wantGate || !strings.Contains(reason, wait) {
 				t.Errorf("prefill retry allowed=%t, gate=%s, reason=%q, want %s and %q", allowed, gate, reason, tc.wantGate, wait)
+			}
+		})
+	}
+}
+
+func TestDecoderFirstWalksTheServiceBatches(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		prefills, decoders int32
+		budget             string
+		surging, blueGreen bool
+		serving            string
+	}{
+		{12, 12, "10%", true, false, "0:2 2:2 2:4 4:4 4:6 6:6 6:8 8:8 8:10 10:10 10:12 12:12"},
+		{12, 8, "20%", false, true, "0:2 3:2 3:4 6:4 6:6 9:6 9:8 12:8"},
+		{6, 4, "100%", true, true, "0:1 2:1 2:2 4:2 4:3 5:3 5:4 6:4"},
+		{5, 5, "100%", false, true, "0:2 2:2 2:4 4:4 4:5 5:5"},
+		{1, 1, "100%", false, true, "0:1 1:1"},
+	} {
+		t.Run(fmt.Sprintf("%d-prefills-%d-decoders", test.prefills, test.decoders), func(t *testing.T) {
+			group := batchGroupFixture{blueGreen: test.blueGreen, tolerance: ptr.To(int32(20))}
+			engine := batchMemberFixture{desired: test.prefills, step: test.budget, strategy: v1beta1.UpdateStrategyRecreatePod}
+			mechanism := workloadtypes.UpdateStrategyRecreatePod
+			if test.surging {
+				engine.step, engine.surge, engine.strategy = "0", test.budget, v1beta1.UpdateStrategySurgeThenDrain
+				mechanism = workloadtypes.UpdateStrategySurgeThenDrain
+				if !test.blueGreen {
+					group.maxSurge = test.budget
+				}
+			}
+			decoder := engine
+			decoder.desired = test.decoders
+			rounds, stalled := driveBatchRoll(t, group, engine, decoder, mechanism, keepRatioDecoderFirst(20))
+			if got := pictures(rounds); stalled || got != test.serving {
+				t.Fatalf("serving prefills and decoders after each round: got %s, want %s", got, test.serving)
 			}
 		})
 	}

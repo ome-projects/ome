@@ -87,6 +87,8 @@ func creatingInstance(deadline time.Time) []types.InstanceStatus {
 // the row is not failed — the hold is recorded as the operation's
 // Waiting token and the scheduler's message lands on LastFailure, so
 // `kubectl describe` names the constraint that has no placement.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulablePodRecordsHold(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingInstance(now.Add(30 * time.Minute)))
@@ -117,6 +119,8 @@ func TestEscalation_UnschedulablePodRecordsHold(t *testing.T) {
 // TestEscalation_UnschedulableHoldIsEdgeTriggered: a pod queued for
 // hours re-derives the same token and message every pass, so the second
 // pass writes nothing.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableHoldIsEdgeTriggered(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingInstance(now.Add(30 * time.Minute)))
@@ -148,6 +152,8 @@ func TestEscalation_UnschedulableHoldIsEdgeTriggered(t *testing.T) {
 // TestEscalation_UnschedulableHoldClearedOnSchedule: once the scheduler
 // places the pod the hold is gone, so the token is cleared and the
 // deadline clock restarts.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableHoldClearedOnSchedule(t *testing.T) {
 	now := time.Now()
 	insts := creatingInstance(now.Add(30 * time.Minute))
@@ -177,6 +183,8 @@ func TestEscalation_UnschedulableHoldClearedOnSchedule(t *testing.T) {
 // configured grace the attempt ends. The evidence names the scheduler's
 // message and the revision keeps a clean retry ladder — no placement is
 // something no corrected revision can fix.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulablePastGraceFailsEnvironmentCaused(t *testing.T) {
 	now := time.Now()
 	insts := creatingInstance(now.Add(30 * time.Minute))
@@ -211,6 +219,8 @@ func TestEscalation_UnschedulablePastGraceFailsEnvironmentCaused(t *testing.T) {
 // unconfigured an unplaceable pod waits for an operator. The parked
 // deadline (already elapsed here, stamped before the park landed) must
 // not fail it either.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableWithoutGraceNeverEscalates(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingInstance(now.Add(-time.Hour)))
@@ -232,6 +242,8 @@ func TestEscalation_UnschedulableWithoutGraceNeverEscalates(t *testing.T) {
 // measured from the PodScheduled transition, not from pod creation, so a
 // pod that only just became unplaceable is still inside a grace shorter
 // than its own age.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGraceRunsFromCondition(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingInstance(now.Add(30 * time.Minute)))
@@ -282,6 +294,8 @@ func gatedPasses(t *testing.T, clock *clocktesting.FakeClock, input types.Reconc
 // grace runs from the pass that first sees the refusal. That pass records
 // its time as the attempt's placement wait, and the Instance is failed
 // eleven minutes later, not the moment its pod is admitted.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGatedPodGraceRunsFromTheVerdict(t *testing.T) {
 	now := time.Now()
 	clock := clocktesting.NewFakeClock(now)
@@ -328,6 +342,8 @@ func TestEscalation_UnschedulableGatedPodGraceRunsFromTheVerdict(t *testing.T) {
 // of the wait cannot live there. The attempt's placement wait carries the
 // start instead. OME still holds the repair nine minutes on and fails it
 // once the ten minute grace has passed.
+//
+// Cells: instance/Restart/Drain/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGatedRestartKeepsTheExitAndFailsPastGrace(t *testing.T) {
 	now := time.Now()
 	clock := clocktesting.NewFakeClock(now)
@@ -373,6 +389,8 @@ func TestEscalation_UnschedulableGatedRestartKeepsTheExitAndFailsPastGrace(t *te
 // leader and a worker waits two hours behind a queue's gate. On admission
 // the scheduler binds the leader first, and the worker still reads "waiting
 // for gang sibling". The pass records the worker's hold and fails nothing.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGatedGangWorkerIsHeldOnAdmission(t *testing.T) {
 	now := time.Now()
 	created := now.Add(-2 * time.Hour)
@@ -419,6 +437,8 @@ func TestEscalation_UnschedulableGatedGangWorkerIsHeldOnAdmission(t *testing.T) 
 // placement wait in one write. It also writes the scheduler's record, unless
 // the row keeps a container's exit record on LastFailure. The next two
 // passes write nothing.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGatedHoldIsEdgeTriggered(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -490,6 +510,8 @@ func queuedPod(name string, created time.Time) *corev1.Pod {
 // the recorded start, and the ten minute grace starts again at the second
 // refusal. OME still holds the Instance nine minutes on and fails it eleven
 // minutes on.
+//
+// Cells: instance/Create/CreatePods/pod.schedulingGated/before
 func TestEscalation_UnschedulableGatedRequeueStartsAFreshGrace(t *testing.T) {
 	now := time.Now()
 	clock := clocktesting.NewFakeClock(now)
@@ -532,6 +554,8 @@ func TestEscalation_UnschedulableGatedRequeueStartsAFreshGrace(t *testing.T) {
 // scheduler refuses the leader. The leader's grace runs from the first pass
 // that sees the refusal, though the worker still waits behind the gate. OME
 // still holds the Instance nine minutes on and fails it eleven minutes on.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableBesideAQueuedMemberFailsPastGrace(t *testing.T) {
 	now := time.Now()
 	clock := clocktesting.NewFakeClock(now)
@@ -568,6 +592,8 @@ func TestEscalation_UnschedulableBesideAQueuedMemberFailsPastGrace(t *testing.T)
 // minute grace. Its PodScheduled time is the scheduler's refusal, so the
 // first pass that sees it fails the attempt, and no placement wait is
 // recorded for it.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableUngatedPodKeepsItsConditionTime(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingInstance(now.Add(30 * time.Minute)))
@@ -590,6 +616,8 @@ func TestEscalation_UnschedulableUngatedPodKeepsItsConditionTime(t *testing.T) {
 // TestReconcileGatedDeadlines_ParksUnschedulableInstance: the scheduler
 // hold parks the InstanceReadyTimeout clock exactly as a quota block
 // does, and releasing it restarts the clock from that point.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestReconcileGatedDeadlines_ParksUnschedulableInstance(t *testing.T) {
 	now := time.Now()
 	insts := []types.InstanceStatus{{
@@ -625,6 +653,8 @@ func TestReconcileGatedDeadlines_ParksUnschedulableInstance(t *testing.T) {
 // operation and its deadline live on the SOURCE, so the source's clock
 // must park on the surge row's hold, whichever member the gang scheduler
 // rejected.
+//
+// Cells: instance/Update/Surge/pod.unschedulable[target]/before, instance/Update/GangSurgeTarget/pod.unschedulable[target]/before
 func TestReconcileGatedDeadlines_ParksUnschedulableGangSurgeSource(t *testing.T) {
 	now := time.Now()
 	surge := int32(1)
@@ -684,6 +714,8 @@ func migrationPair(deadline time.Time) []types.InstanceStatus {
 // row whose own pod cannot be placed — the surge — and the serving
 // source is left untouched, since stamping a wait onto a healthy
 // serving replica would be a status lie.
+//
+// Cells: instance/Migrate/CreateSurge/pod.unschedulable[target]/before, instance/Migrate/SurgeTarget/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableMigrationSurgeHoldsTheSurgeRow(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(migrationPair(now.Add(30 * time.Minute)))
@@ -730,6 +762,8 @@ func TestEscalation_UnschedulableMigrationSurgeHoldsTheSurgeRow(t *testing.T) {
 // with its Operation preserved — the migration record remains the pair's
 // terminal authority — and no revision is blamed for a cluster with no
 // room. The serving source keeps its phase.
+//
+// Cells: instance/Migrate/CreateSurge/pod.unschedulable[target]/before, instance/Migrate/SurgeTarget/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableMigrationSurgePastGraceFails(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(migrationPair(now.Add(30 * time.Minute)))
@@ -768,6 +802,8 @@ func TestEscalation_UnschedulableMigrationSurgePastGraceFails(t *testing.T) {
 // recomputes its message every cycle — node counts move as the cluster
 // breathes — so the hold must be edge-triggered on the held STATE. The
 // message reaches operators once, at hold start.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableHoldIgnoresMessageChurn(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingInstance(now.Add(30 * time.Minute)))
@@ -810,6 +846,8 @@ func TestEscalation_UnschedulableHoldIgnoresMessageChurn(t *testing.T) {
 // already parked on a different external wait keeps that token — the
 // writer that set it owns it — and is never grace-escalated as
 // unschedulable on evidence this code did not record.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableYieldsToAnotherWaitingToken(t *testing.T) {
 	now := time.Now()
 	insts := creatingInstance(now.Add(30 * time.Minute))
@@ -838,6 +876,8 @@ func TestEscalation_UnschedulableYieldsToAnotherWaitingToken(t *testing.T) {
 // grace elapses. The escalation that follows must still announce itself
 // — an operator watching events would otherwise see the row go Failed
 // in silence.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGraceWarnsAfterAHoldWasRecorded(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingInstance(now.Add(30 * time.Minute)))
@@ -881,6 +921,8 @@ func TestEscalation_UnschedulableGraceWarnsAfterAHoldWasRecorded(t *testing.T) {
 // plain stamp instead of the disposition. The revision is still
 // blameless: a gang with nowhere to land says nothing about its pod
 // template.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.unschedulable[target]/before
 func TestEscalation_UnschedulableGangPastGraceKeepsItsOperation(t *testing.T) {
 	now := time.Now()
 	insts := []types.InstanceStatus{{
@@ -931,6 +973,8 @@ func TestEscalation_UnschedulableGangPastGraceKeepsItsOperation(t *testing.T) {
 // the scheduler's record, on both rows of the pair in one pass, raises
 // one InstanceFailed per row and charges no revision. The source's own
 // pods keep serving throughout.
+//
+// Cells: instance/Update/Surge/pod.unschedulable[target]/before, instance/Update/GangSurgeTarget/pod.unschedulable[target]/before
 func TestEscalation_UnschedulableGangPastGraceEndsTheSourceSurgeToo(t *testing.T) {
 	now := time.Now()
 	surgeIdx := int32(2)
@@ -1008,6 +1052,8 @@ func TestEscalation_UnschedulableGangPastGraceEndsTheSourceSurgeToo(t *testing.T
 // naming the member, one InstanceFailed for the source and no revision
 // charged. The replacement's row is left as it was, so the hold pass
 // keeps reading it and releases the token once the member is retired.
+//
+// Cells: instance/Update/SurgeDrain/pod.unschedulable[target]/before, instance/Update/GangSurgeTarget/pod.unschedulable[target]/before
 func TestEscalation_UnschedulableMemberPastGraceEndsTheDrainingSourceAlone(t *testing.T) {
 	now := time.Now()
 	surgeIdx := int32(2)
@@ -1079,6 +1125,8 @@ func TestEscalation_UnschedulableMemberPastGraceEndsTheDrainingSourceAlone(t *te
 // away ends the hold as surely as it being placed. The token is released
 // and the parked clock restarts from the release, so the attempt gets a
 // full window to try again rather than inheriting an expired one.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableHoldClearedWhenPodDeleted(t *testing.T) {
 	now := time.Now()
 	insts := creatingInstance(now.Add(30 * time.Minute))
@@ -1122,6 +1170,8 @@ func TestEscalation_UnschedulableHoldClearedWhenPodDeleted(t *testing.T) {
 // scheduler hold must not touch that row: DeleteBatch owns its progress
 // and completion, and a Failed stamp over a teardown it is still driving
 // is a status lie.
+//
+// Cells: instance/Delete/Drain/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableDeleteRowIsLeftToDeleteBatch(t *testing.T) {
 	now := time.Now()
 	insts := []types.InstanceStatus{{
@@ -1197,6 +1247,8 @@ func backoffPod(name, revision string) *corev1.Pod {
 // The source is still in rotation: a source out of rotation is the
 // surge's own report, and that report outranks the scheduler's on the
 // row, so the grace would not be what ends the attempt.
+//
+// Cells: instance/Update/Surge/pod.unschedulable[target]/before
 func TestEscalation_UnschedulableSurgeBlamesOnlyTheTarget(t *testing.T) {
 	now := time.Now()
 	const targetRev = "own-engine-newhash"
@@ -1243,6 +1295,8 @@ func TestEscalation_UnschedulableSurgeBlamesOnlyTheTarget(t *testing.T) {
 // failure would wedge recovery. Nothing is written, so nothing may be
 // announced either; an unconditional event would re-fire every pass for
 // as long as the leftover lingers.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableSupersededLeftoverIsSilent(t *testing.T) {
 	now := time.Now()
 	const targetRev = "own-engine-newhash"
@@ -1284,6 +1338,8 @@ func TestEscalation_UnschedulableSupersededLeftoverIsSilent(t *testing.T) {
 // A gang whose members are all unplaceable must still pick the same one
 // every pass, or the recorded PodName alternates and the row rewrites
 // its hold forever despite nothing having changed.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.unschedulable[target]/before
 func TestEscalation_UnschedulableGangHoldIsOrderIndependent(t *testing.T) {
 	now := time.Now()
 	insts := []types.InstanceStatus{{
@@ -1359,6 +1415,8 @@ func restartingInstance(deadline time.Time) []types.InstanceStatus {
 // charged to the repair, and the scheduler's own message reaches
 // LastFailure. Past a configured grace the attempt ends
 // environment-caused, so no revision is blamed.
+//
+// Cells: instance/Restart/Drain/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableRestartHoldsThenFailsPastGrace(t *testing.T) {
 	now := time.Now()
 
@@ -1416,6 +1474,8 @@ func TestEscalation_UnschedulableRestartHoldsThenFailsPastGrace(t *testing.T) {
 // shortage of nodes is not charged to the roll, and the scheduler's own
 // message reaches LastFailure. Past a configured grace the attempt ends
 // environment-caused, so the revision keeps a clean retry ladder.
+//
+// Cells: instance/Update/InPlace/pod.unschedulable[source]/before, instance/Update/Drain/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableRollHoldsThenFailsPastGrace(t *testing.T) {
 	now := time.Now()
 	for _, step := range []string{"InPlace", "Drain"} {
@@ -1480,6 +1540,8 @@ func TestEscalation_UnschedulableRollHoldsThenFailsPastGrace(t *testing.T) {
 // the drain is not failed for a shortage of nodes, and the scheduler's
 // message reaches LastFailure. Past a configured grace the attempt ends
 // environment-caused, with the revision's retry ladder untouched.
+//
+// Cells: instance/Update/SurgeDrain/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableDrainHoldsThenFailsPastGrace(t *testing.T) {
 	now := time.Now()
 
@@ -1542,6 +1604,8 @@ func TestEscalation_UnschedulableDrainHoldsThenFailsPastGrace(t *testing.T) {
 // — the record projects nothing for it, the budget it spent stays spent,
 // and one Normal event names the freed node — before the row goes
 // Failed with the scheduler's verdict and no RetryBlock.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulablePastGraceReleasesTheExclusion(t *testing.T) {
 	now := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(now)
@@ -1616,6 +1680,8 @@ func gangDomainFullWorker(since time.Time) *corev1.Pod {
 // ends the attempt well before the fifteen minute general grace would.
 // The failure is the environment's: the scheduler's message is recorded
 // and no revision is charged.
+//
+// Cells: instance/Restart/Drain/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGangDomainFullEndsOnTheShorterGrace(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(restartingGang(now.Add(30 * time.Minute)))
@@ -1650,6 +1716,8 @@ func TestEscalation_UnschedulableGangDomainFullEndsOnTheShorterGrace(t *testing.
 // same full-domain report while another pod of the attempt is still
 // being deleted. That pod may be what fills the domain, and its room
 // frees as it goes, so the hold waits on the general grace instead.
+//
+// Cells: instance/Restart/Drain/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGangDomainFullWaitsWhileAMemberTerminates(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(restartingGang(now.Add(30 * time.Minute)))
@@ -1680,6 +1748,8 @@ func TestEscalation_UnschedulableGangDomainFullWaitsWhileAMemberTerminates(t *te
 // full-domain grace never makes a hold wait longer than the general
 // grace, applies to any other scheduler report not at all, and applies on
 // its own when the general grace is unconfigured.
+//
+// Cells: instance/Restart/Drain/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGangDomainFullGraceChoosesTheShorter(t *testing.T) {
 	now := time.Now()
 	otherReport := func(since time.Time) *corev1.Pod {
@@ -1737,6 +1807,8 @@ func gangWaitingOnWorker(now, workerSince time.Time, placementWait *time.Time) (
 // since the rebuilt worker's own PodScheduled transition. Past the grace
 // from that start the attempt ends, and the ending retires the recorded
 // wait so the attempt after it runs on its own clock.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGrace_ReplacedGangMemberRunsFromPlacementWait(t *testing.T) {
 	now := time.Now()
 	attemptSince := now.Add(-18 * time.Minute)
@@ -1764,6 +1836,8 @@ func TestEscalation_UnschedulableGrace_ReplacedGangMemberRunsFromPlacementWait(t
 // attempt with no recorded placement wait (a scheduler wait alone, or an
 // operation written before the field existed) is measured from the
 // unplaceable pod's own PodScheduled transition, as before.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGrace_NoPlacementWaitRunsFromPod(t *testing.T) {
 	now := time.Now()
 	insts, pods := gangWaitingOnWorker(now, now.Add(-time.Minute), nil)
@@ -1785,6 +1859,8 @@ func TestEscalation_UnschedulableGrace_NoPlacementWaitRunsFromPod(t *testing.T) 
 // TestEscalation_UnschedulableGrace_LaterPlacementWaitKeepsPodWait: a
 // recorded placement wait never makes the grace run later than the
 // unplaceable pod's own wait; the earlier of the two counts.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGrace_LaterPlacementWaitKeepsPodWait(t *testing.T) {
 	now := time.Now()
 	attemptSince := now.Add(-30 * time.Second)
@@ -1808,6 +1884,8 @@ func TestEscalation_UnschedulableGrace_LaterPlacementWaitKeepsPodWait(t *testing
 // placement wait: the replacement's own refusal is one minute old, but
 // six minutes of the attempt's wait against a five minute full-domain
 // grace end the attempt.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGrace_GangDomainFullRunsFromPlacementWait(t *testing.T) {
 	now := time.Now()
 	attemptSince := now.Add(-6 * time.Minute)
@@ -1832,6 +1910,8 @@ func TestEscalation_UnschedulableGrace_GangDomainFullRunsFromPlacementWait(t *te
 // The full-domain grace then does not apply, even though the attempt's
 // placement wait is past it: the general grace runs from that start and
 // has not elapsed.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_UnschedulableGrace_TerminatingMemberKeepsGeneralGrace(t *testing.T) {
 	now := time.Now()
 	attemptSince := now.Add(-6 * time.Minute)
@@ -1898,6 +1978,8 @@ func workerWaiting(idx int32, now time.Time) []*corev1.Pod {
 // whose source is draining stays live, and its start is cleared in a
 // write of its own. A recreate ends through the deadline decision's own
 // writes instead, and its start goes with them.
+//
+// Cells: instance/Restart/Drain/pod.unschedulable[source]/before, instance/Update/Surge/pod.unschedulable[target]/before, instance/Update/GangSurgeTarget/pod.unschedulable[target]/before, instance/Update/SurgeDrain/pod.unschedulable[target]/before, instance/Migrate/CreateSurge/pod.unschedulable[target]/before, instance/Update/Drain/pod.unschedulable[source]/before
 func TestEscalation_PlacementWaitPastGraceInOneBatch_EveryEndingLands(t *testing.T) {
 	now := time.Now()
 	attemptSince := now.Add(-18 * time.Minute)
@@ -2066,6 +2148,8 @@ func (c *committedWrites) StatusConflict(replay.StatusConflict) {}
 // until the name is freed. Nothing changes between passes, and no pass
 // writes: the hold pass records no placement wait on the replacement's row
 // while its source reads Failed, so the escalation has none to clear.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.unschedulable[target]/before, instance/Failed/GangSurgeDrain/pod.unschedulable[target]/before
 func TestEscalation_DrainStepPairStoppedOnHeldName_WritesNothing(t *testing.T) {
 	now := time.Now()
 	surgeIdx := int32(2)
@@ -2132,6 +2216,8 @@ func TestEscalation_DrainStepPairStoppedOnHeldName_WritesNothing(t *testing.T) {
 // row carries in the rows the pass read belongs to the attempt that
 // ended, so the hold is measured from worker 2's own wait: one minute
 // against a 15 minute grace, and the next attempt goes on.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.unschedulable[target]/before, instance/Failed/GangSurgeDrain/pod.unschedulable[target]/before
 func TestEscalation_UnschedulableGrace_DrainSourceFailedAtPassStartRunsFromPodWait(t *testing.T) {
 	now := time.Now()
 	surgeIdx := int32(2)
@@ -2344,6 +2430,8 @@ func runSchedulingRetryPass(t *testing.T, input types.ReconcileInput, plan types
 // waited ten minutes for a node with no attempt on record. Past the
 // two-minute wait the worker is written once, the leader is not, the row
 // keeps its attempt, and the operator is told.
+//
+// Cells: instance/Create/CreatePods/pod.scheduled[source]/before
 func TestEscalation_SchedulingRetry_MemberLeftPendingIsWrittenAfterTheWait(t *testing.T) {
 	now := time.Now()
 	input, rows := escalationFixture(gangCreateRow(now))
@@ -2525,6 +2613,8 @@ func TestEscalation_SchedulingRetry_PausedAttemptIsLeftAlone(t *testing.T) {
 // the hold stays on the row and nothing is failed. The scheduler's queue
 // leaves a pod it still holds where it is on such a write, so the write
 // costs nothing when the ruling is current.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_SchedulingRetry_RuledOutMemberIsWrittenAndKeepsItsHold(t *testing.T) {
 	now := time.Now()
 	input, rows := escalationFixture(gangCreateRow(now))
@@ -2569,6 +2659,8 @@ func TestEscalation_SchedulingRetry_WaitRunsFromTheSchedulersRuling(t *testing.T
 // a worker the scheduler ruled out an hour ago under a ten-minute placement
 // grace is past the grace, so this pass ends the attempt and retires its
 // pods; a pod on its way out is not written for the scheduler.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_SchedulingRetry_PastTheGraceNothingIsWrittenAndTheAttemptEnds(t *testing.T) {
 	now := time.Now()
 	input, rows := escalationFixture(gangCreateRow(now))
@@ -2594,6 +2686,8 @@ func TestEscalation_SchedulingRetry_PastTheGraceNothingIsWrittenAndTheAttemptEnd
 // replacement gang of a surge lives on its own row, which the plan does
 // not list; its member left Pending past the wait is written like a
 // Create's.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.unschedulable[target]/before
 func TestEscalation_SchedulingRetry_GangSurgeReplacementMemberIsWritten(t *testing.T) {
 	now := time.Now()
 	surgeIdx := int32(2)

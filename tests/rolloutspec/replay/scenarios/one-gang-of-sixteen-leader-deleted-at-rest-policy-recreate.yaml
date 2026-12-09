@@ -1,0 +1,137 @@
+scenario: one-gang-of-sixteen-leader-deleted-at-rest-policy-recreate
+cells:
+  - instance/Ready/pod.deleted[source]/boundary@T-ready-restart
+intentional: >-
+  One gang of one leader and fifteen workers, sixteen pods, serves version 1
+  under SurgeThenDrain with maxSurge 1 and maxUnavailable 0 and restart policy
+  RecreateInstanceOnPodRestart. Nothing rolls. Someone deletes the leader of
+  gang 0 by hand. The engine rebuilds the whole gang: it takes the gang out of
+  rotation, deletes the other fifteen pods, creates all sixteen again and
+  records RestartTriggered and RestartCompleted. The service has no other
+  gang, so nothing serves until gang 0 is whole again. With one gang and a
+  budget of one gang the whole service may be out, so this walk holds no
+  serving minimum. The walk keeps the pace of a cluster: a pod is placed 5 s
+  after it is created and reports Ready 15 s after it is created, and a
+  deleted pod is gone 5 s later.
+initial:
+  spec:
+    replicas: 1
+    workers: 15
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-0-2}
+    - {index: 0, runner: worker, ordinal: 2, ready: true, serving: true, node: node-0-3}
+    - {index: 0, runner: worker, ordinal: 3, ready: true, serving: true, node: node-0-4}
+    - {index: 0, runner: worker, ordinal: 4, ready: true, serving: true, node: node-0-5}
+    - {index: 0, runner: worker, ordinal: 5, ready: true, serving: true, node: node-0-6}
+    - {index: 0, runner: worker, ordinal: 6, ready: true, serving: true, node: node-0-7}
+    - {index: 0, runner: worker, ordinal: 7, ready: true, serving: true, node: node-0-8}
+    - {index: 0, runner: worker, ordinal: 8, ready: true, serving: true, node: node-0-9}
+    - {index: 0, runner: worker, ordinal: 9, ready: true, serving: true, node: node-0-10}
+    - {index: 0, runner: worker, ordinal: 10, ready: true, serving: true, node: node-0-11}
+    - {index: 0, runner: worker, ordinal: 11, ready: true, serving: true, node: node-0-12}
+    - {index: 0, runner: worker, ordinal: 12, ready: true, serving: true, node: node-0-13}
+    - {index: 0, runner: worker, ordinal: 13, ready: true, serving: true, node: node-0-14}
+    - {index: 0, runner: worker, ordinal: 14, ready: true, serving: true, node: node-0-15}
+timeline:
+  - tick: 1
+    note: "One gang of one leader and fifteen workers serves version 1, and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Someone deletes the leader of gang 0 by hand. The engine starts to rebuild gang 0. The engine takes gang 0 out of the serving gate. The engine deletes the other fifteen pods of gang 0. It records the event RestartTriggered."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: "The other fifteen pods of gang 0 are gone. The engine creates all sixteen pods of gang 0 on version 1."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 10}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 11}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 12}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 13}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 14}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 3}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 4}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 5}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 7}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 8}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 9}}
+  - tick: 4
+    note: "The scheduler places all sixteen pods of gang 0."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 1}, message: node-0-2}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 2}, message: node-0-3}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 3}, message: node-0-4}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 4}, message: node-0-5}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 5}, message: node-0-6}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 6}, message: node-0-7}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 7}, message: node-0-8}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 8}, message: node-0-9}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 9}, message: node-0-10}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 10}, message: node-0-11}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 11}, message: node-0-12}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 12}, message: node-0-13}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 13}, message: node-0-14}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 14}, message: node-0-15}
+  - tick: 5
+    note: "Nothing changes."
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: "All sixteen pods of gang 0 report Ready, and its leader enters rotation. The engine marks gang 0 Ready. It records the events RestartCompleted and InstanceReady."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 3}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 4}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 5}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 7}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 8}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 9}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 10}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 11}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 12}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 13}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 14}}
+  - tick: 7
+    note: "Nothing changes."
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "A last pass changes nothing: one gang serves version 1 and no operation is open."
+    events:
+      - clock.advance: 5s

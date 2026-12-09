@@ -1,0 +1,127 @@
+# Four single-pod Instances roll by surge one at a time. Once Instance 0
+# has promoted onto version 2 on its new node, the operator asks it off
+# that node while Instance 1's replacement is coming up. The roll's surge
+# holds the one surge slot, so the move waits for the roll: the record and
+# one event name the roll it waits for, and its 30-minute deadline stands
+# still for the 29 minutes that replacement takes. The slot frees and the
+# move starts ahead of the roll's next surge with its 30-minute window
+# measured again from then: it allocates its replacement at index 4 and
+# creates its pod, the pod serves and enters rotation, the source drains
+# and goes, and the record closes Completed. Instance 0 runs at index 4
+# off the node the operator asked it to leave, and the roll goes on.
+scenario: move-waits-named-behind-the-rolls-surges-and-starts-with-a-fresh-window
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migratetarget-promote
+  - T-migrate-complete
+cells:
+  - instance/Ready/spec.migrateRequest/before
+  - instance/Update/Surge/spec.migrateRequest/before
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: four pods serve version 1 and nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the surge budget of one admits Instance 0, which surges a replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: Instance 0's replacement binds on node-4, reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 2m
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}, message: node-4}
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 4
+    note: Instance 0's source leaves rotation, so it is deleted
+    events:
+      - clock.advance: 2m
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 5
+    note: Instance 0's source is gone, so Instance 0 promotes onto version 2 on node-4
+    events:
+      - clock.advance: 2m
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 6
+    note: the surge slot is free again, so Instance 1 surges a replacement
+    events:
+      - clock.advance: 2m
+  - tick: 7
+    note: Instance 1's replacement binds on node-5 and starts up; the operator asks Instance 0 off node-4, and with the roll's surge holding the one slot the record names the roll it waits for, with one event
+    events:
+      - clock.advance: 2m
+      - pod.scheduled[target]: {pod: {index: 1, ordinal: 1}, message: node-5}
+      - spec.migrateRequest: {instance: 0, fromNode: node-4, reason: NodeDrain}
+  - tick: 8
+    note: twelve minutes on, Instance 1's replacement is still coming up and the move still waits, named, with its deadline standing still
+    events:
+      - clock.advance: 12m
+  - tick: 9
+    note: twelve minutes more; the wait and its deadline stand as they were
+    events:
+      - clock.advance: 12m
+  - tick: 10
+    note: Instance 1's replacement reports Ready and enters rotation 28 minutes after the move was requested, so Instance 1's source leaves the serving gate
+    events:
+      - clock.advance: 4m
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 11
+    note: Instance 1's source leaves rotation and is deleted
+    events:
+      - clock.advance: 1m
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 12
+    note: Instance 1's source is gone, so Instance 1 promotes onto version 2 and the slot is free
+    events:
+      - clock.advance: 30s
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 13
+    note: no surge replacement is in flight, so the move starts ahead of the roll's next surge, 29 minutes and 40 seconds after the request, with its 30-minute window measured again from now; it allocates its replacement at index 4 and creates its pod
+    events:
+      - clock.advance: 10s
+  - tick: 14
+    note: the replacement binds on node-8, reports Ready and enters rotation, so the drive writes its serving gate and waits on its published availability
+    events:
+      - clock.advance: 10s
+      - pod.scheduled[target]: {pod: {index: 4}, message: node-8}
+      - pod.ready[target]: {pod: {index: 4}}
+      - endpoint.rotationIn[target]: {pod: {index: 4}}
+  - tick: 15
+    note: the pass reads the replacement available, so the record advances and Instance 0's pod on node-4 leaves the serving gate
+  - tick: 16
+    note: Instance 0's pod leaves rotation, so it is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 17
+    note: the pod is gone, so the replacement is promoted Ready at index 4 on version 2, Instance 0's row is removed and the record closes Completed, half an hour after the request
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 18
+    note: with the move complete the roll resumes and Instance 2 surges its replacement; two Instances are still on version 1 for it to take

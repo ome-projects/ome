@@ -1,0 +1,61 @@
+scenario: pd-eight-decoder-push-analysis-decoder-breaches-the-gate
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Analysis/analysis.sample[failAtLimit]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  eight engines and eight decoders under a four-step canary (10, 30, 60 and
+  100 percent) with a metric gate at every step but the last; the decoder
+  alone is pushed; the pushed decoder breaches the metric gate from its first
+  sample; the gate decides a rollback although the engine, the unit's primary,
+  was never pushed, and the unit reads RolledBack; the stable revision serves
+  every Instance at the end and the rejected revision is recorded
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "30%", traffic: 30, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "60%", traffic: 60, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines and eight decoders; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 7 Instances of the decoder on the stable revision and stages the rest at 10 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (1 of the decoder on version 2); the split serves at 10 percent and the metric gate holds for a sample past its initial delay
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: thirty seconds on, the pushed decoder's sample breaches the gate's threshold and reaches the failure limit of one; the gate decides a rollback although the engine, the unit's primary, was never pushed
+    events:
+      - clock.advance: 30s
+      - analysis.sample[failAtLimit]: {component: decoder, outcome: fail}
+  - tick: 6
+    note: the rejected decoder pods are gone and the rows stand on the stable revision
+    events:
+      - pod.rejectedGone: {component: decoder}
+  - tick: 7
+    note: the dispatch reports the unit RolledBack
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: the run closes RolledBack; the rejected revision is recorded
+    events:
+      - ctrl.resync

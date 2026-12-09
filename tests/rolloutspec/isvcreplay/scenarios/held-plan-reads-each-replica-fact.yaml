@@ -1,0 +1,93 @@
+scenario: held-plan-reads-each-replica-fact
+cells:
+  - run/Parked/ir.stale/before
+  - run/Parked/ir.missing/before
+  - run/Parked/ir.straggling/before
+  - run/Parked/ctrl.resync/before
+  - run/Parked/policy.resolved/before
+intentional: >-
+  two engines behind a blueGreen policy the operator has deleted; version 2
+  is pushed and the plan cannot be composed, so the service is held with
+  RolloutPlanReady False. Three facts about the replica then land under
+  the hold. A status behind its generation makes the pass decide nothing
+  and requeue in ten seconds. The replica object deleted leaves the member
+  reading as an empty pair for one pass, which the pass reads as nothing
+  diverging, so the hold is cleared and written back on the pass after,
+  when the member publishes again; this golden records that round trip.
+  The replica promoted with one Instance still trailing keeps the
+  divergence and the hold. When the policy is restored the run opens and
+  records the agreeing revision so the trailing Instance may roll
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: bluegreen-policy, progression: blueGreen}
+  policies:
+    - name: bluegreen-policy
+      spec: {blueGreen: {}}
+  config: {requeue: 10s, parkedRequeue: 1m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; the policy resolves and no run is on file
+  - tick: 2
+    note: the operator deletes the policy while nothing rolls; nothing diverges, so nothing is held
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: bluegreen-policy}
+  - tick: 3
+    note: version 2 is pushed; the projection catches up one pass later
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the engine diverges but its plan cannot be composed; no run opens, RolloutPlanReady reads False with the reason PolicyNotFound and version 1 keeps serving
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: the replica publishes behind its generation under the hold; the pass decides nothing and asks for a ten-second requeue, the condition as written
+    events:
+      - clock.advance: 1m
+      - ir.stale: {component: engine}
+  - tick: 6
+    note: the replica is fresh again; the open is attempted and is held again for the same reason, writing nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the replica object is deleted under the hold; the member reads as an empty pair, nothing diverges for this pass, and what the pass writes to the condition is what this golden records
+    events:
+      - clock.advance: 1m
+      - ir.missing: {component: engine}
+  - tick: 8
+    note: the member publishes its rows again from the recreated object; the divergence is back and the pass is held again
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the recreated replica reports one Instance on version 2 and still names no current revision; the trailing Instance keeps the divergence and the hold
+    events:
+      - clock.advance: 1m
+      - ir.straggling: {component: engine, trailing: 1}
+  - tick: 10
+    note: a minute later the pass finds the same hold and writes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: the operator restores the policy; the plan composes and the run opens, recorded at the agreeing revision so the trailing Instance may roll
+    events:
+      - clock.advance: 1m
+      - policy.resolved: {name: bluegreen-policy}
+  - tick: 12
+    note: the trailing Instance reaches version 2; the run closes Completed
+    events:
+      - clock.advance: 1m
+      - ir.converged: {component: engine}
+  - tick: 13
+    note: a resync after the close changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

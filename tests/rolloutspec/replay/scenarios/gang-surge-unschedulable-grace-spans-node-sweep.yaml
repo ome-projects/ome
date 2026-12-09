@@ -1,0 +1,94 @@
+# A gang of a leader and a worker serves version 1 under a 15 minute
+# unschedulable grace, and the operator pushes version 2. The source keeps
+# serving at the Surge step while the replacement gang is built. The
+# scheduler cannot place the replacement leader, and the node under the
+# replacement worker stops reporting, so the worker's name is held and the
+# replacement's row records when the attempt started waiting for
+# placement: the leader's refusal. The leader is placed 14 minutes in, and
+# once the node has been unreachable past the threshold the force-delete
+# sweep frees the worker's name. The rebuilt worker has no placement
+# either. The source is still live, so the replacement's row keeps its
+# start, and the attempt is ended on both rows of the pair in one write as
+# soon as the rebuilt worker is refused, 15 minutes and 1 second after the
+# leader's refusal.
+scenario: gang-surge-unschedulable-grace-spans-node-sweep
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-surge-deadline
+  - T-gangtarget-deadline
+  - T-failedgangtarget-cleanup-failed
+cells:
+  - instance/Update/Surge/pod.unschedulable[target]/before
+  - instance/Update/GangSurgeTarget/pod.unschedulable[target]/before
+  - instance/Update/GangSurgeTarget/pod.nodeLost[UnreachableTaint]/before
+  - instance/Update/GangSurgeTarget/timer.forceDelete[nodeUnreachable]/before
+intentional: >-
+  while the source serves at the Surge step, the replacement's row records
+  the attempt's placement wait (placementWaitSince) when the worker's name
+  is held and keeps it through the sweep, so the rebuilt worker's refusal
+  ends the attempt on both rows at t+15m1s, 15 minutes and 1 second after
+  the leader's refusal.
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 60m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 15m
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 15m}
+    updateRetry: {maxAttempts: 2, initialDelay: 1m, maxDelay: 10m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-1}
+timeline:
+  - tick: 1
+    note: the template changes, so the gang claims the free index as its replacement while the source keeps serving at the Surge step
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 2
+    note: the replacement's PodGroup is created before its first member, and both members are created
+  - tick: 3
+    note: the replacement worker is placed and its containers come up; the scheduler cannot place the replacement leader, so the hold is recorded on the replacement's row
+    events:
+      - pod.scheduled[target]: {pod: {index: 1, runner: worker}, message: node-7}
+      - pod.containersReady[target]: {pod: {index: 1, runner: worker}}
+      - pod.unschedulable[target]: {pod: {index: 1, runner: leader}}
+  - tick: 4
+    note: the replacement worker's node stops reporting, so its name is held and the replacement's row records when the attempt started waiting for placement, the leader's refusal
+    events:
+      - pod.nodeLost[UnreachableTaint]: {pod: {index: 1, runner: worker}}
+      - pod.phaseTerminal[Unknown]: {pod: {index: 1, runner: worker}}
+  - tick: 5
+    note: fourteen minutes on, the leader is still refused and the worker's name is still held
+    events:
+      - clock.advance: 14m
+  - tick: 6
+    note: the leader is placed just before its own grace ends, while the worker's name is still held; the replacement's row keeps the start
+    events:
+      - pod.scheduled[target]: {pod: {index: 1, runner: leader}, message: node-8}
+  - tick: 7
+    note: the node has been unreachable past the threshold, so the sweep force-deletes the worker; the replacement's row keeps the start
+    events:
+      - timer.forceDelete[nodeUnreachable]: {slack: 1s}
+  - tick: 8
+    note: the worker is gone, so the attempt rebuilds it
+  - tick: 9
+    note: the scheduler has not answered for the rebuilt worker yet, and the pass changes nothing
+  - tick: 10
+    note: the scheduler refuses the rebuilt worker; the attempt has waited 15 minutes and 1 second since the leader's refusal, so it is ended on both rows of the pair in one write
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1, runner: worker}}
+  - tick: 11
+    note: a minute later the retirement claims the replacement's row and deletes its members
+    events:
+      - clock.advance: 1m

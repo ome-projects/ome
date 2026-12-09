@@ -3,34 +3,40 @@ package replay
 import (
 	"context"
 	"fmt"
-
-	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
 
-// A source still serving can leave only after the replica admits its drain.
+// A replacement whose probe was staged separately needs its own PodReady report before the old pods can leave.
 func (d *driver) checkProbePromotion(ctx context.Context, m *member, p podState) error {
 	if !p.podReady() || p.terminating {
 		return fmt.Errorf("replay: the replacement of Instance %d still needs PodReady", p.index)
 	}
 	row := m.row(p.index)
-	if row != nil && row.recreate != nil {
+	if row == nil {
+		return nil
+	}
+	if row.recreate != nil {
 		return d.checkRebuildPromotion(ctx, m, row)
 	}
-	if row == nil || row.running == p.version {
+	return d.checkServingSourceDrain(ctx, m, row, p)
+}
+
+// A serving source can leave when the replacement is listed and the replica approves draining that source.
+func (d *driver) checkServingSourceDrain(ctx context.Context, m *member, row *rowState, replacement podState) error {
+	if row.running == replacement.version {
 		return nil
 	}
 	source := m.podOn(row.index, row.running)
 	if source == nil || !source.serving {
 		return nil
 	}
-	if !p.listed(d.clock.Now()) {
-		return fmt.Errorf("replay: Instance %d waits for a listed replacement before its source leaves", p.index)
+	if !replacement.listed(d.clock.Now()) {
+		return fmt.Errorf("replay: Instance %d waits for a listed replacement before its source leaves", replacement.index)
 	}
 	ir, err := d.replica(ctx, m.component)
 	if err != nil {
 		return err
 	}
-	target, err := d.revisionName(ctx, m, p.version)
+	target, err := d.revisionName(ctx, m, replacement.version)
 	if err != nil {
 		return err
 	}
@@ -52,11 +58,9 @@ func (d *driver) checkRebuildPromotion(ctx context.Context, m *member, row *rowS
 		if err != nil {
 			return err
 		}
-		for _, observed := range pass.rows {
-			if observed.Index == row.index && observed.Phase == v1beta1.OMENativeInstanceReady &&
-				observed.Operation == nil && observed.RunningRevision == target {
-				return nil
-			}
+		// A rebuilt pod and a new gang both need a Ready instance on the target with no open operation.
+		if pass.gangFinishedCreate(row.index, target) {
+			return nil
 		}
 	}
 	return fmt.Errorf("replay: Instance %d waits for the replica to promote its rebuilt pod", row.index)

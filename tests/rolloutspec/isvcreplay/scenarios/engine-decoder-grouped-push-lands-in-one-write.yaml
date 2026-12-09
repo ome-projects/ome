@@ -1,0 +1,223 @@
+scenario: engine-decoder-grouped-push-lands-in-one-write
+cells:
+  - revision/Settled/replica.targetBumped[runtime]/before
+intentional: >-
+  Two engine gangs and two decoder gangs each have one leader and one worker.
+  Two routers serve both versions. One service write changes the engine leader and marks both templates.
+  The first replacement leader cannot start. Its worker keeps the runtime image.
+  Each pair of gangs then rebuilds within its one-instance allowance.
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1, autoSync: true}
+    containerName: ome-container
+    components:
+      engine:
+        replicas: 2
+        workers: 1
+        annotations: {ome.io/deploymentMode: OMENative}
+        restartPolicy: "None"
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+      decoder:
+        replicas: 2
+        workers: 1
+        annotations: {ome.io/deploymentMode: OMENative}
+        restartPolicy: "None"
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+      router: {replicas: 2, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  replicas:
+    engine: {nodeName: node-a}
+    decoder: {nodeName: node-b}
+    router: {nodeName: node-c}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: The original pods serve the runtime image
+  - tick: 2
+    note: The operator sets the engine image and marks the templates in one write
+    events:
+      - clock.advance: 5s
+      - spec.revisionWithAnnotations: {component: engine, image: registry.example.com/broken:v2, annotations: {engine: {perm.test/rev: v2}, decoder: {perm.test/rev: v2}}}
+  - tick: 3
+    note: The replicas publish the templates they received
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: The engine checks whether its first gang may start
+    events:
+      - clock.advance: 5s
+      - member.rolloutConsult[start]: {component: engine, index: 0}
+  - tick: 5
+    note: The first engine gang starts draining
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+  - tick: 6
+    note: Requests finish on the old engine gang
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: The engine checks its other gang while the first is draining
+    events:
+      - clock.advance: 5s
+      - member.rolloutConsult[start]: {component: engine, index: 1}
+  - tick: 8
+    note: The engine leader and worker take the vacated places
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0, containerWaiting: ContainerCreating}
+  - tick: 9
+    note: The kubelet prepares the gang containers
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: The decoder checks its first gang while the engine replacement waits
+    events:
+      - clock.advance: 5s
+      - member.rolloutConsult[start]: {component: decoder, index: 0}
+  - tick: 11
+    note: The new engine leader cannot start the runner
+    events:
+      - clock.advance: 5s
+      - pod.canaryRestarted[primary]: {component: engine, index: 0, waiting: CrashLoopBackOff, reason: StartError}
+  - tick: 12
+    note: The other engine gang continues serving during the retry delay
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: The operator removes the engine override and marks both corrected templates
+    events:
+      - clock.advance: 5s
+      - spec.revisionWithAnnotations: {component: engine, image: null, annotations: {engine: {perm.test/rev: v3}, decoder: {perm.test/rev: v3}}}
+  - tick: 14
+    note: Each affected replica reads the corrected template
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: The failed gang gives its places to the corrected leader and worker
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, image: registry.example.com/broken:v2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0, containerWaiting: ContainerCreating}
+  - tick: 16
+    note: Both corrected engine pods serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 17
+    note: Instance 0 stops accepting new requests on each side being updated
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: decoder, index: 0}
+  - tick: 18
+    note: Instance 0 is still draining on each affected side
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: Instance 0 takes its replacement pods after the old names are free
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 20
+    note: The replacement pods of Instance 0 serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 21
+    note: Instance 1 stops accepting new requests on each side being updated
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 1}
+      - member.recreateStarted: {component: decoder, index: 1}
+  - tick: 22
+    note: Instance 1 is still draining on each affected side
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: Instance 1 takes its replacement pods after the old names are free
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 24
+    note: The replacement pods of Instance 1 serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 25
+    note: The affected replicas promote the corrected version
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 26
+    note: The runtime supplies a new image for the engine
+    events:
+      - clock.advance: 5s
+      - replica.targetBumped[runtime]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 27
+    note: The engine replica reads the new runtime image
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    note: Instance 0 stops accepting new requests on each side being updated
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+  - tick: 29
+    note: Instance 0 is still draining on each affected side
+    events:
+      - clock.advance: 5s
+  - tick: 30
+    note: Instance 0 takes its replacement pods after the old names are free
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 31
+    note: The replacement pods of Instance 0 serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 32
+    note: Instance 1 stops accepting new requests on each side being updated
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 1}
+  - tick: 33
+    note: Instance 1 is still draining on each affected side
+    events:
+      - clock.advance: 5s
+  - tick: 34
+    note: Instance 1 takes its replacement pods after the old names are free
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 35
+    note: The replacement pods of Instance 1 serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 36
+    note: All engines serve the new runtime image
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 37
+    note: The service observes the settled pods
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,90 @@
+# A Ready Instance under RecreateInstanceOnPodRestart loses its pod and the
+# repair opens; a push lands while the repair has created no pod, so the
+# rebuild follows the pushed revision and the row records it before any pod
+# of it serves. The pushed pod cannot find its ConfigMap key and the repair
+# fails past the start grace; the operator rolls back. The roll replaces
+# the failed repair with a recreate: the record named a set the Instance
+# never served, so the same write drops it and the row names no running
+# revision until a set of its own promotes. The rollback set waits on the
+# same key and its spent attempt is kept on the row while the retry record
+# counts it; the next attempt opens from the pods alone with the row still
+# naming no revision, so no attempt records the Instance on a revision it
+# never ran.
+scenario: restart-followed-push-rollback-names-no-revision
+arrows:
+  - T-empty-create
+  - T-ready-restart
+  - T-restart-stuck
+  - T-failedrepair-corrective
+  - T-drain-stuck
+  - T-failedparked-retry
+cells:
+  - instance/Restart/Drain/spec.revision/before
+  - instance/Failed/Repair/spec.revision/before
+  - instance/Failed/Parked/timer.retryAt/before
+intentional: >-
+  a repair records the revision it rebuilds at before the set serves, and a
+  recreate that tears that set down leaves no set of the revision behind the
+  record; dropping it keeps the row from naming a revision no pod of the
+  Instance ever ran, and the next attempt still opens from the pods
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the pod becomes Ready and enters rotation, so the Instance promotes on the first revision
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: an hour on, the pod leaves rotation and reports Failed, so the repair opens a Restart and deletes it; the kubelet still holds it Terminating
+    events:
+      - clock.advance: 1h
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - pod.servingOff[source]: {pod: {index: 0}}
+      - pod.phaseTerminal[Failed]: {pod: {index: 0}}
+  - tick: 4
+    note: the template moves to a pushed revision while the repair is open and has created no pod; the repair is driven on and waits for the old pod to clear
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the old pod is gone; the rebuild follows the pushed revision, so the row records it and the pod is created from its template
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the rebuilt pod cannot find its ConfigMap key and is older than the grace when the waiting reason is read, so the row fails with the repair kept and naming the pushed revision no pod of it ever served
+    events:
+      - clock.advance: 2m
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 0}, message: "couldn't find key mode in ConfigMap"}
+  - tick: 7
+    note: the operator rolls back to the first revision; the row is off the roll target, so the roll replaces the failed repair with a recreate that deletes the pushed pod, and the row stops naming the pushed revision in the same write
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 8
+    note: the pushed pod is gone, so the recreate rebuilds the pod on the first revision while the row names no revision until a promote
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 9
+    note: the rebuilt pod waits on the same key past the grace, so the retry record counts the first revision's failure and the spent attempt is kept on the row, Failed and naming no revision
+    events:
+      - clock.advance: 2m
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 0}, message: "couldn't find key mode in ConfigMap"}
+  - tick: 10
+    note: the retry record comes due; the row names no revision, so the pods alone say the Instance is off the target, and a fresh recreate attempt replaces the kept one and drains its pod
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 11
+    note: the kept attempt's pod is gone, so the next attempt rebuilds the pod on the first revision again, with the row still naming no revision
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}

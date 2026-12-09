@@ -1,0 +1,37 @@
+tick=1 note the Ready row is steady on its one serving pod
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the pod is deleted out from under the Instance, so the repair opens a Restart and creates the rebuilt pod
+tick=2 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 0 below desired 1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod count 0 below desired 1 (incarnation=2)
+tick=2 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=2 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note the scheduler binds the rebuilt pod to node-1 and, in the same second, the node reads NotReady; the kubelet there writes nothing, so no container ever runs, and the pod may still start if the kubelet returns inside the threshold, so the repair keeps it
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-1 now=t+0s
+tick=3 apply pod.nodeLost[NodeNotReady] pod=svc-a-engine-0-default-0 node=node-1 evidence=NodeNotReady since=t+0s now=t+0s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note the node has read NotReady for the threshold and the pod never ran a container, so the repair removes it with grace zero and says why
+tick=4 apply timer.forceDelete[nodeUnreachable] to=t+5m1s now=t+5m1s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod delete name=svc-a-engine-0-default-0 grace=0 uidPrecondition=set
+tick=4 event Warning PodForceDeleted OMENative component=engine instance=0: force-deleted pod svc-a-engine-0-default-0, which never ran a container, because node node-1 has read NotReady for at least 5m0s (reading=node-not-ready); the repair rebuilds it on another node
+tick=4 pass result=after:5s
+tick=5 note the name is free, so the same attempt creates the pod again
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=2 ordinal=0
+tick=5 pass result=after:5s
+tick=6 note the scheduler places the new pod on node-2, it reports Ready and enters rotation, so the Instance promotes on its running revision
+tick=6 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-2 now=t+5m1s
+tick=6 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+5m1s
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+5m1s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=6 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+5m1s op=nil precondition=ok
+tick=6 event Normal RestartCompleted OMENative component=engine instance=0 restart complete (incarnation=2)
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=6 pass result=none

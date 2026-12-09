@@ -1,0 +1,92 @@
+tick=1 note Two gangs of one leader and seven workers serve version 1, and nothing rolls.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The operator raises the gang count from two to three. The engine opens gang 2. The engine creates all eight pods of gang 2 on version 1. It records the event InstanceCreated.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.replicasUp replicas=3 generation=1 now=t+2m5s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 podgroup create name=svc-a-engine-2
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-376b3902 started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal InstanceCreated OMENative component=engine instance=2 materialized; 8 pod(s) requested
+tick=2 pod create name=svc-a-engine-2-leader-0 revision=376b3902 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-2-worker-0 revision=376b3902 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-2-worker-1 revision=376b3902 incarnation=1 ordinal=1
+tick=2 pod create name=svc-a-engine-2-worker-2 revision=376b3902 incarnation=1 ordinal=2
+tick=2 pod create name=svc-a-engine-2-worker-3 revision=376b3902 incarnation=1 ordinal=3
+tick=2 pod create name=svc-a-engine-2-worker-4 revision=376b3902 incarnation=1 ordinal=4
+tick=2 pod create name=svc-a-engine-2-worker-5 revision=376b3902 incarnation=1 ordinal=5
+tick=2 pod create name=svc-a-engine-2-worker-6 revision=376b3902 incarnation=1 ordinal=6
+tick=2 pass result=after:5s
+tick=3 note The scheduler places all eight pods of gang 2.
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-2-leader-0 node=node-2-0 now=t+2m10s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-2-worker-0 node=node-2-1 now=t+2m10s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-2-worker-1 node=node-2-2 now=t+2m10s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-2-worker-2 node=node-2-3 now=t+2m10s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-2-worker-3 node=node-2-4 now=t+2m10s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-2-worker-4 node=node-2-5 now=t+2m10s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-2-worker-5 node=node-2-6 now=t+2m10s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-2-worker-6 node=node-2-7 now=t+2m10s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note Nothing changes.
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note All eight pods of gang 2 report Ready, and its leader enters rotation. The engine marks gang 2 Ready. It records the event InstanceReady.
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-2-leader-0 now=t+2m20s
+tick=5 apply endpoint.rotationIn[source] pod=svc-a-engine-2-leader-0 now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-2-worker-0 now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-2-worker-1 now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-2-worker-2 now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-2-worker-3 now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-2-worker-4 now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-2-worker-5 now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-2-worker-6 now=t+2m20s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pod status-patch name=svc-a-engine-2-leader-0 serving=absent→True
+tick=5 pod status-patch name=svc-a-engine-2-worker-0 serving=absent→True
+tick=5 pod status-patch name=svc-a-engine-2-worker-1 serving=absent→True
+tick=5 pod status-patch name=svc-a-engine-2-worker-2 serving=absent→True
+tick=5 pod status-patch name=svc-a-engine-2-worker-3 serving=absent→True
+tick=5 pod status-patch name=svc-a-engine-2-worker-4 serving=absent→True
+tick=5 pod status-patch name=svc-a-engine-2-worker-5 serving=absent→True
+tick=5 pod status-patch name=svc-a-engine-2-worker-6 serving=absent→True
+tick=5 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-376b3902 readySince=t+2m20s op=nil precondition=ok
+tick=5 event Normal InstanceReady OMENative component=engine instance=2 is Ready (8 pod(s) serving)
+tick=5 pass result=none
+tick=6 note Nothing changes.
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note A last pass changes nothing: three gangs serve version 1 and no operation is open.
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 pass result=none

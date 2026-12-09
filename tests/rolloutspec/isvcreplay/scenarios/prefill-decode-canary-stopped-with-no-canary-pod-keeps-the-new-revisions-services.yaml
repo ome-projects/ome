@@ -1,0 +1,64 @@
+scenario: prefill-decode-canary-stopped-with-no-canary-pod-keeps-the-new-revisions-services
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/pass.resync/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+intentional: >-
+  a prefill/decode unit is pushed to version 2 and no pod of version 2 ever
+  comes up: the step stages one Instance of each member, the capacity wait
+  outlives the ready timeout, and the unit stops Failed with the reason
+  CapacityTimeout while version 1 keeps serving. Before every pass the
+  replica controller's stand-in creates the two per-revision Services of each
+  peer's roll target, version 2, as the controller does before it renders a
+  pod. Those Services stay: a revision a member's replica still rolls toward
+  keeps its Services with no pod behind them, so no pass deletes them and
+  no later pass creates them again
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit; the projection carries version 2 to both replicas
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: each replica's pass creates its peer's version 2 Services before any pod; the run opens and the unit starts at step 0, staging one Instance of each member
+    events:
+      - replica.peerServicesCreated
+      - ctrl.resync
+  - tick: 4
+    note: a minute in, no version 2 pod is up; the replica passes find the version 2 Services and the wait holds on its clock
+    events:
+      - clock.advance: 1m
+      - replica.peerServicesCreated
+      - ctrl.resync
+  - tick: 5
+    note: the wait outlives the ready timeout; the unit stops Failed with the reason CapacityTimeout and version 1 keeps serving
+    events:
+      - replica.peerServicesCreated
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 6
+    note: a minute later the stop stands and the version 2 Services are still the ones created at tick 3
+    events:
+      - clock.advance: 1m
+      - replica.peerServicesCreated
+      - ctrl.resync
+  - tick: 7
+    note: another minute; nothing is created and nothing is deleted
+    events:
+      - clock.advance: 1m
+      - replica.peerServicesCreated
+      - ctrl.resync

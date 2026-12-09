@@ -1,0 +1,38 @@
+tick=1 note the Ready row is steady on its one serving pod
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the pod template changes, so the rollout surges a replacement
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the pull wedges immediately, but the replacement is younger than the grace, so the surge keeps polling
+tick=3 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-default-1 reason=ImagePullBackOff now=t+0s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the grace elapses on the wedged replacement; the surge is disposed and the one-attempt ladder holds the revision, with the replacement left standing beside the source
+tick=4 apply timer.stuckPodGrace to=t+1m1s now=t+1m1s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 retryblock target=svc-a-engine-6f8b1e6c persist nil→{state=Held attempts=1 reason=ImagePullBackOff}
+tick=4 warn retryHeld target=svc-a-engine-6f8b1e6c attempts=1 reason=ImagePullBackOff
+tick=4 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=4 warn instanceFailed index=0 pod=svc-a-engine-0-default-1 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-6f8b1e6c held for retry — fix the image/config and publish a corrected revision
+tick=4 pass result=after:5s
+tick=5 note the registry has the tag again and the replacement reports runtime-ready; a replacement becoming runtime-ready does not rescue a Failed source, and nothing marks it serving
+tick=5 apply pod.containersReady[target] pod=svc-a-engine-0-default-1 now=t+1m1s
+tick=5 hold gate=Held target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c held after 1 failed attempt(s): ImagePullBackOff
+tick=5 pass result=none
+tick=6 note the replacement reports Ready; the row stays Failed on its running revision and the source alone serves
+tick=6 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+1m1s
+tick=6 hold gate=Held target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c held after 1 failed attempt(s): ImagePullBackOff
+tick=6 pass result=none
+tick=7 note a further pass finds the row where the hold left it
+tick=7 hold gate=Held target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c held after 1 failed attempt(s): ImagePullBackOff
+tick=7 pass result=none

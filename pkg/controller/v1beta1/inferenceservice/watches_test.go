@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-logr/logr"
 	"github.com/onsi/gomega"
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
@@ -29,6 +30,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -38,6 +40,17 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	workloadtypes "sigs.k8s.io/ome/pkg/controller/v1beta1/workload/types"
 )
+
+func TestComponentRouteChangeEnqueuesTheServiceWhoseHostItCanTake(t *testing.T) {
+	service := "model-engine"
+	for _, name := range []string{constants.EngineServiceName(service), constants.RouterServiceName(service), constants.DecoderServiceName(service)} {
+		route := &gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: name}}
+		want := []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: route.Namespace, Name: service}}}
+		require.Equal(t, want, componentRouteToISVC(t.Context(), route))
+	}
+	route := &gatewayapiv1.HTTPRoute{ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: "another-model"}}
+	require.Empty(t, componentRouteToISVC(t.Context(), route))
+}
 
 func indexedReconciler(t *testing.T, objs ...client.Object) *InferenceServiceReconciler {
 	t.Helper()

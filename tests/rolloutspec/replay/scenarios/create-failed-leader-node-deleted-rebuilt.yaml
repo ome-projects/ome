@@ -1,0 +1,49 @@
+# A gang's Create attempt is ended by the PodGroup ownership check with its
+# Create operation kept, and the Node under its leader is then deleted with
+# the leader still bound to it, under the multi-pod default restart policy.
+# The pass reads the leader as gone and removes it, so the gang is short a
+# member: a kept Create claim is one the lost-member trigger admits, and the
+# committed Create step proves the set was once complete, so the gang is
+# rebuilt as a whole carrying the revision the claim records; the drain's own
+# deletion of the survivor is the loss consumed once, and the rebuild on the
+# name the other owner's group still holds is ended by the same check again.
+scenario: create-failed-leader-node-deleted-rebuilt
+arrows:
+  - T-failedcreate-member-lost
+cells:
+  - instance/Failed/Create/pod.nodeLost[NodeGone]/before
+  - instance/Failed/Create/pod.deleted[source]/after@T-failedcreate-member-lost
+  - instance/Failed/Create/pod.nodeLost[NodeGone]/boundary@T-failedcreate-member-lost
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is written before its first member, and the Create pass materializes both
+  - tick: 2
+    note: the group's controller reference is rewritten to another owner; the PodGroup ownership check ends the attempt, Failed with its Create operation kept
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 3
+    note: both members are bound and the Node under the leader is deleted; the pass reads the leader as gone and removes it, the lost-member trigger admits the kept Create claim, so the gang is rebuilt as a whole under a new generation and the surviving worker is drained
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-1}
+      - pod.nodeLost[NodeGone]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: the drained worker is gone, which is the loss consumed once; the rebuild would render the whole gang on the name the other owner's group still holds, so the ownership check ends it again and the repair stops at Failed
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: with no live pod left to resume or rebuild, the stopped repair is closed and its operation cleared

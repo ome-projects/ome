@@ -210,6 +210,8 @@ func TestTransientAPIError(t *testing.T) {
 		{name: "too many requests", err: apierrors.NewTooManyRequests("slow down", 1), want: true},
 		{name: "service unavailable", err: apierrors.NewServiceUnavailable("down"), want: true},
 		{name: "bad gateway", err: apierrors.NewGenericServerResponse(http.StatusBadGateway, "delete", gr, "", "bad gateway", 0, true), want: true},
+		{name: "plain text request timeout", err: apierrors.NewGenericServerResponse(http.StatusRequestTimeout, http.MethodGet, gr, "x", "timeout", 0, true), want: true},
+		{name: "plain text not found", err: apierrors.NewGenericServerResponse(http.StatusNotFound, http.MethodGet, gr, "x", "missing", 0, true), want: false},
 		{name: "connection timeout", err: dialTimeout{}, want: true},
 		{name: "wrapped connection timeout", err: fmt.Errorf("get: %w", dialTimeout{}), want: true},
 		{name: "not found", err: apierrors.NewNotFound(gr, "x"), want: false},
@@ -219,8 +221,8 @@ func TestTransientAPIError(t *testing.T) {
 		{name: "plain error", err: errors.New("boom"), want: false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := transientAPIError(tt.err); got != tt.want {
-				t.Fatalf("transientAPIError(%v) = %t, want %t", tt.err, got, tt.want)
+			if got := IsTransientAPIError(tt.err); got != tt.want {
+				t.Fatalf("IsTransientAPIError(%v) = %t, want %t", tt.err, got, tt.want)
 			}
 		})
 	}

@@ -1,0 +1,33 @@
+scenario: prefill-waits-for-fifth-decode
+cells:
+  - revision/Settled/replica.targetBumped[spec]/before
+initial:
+  service:
+    components:
+      engine:
+        replicas: 12
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: "10%"}}
+      decoder:
+        replicas: 8
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: "10%"}}
+    groups: [{components: [engine, decoder], rollingUpdate: {}, maintainRatio: {tolerance: 20}}]
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+  - tick: 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+  - tick: 4
+    note: Eight prefill pods and four decode pods serve version 2.
+    events:
+      - ir.straggling: {component: engine, trailing: 4}
+      - ir.straggling: {component: decoder, trailing: 4}
+  - tick: 5
+    note: One prefill pod starts its rebuild while the fifth decode pod has yet to serve.
+    events:
+      - member.recreateStarted: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, image: registry.example.com/runtime:v1, gone: true}

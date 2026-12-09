@@ -1,0 +1,143 @@
+scenario: prefill-decode-surge-decoder-first-held-decoder-scaled-to-one-stays-held
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgeFailed/before
+  - coordination/Surging/ratio.batchWait[firstSide]/before
+  - coordination/Surging/member.held[set]/before
+  - coordination/Surging/spec.replicas[down]/before
+  - coordination/Surging/member.held[released]/before
+intentional: >-
+  the whole-service view of a prefill/decode push whose images no pod can pull,
+  with the decoder named to move first: 3 prefill beside 3 decode, both
+  SurgeThenDrain at a maxSurge of 1 in one rollingUpdate group; the decoder's
+  first surge fails three times and its retry record reads Held, which the
+  stand-in publishes at the moment the scenario names (member.held[set]); the
+  engine's first surge opened once the decoder's first attempt ended and failed
+  once itself; the operator then asks both sides for one Instance
+  (spec.replicas[down]) while the decoder is held. The replica controller's
+  planner chooses the Instances that leave. It removes first the Instance whose
+  attempt ended on the failing version, then the higher of the two healthy ones.
+  So each side keeps Instance 1, which serves version 1 and has started nothing.
+  The retry record belongs to the Component and not to the Instance that left,
+  so the decoder still reads Held. The gate probe asks the engine's own update
+  gate about each side's next surge on every tick. After the scale the record
+  shows the engine's first start reading Held with the decoder's record and the
+  two ways out. The prefill side never starts beside a held decoder and never
+  reads a retry countdown. The operator's release (member.held[released])
+  removes the record. The engine's start then waits for the decoder's first
+  batch to serve and never opens beside zero new decoders. The decoder's fresh
+  start opens, and once its one Instance serves the engine's start is admitted.
+  The retry schedule itself lives in the replica controller, which the stand-in
+  does not run, so the attempts and the record are staged
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 3, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; three prefill pods and three decode pods serve version 1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan; the decoder moves first, so the engine's first surge waits for the first new decoder to serve
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the decoder's first surge opens; its new pod cannot pull its image and the old pod keeps serving
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: the new decode pod is still pulling; the engine's first surge waits for it to serve first
+    events:
+      - clock.advance: 60s
+  - tick: 6
+    note: the grace for a pod that never starts runs out; the decoder's first attempt ends, which settles its batch 1, and the engine's first surge is admitted
+    events:
+      - clock.advance: 30s
+      - member.surgeFailed: {component: decoder, index: 0}
+  - tick: 7
+    note: "The first prefill replacement starts. The decoder waits for that attempt before it retries."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 8
+    note: "The prefill replacement fails. The decoder can now make its second attempt."
+    events:
+      - clock.advance: 60s
+      - member.surgeFailed: {component: engine, index: 0}
+  - tick: 9
+    note: "The decoder retries on Instance 0. The old pod continues serving."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 10
+    note: "The second decoder attempt fails. Both old pods continue serving."
+    events:
+      - clock.advance: 60s
+      - member.surgeFailed: {component: decoder, index: 0}
+  - tick: 11
+    note: the decoder's third attempt opens; the engine waits for the decoder's batch 1 while that attempt is open
+    events:
+      - clock.advance: 60s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 12
+    note: the third attempt fails and the decoder's retry schedule is spent; its record reads Held, the engine's gate reads Held with the decoder's record, and the group keeps reading Surging
+    events:
+      - clock.advance: 60s
+      - member.surgeFailed: {component: decoder, index: 0}
+      - member.held[set]: {component: decoder, attempts: 3}
+  - tick: 13
+    note: the operator asks both sides for one Instance; each side loses Instance 0, whose attempt ended on the failing version, and Instance 2, the higher of the two healthy ones; each side keeps Instance 1 on version 1, which has started nothing, and the decoder's record still reads Held
+    events:
+      - clock.advance: 5s
+      - spec.replicas: {component: engine, to: 1}
+      - spec.replicas: {component: decoder, to: 1}
+  - tick: 14
+    note: the engine's first start reads Held with the decoder's record; no decode Instance serves the new version, so no prefill start opens beside the held decoder
+    events:
+      - clock.advance: 10s
+  - tick: 15
+    note: five quiet minutes; the hold stands with the two ways out named and the group keeps reading Surging
+    events:
+      - clock.advance: 5m
+  - tick: 16
+    note: the operator fixes the registry and releases the held revision on the decoder; with no record left the decoder may start again, and the engine's start waits for the decoder's first batch to serve instead of opening beside zero new decoders
+    events:
+      - clock.advance: 5s
+      - member.held[released]: {component: decoder}
+  - tick: 17
+    note: the decoder's fresh start opens on its one Instance; the engine's start waits on it meanwhile
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 18
+    note: the new decode pod serves and its old pod leaves; the decoder's one Instance serves version 2 and the engine's start is admitted
+    events:
+      - clock.advance: 30s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 19
+    note: the engine's start opens beside the new decoder
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 20
+    note: the new prefill pod serves and its old pod leaves; both sides run version 2 at one Instance each
+    events:
+      - clock.advance: 30s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 21
+    note: a settled service again, one Instance a side on version 2, and the run closes
+    events:
+      - clock.advance: 10s

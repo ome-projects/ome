@@ -1,0 +1,12 @@
+scenario: two-gangs-of-eight-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+room:
+  places: 16
+  others:
+    - who: 1 pod of the competing gang leaving on tick 27
+      takes: 1
+      from: 24
+      until: 27
+    - who: 7 pods of the competing gang leaving on tick 28
+      takes: 7
+      from: 24
+      until: 28

@@ -1,0 +1,91 @@
+scenario: prefill-decode-canary-decoder-pod-lost-at-the-hold
+cells:
+  - canary/Serving/Manual/capacity.dropped[secondary]/before
+  - canary/Serving/Manual/capacity.reached[secondary]/before
+  - canary/Draining/capacity.dropped[secondary]/before
+  - canary/Draining/ShortInWindow/capacity.reached[secondary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+intentional: >-
+  a prefill/decode unit canaried on both members loses its decoder's canary
+  pod twice: under the manual hold, where the step keeps its record and the
+  whole unit's split rests on version 1 until the pod serves again, and in the
+  drain, where 100 percent moves back onto the held version 1 Instances until
+  the pod serves again; the steps then complete on both members
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the canary starts at step 0 and stages one Instance of each
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: both staged Instances are Ready; the split serves at 10 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the decoder's canary pod leaves readiness; the step keeps its record and its share, the wait is clocked, and both members' splits rest on version 1 because the decoder's version 2 has no serving pod
+    events:
+      - capacity.dropped: {component: decoder, index: 1}
+  - tick: 6
+    note: a minute later nothing has changed; the wait runs on under the hold
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the decoder's canary pod serves again; the wait clears and the 10 percent split returns on both members
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 8
+    note: the operator promotes; the record advances to the final step, whose capacity already stands on both members
+    events:
+      - verb.promote: {component: engine}
+  - tick: 9
+    note: 100 percent shifts onto version 2 on both members; the held version 1 Instances drain through the window
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the decoder's canary pod leaves readiness in the drain; the release waits, the wait is clocked, and 100 percent moves back onto the held version 1 Instances of both members
+    events:
+      - capacity.dropped: {component: decoder, index: 1}
+  - tick: 11
+    note: the decoder's canary pod serves again; 100 percent returns to version 2 and the wait clears
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 12
+    note: the window elapsed with the capacity standing; the held Instances are released and partition 0 projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 13
+    note: the released Instances rolled; every Instance of both members stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 14
+    note: both replicas promote their current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: the run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

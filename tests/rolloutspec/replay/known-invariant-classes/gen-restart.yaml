@@ -1,0 +1,165 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+classes:
+  - class: "I1/below-floor[Create/CreatePods]"
+    means: "Instances created for the first time, or rebuilt from nothing after a loss, serve nothing until their pods come up"
+    scenarios:
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-restart-policy-none
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+  - class: "I1/below-floor[Pending]"
+    means: "a kept Instance written Pending for losing its only pod is the one Instance short of the serving minimum once the scale-down wave has removed the retired Instance; the Create pass rebuilds it on the next pass"
+    scenarios:
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+  - class: "I1/below-floor[Ready]"
+    means: "a promoted pod crashed under load and left rotation on its own, and the Instance reads Ready until the restart trigger or the retry schedule acts; or an in-place roll promoted its patched pods on the pass that read them Ready, one tick before the routed rotation lists them again, with the drain budget lowered meanwhile so no open attempt widens the serving minimum"
+    scenarios:
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+  - class: "I1/below-floor[Restart/Drain]"
+    means: "a restart drains a pod that had already crashed out of rotation or could not start again, and the shortfall predates the drain; or under RecreateInstanceOnPodRestart the restart rebuilds an Instance whose restarted runner serves again, and that rebuild itself takes the serving pod out of rotation; or the restart rebuilds an Instance that lost a pod to a deletion from outside the engine, and what is left of a gang, its leader included, leaves rotation with the drain; when the deleted pod is the gang's leader, the gang already serves nothing before the drain; or a restart rebuilds an Instance whose pod the force-delete policy freed on a lost node, which on a gang also takes the members that are left, a serving leader among them, out of rotation until the rebuilt gang serves; or a restart rebuilds a gang that a stopped pass left partly created, and that gang served nothing before the drain"
+    scenarios:
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-three-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-three-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-three-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-two-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-two-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-two-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-while-paused
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    means: "the create pass made or replaced the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-on-the-in-place-only-strategy-settled-pod-deleted-by-hand-under-restart-policy-none
+      - four-instances-on-the-in-place-only-strategy-settled-pod-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - four-instances-on-the-in-place-strategy-settled-pod-deleted-by-hand-under-restart-policy-none
+      - four-instances-on-the-in-place-strategy-settled-pod-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - four-instances-on-the-recreate-strategy-settled-pod-deleted-by-hand-under-restart-policy-none
+      - four-instances-on-the-recreate-strategy-settled-pod-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-restart-policy-none
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-three-on-the-in-place-only-strategy-settled-leader-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-three-on-the-in-place-only-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-three-on-the-in-place-only-strategy-settled-worker-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-three-on-the-in-place-only-strategy-settled-worker-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-three-on-the-in-place-strategy-settled-leader-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-three-on-the-in-place-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-three-on-the-in-place-strategy-settled-worker-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-three-on-the-in-place-strategy-settled-worker-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-three-on-the-recreate-strategy-settled-leader-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-three-on-the-recreate-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-three-on-the-recreate-strategy-settled-worker-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-three-on-the-recreate-strategy-settled-worker-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-three-on-the-surge-strategy-settled-worker-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-three-on-the-surge-strategy-settled-worker-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-two-on-the-in-place-only-strategy-settled-leader-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-two-on-the-in-place-only-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-two-on-the-in-place-only-strategy-settled-worker-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-two-on-the-in-place-only-strategy-settled-worker-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-two-on-the-in-place-strategy-settled-leader-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-two-on-the-in-place-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-two-on-the-in-place-strategy-settled-worker-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-two-on-the-in-place-strategy-settled-worker-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-two-on-the-recreate-strategy-settled-leader-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-two-on-the-recreate-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-two-on-the-recreate-strategy-settled-worker-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-two-on-the-recreate-strategy-settled-worker-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+      - two-gangs-of-two-on-the-surge-strategy-settled-worker-deleted-by-hand-under-restart-policy-none
+      - two-gangs-of-two-on-the-surge-strategy-settled-worker-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+  - class: "I4/podcount-differs[Restart/Drain]"
+    means: "the restart deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-on-the-in-place-only-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy
+      - four-instances-on-the-in-place-only-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - four-instances-on-the-in-place-only-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - four-instances-on-the-in-place-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy
+      - four-instances-on-the-in-place-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - four-instances-on-the-in-place-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - four-instances-on-the-recreate-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy
+      - four-instances-on-the-recreate-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - four-instances-on-the-recreate-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - four-instances-on-the-surge-strategy-settled-pod-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-three-on-the-in-place-only-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-three-on-the-in-place-only-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-three-on-the-in-place-only-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-three-on-the-in-place-only-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-three-on-the-in-place-only-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-three-on-the-in-place-only-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-three-on-the-in-place-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-three-on-the-in-place-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-three-on-the-in-place-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-three-on-the-in-place-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-three-on-the-in-place-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-three-on-the-in-place-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-three-on-the-recreate-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-three-on-the-recreate-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-three-on-the-recreate-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-three-on-the-recreate-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-three-on-the-recreate-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-three-on-the-recreate-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-three-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-three-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-three-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-three-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-two-on-the-in-place-only-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-two-on-the-in-place-only-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-two-on-the-in-place-only-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-two-on-the-in-place-only-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-two-on-the-in-place-only-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-two-on-the-in-place-only-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-two-on-the-in-place-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-two-on-the-in-place-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-two-on-the-in-place-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-two-on-the-in-place-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-two-on-the-in-place-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-two-on-the-in-place-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-two-on-the-recreate-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-two-on-the-recreate-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-two-on-the-recreate-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-two-on-the-recreate-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-two-on-the-recreate-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-two-on-the-recreate-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-two-on-the-surge-strategy-settled-leader-deleted-by-hand-under-recreate-instance-policy-while-paused
+      - two-gangs-of-two-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy
+      - two-gangs-of-two-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-held-by-the-deeper-pause-rebuilt-once-it-is-a-plain-pause
+      - two-gangs-of-two-on-the-surge-strategy-settled-worker-deleted-by-hand-under-recreate-instance-policy-while-paused

@@ -17,6 +17,8 @@ import (
 // TestUnschedulableSinceTheGate: a labeled pod whose PodScheduled time is no
 // later than its creation may still carry the time it was created behind its
 // queue's gate, so the answer is yes. Every other case answers no.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestUnschedulableSinceTheGate(t *testing.T) {
 	created := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	queued := map[string]string{constants.KueueQueueLabelKey: "queue-a"}

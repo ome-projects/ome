@@ -1,0 +1,10 @@
+scenario: two-gangs-surge-one-at-a-time-under-restart-policy-none-the-replacement-gang-unplaceable-until-the-taint-is-removed
+room:
+  # The cluster's spare room is left alone, so the walk names no number of
+  # places. The taint stands as the walk starts and is removed on tick 6,
+  # where the walk places the waiting gang.
+  others:
+    - who: a NoSchedule taint on every node
+      takes: all
+      from: 0
+      until: 6

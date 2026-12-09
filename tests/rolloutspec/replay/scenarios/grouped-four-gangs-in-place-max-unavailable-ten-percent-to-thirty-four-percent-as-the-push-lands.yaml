@@ -1,0 +1,177 @@
+# Four gangs of a leader and one worker roll to version 2 under InPlaceIfPossible,
+# 1 rebuilt at a time (maxUnavailable 10%; a gang runs an in-place strategy as a whole-gang rebuild).
+# The Component rolls in a group that names no budget, so the group's fill of
+# 25 percent stands in for its unavailability gate. The gate reads the pods
+# themselves: an Instance counts as down from the pass that starts its rebuild or
+# patch until the pass after its pod serves in rotation again, so where the
+# Component's own drain budget exceeds the fill the roll runs at the fill, and
+# each batch waits one pass for the Instances just back to count as serving.
+# The operator raises the Component's own maxUnavailable from 10% to 34% right after the push lands, before any new pod is up.
+# The engine reads the budget from the spec on every pass: 1 gang(s) before the
+# edit, 1 after it. The attempts open at the edit finish as they are, no new start
+# opens while the attempts in flight reach the new budget, and once those attempts have
+# landed the roll keeps within the new budget to the end.
+# No gang starts twice, and the walk ends with every gang settled on version 2
+# and nothing held.
+scenario: grouped-four-gangs-in-place-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+  - instance/Ready/spec.strategy/before
+  - instance/Update/Drain/spec.strategy/before
+intentional: >-
+  the budget is read from the spec on every pass, so the 1 attempt(s) open
+  at the edit finish under the budget they were admitted under while every
+  later start answers to the new one: a raise fills the new budget beside
+  the open attempts in the pass that reads it, a lowering opens nothing
+  until the attempts in flight fit the new budget. Here the raise to 34
+  percent names 2 gangs down at once, and the group's fill of 25 percent
+  caps the budget at 1, so the roll keeps to one gang at a time after the
+  edit.
+initial:
+  spec:
+    replicas: 4
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "10%"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "25%"
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3-0}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3-1}
+timeline:
+  - tick: 1
+    note: all four gangs of a leader and one worker serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; a gang runs an in-place strategy as a whole-gang rebuild, so the drain budget of 1 takes gang 0 out of the serving gate and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the operator raises maxUnavailable from 10% to 34% right after the push lands, before any new pod is up; the engine reads 2 gang(s) where it read 1; the 1 attempt(s) already open finish as they are; nothing new starts this pass; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {maxUnavailable: "34%"}
+  - tick: 4
+    note: the leader of gang 0 leaves rotation, so the engine deletes every member of it; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: every member of gang 0 is gone, so the engine creates its members again on version 2; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 6
+    note: every member of the rebuilt gang 0 reports Ready and its leader enters rotation; gang 0 promotes onto version 2; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 7
+    note: the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: the budget takes gang 1 out of the serving gate for a rebuild; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the leader of gang 1 leaves rotation, so the engine deletes every member of it; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 10
+    note: every member of gang 1 is gone, so the engine creates its members again on version 2; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 11
+    note: every member of the rebuilt gang 1 reports Ready and its leader enters rotation; gang 1 promotes onto version 2; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 12
+    note: the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: the budget takes gang 2 out of the serving gate for a rebuild; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: the leader of gang 2 leaves rotation, so the engine deletes every member of it; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 15
+    note: every member of gang 2 is gone, so the engine creates its members again on version 2; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+  - tick: 16
+    note: every member of the rebuilt gang 2 reports Ready and its leader enters rotation; gang 2 promotes onto version 2; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+  - tick: 17
+    note: the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: the budget takes gang 3 out of the serving gate for a rebuild
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: the leader of gang 3 leaves rotation, so the engine deletes every member of it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, runner: leader}}
+  - tick: 20
+    note: every member of gang 3 is gone, so the engine creates its members again on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 3, runner: worker}}
+  - tick: 21
+    note: every member of the rebuilt gang 3 reports Ready and its leader enters rotation; gang 3 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3, runner: leader}}
+      - pod.ready[source]: {pod: {index: 3, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 3, runner: leader}}
+  - tick: 22
+    note: a quiet pass; every gang serves version 2 and nothing is held
+    events:
+      - clock.advance: 5s

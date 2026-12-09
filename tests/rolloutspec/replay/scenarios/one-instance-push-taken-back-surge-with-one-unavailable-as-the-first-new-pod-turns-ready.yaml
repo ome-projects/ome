@@ -1,0 +1,67 @@
+# One single-pod Instance rolls by SurgeThenDrain with maxSurge 1 and
+# maxUnavailable 1. OME starts a new pod beside the old one and removes the
+# old one once the new one serves.
+# Version 2 is pushed. Version 1 is applied again on the read on which the
+# first new pod turns Ready, so one pass of OME sees both. OME has not yet
+# recorded the new pod as Ready. It gives the move up: it stops the traffic to
+# the new pod and deletes it. The old pod serves the whole time.
+# The Instance ends on version 1 and no version 2 pod is left. At most 2 pods
+# stand at once, and the Instance serves on every tick.
+scenario: one-instance-push-taken-back-surge-with-one-unavailable-as-the-first-new-pod-turns-ready
+arrows:
+  - T-ready-surge
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/pod.containersReady[target]/before
+  - instance/Update/Surge/endpoint.rotationIn[target]/before
+  - instance/Update/Surge/pod.ready[target]/before
+  - instance/Update/Surge/endpoint.rotationOut[target]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "The Instance serves version 1 and nothing rolls"
+  - tick: 2
+    note: "Version 2 is pushed. OME starts a version 2 pod beside Instance 0"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The containers of the version 2 pod of Instance 0 are ready. OME opens it for traffic"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 4
+    note: "The version 2 pod of Instance 0 is Ready and takes traffic. The change is taken back and version 1 is applied again. OME stops the traffic to the version 2 pod of Instance 0"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 5
+    note: "The version 2 pod of Instance 0 takes no more traffic. OME deletes it"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 6
+    note: "The version 2 pod of Instance 0 is gone. Instance 0 is settled on version 1 again"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 7
+    note: "Nothing new happens. The Instance serves version 1 on one pod and no version 2 pod is left"
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,56 @@
+scenario: repin-raises-traffic-at-a-timed-step
+cells:
+  - canary/Serving/Timed/plan.repin[raise]/before
+  - canary/Staging/capacity.reached[primary]/before
+intentional: >-
+  the inline step list is edited to raise the first step's traffic while the
+  split serves under a timed pause; the repin clamps the step into the new
+  step list, and a clamped step above the weight on record sets the pre-step
+  hold while the soak anchor is kept
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: 1, traffic: 10, pause: {duration: 1h}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit is not armed and reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens, the bind arms the unit at step 0 and the first step waits for its canary Instance
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% and the soak starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the inline ladder is edited to raise the first step to 20%; the pinned plan continues and drift is reported
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                steps:
+                  - {capacity: 1, traffic: 20, pause: {duration: 1h}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 6
+    note: the repin applies; the clamped step would raise traffic, so the pre-step hold arms and the split stays at 10%
+    events:
+      - clock.advance: 1m
+      - plan.repin[raise]
+  - tick: 7
+    note: a later pass finds the hold standing on the record's weight
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

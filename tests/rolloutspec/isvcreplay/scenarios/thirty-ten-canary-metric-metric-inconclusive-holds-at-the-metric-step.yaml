@@ -1,0 +1,91 @@
+scenario: thirty-ten-canary-metric-metric-inconclusive-holds-at-the-metric-step
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Analysis/analysis.sample[passBaked]/before
+  - canary/Serving/Analysis/analysis.sample[inconclusive]/before
+  - canary/Serving/Analysis/analysis.sample[stalled]/before
+  - run/Open/canary.failed/before
+intentional: >-
+  thirty engines and ten decoders in one canary group under a four-step canary
+  at 10, 30, 60 and 100 percent gated on a metric sample at each step but the
+  cutover, both sides pushed: the metric gate reads an inconclusive sample under
+  a hold policy at the second step's metric gate; the stall outlives the ready
+  timeout and the unit stops Failed with the roll held where it stands. The
+  member stand-in stages capacity by count, so the walk reads the same under
+  SurgeThenDrain and under RecreatePod
+initial:
+  service:
+    components:
+      engine: {replicas: 30, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 10, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}], onInconclusive: Hold}}
+            - {capacity: "30%", traffic: 30, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}], onInconclusive: Hold}}
+            - {capacity: "60%", traffic: 60, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}], onInconclusive: Hold}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of thirty engines and ten decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit to version 2; the pass that first sees the new generation projects the replicas and waits
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with the pushed members recorded at version 2; the bind writes the record at step 0, which stages three engines and one decoder and holds the rest on the version they run
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instances are Ready on version 2 (one decoder); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instances are Ready on version 2 (three engines); the step's capacity stands and the split serves at 10 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: both sampled members pass their metric check past the warm-up; with no bake the gate opens and the record advances to step 1
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+  - tick: 7
+    note: step 1's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: the decoder's staged Instances are Ready on version 2 (three decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 9
+    note: the engine's staged Instances are Ready on version 2 (nine engines); the step's capacity stands and the split serves at 30 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 10
+    note: both sampled members answer inconclusively past the warm-up; the step's policy holds the gate
+    events:
+      - clock.advance: 30s
+      - analysis.sample[inconclusive]: {component: engine, outcome: inconclusive}
+      - analysis.sample[inconclusive]: {component: decoder, outcome: inconclusive}
+  - tick: 11
+    note: five minutes in the samples still read inconclusive; the step holds
+    events:
+      - clock.advance: "4m30s"
+      - analysis.sample[inconclusive]: {component: engine, outcome: inconclusive}
+      - analysis.sample[inconclusive]: {component: decoder, outcome: inconclusive}
+  - tick: 12
+    note: ten minutes after the split first served the samples still read inconclusive; the stall has outlived the ready timeout, so the unit stops Failed with the reason AnalysisStalled and the roll is held where it stands
+    events:
+      - clock.advance: "5m1s"
+      - analysis.sample[inconclusive]: {component: engine, outcome: inconclusive}
+      - analysis.sample[inconclusive]: {component: decoder, outcome: inconclusive}
+  - tick: 13
+    note: a minute later the stop stands; nothing changes
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

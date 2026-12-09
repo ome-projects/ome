@@ -1382,6 +1382,8 @@ func TestEvaluateUpdateGate_RatioBalancedHoldsLeadingComponent(t *testing.T) {
 // more than the tolerance, and the router's next surge is admitted. The
 // group's RatioSkewRejected event fires only while the group reads Surging
 // or Waiting, so between steps the hold is visible on the replica alone.
+//
+// Cells: coordination/ScalingDown/ratio.lost/before, coordination/ScalingDown/ratio.met/before
 func TestEvaluateUpdateGate_RatioLockstepDecidesWhileTheGroupReadsScalingDown(t *testing.T) {
 	t.Parallel()
 	eng, rtr := v1beta1.EngineComponent, v1beta1.RouterComponent
@@ -1417,6 +1419,8 @@ func TestEvaluateUpdateGate_RatioLockstepDecidesWhileTheGroupReadsScalingDown(t 
 // still serving. BlueGreen reads a surge pair between two steps as Shifting,
 // the engine's next surge is held because it runs ahead of the router by
 // more than the tolerance, and the router's next surge is admitted.
+//
+// Cells: coordination/Shifting/ratio.lost/before, coordination/Shifting/ratio.met/before
 func TestEvaluateUpdateGate_RatioLockstepDecidesWhileTheGroupReadsShifting(t *testing.T) {
 	t.Parallel()
 	eng, rtr := v1beta1.EngineComponent, v1beta1.RouterComponent
@@ -1455,6 +1459,8 @@ func TestEvaluateUpdateGate_RatioLockstepDecidesWhileTheGroupReadsShifting(t *te
 // surge is held because it runs ahead of the router by more than the
 // tolerance, with the failed Instance counting for nothing on the router's
 // side, and the router's next surge on another Instance is admitted.
+//
+// Cells: coordination/Failed/ratio.lost/before, coordination/Failed/ratio.met/before
 func TestEvaluateUpdateGate_RatioGateDecidesBesideAFailedMember(t *testing.T) {
 	t.Parallel()
 	eng, rtr := v1beta1.EngineComponent, v1beta1.RouterComponent
@@ -4204,6 +4210,8 @@ func passGateClient(t *testing.T, ir *v1beta1.InferenceReplica) client.Client {
 
 // Four engines can rebuild two at a time. The first engine's row and the pass's
 // counter describe the same start, leaving room for the second engine.
+//
+// Cells: coordination/Surging/budget.unavailableExhausted/before
 func TestCheckUnavailability_ThePassesOwnStartsAreCountedOnce(t *testing.T) {
 	t.Parallel()
 	isvc := batchService(batchGroupFixture{maxUnavailable: "2", components: []v1beta1.ComponentType{v1beta1.EngineComponent}}, nil)
@@ -4270,6 +4278,8 @@ func TestCheckUnavailability_ThePassesOwnStartsAreCountedOnce(t *testing.T) {
 }
 
 // One live surge and its entry in the pass's counter use one of two available slots.
+//
+// Cells: coordination/Surging/budget.surgeExhausted/before
 func TestCheckSurge_ThePassesOwnSurgesAreCountedOnce(t *testing.T) {
 	t.Parallel()
 	isvc := batchService(batchGroupFixture{maxSurge: "2", components: []v1beta1.ComponentType{v1beta1.EngineComponent}}, nil)
@@ -5525,6 +5535,8 @@ func expectSurgeAdmitted(t *testing.T, isvc *v1beta1.InferenceService, c client.
 // gang has left, the rows read 1, 2, 3 and 4 and the second pair opens at 5;
 // the same hold applies. On 8 gangs the budget is 2 and the third surge is held
 // while two pairs stand.
+//
+// Cells: coordination/Surging/budget.surgeExhausted/before, coordination/Shifting/budget.surgeExhausted/before
 func TestEvaluateUpdateGate_AGangSurgeRowDoesNotWidenTheGroupSurgeBudget(t *testing.T) {
 	t.Parallel()
 	isvc := gangRollService(v1beta1.CoordinationPolicyBlueGreen)
@@ -5586,6 +5598,8 @@ func TestCheckSurge_PercentBudgetIsSizedByTheDesiredCountNotTheRows(t *testing.T
 // (Waiting), a promoted gang beside an open pair under blueGreen (Shifting)
 // and under rollingUpdate (ScalingDown), and a gang whose pods died beside an
 // open pair (Failed).
+//
+// Cells: coordination/Surging/budget.surgeExhausted/before, coordination/Waiting/budget.surgeExhausted/before, coordination/Shifting/budget.surgeExhausted/before, coordination/ScalingDown/budget.surgeExhausted/before, coordination/Failed/budget.surgeExhausted/before
 func TestEvaluateUpdateGate_SurgeBudgetHoldsWhateverPhaseTheGroupReads(t *testing.T) {
 	t.Parallel()
 	blueGreen, rolling := v1beta1.CoordinationPolicyBlueGreen, v1beta1.CoordinationPolicyRollingUpdate
@@ -5677,6 +5691,8 @@ func expectDrainAdmitted(t *testing.T, isvc *v1beta1.InferenceService, c client.
 // and a second drain in the same pass must still be held: otherwise two
 // gangs leave rotation and 2 of the 4 serve once the pair's old gang goes.
 // On 8 gangs with two pairs open the budget is 2.
+//
+// Cells: coordination/Surging/budget.unavailableExhausted/before, coordination/Shifting/budget.unavailableExhausted/before
 func TestEvaluateUpdateGate_AGangSurgeRowDoesNotWidenTheGroupUnavailableBudget(t *testing.T) {
 	t.Parallel()
 	isvc := gangRollService(v1beta1.CoordinationPolicyBlueGreen)
@@ -5750,6 +5766,8 @@ func TestCheckUnavailability_PercentBudgetIsSizedByTheDesiredCountNotTheRows(t *
 // on the next drain in every one. Where the picture has a gang down already,
 // a promoted gang restarting (Waiting) or a gang whose pods died (Failed),
 // the first drain of the pass is held; elsewhere the second is.
+//
+// Cells: coordination/Surging/budget.unavailableExhausted/before, coordination/Waiting/budget.unavailableExhausted/before, coordination/Shifting/budget.unavailableExhausted/before, coordination/ScalingDown/budget.unavailableExhausted/before, coordination/Failed/budget.unavailableExhausted/before
 func TestEvaluateUpdateGate_UnavailableBudgetHoldsWhateverPhaseTheGroupReads(t *testing.T) {
 	t.Parallel()
 	blueGreen, rolling := v1beta1.CoordinationPolicyBlueGreen, v1beta1.CoordinationPolicyRollingUpdate
@@ -5787,6 +5805,8 @@ func TestEvaluateUpdateGate_UnavailableBudgetHoldsWhateverPhaseTheGroupReads(t *
 // replacement once with its source, reads one Instance out, and holds the
 // next drain naming the gang down. A promoted gang whose pods are
 // restarting beside the serving pair reads the same.
+//
+// Cells: coordination/Failed/budget.unavailableExhausted/before, coordination/Waiting/budget.unavailableExhausted/before
 func TestCheckUnavailability_AReplacementGangServingBesideItsSourceCountsOnce(t *testing.T) {
 	t.Parallel()
 	const firstHeld = "unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)"
@@ -5925,6 +5945,8 @@ func crashLoopDecoderPods(now time.Time, readyAgainFor time.Duration) []client.O
 // no entry into Ready reads the pod's own restart record the same way, and
 // the window is the operator's grace for a pod the kubelet keeps restarting
 // when minReadySeconds is unset.
+//
+// Cells: coordination/Surging/budget.unavailableExhausted/before
 func TestEvaluateUpdateGate_UnavailableBudgetCountsAnInstanceUpOnlyBetweenItsCrashes(t *testing.T) {
 	t.Parallel()
 	members := map[v1beta1.ComponentType]batchMemberFixture{
@@ -5991,6 +6013,8 @@ func TestEvaluateUpdateGate_UnavailableBudgetCountsAnInstanceUpOnlyBetweenItsCra
 // the rolled gang serves and the healthy gang's start is admitted. A death
 // recorded after the target was born is a rebuild still proving itself,
 // and the start is held under Budget naming it.
+//
+// Cells: coordination/Surging/budget.unavailableExhausted/before
 func TestEvaluateUpdateGate_UnavailableBudgetReadsARolledInstancesFailureAgainstTheTargetsBirth(t *testing.T) {
 	t.Parallel()
 	members := map[v1beta1.ComponentType]batchMemberFixture{
@@ -6052,6 +6076,8 @@ func TestEvaluateUpdateGate_UnavailableBudgetReadsARolledInstancesFailureAgainst
 // crash-looping decode Instance holds the start and names the Instance; the
 // same pods in the reader and no list handed hold it too; a handed list that
 // fails holds the start closed.
+//
+// Cells: coordination/Surging/budget.unavailableExhausted/before
 func TestEvaluateUpdateGate_UnavailableBudgetReadsTheHandedPods(t *testing.T) {
 	t.Parallel()
 	members := map[v1beta1.ComponentType]batchMemberFixture{
@@ -6172,6 +6198,7 @@ func TestEvaluateUpdateGate_FirstRebuildKeepsTheOtherEnginesProtected(t *testing
 }
 
 // With four engines serving, a fifth still starting leaves the group room for one drain.
+// Cells: coordination/Surging/budget.unavailableExhausted/before
 func TestCheckUnavailability_ANeverServedInstanceHoldsNoSlot(t *testing.T) {
 	t.Parallel()
 	eng := v1beta1.EngineComponent
@@ -6263,6 +6290,7 @@ func TestEvaluateUpdateGate_TheGroupWaitsForTheReplacementRetry(t *testing.T) {
 }
 
 // A moving engine and its replacement share one slot. Losing its only serving pod spends that slot.
+// Cells: coordination/Surging/budget.unavailableExhausted/before
 func TestCheckUnavailability_AMovesReplacementRowIsNoInstanceOfItsOwn(t *testing.T) {
 	t.Parallel()
 	eng := v1beta1.EngineComponent
@@ -6407,6 +6435,7 @@ func TestCheckUnavailability_CountsTheStoppedEngineBesideAFirstRebuild(t *testin
 }
 
 // A recreate can clear the running revision. The time the engine entered Ready still shows it served.
+// Cells: coordination/Surging/budget.unavailableExhausted/before
 func TestCheckUnavailability_AnInstanceThatWasReadyOnceSpendsTheBudgetWithNoRevisionRecorded(t *testing.T) {
 	t.Parallel()
 	eng := v1beta1.EngineComponent

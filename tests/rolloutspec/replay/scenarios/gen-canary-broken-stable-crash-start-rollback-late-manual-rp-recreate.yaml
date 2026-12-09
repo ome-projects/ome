@@ -1,0 +1,294 @@
+# Eight single-pod Instances serve version 1 under RecreatePod with one allowed down,
+# restart policy RecreateInstanceOnPodRestart, under a canary step that holds the seven lowest
+# Instances on version 1. The held Instance 0 crashes at every start before the push lands;
+# the operator rolls back at step 2.
+scenario: gen-canary-broken-stable-crash-start-rollback-late-manual-rp-recreate
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/spec.partition/before
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/pod.waiting[CrashLoopBackOff]/before
+intentional: >-
+  a canary step's held Instance 0 crashes at every start before the push
+  lands and is kept on version 1, not rolled: the roll may not take a held
+  Instance; the push lands on the annotation once the repair is open, so the
+  step stages nothing until the repair rebuilds Instance 0 on version 1,
+  where it serves again; the manual steps then release Instance 7, then 5
+  and 6, then 3 and 4, one drain-first move at a time, each gate promoted
+  once its capacity serves; the operator rolls back at the last step before
+  the cutover, so the five canary Instances drain back to version 1 one at a
+  time and the eight serve version 1 with nothing open (restart policy
+  RecreateInstanceOnPodRestart)
+initial:
+  spec:
+    replicas: 8
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    canaryPartition: 7
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: the eight Instances serve version 1 under the step's partition of seven; nothing rolls
+  - tick: 2
+    note: "two minutes on, the runner of Instance 0's pod crashes at every start: two restarts and the kubelet backs the pod off into CrashLoopBackOff, so it leaves rotation; the pod is past the one-minute grace, so the repair opens on version 1, the revision the step holds it on"
+    events:
+      - clock.advance: 2m
+      - pod.containerRestart: {pod: {index: 0, ordinal: 0}, message: Error}
+      - pod.containerRestart: {pod: {index: 0, ordinal: 0}, message: Error}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 0}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: "version 2 is pushed on the annotation once the repair is open; the step releases Instance 7 alone, but the roll does not start: the pass drives the open repair first and records no hold for the push"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: v2}}
+  - tick: 4
+    note: the pod the repair deleted is gone, so Instance 0 is rebuilt on version 1
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 5
+    note: the rebuilt pod reports Ready and enters rotation, so Instance 0 serves version 1 again, where the step keeps it
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 6
+    note: a minute on, the rebuilt pod has served past the proving window, so the budget counts Instance 0 as serving and the engine takes Instance 7 out of the serving gate
+    events:
+      - clock.advance: 1m
+  - tick: 7
+    note: the pod of Instance 7 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 8
+    note: the pod of Instance 7 the engine deleted is gone; the engine creates a pod for Instance 7
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 9
+    note: the new pod of Instance 7 reports Ready and enters rotation, so Instance 7 serves version 2 and the first step serves
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 7, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 10
+    note: the gate is promoted once the first step serves, so the second step's partition drops to five and the roll may take Instances 5 and 6; the engine takes Instance 5 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 5, canary: true}
+  - tick: 11
+    note: the pod of Instance 5 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 12
+    note: the pod of Instance 5 the engine deleted is gone; the engine creates a pod for Instance 5
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 13
+    note: the new pod of Instance 5 reports Ready and enters rotation, so Instance 5 serves version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 5, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 14
+    note: the engine takes Instance 6 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: the pod of Instance 6 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 16
+    note: the pod of Instance 6 the engine deleted is gone; the engine creates a pod for Instance 6
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 17
+    note: the new pod of Instance 6 reports Ready and enters rotation, so Instance 6 serves version 2 and the second step serves
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 18
+    note: the gate is promoted once the second step serves, so the third step's partition drops to three and the roll may take Instances 3 and 4; the engine takes Instance 3 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 3, canary: true}
+  - tick: 19
+    note: the pod of Instance 3 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 20
+    note: the pod of Instance 3 the engine deleted is gone; the engine creates a pod for Instance 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 21
+    note: the new pod of Instance 3 reports Ready and enters rotation, so Instance 3 serves version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 22
+    note: the engine takes Instance 4 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: the pod of Instance 4 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 24
+    note: the pod of Instance 4 the engine deleted is gone; the engine creates a pod for Instance 4
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 25
+    note: the new pod of Instance 4 reports Ready and enters rotation, so Instance 4 serves version 2 and the third step serves
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 26
+    note: "the operator rolls back at the last step before the cutover: the roll target is pinned back to the stored version 1 revision, named svc-a-engine-8aa14b8b (the push moved only the annotation, so both stored revisions run the version 1 image and the image alone cannot name it), and the step releases the eight to it"
+    events:
+      - clock.advance: 5s
+      - spec.rollbackTarget[set]: {image: svc-a-engine-8aa14b8b}
+      - spec.partition: {to: 0, canary: true}
+  - tick: 27
+    note: a pass that writes nothing; Instance 3 is already out of the serving gate for the drain back to version 1
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    note: the pod of Instance 3 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 29
+    note: the pod of Instance 3 the engine deleted is gone; the engine creates a pod for Instance 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 30
+    note: the new pod of Instance 3 reports Ready and enters rotation, so Instance 3 serves version 1 again
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 31
+    note: the engine takes Instance 4 out of the serving gate to drain it back to version 1
+    events:
+      - clock.advance: 5s
+  - tick: 32
+    note: the pod of Instance 4 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 33
+    note: the pod of Instance 4 the engine deleted is gone; the engine creates a pod for Instance 4
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 34
+    note: the new pod of Instance 4 reports Ready and enters rotation, so Instance 4 serves version 1 again
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 35
+    note: the engine takes Instance 5 out of the serving gate to drain it back to version 1
+    events:
+      - clock.advance: 5s
+  - tick: 36
+    note: the pod of Instance 5 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 37
+    note: the pod of Instance 5 the engine deleted is gone; the engine creates a pod for Instance 5
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 38
+    note: the new pod of Instance 5 reports Ready and enters rotation, so Instance 5 serves version 1 again
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 5, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 39
+    note: the engine takes Instance 6 out of the serving gate to drain it back to version 1
+    events:
+      - clock.advance: 5s
+  - tick: 40
+    note: the pod of Instance 6 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 41
+    note: the pod of Instance 6 the engine deleted is gone; the engine creates a pod for Instance 6
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 42
+    note: the new pod of Instance 6 reports Ready and enters rotation, so Instance 6 serves version 1 again
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 43
+    note: the engine takes Instance 7 out of the serving gate to drain it back to version 1
+    events:
+      - clock.advance: 5s
+  - tick: 44
+    note: the pod of Instance 7 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 45
+    note: the pod of Instance 7 the engine deleted is gone; the engine creates a pod for Instance 7
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 46
+    note: the new pod of Instance 7 reports Ready and enters rotation, so Instance 7 serves version 1 again
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 7, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 47
+    note: a pass that writes nothing; the eight serve version 1 and nothing is open
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,81 @@
+# A gang of a leader and a worker serves version 1 under the short deadlines:
+# a ready timeout of 3 minutes and a placement grace of 2 minutes. The
+# operator pushes version 2 while the cluster has no room for one more gang:
+# the replacement gang is created with its PodGroup, and the scheduler refuses
+# both members. The PodGroup carries the placement grace as its own schedule
+# timeout, so the scheduler and OME give up on the replacement in the same
+# pass: the scheduler marks the group Failed at 2 minutes, OME resets that
+# group once with a PodGroupReset warning and, in the same pass, ends the
+# attempt on both rows of the pair as the cluster's doing, charging version 2
+# nothing. The retirement follows, the source returns Ready on version 1, and
+# the roll opens a fresh attempt while the room is still gone.
+scenario: gang-surge-podgroup-times-out-at-the-grace
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-surge-deadline
+  - T-gangtarget-deadline
+  - T-failedgangtarget-cleanup-failed
+  - T-failedgangsurge-reset
+  - T-failedgangcleanup-done
+cells:
+  - instance/Update/Surge/pod.unschedulable[target]/before
+  - instance/Update/GangSurgeTarget/pod.unschedulable[target]/before
+  - instance/Update/GangSurgeTarget/gang.podGroup[PhaseFailed]/before
+  - instance/Failed/GangSurge/pod.unschedulable[target]/before
+  - instance/Failed/GangSurgeTarget/pod.unschedulable[target]/before
+intentional: >-
+  the replacement's PodGroup carries the placement grace as its schedule
+  timeout, one clock for the scheduler and for OME, so a group the scheduler
+  fails at the grace is reset in the pass that ends the attempt and never
+  before or after it; the shortage of nodes charges version 2 nothing, and
+  the roll tries again
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 3m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 2m
+    updateRetry: {maxAttempts: 2, initialDelay: 1m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is created before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is created before its first member with the placement grace as its schedule timeout, and both members are created
+  - tick: 5
+    note: the scheduler refuses both members; the hold is recorded on the replacement's row and both deadline clocks stop
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1, runner: leader}}
+      - pod.unschedulable[target]: {pod: {index: 1, runner: worker}}
+  - tick: 6
+    note: the placement grace passes and the scheduler fails the group on the same clock; the group is reset once with a PodGroupReset warning and the attempt is ended on both rows of the pair in one write, naming the scheduler's message, and version 2 is charged nothing
+    events:
+      - clock.advance: 2m1s
+      - gang.podGroup[PhaseFailed]: {instance: 1}
+  - tick: 7
+    note: the retirement claims the replacement's row and deletes its members
+  - tick: 8
+    note: the retired members are gone, so the replacement's row is removed and the source returns Ready on version 1
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+  - tick: 9
+    note: the spec still names version 2, so the roll opens a fresh attempt at a new replacement, with a new PodGroup on the same clock, while the room is still gone

@@ -1,0 +1,57 @@
+tick=1 note two gangs have served version 1 for two minutes; a NoSchedule taint stands on every node
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the leader of gang 0 is deleted by hand; nothing rolls, so the Create pass rebuilds the leader alone beside the standing worker
+tick=2 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+2m0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold cleared
+tick=2 row=0 write incarnation=1 phase=Creating runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} precondition=ok
+tick=2 pod create name=svc-a-engine-0-leader-0 revision=72a34684 incarnation=1 ordinal=0
+tick=2 row=1 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=3 note the scheduler finds no node for the rebuilt pod, so the row waits with reason Unschedulable; nothing settled is taken down to make room and the other gangs keep serving
+tick=3 apply pod.unschedulable[source] pod=svc-a-engine-0-leader-0 now=t+2m0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=0 write incarnation=1 phase=Creating runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 waiting=Unschedulable started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=3 hold cleared
+tick=3 row=1 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=3 row=0 write incarnation=1 phase=Creating runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 waiting=Unschedulable started=t+2m0s lastProgressAt=t+2m0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=4 note two minutes on, the wait stands with its reason, inside the placement grace; no row reads Failed
+tick=4 apply clock.advance by=2m0s now=t+4m0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note the taint is removed: the rebuilt pod is placed and the wait ends
+tick=5 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0-0 now=t+4m0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=0 write incarnation=1 phase=Creating runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 started=t+2m0s lastProgressAt=t+2m0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=5 hold cleared
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pass result=after:5s
+tick=5 row=0 write incarnation=1 phase=Creating runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 started=t+2m0s lastProgressAt=t+2m0s deadline=t+34m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=6 note the rebuilt pod reports Ready and the set enters rotation, so gang 0 serves again; two serve and every row settles
+tick=6 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+4m0s
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+4m0s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 hold cleared
+tick=6 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=6 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-72a34684 readySince=t+4m0s op=nil lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=6 event Normal InstanceReady OMENative component=engine instance=0 is Ready (2 pod(s) serving)
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note a quiet pass: every row is Ready with no operation open and nothing surged
+tick=7 apply clock.advance by=5s now=t+4m5s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pass result=none

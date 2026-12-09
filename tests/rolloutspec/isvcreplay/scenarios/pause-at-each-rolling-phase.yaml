@@ -1,0 +1,109 @@
+scenario: pause-at-each-rolling-phase
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Paused/spec.unpause/before
+  - coordination/Surging/spec.pause/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Waiting/spec.pause/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/Shifting/spec.pause/before
+  - coordination/Shifting/member.surgePodCreated/before
+  - coordination/ScalingDown/spec.pause/before
+  - coordination/Idle/spec.pause/before
+  - coordination/Paused/spec.groupEdited[groupRemoved]/before
+  - coordination/Paused/spec.groupEdited[groupRemoved]/boundary@T-paused-removed
+intentional: >-
+  the pause annotation holds the group Paused whatever its members do and
+  its removal recomputes the phase from the members: a service first
+  observed under the pause is written Paused, and a pause set while the
+  group reads Surging, Waiting, Shifting, ScalingDown or Idle returns the
+  group to that same phase when it is removed; a group edited away while
+  Paused is observed Paused again when it returns
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v2}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+    annotations: {ome.io/rollout-paused: "true"}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    engine: {current: registry.example.com/runtime:v1, target: current}
+timeline:
+  - tick: 1
+    note: the first pass finds the pause annotation set on a service whose roll is in flight; the group is written Paused
+  - tick: 2
+    note: the pause is removed; the roll is in flight with no new pod yet, so the group reads Surging
+    events:
+      - spec.unpause
+  - tick: 3
+    note: the operator pauses while the group surges
+    events:
+      - spec.pause
+  - tick: 4
+    note: the pause is removed; the group reads Surging again
+    events:
+      - spec.unpause
+  - tick: 5
+    note: Instance 1 is rebuilt on the new revision with its pod not Ready; the group reads Waiting
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 6
+    note: the operator pauses while the group waits
+    events:
+      - spec.pause
+  - tick: 7
+    note: the pause is removed; the group reads Waiting again
+    events:
+      - spec.unpause
+  - tick: 8
+    note: the new pod is Ready while Instance 0 still serves the old revision; the group reads Shifting
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 9
+    note: the operator pauses while the group shifts
+    events:
+      - spec.pause
+  - tick: 10
+    note: the pause is removed; the group reads Shifting again
+    events:
+      - spec.unpause
+  - tick: 11
+    note: Instance 0 is rebuilt on the new revision with its pod not Ready; the group reads Waiting
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 12
+    note: every new pod is Ready and no old pod remains; the group reads ScalingDown
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 13
+    note: the operator pauses while the group scales down
+    events:
+      - spec.pause
+  - tick: 14
+    note: the pause is removed; the replica promoted its current revision under the pause, so the group reads Idle
+    events:
+      - spec.unpause
+  - tick: 15
+    note: the replica's promotion already stands; the group keeps Idle
+    events:
+      - member.converged: {component: engine}
+  - tick: 16
+    note: the operator pauses an idle group
+    events:
+      - spec.pause
+  - tick: 17
+    note: the group is edited away while Paused; its entry is pruned
+    events:
+      - spec.planEdit: {groups: []}
+  - tick: 18
+    note: the group is declared again under the pause; it starts Unobserved and is written Paused
+    events:
+      - spec.planEdit: {groups: [{components: [engine], blueGreen: {}}]}
+  - tick: 19
+    note: the pause is removed with nothing rolling; the group reads Idle
+    events:
+      - spec.unpause

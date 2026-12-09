@@ -1,0 +1,110 @@
+scenario: pd-router-three-engine-push-two-step-deeper-pause-s0-canary-node-lost-s0
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/capacity.dropped[secondary]/before
+  - canary/Serving/Timed/verb.pause/before
+  - canary/Serving/Timed/verb.unpause/before
+  - canary/Staging/Final/pass.resync/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  three engines and three decoders, each a single pod standing in for a gang
+  of one leader and one worker, behind two routers that roll in the same group
+  as the unit's primary under a two-step timed canary (50 then 100 percent, a
+  20-second pause); the engine alone is pushed; the operator pauses the
+  rollout with its repairs held too while step 0 serves, under the loss of a
+  canary pod's node, and removes the pause forty-five seconds later; the unit
+  reads the deeper pause as it reads a pause, observing only, so the step
+  advances on the pass that sees the pod Ready again; the node under a canary
+  engine pod stops while step 0 serves and is started again once the loss has
+  held for the settle window; the step keeps its weight, the capacity wait is
+  clocked and ends when the same pod is Ready again, and nothing is rebuilt
+  elsewhere; every Instance of the engine ends on version 2 serving and the
+  run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 3, image: registry.example.com/decode:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+  replicas:
+    decoder:
+      nodeName: node-b
+    engine:
+      nodeName: node-b
+      podNodes:
+        svc-a-engine-2-default-0: [node-b, node-a]
+    router:
+      nodeName: node-b
+timeline:
+  - tick: 1
+    note: a settled service of three engines and three decoders, each a single pod standing in for a gang of one leader and one worker, behind two routers that roll in the same group as the unit's primary; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 1 Instance of the engine on the stable revision and stages the rest at 50 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (2 of the engine on version 2); the split serves at 50 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the node under the canary pod of engine Instance 2 stops; the pod leaves Ready behind the unreachable taint, the step keeps its weight on the pods that serve and the capacity wait is clocked
+    events:
+      - member.capacityLost[newRevision]: {component: engine, index: 2, gone: false, kubeletStopped: true}
+  - tick: 6
+    note: The operator pauses the rollout and holds repairs. OME reports the pause and keeps the traffic split and step timers in place.
+    events:
+      - clock.advance: 5s
+      - spec.pause
+  - tick: 7
+    note: Forty-five seconds later the operator resumes. OME clears the pause message. The next pass reads the step's existing timers.
+    events:
+      - clock.advance: 45s
+      - spec.unpause
+  - tick: 8
+    note: the loss has held for the settle window and the node is started again; the same pod of engine Instance 2 is Ready again and the wait ends; the step's pause elapsed under the loss and the operator's pause is gone, so the same pass advances the record to step 1
+    events:
+      - clock.advance: 10s
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 9
+    note: the next pass projects step 1's partition, which keeps 1 Instance of the engine on the stable revision; the step's capacity already stands from the step before, so 100 percent shifts onto version 2 at once and the held Instances drain with no window
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the capacity count confirms the last step (2 of the engine on version 2); the done mark is set and the held Instances are released to roll
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: a pass after the done mark writes nothing; the released Instances are rolling
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the released Instances rolled; every Instance of the engine stands on version 2, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 13
+    note: the run closes Completed
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the replicas promote their current revision; a converged read after the close changes nothing
+    events:
+      - member.converged: {component: engine}
+  - tick: 15
+    note: a resync a minute after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

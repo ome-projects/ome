@@ -1,0 +1,43 @@
+scenario: four-engines-ungrouped-recreate-one-rolled-back-at-settling
+cells:
+  - revision/Settled/replica.targetBumped[spec]/before
+intentional: >-
+  4 prefill alone with no rollout group, the engine RecreatePod at
+  maxUnavailable 1: version 2 is pushed and version 1 is set back before any
+  Instance moved. No run opens for a service with no group; the revisions record
+  follows the Ready pods; every Instance ends on version 1 serving, no pod of
+  version 2 remains and nothing is left open
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 4 prefill pods serve version 1; no group and no run"
+  - tick: 2
+    note: version 2 is pushed on the engine template; the replica takes the new template on the next pass and no run opens for a service with no group
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the projection has carried version 2; nothing rolls until the replica starts an Instance
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the operator sets the template back to version 1 before any Instance moved; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 5s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 5
+    note: the projection has carried version 1 back; no run is involved
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s

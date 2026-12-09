@@ -1,0 +1,20 @@
+tick=1 note the paused Component's Ready gang is steady on its two serving members
+tick=1 pass result=none
+tick=2 note the gang is widened by one worker, which mints a new revision; the pause withholds the roll and no member is added in place, so the gang keeps its two members
+tick=2 apply spec.gangWidth[grow] workers=2 generation=1 now=t+0s
+tick=2 pass result=none
+tick=3 note the pause is lifted, so the roll claims a replacement gang of the new width at the new revision
+tick=3 apply spec.unpause paused=false freeze=false generation=2 now=t+0s
+tick=3 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-ea24b5ba targetRevision=svc-a-engine-19fb3ad5 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-19fb3ad5 strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-19fb3ad5 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-19fb3ad5 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=0 gang surge to revision svc-a-engine-19fb3ad5 (surge-index=1)
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the replacement's three members are created at the new revision while the source keeps serving
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-1-leader-0 revision=19fb3ad5 incarnation=1 ordinal=0
+tick=4 pod create name=svc-a-engine-1-worker-0 revision=19fb3ad5 incarnation=1 ordinal=0
+tick=4 pod create name=svc-a-engine-1-worker-1 revision=19fb3ad5 incarnation=1 ordinal=1
+tick=4 hold cleared
+tick=4 pass result=after:5s

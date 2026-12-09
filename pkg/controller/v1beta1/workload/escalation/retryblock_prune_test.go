@@ -102,6 +102,8 @@ func TestPruneSupersededRetryBlocks_MultiStaleBatch(t *testing.T) {
 
 // A crash on the current revision keeps its held record while the pods
 // still fail the serving check.
+//
+// Cells: instance/Ready/pod.containerRestart/before
 func TestPruneRetryBlocks_HeldBlockOfTheCurrentRevisionSurvivesACrashLoop(t *testing.T) {
 	const rev = "own-engine-current1"
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -228,6 +230,8 @@ func TestReconcile_Teardown_NoSupersededPrune(t *testing.T) {
 // a comeback: unproven until it has held Ready for the proven window,
 // the stuck-pod grace here, since it re-entered Ready. The block is kept
 // inside that window and pruned once the window has run.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before, instance/Ready/pod.containerRestart/before
 func TestPruneOutlivedRetryBlocks_HealedInPlaceSetIsOutlivedAtTheWindow(t *testing.T) {
 	const rev = "own-engine-current1"
 	readyAgain := time.Date(2026, 1, 1, 0, 10, 0, 0, time.UTC)
@@ -400,6 +404,8 @@ func TestReconcile_OnlyKeptRetryRecordsRequestARecoveryCheck(t *testing.T) {
 // outlive that failure on the source's behalf: the block stays while the
 // source still has to roll onto the target, and the rows are read the old
 // way once the target moves on.
+//
+// Cells: instance/Failed/pod.deleted[target]/before
 func TestPruneOutlivedRetryBlocks_RollTargetKeptWhileARowStillHasToRollOntoIt(t *testing.T) {
 	const (
 		target  = "own-engine-current1"

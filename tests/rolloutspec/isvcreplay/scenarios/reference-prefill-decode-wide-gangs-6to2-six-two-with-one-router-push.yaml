@@ -1,0 +1,92 @@
+scenario: reference-prefill-decode-wide-gangs-6to2-six-two-with-one-router-push
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  a reference shape seen whole: 6 prefill Instances drain-first at
+  maxUnavailable 25%, 2 decode Instances drain-first at maxUnavailable 25%, 1
+  router Instance surging at maxSurge 25%; version 2 is pushed on the engine
+  and decode templates; every Instance of both ends on it serving and the
+  routers keep their template; no side falls below its serving minimum and no
+  side runs more pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+      router: {replicas: 1, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 6 prefill, 2 decode, 1 router pods serve version 1
+  - tick: 2
+    note: version 2 is pushed on the prefill and decode templates
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: prefill Instances 0 and 1 are taken down, their replacements starting; decode Instance 0 is taken down, its replacement starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[newRevision]: {component: engine, index: 1, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[newRevision]: {component: decoder, index: 0, gone: true, image: registry.example.com/decode:v1}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 4
+    note: the new pods of prefill Instances 0 and 1 are Ready and the old ones are gone; each stands on the new revision; the new pod of decode Instance 0 is Ready and its old one is gone; it stands on the new revision
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 5
+    note: prefill Instances 2 and 3 are taken down, their replacements starting; decode Instance 1 is taken down, its replacement starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 2, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.capacityLost[newRevision]: {component: engine, index: 3, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.capacityLost[newRevision]: {component: decoder, index: 1, gone: true, image: registry.example.com/decode:v1}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 6
+    note: the new pods of prefill Instances 2 and 3 are Ready and the old ones are gone; each stands on the new revision; the new pod of decode Instance 1 is Ready and its old one is gone; it stands on the new revision
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 7
+    note: prefill Instances 4 and 5 are taken down, their replacements starting; every decode Instance is on the new revision and the decode side converges
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 4, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.capacityLost[newRevision]: {component: engine, index: 5, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.converged: {component: decoder}
+  - tick: 8
+    note: the new pods of prefill Instances 4 and 5 are Ready and the old ones are gone; each stands on the new revision
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 9
+    note: every prefill Instance is on the new revision and the prefill side converges
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 10
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

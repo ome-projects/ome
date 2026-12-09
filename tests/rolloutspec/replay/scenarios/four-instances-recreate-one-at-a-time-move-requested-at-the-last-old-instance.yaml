@@ -1,0 +1,131 @@
+# Four instances roll to version 2. The operator asks the last one to leave node-3.
+# The rollout builds its pod on node-4 and completes the move at index 3.
+scenario: four-instances-recreate-one-at-a-time-move-requested-at-the-last-old-instance
+intentional: The rollout puts the rebuilt pods off the requested node and completes the move at the same index.
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Update/Drain/spec.migrateRequest/before
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/boundary@T-drain-ready
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, node: node-0, ready: true, serving: true, routed: true}
+    - {index: 1, node: node-1, ready: true, serving: true, routed: true}
+    - {index: 2, node: node-2, ready: true, serving: true, routed: true}
+    - {index: 3, node: node-3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all four Instances serve version 1; nothing moves and nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the budget admits Instance 0, whose pod leaves the serving gate ahead of its rebuild, and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the old pod of Instance 0 leaves rotation, so it is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: the old pod of Instance 0 is gone, so the Instance is rebuilt on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the rebuilt pod of Instance 0 is bound, reports Ready and enters rotation, so Instance 0 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the budget is free again, so the pod of Instance 1 leaves the serving gate ahead of its rebuild
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: the old pod of Instance 1 leaves rotation, so it is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 8
+    note: the old pod of Instance 1 is gone, so the Instance is rebuilt on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 9
+    note: the rebuilt pod of Instance 1 is bound, reports Ready and enters rotation, so Instance 1 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 10
+    note: the budget is free again, so the pod of Instance 2 leaves the serving gate ahead of its rebuild
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: the old pod of Instance 2 leaves rotation, so it is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 12
+    note: the old pod of Instance 2 is gone, so the Instance is rebuilt on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 13
+    note: the rebuilt pod of Instance 2 is bound, reports Ready and enters rotation, so Instance 2 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 14
+    note: the budget is free again, so the pod of Instance 3, the last one on version 1, leaves the serving gate ahead of its rebuild
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "the operator asks Instance 3 off node-3 as its old pod leaves rotation: the request is declined without ownership while the Instance is mid-rebuild, so the record stays Accepted; the old pod is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+      - spec.migrateRequest: {instance: 3, fromNode: node-3, reason: NodeDrain}
+  - tick: 16
+    note: the old pod of Instance 3 is gone, so the Instance is rebuilt on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 17
+    note: the rebuilt pod of Instance 3 is bound, reports Ready and enters rotation, so Instance 3 promotes onto version 2 and the roll is complete
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-4}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 18
+    note: OME completes the move because the rebuilt pod runs on node-4
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: every instance serves version 2 and the move stays complete
+    events:
+      - clock.advance: 5s

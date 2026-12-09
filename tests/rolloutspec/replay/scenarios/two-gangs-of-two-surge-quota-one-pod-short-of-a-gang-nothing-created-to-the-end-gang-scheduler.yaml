@@ -1,0 +1,84 @@
+# The clock of this walk is the walk's own choice, not a cluster's. A pod with
+# room is bound 1 s after its creation, and its containers are ready 14 s
+# after it is bound. OME then opens the pod's serving gate, and the pod
+# reports Ready 1 s later and its leader enters the endpoints. A deleted pod
+# leaves the endpoints 1 s after the delete and is gone 2 s after it.
+# The walk carries the quota as initial.quota. The lane's driver keeps the
+# quota's usage current before OME reads it and refuses a create beyond it, as
+# admission does. A quota is no room, so this walk declares none. The quota is
+# never taken away. The walk ends 90 s after the engine named the wait.
+# The scheduler of this walk places a gang whole or not at all.
+scenario: two-gangs-of-two-surge-quota-one-pod-short-of-a-gang-nothing-created-to-the-end-gang-scheduler
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/GangSurgeTarget/api.quotaDenied/before
+intentional: >-
+  Two gangs of two pods serve version 1 under SurgeThenDrain with maxSurge 1
+  and maxUnavailable 0. The service names no restart policy, so a gang
+  restarts whole. It names the gang scheduler, which places a gang whole or
+  not at all. A quota admits 5 pods: the four that run and one more, one pod
+  short of a gang. The operator pushes version 2. OME reads the quota before
+  it creates the replacement gang, creates no pod, records the refusal
+  (InstanceQuotaBlocked) and names the wait QuotaExceeded on the replacement's
+  row. Both gangs keep serving. The walk calls the engine 30, 60 and 90 s
+  after the wait was named, and it writes nothing: no pod is created or
+  deleted while the quota stands.
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  quota: {pods: 5}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "The two gangs serve version 1 under a quota that admits 5 pods."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The operator pushes version 2. The engine opens a surge for gang 0 and claims index 2 for its replacement gang."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The engine reads the quota before it creates the gang: the quota leaves room for 1 pod and the gang needs 2. So it creates no pod and records the refusal on the replacement's row."
+    events:
+      - clock.advance: 1s
+  - tick: 4
+    note: "The row of the replacement gang at index 2 now names the wait QuotaExceeded."
+    events:
+      - clock.advance: 1s
+  - tick: 5
+    note: "30 s after the wait was named, the walk calls the engine with nothing new from the cluster. The engine writes nothing, and the wait stands."
+    events:
+      - clock.advance: 30s
+  - tick: 6
+    note: "60 s after the wait was named, the walk calls the engine with nothing new from the cluster. The engine writes nothing, and the wait stands."
+    events:
+      - clock.advance: 30s
+  - tick: 7
+    note: "90 s after the wait was named, the walk calls the engine with nothing new from the cluster. The engine writes nothing, and the wait stands."
+    events:
+      - clock.advance: 30s

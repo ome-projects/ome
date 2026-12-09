@@ -1,0 +1,58 @@
+scenario: runtime-drift-during-a-push-holds-the-traffic
+cells:
+  - revision/Pinned/Stable/runtime.drifted/before
+  - revision/Pinned/Stable/runtime.synced[annotation]/before
+  - run/Open/ir.converged/before
+intentional: >-
+  four engines with the service's own image, rendering a recorded revision of
+  the runtime the service names (spec.runtime.autoSync false). The operator
+  pushes version 2 of the service and the run opens. As the first version 2 pods
+  appear, someone edits the shared runtime: a drift the service must not render,
+  and it does not, but the controller ends every pass before the rollout stages
+  while the drift stands. The push finishes on the pods, every Instance Ready on
+  version 2 and the version 1 pods gone, while no pass runs: no routed Service
+  exists for version 2, the coordination group stays Surging and the status
+  keeps the traffic on version 1. Once the operator writes a new
+  ome.io/runtime-sync value the next pass closes the run and moves the traffic.
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1, autoSync: false}
+    components:
+      engine: {replicas: 4, image: registry.example.com/engine:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service records no run and an idle group
+  - tick: 2
+    note: the operator pushes version 2 of the service; the projection catches up one pass behind the edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/engine:v2}
+  - tick: 3
+    note: the pair is fresh and diverged, so the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the first version 2 pods appear and the shared runtime is edited; the drift ends the pass before the rollout stages
+    events:
+      - member.surgePodCreated: {component: engine}
+      - runtime.drifted: {image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: every Instance stands Ready on version 2 and the version 1 pods are gone, but no pass runs, so no routed Service exists for version 2 and the status keeps the traffic on version 1
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 6
+    note: the replica promotes its current revision; the run stays open and the group stays Surging because no pass runs
+    events:
+      - member.converged: {component: engine}
+  - tick: 7
+    note: the operator writes a new ome.io/runtime-sync value; the pass runs again, the run closes Completed and the routed Services and the group follow the pods
+    events:
+      - runtime.synced[annotation]
+  - tick: 8
+    note: a resync after the close changes nothing
+    events:
+      - ctrl.resync

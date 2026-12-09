@@ -1,0 +1,104 @@
+scenario: four-instances-broken-config-key-kept-away-in-place-to-surge-as-the-first-new-pod-starts
+cells:
+  - instance/Ready/spec.strategy/before
+  - instance/Ready/pod.containerRestart/before
+intentional: >-
+  Four single-pod Instances serve version 1 under InPlaceIfPossible with
+  maxSurge 1 and maxUnavailable 1, and no restart policy is set. The engine
+  rolls in a rollout group that lists it alone and names no budget, so the
+  group allows 25 percent of the Instances down, which is one. The group
+  counts an Instance as down until its new pod has been Ready for a minute,
+  and it holds a step that would take a second one down. On the settled
+  service the pod of Instance 3 breaks: the ConfigMap key its runner reads is
+  removed and the runner restarted, so the next start waits in
+  CreateContainerConfigError. The pods are 20 seconds old, younger than the
+  grace of one minute that a pod gets to come up, so the engine opens no
+  repair. Version 2 is pushed five seconds after the break shows. The operator
+  switches the update strategy to SurgeThenDrain once the first pod of version
+  2 exists. The engine reads the switch while that pod is still starting.
+  Intent: the broken Instance is off the pushed version and serves nothing, so
+  the roll takes it first and opens no repair for it. The group already counts
+  the broken Instance as down, so the engine starts that step without asking
+  the group. The engine patches the image of the pod in place. The patched pod
+  waits on the same key. The step open on Instance 3 keeps InPlaceIfPossible,
+  and Instance 0 surges in the pass that reads the switch. Its surge pod waits
+  on the same key. When the grace of the waiting pods ends, the engine writes
+  Instance 0 and Instance 3 Failed with the kubelet's reason, and the retry
+  record holds the push in its backoff. Instance 0 keeps serving version 1 on
+  its old pod. Nothing of version 2 serves, nothing else starts, and the live
+  spec carries SurgeThenDrain. Under the group a cluster can read three orders
+  of this break, the push and the switch. At the push no repair is open, or a
+  repair waits for the broken pod to go (in-repair), or the repair has built
+  the pod again on version 1 (rebuilt). The switch is always read while the
+  first pod of version 2 waits, because the key stays away.
+initial:
+  spec:
+    replicas: 4
+    strategy: InPlaceIfPossible
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "25%"
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "every Instance serves version 1 and is 20 seconds old; nothing rolls"
+    events:
+      - clock.advance: 20s
+  - tick: 2
+    note: "the ConfigMap key the runner of the pod of Instance 3 reads is removed and the runner restarted: its next start waits in CreateContainerConfigError, out of rotation and serving nothing; the pod is younger than the grace of one minute, so the engine opens no repair"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 3}, message: "couldn't find key value in ConfigMap"}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 3
+    note: "version 2 is pushed five seconds after the break showed; Instance 3 serves nothing, so the roll takes it first under InPlaceIfPossible; its pod is out of rotation already, so the engine records the in-place step on it at once"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the image patch lands on the pod of Instance 3 and its revision label moves to version 2: the first pod of version 2"
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "the operator switches the update strategy from InPlaceIfPossible to SurgeThenDrain while the first pod of version 2 waits to start; the step open on Instance 3 keeps InPlaceIfPossible; the surge budget is free, so Instance 0 surges a replacement under SurgeThenDrain at once"
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {strategy: SurgeThenDrain}
+  - tick: 6
+    note: "the patched pod of Instance 3 and the surge pod of Instance 0 wait in CreateContainerConfigError: the key is still away"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 3}, message: "couldn't find key value in ConfigMap"}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 0, ordinal: 1}, message: "couldn't find key value in ConfigMap"}
+  - tick: 7
+    note: "a minute later the grace of both waiting pods has ended: the engine writes Instance 0 and Instance 3 Failed with the kubelet's reason, and the retry record holds the push in its backoff; Instance 0 still serves version 1 on its old pod"
+    events:
+      - clock.advance: 1m
+  - tick: 8
+    note: "a pass under the retry record: nothing starts"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "a quiet pass; the hold stands, nothing of version 2 serves and the live spec carries SurgeThenDrain"
+    events:
+      - clock.advance: 5s

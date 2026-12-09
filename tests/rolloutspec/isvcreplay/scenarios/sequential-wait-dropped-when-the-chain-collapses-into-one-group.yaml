@@ -1,0 +1,71 @@
+scenario: sequential-wait-dropped-when-the-chain-collapses-into-one-group
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/ctrl.resync/before
+  - coordination/Surging/member.converged/before
+  - coordination/SeqAwaiting/spec.groupEdited[policyChanged]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/ScalingDown/member.converged/before
+intentional: >-
+  A Sequential chain of decoder then engine with a five-minute wait after the
+  decoder, both templates edited at once; the decoder finishes and the group
+  reads Awaiting the engine. The operator then edits the plan so the two members
+  form one blueGreen group: while the run is open the run keeps the plan it
+  opened on, so the edit is drift and the group keeps Awaiting; once the
+  operator asks the run to read the edited plan, the wait is a Sequential rule
+  no longer in force, and the group reads the rolling engine's phase, Surging,
+  with its entry, anchor and transition time carried over
+initial:
+  service:
+    components:
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [decoder]
+        soak: 5m
+      - components: [engine]
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the two single-Component groups collapse into one Sequential group, first observed Idle
+  - tick: 2
+    note: both templates are edited at once; the decoder rolls first and the engine's edit is deferred
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens; nothing changes for the group
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder rolls and converges in one pass; the wait holds the group Awaiting the engine with five minutes remaining
+    events:
+      - member.surgePodCreated: {component: decoder}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.converged: {component: decoder}
+  - tick: 5
+    note: ten seconds later the plan is edited so the two members form one blueGreen group; the run keeps the plan it opened on, so the group keeps Awaiting
+    events:
+      - clock.advance: 10s
+      - spec.planEdit: {groups: [{components: [decoder, engine], blueGreen: {}}]}
+  - tick: 6
+    note: the operator asks the run to read the edited plan; the wait no longer applies and the group reads the rolling engine's phase, Surging
+    events:
+      - clock.advance: 10s
+      - verb.repin
+  - tick: 7
+    note: both engine Instances are rebuilt on the new revision with their pods not Ready; the group reads Waiting
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 8
+    note: the engine's new pods are Ready with no old pod left; the group reads ScalingDown
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 9
+    note: the engine converges; the group reads Idle and the run closes
+    events:
+      - member.converged: {component: engine}

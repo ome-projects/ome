@@ -1,0 +1,14 @@
+{
+  "recordedOn": {
+    "date": "2026-12-09",
+    "machine": "linux/amd64, 192 cores, go1.26.7"
+  },
+  "reason": "The simulated cluster resolves the service kind from its registered types on each status write.",
+  "tolerancePercent": 2,
+  "budgets": {
+    "pd-batch-recreate-six-two-fifty-percent-slow-decode-push/allocations": 3836,
+    "pd-batch-recreate-six-two-fifty-percent-slow-decode-push/bytes": 270048,
+    "referenced-engine-ready/allocations": 1121,
+    "referenced-engine-ready/bytes": 64928
+  }
+}

@@ -966,6 +966,7 @@ func requireMinimumHeld(t *testing.T, allowed bool, gate v1beta1.RolloutHoldGate
 	}
 }
 
+// Cells: run/Open/spec.planEdit[membersChanged]/before, run/Open/spec.planEdit[allGroupsRemoved]/before, coordination/Shifting/pairing.drainHeld[belowMinimum]/before, coordination/Shifting/spec.groupEdited[memberAdded]/before, coordination/Shifting/spec.groupEdited[memberRemoved]/before, coordination/Shifting/spec.groupEdited[groupRemoved]/before
 func TestEvaluatePairingDrain_AGroupEditMidRunKeepsThePairableMinimumOfAProtocolChange(t *testing.T) {
 	t.Parallel()
 	dec := v1beta1.DecoderComponent
@@ -1012,6 +1013,7 @@ func TestEvaluatePairingDrain_AGroupEditMidRunKeepsThePairableMinimumOfAProtocol
 	})
 }
 
+// Cells: run/Open/spec.planEdit[membersChanged]/before, run/Open/spec.planEdit[allGroupsRemoved]/before, coordination/Shifting/spec.groupEdited[memberAdded]/before, coordination/Shifting/spec.groupEdited[groupRemoved]/before
 func TestCheckPairing_AGroupEditMidRunKeepsTheStartTimePairableMinimumOfAProtocolChange(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
@@ -1279,6 +1281,8 @@ func repeat(n int, inst drainInstance) []drainInstance {
 // (belowMinimum) or as the last pair of one engine (lastPair); its own
 // cohort is the one it is traded for, so the no-partner reason cannot name
 // it.
+//
+// Cells: coordination/Surging/pairing.drainHeld[noPartner]/before, coordination/Surging/pairing.drainHeld[belowMinimum]/before, coordination/Surging/pairing.drainHeld[lastPair]/before, coordination/Waiting/pairing.drainHeld[noPartner]/before, coordination/Waiting/pairing.drainHeld[belowMinimum]/before, coordination/Waiting/pairing.drainHeld[lastPair]/before, coordination/Shifting/pairing.drainHeld[belowMinimum]/before, coordination/ScalingDown/pairing.drainHeld[belowMinimum]/before, coordination/Failed/pairing.drainHeld[noPartner]/before, coordination/Failed/pairing.drainHeld[belowMinimum]/before, coordination/Failed/pairing.drainHeld[lastPair]/before, coordination/Paused/pairing.drainHeld[belowMinimum]/before, coordination/Paused/pairing.drainHeld[lastPair]/before
 func TestEvaluatePairingDrain_HoldsWhateverPhaseTheGroupReads(t *testing.T) {
 	t.Parallel()
 	dec := v1beta1.DecoderComponent

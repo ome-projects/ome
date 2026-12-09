@@ -1,0 +1,161 @@
+tick=1 note both gangs serve version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed and carries the break into its first pod
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 env=[TEST_EXIT_AFTER:20] generation=1 now=t+2m5s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-dd19fae4 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-dd19fae4 strategy=SurgeThenDrain surgeIndex=2 started=t+2m5s lastProgressAt=t+2m5s deadline=t+3m35s} precondition=ok
+tick=2 row=2 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-dd19fae4 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-dd19fae4 started=t+2m5s lastProgressAt=t+2m5s deadline=t+3m35s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 gang surge to revision svc-a-engine-dd19fae4 (surge-index=2)
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note no event: the pass creates the leader and the worker of the replacement gang at index 2, on version 2
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 podgroup create name=svc-a-engine-2
+tick=3 row=2 write no-op precondition=no-change
+tick=3 pod create name=svc-a-engine-2-leader-0 revision=dd19fae4 incarnation=1 ordinal=0
+tick=3 pod create name=svc-a-engine-2-worker-0 revision=dd19fae4 incarnation=1 ordinal=0
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the first gang of version 2 reports Ready and its leader enters rotation
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.ready[target] pod=svc-a-engine-2-leader-0 now=t+2m15s
+tick=4 apply pod.ready[target] pod=svc-a-engine-2-worker-0 now=t+2m15s
+tick=4 apply endpoint.rotationIn[target] pod=svc-a-engine-2-leader-0 now=t+2m15s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=2 write no-op precondition=no-change
+tick=4 pod status-patch name=svc-a-engine-2-leader-0 serving=absent→True
+tick=4 pod status-patch name=svc-a-engine-2-worker-0 serving=absent→True
+tick=4 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-dd19fae4 readySince=t+0s op=op#1{type=Update step=SurgeDrain target=svc-a-engine-dd19fae4 strategy=SurgeThenDrain surgeIndex=2 started=t+2m5s lastProgressAt=t+2m15s deadline=t+3m35s} precondition=ok
+tick=4 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=4 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the leader of gang 0 leaves rotation
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-0-leader-0 now=t+2m20s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=5 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the members of gang 0 on version 1 are gone
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+2m25s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+2m25s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-dd19fae4 readySince=t+2m25s op=nil precondition=ok
+tick=6 row=0 remove incarnation=1 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-dd19fae4 readySince=t+0s op=op#1{type=Update step=SurgeDrain target=svc-a-engine-dd19fae4 strategy=SurgeThenDrain surgeIndex=2 started=t+2m5s lastProgressAt=t+2m15s deadline=t+3m35s} precondition=ok
+tick=6 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 gang surge complete: instance 2 promoted to revision svc-a-engine-dd19fae4
+tick=6 hold cleared
+tick=6 pass result=after:3s
+tick=7 note nothing reaches the promoted gang for a pass, since its runner is still up: the pass opens a surge for gang 1 toward version 2, with the replacement gang at index 0
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=7 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-dd19fae4 readySince=t+0s op=op#3{type=Update step=Surge target=svc-a-engine-dd19fae4 strategy=SurgeThenDrain surgeIndex=0 started=t+2m30s lastProgressAt=t+2m30s deadline=t+4m0s} precondition=ok
+tick=7 row=0 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-dd19fae4 readySince=nil op=op#4{type=Update step=GangSurgeTarget target=svc-a-engine-dd19fae4 started=t+2m30s lastProgressAt=t+2m30s deadline=t+4m0s} precondition=ok
+tick=7 event Normal RecreateUpdateStarted OMENative component=engine instance=1 gang surge to revision svc-a-engine-dd19fae4 (surge-index=0)
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note no event: the pass creates the leader and the worker of the replacement gang at index 0, on version 2
+tick=8 apply clock.advance by=5s now=t+2m35s
+tick=8 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod create name=svc-a-engine-0-leader-0 revision=dd19fae4 incarnation=1 ordinal=0
+tick=8 pod create name=svc-a-engine-0-worker-0 revision=dd19fae4 incarnation=1 ordinal=0
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the runner of the promoted leader of version 2 exits and the kubelet restarts it: the restart is counted and the pod leaves rotation; the pods of the second replacement gang, at index 0, are still starting
+tick=9 apply clock.advance by=5s now=t+2m40s
+tick=9 apply pod.containerRestart pod=svc-a-engine-2-leader-0 container=ome-container reason=Error now=t+2m40s
+tick=9 apply endpoint.rotationOut[source] pod=svc-a-engine-2-leader-0 now=t+2m40s
+tick=9 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=9 row=2 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-dd19fae4 readySince=t+2m25s op=op#5{type=Restart step=Drain reason=pod svc-a-engine-2-leader-0 container ome-container restarted after Ready: Error (exit 1) started=t+2m40s lastProgressAt=t+2m40s deadline=t+4m10s} lastFailure={pod=svc-a-engine-2-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=9 event Warning RestartTriggered OMENative component=engine instance=2 restart triggered: pod svc-a-engine-2-leader-0 container ome-container restarted after Ready: Error (exit 1) (incarnation=2)
+tick=9 pod status-patch name=svc-a-engine-2-leader-0 serving=True→False
+tick=9 pod status-patch name=svc-a-engine-2-worker-0 serving=True→False
+tick=9 pod delete name=svc-a-engine-2-leader-0 grace=default uidPrecondition=set
+tick=9 pod delete name=svc-a-engine-2-worker-0 grace=default uidPrecondition=set
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note no event: the members of gang 2 are still terminating, and the status says why the roll is held
+tick=10 apply clock.advance by=5s now=t+2m45s
+tick=10 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=10 row=2 write no-op precondition=no-change
+tick=10 row=0 write no-op precondition=no-change
+tick=10 hold gate=Budget target=svc-a-engine-dd19fae4 reason=per-Component unavailability budget 0 exhausted; Instance 2 on revision svc-a-engine-dd19fae4 not serving; no source leaves rotation
+tick=10 pass result=after:5s
+tick=11 note version 1 is set back on the pass after the status first says why the roll is held; the members of gang 2 on version 2 are gone
+tick=11 apply clock.advance by=5s now=t+2m50s
+tick=11 apply spec.revision image=registry.example.com/runtime:v1 env=[] generation=2 now=t+2m50s
+tick=11 apply pod.deleted[source] pod=svc-a-engine-2-leader-0 now=t+2m50s
+tick=11 apply pod.deleted[source] pod=svc-a-engine-2-worker-0 now=t+2m50s
+tick=11 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=11 row=2 write no-op precondition=no-change
+tick=11 row=2 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-f21a855c readySince=t+2m25s op=op#5{type=Restart step=Drain reason=pod svc-a-engine-2-leader-0 container ome-container restarted after Ready: Error (exit 1) started=t+2m40s lastProgressAt=t+2m40s deadline=t+4m10s} lastFailure={pod=svc-a-engine-2-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=11 pod create name=svc-a-engine-2-leader-0 revision=f21a855c incarnation=2 ordinal=0
+tick=11 pod create name=svc-a-engine-2-worker-0 revision=f21a855c incarnation=2 ordinal=0
+tick=11 row=0 write no-op precondition=no-change
+tick=11 row=0 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-dd19fae4 readySince=nil op=op#4{type=Update step=GangSurgeTargetCleanup target=svc-a-engine-dd19fae4 started=t+2m30s lastProgressAt=t+2m30s deadline=t+4m0s} precondition=ok
+tick=11 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=11 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=11 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-dd19fae4 readySince=t+0s op=op#3{type=Update step=Surge target=svc-a-engine-dd19fae4 waiting=RetiredReplacementTerminating strategy=SurgeThenDrain surgeIndex=0 started=t+2m30s lastProgressAt=t+2m30s deadline=t+4m0s} precondition=ok
+tick=11 row=0 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-dd19fae4 readySince=nil op=op#4{type=Update step=GangSurgeTargetCleanup target=svc-a-engine-dd19fae4 waiting=RetiredReplacementTerminating started=t+2m30s lastProgressAt=t+2m30s deadline=t+4m0s} precondition=ok
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note the members of the second replacement gang are gone; gang 2 comes back on version 1: both members report Ready and its leader enters rotation
+tick=12 apply clock.advance by=5s now=t+2m55s
+tick=12 apply pod.deleted[target] pod=svc-a-engine-0-leader-0 now=t+2m55s
+tick=12 apply pod.deleted[target] pod=svc-a-engine-0-worker-0 now=t+2m55s
+tick=12 apply pod.ready[source] pod=svc-a-engine-2-leader-0 now=t+2m55s
+tick=12 apply pod.ready[source] pod=svc-a-engine-2-worker-0 now=t+2m55s
+tick=12 apply endpoint.rotationIn[source] pod=svc-a-engine-2-leader-0 now=t+2m55s
+tick=12 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=12 row=2 write no-op precondition=no-change
+tick=12 pod status-patch name=svc-a-engine-2-leader-0 serving=absent→True
+tick=12 pod status-patch name=svc-a-engine-2-worker-0 serving=absent→True
+tick=12 row=2 write incarnation=2 phase=Ready runningRevision=svc-a-engine-f21a855c readySince=t+2m55s op=nil lastFailure={pod=svc-a-engine-2-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=12 event Normal RestartCompleted OMENative component=engine instance=2 restart complete (incarnation=2)
+tick=12 row=0 write no-op precondition=no-change
+tick=12 row=1 write no-op precondition=no-change
+tick=12 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-f21a855c readySince=t+2m55s op=nil precondition=ok
+tick=12 row=0 remove incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-dd19fae4 readySince=nil op=op#4{type=Update step=GangSurgeTargetCleanup target=svc-a-engine-dd19fae4 waiting=RetiredReplacementTerminating started=t+2m30s lastProgressAt=t+2m30s deadline=t+4m0s} precondition=ok
+tick=12 event Normal GangSurgeAbandoned OMENative component=engine instance=1 abandoned superseded gang surge (surge-index=0); resetting to revision svc-a-engine-f21a855c for a fresh rollout
+tick=12 hold gate=Budget target=svc-a-engine-f21a855c reason=per-Component unavailability budget 0 exhausted; Instance 2 on revision svc-a-engine-f21a855c not serving; no source leaves rotation
+tick=12 pass result=after:5s
+tick=13 note no event: gang 2, rebuilt after its crash, must hold Ready for 60 s before the engine counts it as serving
+tick=13 apply clock.advance by=5s now=t+3m0s
+tick=13 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=13 hold cleared
+tick=13 row=1 write no-op precondition=no-change
+tick=13 row=2 write no-op precondition=no-change
+tick=13 pass result=after:55s
+tick=14 note a minute passes: gang 2, rebuilt after its crash, has held Ready for its 60 s
+tick=14 apply clock.advance by=1m0s now=t+4m0s
+tick=14 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=14 hold cleared
+tick=14 row=1 write no-op precondition=no-change
+tick=14 row=2 write no-op precondition=no-change
+tick=14 pass result=none
+tick=15 note a quiet pass; nothing is left to drive
+tick=15 apply clock.advance by=5s now=t+4m5s
+tick=15 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=15 hold cleared
+tick=15 row=1 write no-op precondition=no-change
+tick=15 row=2 write no-op precondition=no-change
+tick=15 pass result=none

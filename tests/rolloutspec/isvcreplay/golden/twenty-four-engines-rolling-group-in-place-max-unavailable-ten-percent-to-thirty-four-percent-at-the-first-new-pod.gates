@@ -1,0 +1,252 @@
+tick=1 now=t+0s
+tick=1 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-12-default-0:Ready/serving svc-a-engine-13-default-0:Ready/serving svc-a-engine-14-default-0:Ready/serving svc-a-engine-15-default-0:Ready/serving svc-a-engine-16-default-0:Ready/serving svc-a-engine-17-default-0:Ready/serving svc-a-engine-18-default-0:Ready/serving svc-a-engine-19-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-20-default-0:Ready/serving svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=1 engine replica current=f332566b update=f332566b replicas=24 ready=24 serving=24 updated=24
+tick=1 group phase=Idle anchor=nil run=unpinned
+tick=1 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine recreate-start pods-already-out=2 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine recreate-start pods-already-out=3 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine recreate-start pods-already-out=4 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine recreate-start pods-already-out=5 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine recreate-start pods-already-out=6 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine recreate-start pods-already-out=7 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine recreate-start pods-already-out=8 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine recreate-start pods-already-out=9 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 now=t+5s
+tick=2 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-12-default-0:Ready/serving svc-a-engine-13-default-0:Ready/serving svc-a-engine-14-default-0:Ready/serving svc-a-engine-15-default-0:Ready/serving svc-a-engine-16-default-0:Ready/serving svc-a-engine-17-default-0:Ready/serving svc-a-engine-18-default-0:Ready/serving svc-a-engine-19-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-20-default-0:Ready/serving svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=2 engine replica current=f332566b update=46e64ada replicas=24 ready=24 serving=24 updated=0
+tick=2 group phase=Surging anchor=nil run=unpinned
+tick=2 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine recreate-start pods-already-out=2 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine recreate-start pods-already-out=3 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine recreate-start pods-already-out=4 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine recreate-start pods-already-out=5 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine recreate-start pods-already-out=6 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine recreate-start pods-already-out=7 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine recreate-start pods-already-out=8 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine recreate-start pods-already-out=9 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=3 now=t+10s
+tick=3 engine pods f332566b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-12-default-0:Ready/serving svc-a-engine-13-default-0:Ready/serving svc-a-engine-14-default-0:Ready/serving svc-a-engine-15-default-0:Ready/serving svc-a-engine-16-default-0:Ready/serving svc-a-engine-17-default-0:Ready/serving svc-a-engine-18-default-0:Ready/serving svc-a-engine-19-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-20-default-0:Ready/serving svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=3 engine replica current=f332566b update=46e64ada replicas=24 ready=24 serving=24 updated=0
+tick=3 group phase=Surging anchor=nil run=pinned
+tick=3 gate engine recreate-start pods-already-out=0 allow reason="" events=RatioGateBypassed
+tick=3 gate engine recreate-start pods-already-out=1 allow reason="" events=RatioGateBypassed
+tick=3 gate engine recreate-start pods-already-out=2 allow reason="" events=RatioGateBypassed
+tick=3 gate engine recreate-start pods-already-out=3 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 3, would become 4)" events=RatioGateBypassed
+tick=3 gate engine recreate-start pods-already-out=4 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 4, would become 5)" events=RatioGateBypassed
+tick=3 gate engine recreate-start pods-already-out=5 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 5, would become 6)" events=RatioGateBypassed
+tick=3 gate engine recreate-start pods-already-out=6 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 6, would become 7)" events=RatioGateBypassed
+tick=3 gate engine recreate-start pods-already-out=7 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 7, would become 8)" events=RatioGateBypassed
+tick=3 gate engine recreate-start pods-already-out=8 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 8, would become 9)" events=RatioGateBypassed
+tick=3 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 9, would become 10)" events=RatioGateBypassed
+tick=4 now=t+15s
+tick=4 engine pods 46e64ada=[svc-a-engine-0-default-1:notReady/notServing svc-a-engine-1-default-1:notReady/notServing svc-a-engine-2-default-1:notReady/notServing] f332566b=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-12-default-0:Ready/serving svc-a-engine-13-default-0:Ready/serving svc-a-engine-14-default-0:Ready/serving svc-a-engine-15-default-0:Ready/serving svc-a-engine-16-default-0:Ready/serving svc-a-engine-17-default-0:Ready/serving svc-a-engine-18-default-0:Ready/serving svc-a-engine-19-default-0:Ready/serving svc-a-engine-20-default-0:Ready/serving svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=4 engine replica current=f332566b update=46e64ada replicas=24 ready=21 serving=21 updated=0
+tick=4 group phase=Surging anchor=nil run=pinned
+tick=4 gate engine recreate-start pods-already-out=0 deny gate=Budget reason="unavailable budget 3 exhausted (current 3, in-flight 0, would become 4); counted as unavailable: Instances 0 to 2 being updated" events=RatioGateBypassed
+tick=4 gate engine recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 3 exhausted (current 3, in-flight 1, would become 5); counted as unavailable: Instances 0 to 2 being updated" events=RatioGateBypassed
+tick=4 gate engine recreate-start pods-already-out=2 deny gate=Budget reason="unavailable budget 3 exhausted (current 3, in-flight 2, would become 6); counted as unavailable: Instances 0 to 2 being updated" events=RatioGateBypassed
+tick=4 gate engine recreate-start pods-already-out=3 deny gate=Budget reason="unavailable budget 3 exhausted (current 3, in-flight 3, would become 7); counted as unavailable: Instances 0 to 2 being updated" events=RatioGateBypassed
+tick=4 gate engine recreate-start pods-already-out=4 deny gate=Budget reason="unavailable budget 3 exhausted (current 3, in-flight 4, would become 8); counted as unavailable: Instances 0 to 2 being updated" events=RatioGateBypassed
+tick=4 gate engine recreate-start pods-already-out=5 deny gate=Budget reason="unavailable budget 3 exhausted (current 3, in-flight 5, would become 9); counted as unavailable: Instances 0 to 2 being updated" events=RatioGateBypassed
+tick=4 gate engine recreate-start pods-already-out=6 deny gate=Budget reason="unavailable budget 3 exhausted (current 3, in-flight 6, would become 10); counted as unavailable: Instances 0 to 2 being updated" events=RatioGateBypassed
+tick=4 gate engine recreate-start pods-already-out=7 deny gate=Budget reason="unavailable budget 3 exhausted (current 3, in-flight 7, would become 11); counted as unavailable: Instances 0 to 2 being updated" events=RatioGateBypassed
+tick=4 gate engine recreate-start pods-already-out=8 deny gate=Budget reason="unavailable budget 3 exhausted (current 3, in-flight 8, would become 12); counted as unavailable: Instances 0 to 2 being updated" events=RatioGateBypassed
+tick=4 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 3 exhausted (current 3, in-flight 9, would become 13); counted as unavailable: Instances 0 to 2 being updated" events=RatioGateBypassed
+tick=5 now=t+20s
+tick=5 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving] f332566b=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-12-default-0:Ready/serving svc-a-engine-13-default-0:Ready/serving svc-a-engine-14-default-0:Ready/serving svc-a-engine-15-default-0:Ready/serving svc-a-engine-16-default-0:Ready/serving svc-a-engine-17-default-0:Ready/serving svc-a-engine-18-default-0:Ready/serving svc-a-engine-19-default-0:Ready/serving svc-a-engine-20-default-0:Ready/serving svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=5 engine replica current=f332566b update=46e64ada replicas=24 ready=24 serving=24 updated=0
+tick=5 group phase=Surging anchor=nil run=pinned
+tick=5 gate engine recreate-start pods-already-out=0 allow reason="" events=RatioGateBypassed
+tick=5 gate engine recreate-start pods-already-out=1 allow reason="" events=RatioGateBypassed
+tick=5 gate engine recreate-start pods-already-out=2 allow reason="" events=RatioGateBypassed
+tick=5 gate engine recreate-start pods-already-out=3 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 3, would become 4)" events=RatioGateBypassed
+tick=5 gate engine recreate-start pods-already-out=4 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 4, would become 5)" events=RatioGateBypassed
+tick=5 gate engine recreate-start pods-already-out=5 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 5, would become 6)" events=RatioGateBypassed
+tick=5 gate engine recreate-start pods-already-out=6 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 6, would become 7)" events=RatioGateBypassed
+tick=5 gate engine recreate-start pods-already-out=7 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 7, would become 8)" events=RatioGateBypassed
+tick=5 gate engine recreate-start pods-already-out=8 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 8, would become 9)" events=RatioGateBypassed
+tick=5 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 3 exhausted (current 0, in-flight 9, would become 10)" events=RatioGateBypassed
+tick=6 now=t+25s
+tick=6 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving] f332566b=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-12-default-0:Ready/serving svc-a-engine-13-default-0:Ready/serving svc-a-engine-14-default-0:Ready/serving svc-a-engine-15-default-0:Ready/serving svc-a-engine-16-default-0:Ready/serving svc-a-engine-17-default-0:Ready/serving svc-a-engine-18-default-0:Ready/serving svc-a-engine-19-default-0:Ready/serving svc-a-engine-20-default-0:Ready/serving svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=6 engine replica current=f332566b update=46e64ada replicas=24 ready=24 serving=24 updated=0
+tick=6 group phase=Surging anchor=nil run=pinned
+tick=6 gate engine recreate-start pods-already-out=0 allow reason="" events=RatioGateBypassed
+tick=6 gate engine recreate-start pods-already-out=1 allow reason="" events=RatioGateBypassed
+tick=6 gate engine recreate-start pods-already-out=2 allow reason="" events=RatioGateBypassed
+tick=6 gate engine recreate-start pods-already-out=3 allow reason="" events=RatioGateBypassed
+tick=6 gate engine recreate-start pods-already-out=4 allow reason="" events=RatioGateBypassed
+tick=6 gate engine recreate-start pods-already-out=5 allow reason="" events=RatioGateBypassed
+tick=6 gate engine recreate-start pods-already-out=6 allow reason="" events=RatioGateBypassed
+tick=6 gate engine recreate-start pods-already-out=7 allow reason="" events=RatioGateBypassed
+tick=6 gate engine recreate-start pods-already-out=8 allow reason="" events=RatioGateBypassed
+tick=6 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 9 exhausted (current 0, in-flight 9, would become 10)" events=RatioGateBypassed
+tick=7 now=t+30s
+tick=7 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving] f332566b=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-12-default-0:Ready/serving svc-a-engine-13-default-0:Ready/serving svc-a-engine-14-default-0:Ready/serving svc-a-engine-15-default-0:Ready/serving svc-a-engine-16-default-0:Ready/serving svc-a-engine-17-default-0:Ready/serving svc-a-engine-18-default-0:Ready/serving svc-a-engine-19-default-0:Ready/serving svc-a-engine-20-default-0:Ready/serving svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=7 engine replica current=f332566b update=46e64ada replicas=24 ready=24 serving=24 updated=3
+tick=7 group phase=ScalingDown anchor=nil run=pinned
+tick=7 gate engine recreate-start pods-already-out=0 allow reason="" events=RatioGateBypassed
+tick=7 gate engine recreate-start pods-already-out=1 allow reason="" events=RatioGateBypassed
+tick=7 gate engine recreate-start pods-already-out=2 allow reason="" events=RatioGateBypassed
+tick=7 gate engine recreate-start pods-already-out=3 allow reason="" events=RatioGateBypassed
+tick=7 gate engine recreate-start pods-already-out=4 allow reason="" events=RatioGateBypassed
+tick=7 gate engine recreate-start pods-already-out=5 allow reason="" events=RatioGateBypassed
+tick=7 gate engine recreate-start pods-already-out=6 allow reason="" events=RatioGateBypassed
+tick=7 gate engine recreate-start pods-already-out=7 allow reason="" events=RatioGateBypassed
+tick=7 gate engine recreate-start pods-already-out=8 allow reason="" events=RatioGateBypassed
+tick=7 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 9 exhausted (current 0, in-flight 9, would become 10)" events=RatioGateBypassed
+tick=8 now=t+35s
+tick=8 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-10-default-1:notReady/notServing svc-a-engine-11-default-1:notReady/notServing svc-a-engine-2-default-1:Ready/serving svc-a-engine-3-default-1:notReady/notServing svc-a-engine-4-default-1:notReady/notServing svc-a-engine-5-default-1:notReady/notServing svc-a-engine-6-default-1:notReady/notServing svc-a-engine-7-default-1:notReady/notServing svc-a-engine-8-default-1:notReady/notServing svc-a-engine-9-default-1:notReady/notServing] f332566b=[svc-a-engine-12-default-0:Ready/serving svc-a-engine-13-default-0:Ready/serving svc-a-engine-14-default-0:Ready/serving svc-a-engine-15-default-0:Ready/serving svc-a-engine-16-default-0:Ready/serving svc-a-engine-17-default-0:Ready/serving svc-a-engine-18-default-0:Ready/serving svc-a-engine-19-default-0:Ready/serving svc-a-engine-20-default-0:Ready/serving svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving]
+tick=8 engine replica current=f332566b update=46e64ada replicas=24 ready=15 serving=15 updated=3
+tick=8 group phase=ScalingDown anchor=nil run=pinned
+tick=8 gate engine recreate-start pods-already-out=0 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 0, would become 10); counted as unavailable: Instances 3 to 11 being updated" events=RatioGateBypassed
+tick=8 gate engine recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 1, would become 11); counted as unavailable: Instances 3 to 11 being updated" events=RatioGateBypassed
+tick=8 gate engine recreate-start pods-already-out=2 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 2, would become 12); counted as unavailable: Instances 3 to 11 being updated" events=RatioGateBypassed
+tick=8 gate engine recreate-start pods-already-out=3 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 3, would become 13); counted as unavailable: Instances 3 to 11 being updated" events=RatioGateBypassed
+tick=8 gate engine recreate-start pods-already-out=4 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 4, would become 14); counted as unavailable: Instances 3 to 11 being updated" events=RatioGateBypassed
+tick=8 gate engine recreate-start pods-already-out=5 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 5, would become 15); counted as unavailable: Instances 3 to 11 being updated" events=RatioGateBypassed
+tick=8 gate engine recreate-start pods-already-out=6 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 6, would become 16); counted as unavailable: Instances 3 to 11 being updated" events=RatioGateBypassed
+tick=8 gate engine recreate-start pods-already-out=7 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 7, would become 17); counted as unavailable: Instances 3 to 11 being updated" events=RatioGateBypassed
+tick=8 gate engine recreate-start pods-already-out=8 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 8, would become 18); counted as unavailable: Instances 3 to 11 being updated" events=RatioGateBypassed
+tick=8 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 9, would become 19); counted as unavailable: Instances 3 to 11 being updated" events=RatioGateBypassed
+tick=9 now=t+40s
+tick=9 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-10-default-1:Ready/serving svc-a-engine-11-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving svc-a-engine-3-default-1:Ready/serving svc-a-engine-4-default-1:Ready/serving svc-a-engine-5-default-1:Ready/serving svc-a-engine-6-default-1:Ready/serving svc-a-engine-7-default-1:Ready/serving svc-a-engine-8-default-1:Ready/serving svc-a-engine-9-default-1:Ready/serving] f332566b=[svc-a-engine-12-default-0:Ready/serving svc-a-engine-13-default-0:Ready/serving svc-a-engine-14-default-0:Ready/serving svc-a-engine-15-default-0:Ready/serving svc-a-engine-16-default-0:Ready/serving svc-a-engine-17-default-0:Ready/serving svc-a-engine-18-default-0:Ready/serving svc-a-engine-19-default-0:Ready/serving svc-a-engine-20-default-0:Ready/serving svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving]
+tick=9 engine replica current=f332566b update=46e64ada replicas=24 ready=24 serving=24 updated=3
+tick=9 group phase=ScalingDown anchor=nil run=pinned
+tick=9 gate engine recreate-start pods-already-out=0 allow reason="" events=RatioGateBypassed
+tick=9 gate engine recreate-start pods-already-out=1 allow reason="" events=RatioGateBypassed
+tick=9 gate engine recreate-start pods-already-out=2 allow reason="" events=RatioGateBypassed
+tick=9 gate engine recreate-start pods-already-out=3 allow reason="" events=RatioGateBypassed
+tick=9 gate engine recreate-start pods-already-out=4 allow reason="" events=RatioGateBypassed
+tick=9 gate engine recreate-start pods-already-out=5 allow reason="" events=RatioGateBypassed
+tick=9 gate engine recreate-start pods-already-out=6 allow reason="" events=RatioGateBypassed
+tick=9 gate engine recreate-start pods-already-out=7 allow reason="" events=RatioGateBypassed
+tick=9 gate engine recreate-start pods-already-out=8 allow reason="" events=RatioGateBypassed
+tick=9 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 9 exhausted (current 0, in-flight 9, would become 10)" events=RatioGateBypassed
+tick=10 now=t+45s
+tick=10 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-10-default-1:Ready/serving svc-a-engine-11-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving svc-a-engine-3-default-1:Ready/serving svc-a-engine-4-default-1:Ready/serving svc-a-engine-5-default-1:Ready/serving svc-a-engine-6-default-1:Ready/serving svc-a-engine-7-default-1:Ready/serving svc-a-engine-8-default-1:Ready/serving svc-a-engine-9-default-1:Ready/serving] f332566b=[svc-a-engine-12-default-0:Ready/serving svc-a-engine-13-default-0:Ready/serving svc-a-engine-14-default-0:Ready/serving svc-a-engine-15-default-0:Ready/serving svc-a-engine-16-default-0:Ready/serving svc-a-engine-17-default-0:Ready/serving svc-a-engine-18-default-0:Ready/serving svc-a-engine-19-default-0:Ready/serving svc-a-engine-20-default-0:Ready/serving svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving]
+tick=10 engine replica current=f332566b update=46e64ada replicas=24 ready=24 serving=24 updated=12
+tick=10 group phase=ScalingDown anchor=nil run=pinned
+tick=10 gate engine recreate-start pods-already-out=0 allow reason="" events=RatioGateBypassed
+tick=10 gate engine recreate-start pods-already-out=1 allow reason="" events=RatioGateBypassed
+tick=10 gate engine recreate-start pods-already-out=2 allow reason="" events=RatioGateBypassed
+tick=10 gate engine recreate-start pods-already-out=3 allow reason="" events=RatioGateBypassed
+tick=10 gate engine recreate-start pods-already-out=4 allow reason="" events=RatioGateBypassed
+tick=10 gate engine recreate-start pods-already-out=5 allow reason="" events=RatioGateBypassed
+tick=10 gate engine recreate-start pods-already-out=6 allow reason="" events=RatioGateBypassed
+tick=10 gate engine recreate-start pods-already-out=7 allow reason="" events=RatioGateBypassed
+tick=10 gate engine recreate-start pods-already-out=8 allow reason="" events=RatioGateBypassed
+tick=10 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 9 exhausted (current 0, in-flight 9, would become 10)" events=RatioGateBypassed
+tick=11 now=t+50s
+tick=11 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-10-default-1:Ready/serving svc-a-engine-11-default-1:Ready/serving svc-a-engine-12-default-1:notReady/notServing svc-a-engine-13-default-1:notReady/notServing svc-a-engine-14-default-1:notReady/notServing svc-a-engine-15-default-1:notReady/notServing svc-a-engine-16-default-1:notReady/notServing svc-a-engine-17-default-1:notReady/notServing svc-a-engine-18-default-1:notReady/notServing svc-a-engine-19-default-1:notReady/notServing svc-a-engine-2-default-1:Ready/serving svc-a-engine-20-default-1:notReady/notServing svc-a-engine-3-default-1:Ready/serving svc-a-engine-4-default-1:Ready/serving svc-a-engine-5-default-1:Ready/serving svc-a-engine-6-default-1:Ready/serving svc-a-engine-7-default-1:Ready/serving svc-a-engine-8-default-1:Ready/serving svc-a-engine-9-default-1:Ready/serving] f332566b=[svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving]
+tick=11 engine replica current=f332566b update=46e64ada replicas=24 ready=15 serving=15 updated=12
+tick=11 group phase=ScalingDown anchor=nil run=pinned
+tick=11 gate engine recreate-start pods-already-out=0 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 0, would become 10); counted as unavailable: Instances 12 to 20 being updated" events=RatioGateBypassed
+tick=11 gate engine recreate-start pods-already-out=1 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 1, would become 11); counted as unavailable: Instances 12 to 20 being updated" events=RatioGateBypassed
+tick=11 gate engine recreate-start pods-already-out=2 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 2, would become 12); counted as unavailable: Instances 12 to 20 being updated" events=RatioGateBypassed
+tick=11 gate engine recreate-start pods-already-out=3 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 3, would become 13); counted as unavailable: Instances 12 to 20 being updated" events=RatioGateBypassed
+tick=11 gate engine recreate-start pods-already-out=4 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 4, would become 14); counted as unavailable: Instances 12 to 20 being updated" events=RatioGateBypassed
+tick=11 gate engine recreate-start pods-already-out=5 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 5, would become 15); counted as unavailable: Instances 12 to 20 being updated" events=RatioGateBypassed
+tick=11 gate engine recreate-start pods-already-out=6 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 6, would become 16); counted as unavailable: Instances 12 to 20 being updated" events=RatioGateBypassed
+tick=11 gate engine recreate-start pods-already-out=7 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 7, would become 17); counted as unavailable: Instances 12 to 20 being updated" events=RatioGateBypassed
+tick=11 gate engine recreate-start pods-already-out=8 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 8, would become 18); counted as unavailable: Instances 12 to 20 being updated" events=RatioGateBypassed
+tick=11 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 9 exhausted (current 9, in-flight 9, would become 19); counted as unavailable: Instances 12 to 20 being updated" events=RatioGateBypassed
+tick=12 now=t+55s
+tick=12 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-10-default-1:Ready/serving svc-a-engine-11-default-1:Ready/serving svc-a-engine-12-default-1:Ready/serving svc-a-engine-13-default-1:Ready/serving svc-a-engine-14-default-1:Ready/serving svc-a-engine-15-default-1:Ready/serving svc-a-engine-16-default-1:Ready/serving svc-a-engine-17-default-1:Ready/serving svc-a-engine-18-default-1:Ready/serving svc-a-engine-19-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving svc-a-engine-20-default-1:Ready/serving svc-a-engine-3-default-1:Ready/serving svc-a-engine-4-default-1:Ready/serving svc-a-engine-5-default-1:Ready/serving svc-a-engine-6-default-1:Ready/serving svc-a-engine-7-default-1:Ready/serving svc-a-engine-8-default-1:Ready/serving svc-a-engine-9-default-1:Ready/serving] f332566b=[svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving]
+tick=12 engine replica current=f332566b update=46e64ada replicas=24 ready=24 serving=24 updated=12
+tick=12 group phase=ScalingDown anchor=nil run=pinned
+tick=12 gate engine recreate-start pods-already-out=0 allow reason="" events=RatioGateBypassed
+tick=12 gate engine recreate-start pods-already-out=1 allow reason="" events=RatioGateBypassed
+tick=12 gate engine recreate-start pods-already-out=2 allow reason="" events=RatioGateBypassed
+tick=12 gate engine recreate-start pods-already-out=3 allow reason="" events=RatioGateBypassed
+tick=12 gate engine recreate-start pods-already-out=4 allow reason="" events=RatioGateBypassed
+tick=12 gate engine recreate-start pods-already-out=5 allow reason="" events=RatioGateBypassed
+tick=12 gate engine recreate-start pods-already-out=6 allow reason="" events=RatioGateBypassed
+tick=12 gate engine recreate-start pods-already-out=7 allow reason="" events=RatioGateBypassed
+tick=12 gate engine recreate-start pods-already-out=8 allow reason="" events=RatioGateBypassed
+tick=12 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 9 exhausted (current 0, in-flight 9, would become 10)" events=RatioGateBypassed
+tick=13 now=t+1m0s
+tick=13 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-10-default-1:Ready/serving svc-a-engine-11-default-1:Ready/serving svc-a-engine-12-default-1:Ready/serving svc-a-engine-13-default-1:Ready/serving svc-a-engine-14-default-1:Ready/serving svc-a-engine-15-default-1:Ready/serving svc-a-engine-16-default-1:Ready/serving svc-a-engine-17-default-1:Ready/serving svc-a-engine-18-default-1:Ready/serving svc-a-engine-19-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving svc-a-engine-20-default-1:Ready/serving svc-a-engine-3-default-1:Ready/serving svc-a-engine-4-default-1:Ready/serving svc-a-engine-5-default-1:Ready/serving svc-a-engine-6-default-1:Ready/serving svc-a-engine-7-default-1:Ready/serving svc-a-engine-8-default-1:Ready/serving svc-a-engine-9-default-1:Ready/serving] f332566b=[svc-a-engine-21-default-0:Ready/serving svc-a-engine-22-default-0:Ready/serving svc-a-engine-23-default-0:Ready/serving]
+tick=13 engine replica current=f332566b update=46e64ada replicas=24 ready=24 serving=24 updated=21
+tick=13 group phase=ScalingDown anchor=nil run=pinned
+tick=13 gate engine recreate-start pods-already-out=0 allow reason="" events=RatioGateBypassed
+tick=13 gate engine recreate-start pods-already-out=1 allow reason="" events=RatioGateBypassed
+tick=13 gate engine recreate-start pods-already-out=2 allow reason="" events=RatioGateBypassed
+tick=13 gate engine recreate-start pods-already-out=3 allow reason="" events=RatioGateBypassed
+tick=13 gate engine recreate-start pods-already-out=4 allow reason="" events=RatioGateBypassed
+tick=13 gate engine recreate-start pods-already-out=5 allow reason="" events=RatioGateBypassed
+tick=13 gate engine recreate-start pods-already-out=6 allow reason="" events=RatioGateBypassed
+tick=13 gate engine recreate-start pods-already-out=7 allow reason="" events=RatioGateBypassed
+tick=13 gate engine recreate-start pods-already-out=8 allow reason="" events=RatioGateBypassed
+tick=13 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 9 exhausted (current 0, in-flight 9, would become 10)" events=RatioGateBypassed
+tick=14 now=t+1m5s
+tick=14 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-10-default-1:Ready/serving svc-a-engine-11-default-1:Ready/serving svc-a-engine-12-default-1:Ready/serving svc-a-engine-13-default-1:Ready/serving svc-a-engine-14-default-1:Ready/serving svc-a-engine-15-default-1:Ready/serving svc-a-engine-16-default-1:Ready/serving svc-a-engine-17-default-1:Ready/serving svc-a-engine-18-default-1:Ready/serving svc-a-engine-19-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving svc-a-engine-20-default-1:Ready/serving svc-a-engine-21-default-1:notReady/notServing svc-a-engine-22-default-1:notReady/notServing svc-a-engine-23-default-1:notReady/notServing svc-a-engine-3-default-1:Ready/serving svc-a-engine-4-default-1:Ready/serving svc-a-engine-5-default-1:Ready/serving svc-a-engine-6-default-1:Ready/serving svc-a-engine-7-default-1:Ready/serving svc-a-engine-8-default-1:Ready/serving svc-a-engine-9-default-1:Ready/serving]
+tick=14 engine replica current=f332566b update=46e64ada replicas=24 ready=21 serving=21 updated=21
+tick=14 group phase=ScalingDown anchor=nil run=pinned
+tick=14 gate engine recreate-start pods-already-out=0 allow reason="" events=RatioGateBypassed
+tick=14 gate engine recreate-start pods-already-out=1 allow reason="" events=RatioGateBypassed
+tick=14 gate engine recreate-start pods-already-out=2 allow reason="" events=RatioGateBypassed
+tick=14 gate engine recreate-start pods-already-out=3 allow reason="" events=RatioGateBypassed
+tick=14 gate engine recreate-start pods-already-out=4 allow reason="" events=RatioGateBypassed
+tick=14 gate engine recreate-start pods-already-out=5 allow reason="" events=RatioGateBypassed
+tick=14 gate engine recreate-start pods-already-out=6 deny gate=Budget reason="unavailable budget 9 exhausted (current 3, in-flight 6, would become 10); counted as unavailable: Instances 21 to 23 being updated" events=RatioGateBypassed
+tick=14 gate engine recreate-start pods-already-out=7 deny gate=Budget reason="unavailable budget 9 exhausted (current 3, in-flight 7, would become 11); counted as unavailable: Instances 21 to 23 being updated" events=RatioGateBypassed
+tick=14 gate engine recreate-start pods-already-out=8 deny gate=Budget reason="unavailable budget 9 exhausted (current 3, in-flight 8, would become 12); counted as unavailable: Instances 21 to 23 being updated" events=RatioGateBypassed
+tick=14 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 9 exhausted (current 3, in-flight 9, would become 13); counted as unavailable: Instances 21 to 23 being updated" events=RatioGateBypassed
+tick=15 now=t+1m10s
+tick=15 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-10-default-1:Ready/serving svc-a-engine-11-default-1:Ready/serving svc-a-engine-12-default-1:Ready/serving svc-a-engine-13-default-1:Ready/serving svc-a-engine-14-default-1:Ready/serving svc-a-engine-15-default-1:Ready/serving svc-a-engine-16-default-1:Ready/serving svc-a-engine-17-default-1:Ready/serving svc-a-engine-18-default-1:Ready/serving svc-a-engine-19-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving svc-a-engine-20-default-1:Ready/serving svc-a-engine-21-default-1:Ready/serving svc-a-engine-22-default-1:Ready/serving svc-a-engine-23-default-1:Ready/serving svc-a-engine-3-default-1:Ready/serving svc-a-engine-4-default-1:Ready/serving svc-a-engine-5-default-1:Ready/serving svc-a-engine-6-default-1:Ready/serving svc-a-engine-7-default-1:Ready/serving svc-a-engine-8-default-1:Ready/serving svc-a-engine-9-default-1:Ready/serving]
+tick=15 engine replica current=f332566b update=46e64ada replicas=24 ready=24 serving=24 updated=21
+tick=15 group phase=ScalingDown anchor=nil run=pinned
+tick=15 gate engine recreate-start pods-already-out=0 allow reason="" events=RatioGateBypassed
+tick=15 gate engine recreate-start pods-already-out=1 allow reason="" events=RatioGateBypassed
+tick=15 gate engine recreate-start pods-already-out=2 allow reason="" events=RatioGateBypassed
+tick=15 gate engine recreate-start pods-already-out=3 allow reason="" events=RatioGateBypassed
+tick=15 gate engine recreate-start pods-already-out=4 allow reason="" events=RatioGateBypassed
+tick=15 gate engine recreate-start pods-already-out=5 allow reason="" events=RatioGateBypassed
+tick=15 gate engine recreate-start pods-already-out=6 allow reason="" events=RatioGateBypassed
+tick=15 gate engine recreate-start pods-already-out=7 allow reason="" events=RatioGateBypassed
+tick=15 gate engine recreate-start pods-already-out=8 allow reason="" events=RatioGateBypassed
+tick=15 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 9 exhausted (current 0, in-flight 9, would become 10)" events=RatioGateBypassed
+tick=16 now=t+1m15s
+tick=16 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-10-default-1:Ready/serving svc-a-engine-11-default-1:Ready/serving svc-a-engine-12-default-1:Ready/serving svc-a-engine-13-default-1:Ready/serving svc-a-engine-14-default-1:Ready/serving svc-a-engine-15-default-1:Ready/serving svc-a-engine-16-default-1:Ready/serving svc-a-engine-17-default-1:Ready/serving svc-a-engine-18-default-1:Ready/serving svc-a-engine-19-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving svc-a-engine-20-default-1:Ready/serving svc-a-engine-21-default-1:Ready/serving svc-a-engine-22-default-1:Ready/serving svc-a-engine-23-default-1:Ready/serving svc-a-engine-3-default-1:Ready/serving svc-a-engine-4-default-1:Ready/serving svc-a-engine-5-default-1:Ready/serving svc-a-engine-6-default-1:Ready/serving svc-a-engine-7-default-1:Ready/serving svc-a-engine-8-default-1:Ready/serving svc-a-engine-9-default-1:Ready/serving]
+tick=16 engine replica current=f332566b update=46e64ada replicas=24 ready=24 serving=24 updated=24
+tick=16 group phase=Shifting anchor=nil run=pinned
+tick=16 gate engine recreate-start pods-already-out=0 allow reason="" events=RatioGateBypassed
+tick=16 gate engine recreate-start pods-already-out=1 allow reason="" events=RatioGateBypassed
+tick=16 gate engine recreate-start pods-already-out=2 allow reason="" events=RatioGateBypassed
+tick=16 gate engine recreate-start pods-already-out=3 allow reason="" events=RatioGateBypassed
+tick=16 gate engine recreate-start pods-already-out=4 allow reason="" events=RatioGateBypassed
+tick=16 gate engine recreate-start pods-already-out=5 allow reason="" events=RatioGateBypassed
+tick=16 gate engine recreate-start pods-already-out=6 allow reason="" events=RatioGateBypassed
+tick=16 gate engine recreate-start pods-already-out=7 allow reason="" events=RatioGateBypassed
+tick=16 gate engine recreate-start pods-already-out=8 allow reason="" events=RatioGateBypassed
+tick=16 gate engine recreate-start pods-already-out=9 deny gate=Budget reason="unavailable budget 9 exhausted (current 0, in-flight 9, would become 10)" events=RatioGateBypassed
+tick=17 now=t+1m20s
+tick=17 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-10-default-1:Ready/serving svc-a-engine-11-default-1:Ready/serving svc-a-engine-12-default-1:Ready/serving svc-a-engine-13-default-1:Ready/serving svc-a-engine-14-default-1:Ready/serving svc-a-engine-15-default-1:Ready/serving svc-a-engine-16-default-1:Ready/serving svc-a-engine-17-default-1:Ready/serving svc-a-engine-18-default-1:Ready/serving svc-a-engine-19-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving svc-a-engine-20-default-1:Ready/serving svc-a-engine-21-default-1:Ready/serving svc-a-engine-22-default-1:Ready/serving svc-a-engine-23-default-1:Ready/serving svc-a-engine-3-default-1:Ready/serving svc-a-engine-4-default-1:Ready/serving svc-a-engine-5-default-1:Ready/serving svc-a-engine-6-default-1:Ready/serving svc-a-engine-7-default-1:Ready/serving svc-a-engine-8-default-1:Ready/serving svc-a-engine-9-default-1:Ready/serving]
+tick=17 engine replica current=46e64ada update=46e64ada replicas=24 ready=24 serving=24 updated=24
+tick=17 group phase=Idle anchor=nil run=unpinned
+tick=17 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=17 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=17 gate engine recreate-start pods-already-out=2 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=17 gate engine recreate-start pods-already-out=3 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=17 gate engine recreate-start pods-already-out=4 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=17 gate engine recreate-start pods-already-out=5 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=17 gate engine recreate-start pods-already-out=6 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=17 gate engine recreate-start pods-already-out=7 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=17 gate engine recreate-start pods-already-out=8 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=17 gate engine recreate-start pods-already-out=9 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 now=t+1m25s
+tick=18 engine pods 46e64ada=[svc-a-engine-0-default-1:Ready/serving svc-a-engine-1-default-1:Ready/serving svc-a-engine-10-default-1:Ready/serving svc-a-engine-11-default-1:Ready/serving svc-a-engine-12-default-1:Ready/serving svc-a-engine-13-default-1:Ready/serving svc-a-engine-14-default-1:Ready/serving svc-a-engine-15-default-1:Ready/serving svc-a-engine-16-default-1:Ready/serving svc-a-engine-17-default-1:Ready/serving svc-a-engine-18-default-1:Ready/serving svc-a-engine-19-default-1:Ready/serving svc-a-engine-2-default-1:Ready/serving svc-a-engine-20-default-1:Ready/serving svc-a-engine-21-default-1:Ready/serving svc-a-engine-22-default-1:Ready/serving svc-a-engine-23-default-1:Ready/serving svc-a-engine-3-default-1:Ready/serving svc-a-engine-4-default-1:Ready/serving svc-a-engine-5-default-1:Ready/serving svc-a-engine-6-default-1:Ready/serving svc-a-engine-7-default-1:Ready/serving svc-a-engine-8-default-1:Ready/serving svc-a-engine-9-default-1:Ready/serving]
+tick=18 engine replica current=46e64ada update=46e64ada replicas=24 ready=24 serving=24 updated=24
+tick=18 group phase=Idle anchor=nil run=unpinned
+tick=18 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 gate engine recreate-start pods-already-out=2 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 gate engine recreate-start pods-already-out=3 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 gate engine recreate-start pods-already-out=4 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 gate engine recreate-start pods-already-out=5 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 gate engine recreate-start pods-already-out=6 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 gate engine recreate-start pods-already-out=7 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 gate engine recreate-start pods-already-out=8 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 gate engine recreate-start pods-already-out=9 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"

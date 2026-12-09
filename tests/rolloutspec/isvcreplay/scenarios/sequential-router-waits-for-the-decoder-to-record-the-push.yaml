@@ -1,0 +1,133 @@
+scenario: sequential-router-waits-for-the-decoder-to-record-the-push
+cells:
+  - coordination/Surging/member.staged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Idle/ir.stale/before
+intentional: >-
+  a Sequential chain of 12 engines, 8 decoders of which the partition
+  keeps 2 on the old version, and 2 routers. Version 2 rolls in order and
+  rests with the decoder at its staged shape, its current revision still
+  version 1. The operator then pushes version 3 for the decoder and the
+  router; the engine's template is untouched. The decoder's replica
+  controller has not run since the push, so its status still records
+  version 2 at the staged shape while its spec already names version 3.
+  The run of version 2 stays open, since the staged decoder's revision
+  pair never reads converged, so the plan gate is satisfied throughout.
+  The group's phase names the router for those passes, because the phase
+  reads no freshness rule, while the replica-side gate holds the router
+  on the decoder until the decoder's status records the push and then
+  until the 6 movable decoders have moved; the router rolls last
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1, partition: 2}
+      router: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+      - components: [decoder]
+      - components: [router]
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service of 12 engines, 8 decoders of which the partition keeps 2 on the old version, and 2 routers; the three single-Component groups collapse into one Sequential group
+  - tick: 2
+    note: the three templates are edited at once
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: router, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens; the engine rolls first
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the engines start
+    events:
+      - member.surgePodCreated: {component: engine}
+  - tick: 5
+    note: the engines are Ready on version 2, their old pods are gone and the engine promotes; the decoder's turn
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 6
+    note: the six movable decoders start, Instances 2 to 7; Instances 0 and 1 are the two the partition holds on version 1
+    events:
+      - member.surgePodCreated: {component: decoder, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 3}
+      - member.surgePodCreated: {component: decoder, index: 4}
+      - member.surgePodCreated: {component: decoder, index: 5}
+      - member.surgePodCreated: {component: decoder, index: 6}
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 7
+    note: the six new decoder pods are Ready and their old pods are gone; the decoder rests at its staged shape with its current revision still version 1, and the router's turn comes
+    events:
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 8
+    note: the routers start
+    events:
+      - member.surgePodCreated: {component: router}
+  - tick: 9
+    note: the routers are Ready on version 2 and the router promotes; the chain is complete with 2 decoders on version 1
+    events:
+      - member.readyOnTarget: {component: router}
+      - member.oldPodsGone: {component: router}
+      - member.converged: {component: router}
+  - tick: 10
+    note: a resync finds the chain complete; the run stays open, because the staged decoder's revision pair never reads converged
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: version 3 is pushed for the decoder and the router; the decoder's replica controller has not run since, so its status still records version 2 at the staged shape while the projection writes version 3 onto its spec
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v3}
+      - spec.revision[new]: {component: router, image: registry.example.com/runtime:v3}
+      - ir.stale: {component: decoder, lag: status}
+  - tick: 12
+    note: the decoder's replica controller still has not run; the version 2 run is still the active one, the engine has nothing to roll, and the router asks to start while the decoder's status still records version 2 at its staged shape
+    events:
+      - ir.stale: {component: decoder, lag: status}
+  - tick: 13
+    note: the decoder's status records version 3 with none of its Instances on it; the run layer replaces the version 2 run with one for version 3, and the router waits on the decoder
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the six movable decoders start toward version 3
+    events:
+      - member.surgePodCreated: {component: decoder, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 3}
+      - member.surgePodCreated: {component: decoder, index: 4}
+      - member.surgePodCreated: {component: decoder, index: 5}
+      - member.surgePodCreated: {component: decoder, index: 6}
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 15
+    note: the decoder rests at its staged shape on version 3 and the router's turn comes
+    events:
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 16
+    note: the routers start toward version 3
+    events:
+      - member.surgePodCreated: {component: router}
+  - tick: 17
+    note: the routers are Ready on version 3 and the router promotes; the chain is complete again
+    events:
+      - member.readyOnTarget: {component: router}
+      - member.oldPodsGone: {component: router}
+      - member.converged: {component: router}
+  - tick: 18
+    note: a resync finds the chain complete; the run stays open on the staged decoder
+    events:
+      - ctrl.resync

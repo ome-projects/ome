@@ -12,6 +12,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	schedulingv1alpha1 "sigs.k8s.io/scheduler-plugins/apis/scheduling/v1alpha1"
@@ -42,6 +43,21 @@ func TestNew_Objects_AreReadable(t *testing.T) {
 	}
 	if got.Data["k"] != "v" {
 		t.Errorf("data = %v, want k=v", got.Data)
+	}
+}
+
+func TestNewReplayReadsAcceptsTheSameUnstructuredPod(t *testing.T) {
+	// A null entry makes the original Pod report an empty list of field owners.
+	seed := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "v1", "kind": "Pod",
+		"metadata": map[string]any{"name": "pod-a", "managedFields": []any{nil}},
+	}}
+	for _, reads := range []*fakeclient.ReplayReads{nil, new(fakeclient.ReplayReads)} {
+		store := fakeclient.New(t, fakeclient.WithObjects(seed.DeepCopy()), fakeclient.WithReplayReads(reads))
+		var got corev1.Pod
+		if err := store.Get(t.Context(), client.ObjectKeyFromObject(seed), &got); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 

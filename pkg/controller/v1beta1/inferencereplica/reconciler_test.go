@@ -278,6 +278,8 @@ func (r *firstStaleInferenceReplicaReader) Get(ctx context.Context, key client.O
 // PodGroup name still occupied by an object being collected withholds
 // that Instance's members and records the wait on its operation, so an
 // operator sees why the gang has not started instead of a silent poll.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[Terminating]/before
 func TestReconcile_TerminatingPodGroupHoldsWithoutPods(t *testing.T) {
 	ir := baselineIR("llama-engine", "prod", 1)
 	ir.Spec.Runners = []v1beta1.Runner{
@@ -414,6 +416,8 @@ func requireBudgetHoldNaming(t *testing.T, ir *v1beta1.InferenceReplica, target 
 // Since included, the way it stands through any pass that ends before the
 // Update pass. Unpausing runs the Update pass again, and the same denial
 // keeps the same Since.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before
 func TestReconcile_HeldRollKeepsItsHoldAcrossAPassWithoutTheUpdatePass(t *testing.T) {
 	ir, objs, target := heldRollIR(t, v1beta1.OMENativeInstanceReady, true)
 	r, c := newReconciler(t, append([]client.Object{ir}, objs...)...)
@@ -450,6 +454,8 @@ func TestReconcile_HeldRollKeepsItsHoldAcrossAPassWithoutTheUpdatePass(t *testin
 // denies: the roll has nothing left to do, and the next pass clears the
 // hold rather than leave a denial standing that names an Instance the
 // scale-down removed.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before
 func TestReconcile_HoldClearsWhenTheRollHasNothingLeftToDo(t *testing.T) {
 	ir, objs, target := heldRollIR(t, v1beta1.OMENativeInstanceFailed, false)
 	r, c := newReconciler(t, append([]client.Object{ir}, objs...)...)
@@ -486,6 +492,8 @@ func TestReconcile_HoldClearsWhenTheRollHasNothingLeftToDo(t *testing.T) {
 // ladder gave up on the revision and the rollout hold is where an
 // operator reads that. The pass must report the Held hold on the target,
 // never no hold beside a status.retryBlocks entry that says Held.
+//
+// Cells: instance/Ready/gate.deny[Held]/before
 func TestReconcile_PartitionHeldRollReportsTheLadder(t *testing.T) {
 	ir := baselineIR("llama-engine", "prod", 2)
 	ir.Spec.Lifecycle = &v1beta1.LifecycleSpec{
@@ -2141,6 +2149,8 @@ func instanceRow(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica) v1
 // rebuild off a terminal member: the row still reports both pods, but
 // one of them is Failed and therefore holds no capacity, so the survivor
 // is drained and the gang rebuilt at a bumped incarnation.
+//
+// Arrows: T-pending-terminal-restart
 func TestRestart_PendingGangMemberTerminal_RebuildsInstance(t *testing.T) {
 	ir := gangLossIR("llama-engine", "prod")
 	survivor := podForIR(ir, 0, string(v1beta1.RunnerNameLeader), 0, true, true)
@@ -2175,6 +2185,8 @@ func TestRestart_PendingGangMemberTerminal_RebuildsInstance(t *testing.T) {
 // repair answers to the revision's RetryBlock, and a Held block denies
 // the Create pass's fill of the missing member at that revision as well,
 // so the held case records a row that waits on the record.
+//
+// Arrows: T-pending-gang-restart
 func TestRestart_PendingGangMemberLost_RebuildsOnceRetryBlockIsDue(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -4556,6 +4568,8 @@ func TestReconcile_TargetRevisionIsRecordedBeforeItsFirstPod(t *testing.T) {
 // previous target. A reader between the record and the publication at the
 // end of the pass then sees a roll that has not started, not one whose every
 // Instance is already on the new revision and Ready.
+//
+// Cells: coordination/Idle/ir.stale/before
 func TestReconcile_TargetRecordCountsNoInstanceOnTheNewRevision(t *testing.T) {
 	ir, objs, prior, next := rollingSingletonIR(t)
 	// The previous publication, made while prior was the target: the one
@@ -4859,6 +4873,8 @@ func pauseEveryMove(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica)
 // counts exactly the untouched Instance as on it and as Ready: it rests on
 // the prior revision with its one live pod Ready. The Instance mid-surge is
 // not counted, since its update still names the revision the spec left.
+//
+// Cells: coordination/Idle/ir.stale/before
 func TestReconcile_RevertRecordCountsTheInstancesOnTheRevertedToRevision(t *testing.T) {
 	ir, objs, prior, next := rollingPairIR(t)
 	r, base := newReconciler(t, append([]client.Object{ir}, objs...)...)
@@ -4889,6 +4905,8 @@ func TestReconcile_RevertRecordCountsTheInstancesOnTheRevertedToRevision(t *test
 // the prior revision again the untouched gang counts as updated and not as
 // Ready: three of the four pods its plan asks for are Ready, the publication's
 // own threshold, and the publication of the same pass writes the same counts.
+//
+// Cells: coordination/Idle/ir.stale/before
 func TestReconcile_RevertRecordCountsAGangShortOfAWorkerAsNotReady(t *testing.T) {
 	ir, objs, prior, next := rollingGangPairIR(t)
 	r, base := newReconciler(t, append([]client.Object{ir}, objs...)...)
@@ -4921,6 +4939,8 @@ func TestReconcile_RevertRecordCountsAGangShortOfAWorkerAsNotReady(t *testing.T)
 // ContainersReady: that pod is gone for the engine and for the publication,
 // so the gang is short and counts as updated and not as Ready in the record
 // too, and the publication of the same pass writes the same counts.
+//
+// Cells: coordination/Idle/ir.stale/before
 func TestReconcile_RevertRecordCountsAGangWithAPodOnAMissingNodeAsNotReady(t *testing.T) {
 	ir, objs, prior, next := rollingGangPairIR(t)
 	r, base := newReconciler(t, append([]client.Object{ir}, objs...)...)
@@ -5194,6 +5214,8 @@ func rowAt(ir *v1beta1.InferenceReplica, index int32) *v1beta1.OMENativeInstance
 // read the rollout as open, so the current revision is withdrawn in the
 // same write that moves the target. The fresh manager then closes the
 // abandoned surge in two passes.
+//
+// Cells: instance/Update/Surge/spec.revision/before, instance/Update/Surge/ctrl.crash/boundary@T-surge-abandon-superseded
 func TestReconcile_RollbackPassCutAfterTheTargetRecordLeavesTheRolloutReadingInFlight(t *testing.T) {
 	ir, objs, prior, next := rollingSingletonIR(t)
 	r, c := newReconciler(t, append([]client.Object{ir}, objs...)...)
@@ -5272,6 +5294,8 @@ func TestReconcile_RollbackPassCutAfterTheTargetRecordLeavesTheRolloutReadingInF
 // recorded target back. The stored status must read the rollout as open
 // while the source is pinned and the marker claims the withdrawn revision;
 // a fresh manager then abandons the replacement gang in two passes.
+//
+// Cells: instance/Update/Surge/spec.revision/before, instance/Update/GangSurgeTarget/spec.revision/before, instance/Update/Surge/ctrl.crash/boundary@T-surge-abandon-superseded, instance/Update/GangSurgeTarget/ctrl.crash/before
 func TestReconcile_GangRollbackPassCutAfterTheTargetRecordLeavesTheRolloutReadingInFlight(t *testing.T) {
 	ir, objs, prior, next := rollingGangIR(t)
 	r, c := newReconciler(t, append([]client.Object{ir}, objs...)...)
@@ -5435,6 +5459,8 @@ const lifecycleTimeoutFields = `"stuckPodGracePeriod":"1m","instanceReadyTimeout
 // starting revision, and the current revision comes back, since nothing
 // drives the Instance now: Ready reads False on the Failed Instance and
 // RolloutStalled reports no rollout in flight.
+//
+// Cells: instance/Update/InPlace/spec.revision/before
 func TestReconcile_RollbackOverABrokenInstanceRestoresTheCurrentRevisionOnceEveryInstanceIsBackOnIt(t *testing.T) {
 	const replicas = 4
 	ir := baselineIR("llama-engine", "prod", replicas)
@@ -5743,6 +5769,8 @@ func countOnRevision(pods []string, rev string) int {
 // TestGangWidth_EditCutsANewRevision: a change to the worker count is a
 // template change, so the replica's target revision moves with it; the
 // single-pod shape has no width and its revision stays.
+//
+// Cells: instance/Ready/spec.gangWidth[grow]/before, instance/Ready/spec.gangWidth[shrink]/before
 func TestGangWidth_EditCutsANewRevision(t *testing.T) {
 	ir := gangWidthIR("llama-engine", "prod", 1, v1beta1.UpdateStrategySurgeThenDrain)
 	narrow := targetRevisionNameFor(t, ir)
@@ -5770,6 +5798,8 @@ func TestGangWidth_EditCutsANewRevision(t *testing.T) {
 // members and a replacement gang of the new width is created at the new
 // revision — and the restart detector, which reads the Instance against
 // the width its own revision records, claims nothing.
+//
+// Cells: instance/Ready/spec.gangWidth[grow]/before
 func TestGangWidth_SettledGangGrowsBySurge(t *testing.T) {
 	ir := gangWidthIR("llama-engine", "prod", 1, v1beta1.UpdateStrategySurgeThenDrain)
 	narrow := targetRevisionNameFor(t, ir)
@@ -5819,6 +5849,8 @@ func TestGangWidth_SettledGangGrowsBySurge(t *testing.T) {
 // whose width shrinks is drained, deleted and rebuilt at exactly the new
 // width on the new revision; the member above the new width goes with the
 // rest and nothing survives on the old revision.
+//
+// Cells: instance/Ready/spec.gangWidth[shrink]/before
 func TestGangWidth_SettledGangShrinksByRecreate(t *testing.T) {
 	ir := gangWidthIR("llama-engine", "prod", 2, v1beta1.UpdateStrategyRecreatePod)
 	wide := targetRevisionNameFor(t, ir)
@@ -5859,6 +5891,8 @@ func TestGangWidth_SettledGangShrinksByRecreate(t *testing.T) {
 // that revision while a canary step holds the Component and must render its
 // width, not the desired one. The roll target stays out: it renders the
 // desired width.
+//
+// Cells: instance/Empty/spec.gangWidth[grow]/before
 func TestReadRevisionWidths_ReadsTheCurrentRevisionNoRowReferences(t *testing.T) {
 	ir := gangWidthIR("llama-engine", "prod", 3, v1beta1.UpdateStrategyRecreatePod)
 	current := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{
@@ -5900,10 +5934,13 @@ func TestReadRevisionWidths_ReadsTheCurrentRevisionNoRowReferences(t *testing.T)
 }
 
 // A gang that shrinks to three pods needs a group of three before it can schedule.
+//
+// Cells: instance/Ready/spec.gangWidth[shrink]/before
 func TestGangWidth_RecreateSizesTheGroupForTheRebuiltSet(t *testing.T) {
 	recreatedGangGroupFitsItsPods(t, 3, 2)
 }
 
+// Cells: instance/Ready/spec.gangWidth[shrink]/before, instance/Ready/spec.gangWidth[grow]/before, instance/Update/Drain/pod.deleted[source]/before
 func TestGangWidth_RecreateSizesTheGroupForTheRebuiltSetBeforeItsPodsExist(t *testing.T) {
 	t.Run("shrink", func(t *testing.T) { recreatedGangGroupFitsItsPods(t, 2, 1) })
 	t.Run("grow", func(t *testing.T) { recreatedGangGroupFitsItsPods(t, 1, 2) })
@@ -6018,6 +6055,8 @@ func TestGangWidth_GroupStillFitsThePodsOfAStoppedRecreate(t *testing.T) {
 // revision, so the surge is abandoned while its source stands, exactly as
 // a template edit abandons it, and a fresh surge builds the replacement at
 // the new width on the new revision.
+//
+// Cells: instance/Update/Surge/spec.gangWidth[grow]/before, instance/Update/GangSurgeTarget/spec.gangWidth[grow]/before
 func TestGangWidth_ChangeDuringASurgeRetargets(t *testing.T) {
 	ir := gangWidthIR("llama-engine", "prod", 1, v1beta1.UpdateStrategySurgeThenDrain)
 	first := targetRevisionNameFor(t, ir)
@@ -6624,6 +6663,8 @@ func TestRevisionScopeFollowsTheForm(t *testing.T) {
 // two pods, so the gang scheduler admits the gang it is given; the PodGroup
 // pass and the Create pass read the new Instance's revision from one
 // function.
+//
+// Cells: instance/Empty/spec.gangWidth[grow]/before, instance/Empty/spec.replicasUp/boundary@T-empty-create, instance/Empty/spec.partition/before
 func TestGangWidth_ScaleUpUnderACanaryStepSizesTheGroupForTheStablePods(t *testing.T) {
 	ir := gangWidthIR("llama-engine", "prod", 1, v1beta1.UpdateStrategyRecreatePod)
 	narrow := targetRevisionNameFor(t, ir)
@@ -7820,6 +7861,8 @@ func TestReconcile_GangsAtRestWriteNoPodGroup(t *testing.T) {
 // pass runs, as it has on the pass the delete event brings. The pass
 // creates the group again, controlled by the replica and on the key the
 // gang's workers carry, and touches no pod.
+//
+// Cells: instance/Ready/gang.podGroup[Deleted]/before
 func TestReconcile_GangGroupDeletedByHandIsRecreated(t *testing.T) {
 	g := newGangReaders(t, 2)
 	g.deleteGroupByHand(1)
@@ -7944,6 +7987,8 @@ func TestReconcile_WithoutThePodGroupAPIAtStartGangsRunWithoutGroups(t *testing.
 // it: no group written, no pod touched, GangSchedulingUnavailable=True.
 // The pass after reads the apiserver first and writes no status at all,
 // so the condition does not move on every pass.
+//
+// Cells: instance/Ready/api.notFound/before
 func TestReconcile_PodGroupAPIRemovedUnderReadyGangsPublishesTheConditionAndGoesOn(t *testing.T) {
 	g := newGangReaders(t, 2)
 	g.removeThePodGroupAPI()
@@ -7969,6 +8014,8 @@ func TestReconcile_PodGroupAPIRemovedUnderReadyGangsPublishesTheConditionAndGoes
 // next pass reads the apiserver first, finds the API back, writes both
 // groups again and publishes GangSchedulingUnavailable=False; the pass
 // after that reads the cache again.
+//
+// Cells: instance/Ready/api.notFound/before
 func TestReconcile_PodGroupAPIReinstalledIsNoticedOnTheNextPass(t *testing.T) {
 	g := newGangReaders(t, 2)
 	g.removeThePodGroupAPI()

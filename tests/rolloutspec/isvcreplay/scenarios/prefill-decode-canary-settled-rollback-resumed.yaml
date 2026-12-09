@@ -1,0 +1,140 @@
+scenario: prefill-decode-canary-settled-rollback-resumed
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Manual/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - canary/RolledBack/pass.resync/before
+  - canary/RolledBack/verb.resume[own]/before
+  - canary/Staging/pass.resync/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/pass.resync/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/verb.rollback/before
+  - run/Open/canary.rolledBack[inFlight]/before
+  - run/Open/canary.rolledBack[settled]/before
+  - run/RejectedSticky/ctrl.resync/before
+intentional: >-
+  four engines and four decoders under a two-step manual canary: the first
+  step serves at 10 percent, the operator rolls back, the revert settles
+  and the run closes RolledBack with version 2 held out; the operator then
+  resumes with version 2's hash, which both members still target: the
+  rollback request is removed durably, the record starts again at step 0
+  toward version 2, the run layer takes the unit's run again on the next
+  pass, and the canary runs to its cutover and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of four engines and four decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds three Instances of each member on version 1 and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the engine's staged Instance is Ready on version 2 first; the decoder's is still coming up
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the decoder's staged Instance is Ready; the split serves at 10 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 6
+    note: the operator rolls back; the rejection is recorded, both replicas are pointed at their version 1 revision and the traffic rests on version 1
+    events:
+      - clock.advance: 1m
+      - verb.rollback[stableServes]
+  - tick: 7
+    note: the version 2 pods of both members are gone; the pass projects partition 0 onto both replicas and the revert's completion waits for their status to catch up with that write
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+      - pod.rejectedGone: {component: decoder}
+  - tick: 8
+    note: both replicas' status is fresh again; the revert is recorded complete and the unit reads RolledBack
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the run layer reads the settled revert and closes the run RolledBack; the rejected revision is held out
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: a minute later the hold stands; the dispatch re-asserts the revert signal and no run opens
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: the operator resumes with version 2's hash, which both members still target; the rollback request is removed durably, the record starts again at step 0 toward version 2 and the pass returns without stepping
+    events:
+      - clock.advance: 1m
+      - verb.resume: {component: engine}
+  - tick: 12
+    note: the run layer finds the record in flight with no run and takes it over; step 0's partition is projected again on both members and the revert signal is cleared
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: the decoder's staged Instance is Ready on version 2 first; the engine's is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 14
+    note: the engine's staged Instance is Ready on version 2; the split serves at 10 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 15
+    note: the operator promotes; the record advances to the final step, which keeps one Instance of each member on version 1
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 16
+    note: the final step's partition is projected and two more Instances of each member start rolling; the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: the decoder's three canary Instances are Ready; the engine's are still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 18
+    note: the engine's three canary Instances are Ready; 100 percent shifts onto version 2 on both members and the held Instances drain through the window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 19
+    note: the window elapsed with the capacity standing; the held Instances are released and partition 0 projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 20
+    note: the released Instances rolled; every Instance of both members stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 21
+    note: both replicas promote their current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 22
+    note: the run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

@@ -552,6 +552,7 @@ func TestInstancePlanIndices_MixedHandoffsSharingTargetKeepAllParticipants(t *te
 	}
 }
 
+// Cells: instance/Update/GangSurgeTarget/spec.replicasDown/before
 func TestInstancePlanIndices_GangSurgePinsPair(t *testing.T) {
 	// replicas=2 with a gang surge in flight: source 0 (Updating, surge→3),
 	// unrelated sibling 1 (Ready), replacement 3 (GangSurgeTarget). The
@@ -583,6 +584,8 @@ func TestInstancePlanIndices_GangSurgePinsPair(t *testing.T) {
 // leave the plan together, as one scale-down unit. A failed pair with
 // nothing better to keep stays. An UNREFERENCED cleanup marker is a
 // different shape and is left for the scale-down pipeline to reap.
+//
+// Cells: instance/Update/GangSurgeTargetCleanup/spec.replicasDown/before, instance/Failed/spec.replicasDown/before
 func TestInstancePlanIndices_GangCleanupMarkerPinnedWhileReferenced(t *testing.T) {
 	k := int32(1)
 	referenced := []types.InstanceStatus{
@@ -636,6 +639,8 @@ func TestInstancePlanIndices_GangCleanupMarkerPinnedWhileReferenced(t *testing.T
 // or out, whichever side of the source its index falls on. With budget
 // to spare the pair stays and the abandon finishes the retirement; the
 // budget past the pair is still filled with new indices.
+//
+// Cells: instance/Failed/spec.replicasDown/before, instance/Update/GangSurgeTarget/spec.replicasDown/before
 func TestInstancePlanIndices_FailedGangSurgePairFollowsItsSource(t *testing.T) {
 	const running, target = "comp-rev-v1aaaaaa", "comp-rev-v2bbbbbb"
 	source := func(index, surge int32) types.InstanceStatus {
@@ -873,6 +878,7 @@ func TestInstancePlanIndices_SharedUpdateTargetKeepsAllParticipants(t *testing.T
 	}
 }
 
+// Cells: instance/Ready/spec.replicasDown/before
 func TestInstancePlanIndices_ReadyRowOutOfRotationLeavesBeforeAHealthyOne(t *testing.T) {
 	healthy := func(idx, pods int32) types.InstanceStatus {
 		return types.InstanceStatus{Index: idx, Phase: types.InstancePhaseReady, PodCount: pods, ServingPodCount: pods}
@@ -938,6 +944,8 @@ func TestInstancePlanIndices_ReadyRowOutOfRotationLeavesBeforeAHealthyOne(t *tes
 // A row with a pod on a cordoned node leaves before every row without
 // one, whatever its health; within each group the health ranks and the
 // lowest index decide as before.
+//
+// Cells: instance/Ready/spec.replicasDown/before
 func TestInstancePlanIndices_CordonedRowsLeaveFirst(t *testing.T) {
 	healthy := func(idx int32) types.InstanceStatus {
 		return types.InstanceStatus{Index: idx, Phase: types.InstancePhaseReady, PodCount: 1, ServingPodCount: 1, RunningRevision: "rev-a"}
@@ -1022,6 +1030,8 @@ func TestInstancePlanIndices_CordonedRowsLeaveFirst(t *testing.T) {
 // cordoned node: the move is already taking the Instance off that node,
 // and dropping either half would abandon a half-built replacement. The
 // replica drop takes an unpinned row instead, a cordoned one first.
+//
+// Cells: instance/Migrate/CreateSurge/spec.replicasDown/before, instance/Migrate/SurgeTarget/spec.replicasDown/before
 func TestInstancePlanIndices_CordonDoesNotUnpinAMigrationPair(t *testing.T) {
 	surge := int32(3)
 	back := int32(0)
@@ -1048,6 +1058,8 @@ func TestInstancePlanIndices_CordonDoesNotUnpinAMigrationPair(t *testing.T) {
 // A failed gang surge pair counts as cordoned when either half has a pod
 // on a cordoned node, and then leaves before a cordoned Ready row; with
 // neither half cordoned it is kept ahead of that row.
+//
+// Cells: instance/Failed/GangSurge/spec.replicasDown/before
 func TestInstancePlanIndices_FailedGangSurgePairCordonedByEitherHalf(t *testing.T) {
 	const running, target = "comp-rev-v1aaaaaa", "comp-rev-v2bbbbbb"
 	two := int32(2)
@@ -1162,6 +1174,8 @@ func TestAllocateSurgeIndex(t *testing.T) {
 // budget, deadlocking the roll — the hold falls to the next-lowest
 // old-revision Instance instead. A parked attempt claims nothing and is
 // held like the Failed row it stands for.
+//
+// Cells: instance/Failed/spec.partition/before, instance/Update/Parked/spec.partition/before
 func TestPartitionHeldIndices(t *testing.T) {
 	p := func(v int32) *int32 { return &v }
 	planFor := func(indices ...int32) []types.InstancePlan {
@@ -1499,6 +1513,8 @@ func TestInstancePlanIndices_ShrinkingBudgetKeepsTheOpenRecreate(t *testing.T) {
 
 // A settled gang keeps its width. A rebuild and a new instance each use
 // the width of the revision chosen for their pods.
+//
+// Cells: instance/Ready/spec.gangWidth[grow]/before, instance/Ready/spec.gangWidth[shrink]/before
 func TestBuildPlan_InstanceKeepsTheWidthOfItsOwnRevision(t *testing.T) {
 	desired := multiPodDesired(3, 2, types.Lifecycle{})
 	observed := types.WorkloadObservedState{
@@ -1572,6 +1588,8 @@ func TestBuildPlan_InstanceKeepsTopologyOfItsOwnRevision(t *testing.T) {
 }
 
 // A Create or recreate uses its named revision even if the rollout target changes again.
+//
+// Cells: instance/Ready/spec.gangWidth[shrink]/before, instance/Ready/spec.gangWidth[grow]/before, instance/Pending/spec.gangWidth[shrink]/before, instance/Update/Drain/spec.gangWidth[shrink]/before
 func TestBuildPlan_RebuildingAttemptRendersTheRevisionItNames(t *testing.T) {
 	const running, named = "svc-engine-old00000", "svc-engine-new00000"
 	cases := []struct {
@@ -1622,6 +1640,8 @@ func TestBuildPlan_RebuildingAttemptRendersTheRevisionItNames(t *testing.T) {
 // TestBuildPlan_MigrationSurgeRendersTheSourceWidth pins that a migration's
 // surge marker, which records no revision of its own, renders its source's:
 // the surge is the source gang moved, at the width the source runs.
+//
+// Cells: instance/Migrate/CreateSurge/spec.gangWidth[grow]/before, instance/Migrate/SurgeTarget/spec.gangWidth[grow]/before
 func TestBuildPlan_MigrationSurgeRendersTheSourceWidth(t *testing.T) {
 	desired := multiPodDesired(1, 2, types.Lifecycle{})
 	surgeIdx, sourceIdx := int32(1), int32(0)
@@ -1683,6 +1703,8 @@ func TestBuildPlan_MigrationSurgeRendersTheRevisionItsOperationNames(t *testing.
 // the scale retires in rotation until the rebuild serves
 // (ops.DeleteBatch). A rebuild toward a revision the retry schedule
 // holds, and a stopped attempt, rank behind the serving rows as before.
+//
+// Cells: instance/Update/Drain/spec.replicasDown/before, instance/Update/InPlace/spec.replicasDown/before, instance/Ready/spec.replicasDown/before
 func TestInstancePlanIndices_RebuildComingUpIsKeptAheadOfAServingRow(t *testing.T) {
 	const v1, v2 = "comp-rev-v1aaaaaa", "comp-rev-v2bbbbbb"
 	attempt := func(idx int32, step string) types.InstanceStatus {
@@ -1805,6 +1827,8 @@ func TestInstancePlanIndices_RebuildComingUpIsKeptAheadOfAServingRow(t *testing.
 // It leaves ahead of every row whose pod still runs, a Failed attempt on a
 // revision in backoff and a serving row on a cordoned node included, and
 // fills the count only when no other row can.
+//
+// Cells: instance/Failed/timer.migrationDeadline/before, instance/Creating/ctrl.resync/before
 func TestInstancePlanIndices_CreatingRowWithNoOperationLeavesFirst(t *testing.T) {
 	const running, pushed = "comp-rev-v1aaaaaa", "comp-rev-v2bbbbbb"
 	serving := func(idx int32) types.InstanceStatus {
@@ -1931,6 +1955,8 @@ func requireNewIndexRendersTheRevisionANewInstanceJoins(t *testing.T, desired ty
 // the new Instance on, so the PodGroup pass sizes the new gang's group for
 // the pods that will exist. A step between a gang of two and a gang of
 // four, scaled up at the step, plans a gang of two.
+//
+// Cells: instance/Empty/spec.gangWidth[grow]/before, instance/Empty/spec.replicasUp/before, instance/Empty/spec.partition/before
 func TestBuildPlan_NewIndexUnderACanaryStepRendersTheStableWidth(t *testing.T) {
 	desired := multiPodDesired(5, 3, types.Lifecycle{})
 	desired.Pacing = &types.WorkloadPacing{Partition: intPtr32(3)}
@@ -1943,6 +1969,8 @@ func TestBuildPlan_NewIndexUnderACanaryStepRendersTheStableWidth(t *testing.T) {
 // revision the Create pass builds a new Instance on; the plan reads that
 // revision from the function the Create pass reads, so the two agree
 // whichever side a plain roll's new Instance joins.
+//
+// Cells: instance/Empty/spec.gangWidth[grow]/before, instance/Empty/spec.replicasUp/before
 func TestBuildPlan_NewIndexUnderAPlainRollRendersTheRevisionANewInstanceJoins(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1974,6 +2002,8 @@ func TestBuildPlan_NewIndexUnderAPlainRollRendersTheRevisionANewInstanceJoins(t 
 // With no roll open a new index renders the target's width, which is the
 // desired one: every Instance runs the current revision, whether or not a
 // step's partition is still projected.
+//
+// Cells: instance/Empty/spec.replicasUp/before, instance/Empty/spec.partition/before
 func TestBuildPlan_NewIndexWithNoRollOpenRendersTheTargetWidth(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -2007,6 +2037,8 @@ func TestBuildPlan_NewIndexWithNoRollOpenRendersTheTargetWidth(t *testing.T) {
 // revision's width: the roll target is the revision rolled back to, whose
 // width the adapter renders as the desired one, and a step's partition
 // names no other side.
+//
+// Cells: instance/Empty/spec.replicasUp/before, instance/Empty/spec.rollbackTarget[set]/before
 func TestBuildPlan_NewIndexUnderARollBackRendersTheRevisionRolledBackTo(t *testing.T) {
 	desired := multiPodDesired(5, 1, types.Lifecycle{})
 	desired.Pacing = &types.WorkloadPacing{Partition: intPtr32(2)}
@@ -2021,6 +2053,8 @@ func TestBuildPlan_NewIndexUnderARollBackRendersTheRevisionRolledBackTo(t *testi
 // step, on whichever side of the step it stands: the step's partition holds
 // the narrow gangs at two pods and the wide gangs render four, while the
 // plan's target layout is the desired width.
+//
+// Cells: instance/Ready/spec.gangWidth[grow]/before, instance/Ready/spec.partition/before
 func TestBuildPlan_SettledGangsUnderACanaryStepKeepTheirOwnWidth(t *testing.T) {
 	desired := multiPodDesired(4, 3, types.Lifecycle{})
 	desired.Pacing = &types.WorkloadPacing{Partition: intPtr32(2)}

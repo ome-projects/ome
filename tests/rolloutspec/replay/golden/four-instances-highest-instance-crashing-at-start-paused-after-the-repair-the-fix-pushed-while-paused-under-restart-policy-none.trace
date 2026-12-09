@@ -1,0 +1,214 @@
+tick=1 note all four Instances serve version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note Instance 3 is broken: the runner exits at every start, the kubelet backs the pod off into CrashLoopBackOff and it leaves rotation serving nothing; the engine takes Instance 3 out of the serving gate; the engine deletes the pod of Instance 3; a repair opens and is recorded; the engine takes Instance 3 out of the serving gate; the engine deletes the pod of Instance 3; a repair opens and is recorded
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply pod.containerRestart pod=svc-a-engine-3-default-0 container=ome-container reason=Error now=t+2m5s
+tick=2 apply pod.containerRestart pod=svc-a-engine-3-default-0 container=ome-container reason=Error now=t+2m5s
+tick=2 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-3-default-0 reason=CrashLoopBackOff now=t+2m5s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+2m5s
+tick=2 row=3 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-3-default-0 wedged in CrashLoopBackOff past the stuck-pod grace started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} lastFailure={pod=svc-a-engine-3-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=3 restart triggered: pod svc-a-engine-3-default-0 wedged in CrashLoopBackOff past the stuck-pod grace (incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=2 pod delete name=svc-a-engine-3-default-0 grace=default uidPrecondition=set
+tick=2 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component surge budget 1 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving
+tick=2 pass result=after:5s
+tick=3 note the old pod of Instance 3 is gone; the engine creates the pod of Instance 3 again
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-3-default-0 now=t+2m10s
+tick=3 row=3 write no-op precondition=no-change
+tick=3 pod create name=svc-a-engine-3-default-0 revision=8aa14b8b incarnation=2 ordinal=0
+tick=3 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component surge budget 1 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving
+tick=3 pass result=after:5s
+tick=4 note the rebuilt pod of Instance 3 reports Ready and enters rotation; the repair of Instance 3 closes: it is Ready again on version 1
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+2m15s
+tick=4 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+2m15s
+tick=4 row=3 write no-op precondition=no-change
+tick=4 pod status-patch name=svc-a-engine-3-default-0 serving=absent→True
+tick=4 row=3 write incarnation=2 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+2m15s op=nil lastFailure={pod=svc-a-engine-3-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=4 event Normal RestartCompleted OMENative component=engine instance=3 restart complete (incarnation=2)
+tick=4 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component surge budget 1 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 event Normal InstanceReady OMENative component=engine instance=3 is Ready (1 pod(s) serving)
+tick=4 pass result=after:1m0s
+tick=5 note a pass that writes nothing
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 pass result=after:55s
+tick=6 note the operator pauses the service once the repair of Instance 3 has finished and it serves again
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 apply spec.pauseTrue paused=true freeze=false generation=1 now=t+2m25s
+tick=6 pass result=none
+tick=7 note the fix is pushed while the service is paused: version 2 starts on no Instance
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 apply spec.revision image=registry.example.com/runtime:v2 generation=2 now=t+2m30s
+tick=7 pass result=none
+tick=8 note the service is held paused for two minutes; nothing moves
+tick=8 apply clock.advance by=2m0s now=t+4m30s
+tick=8 pass result=none
+tick=9 note the operator removes the pause; the roll takes Instance 0 by surge; the engine surges a replacement for Instance 0
+tick=9 apply clock.advance by=5s now=t+4m35s
+tick=9 apply spec.unpause paused=false freeze=false generation=3 now=t+4m35s
+tick=9 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=9 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+4m35s lastProgressAt=t+4m35s deadline=t+34m35s} precondition=ok
+tick=9 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=9 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note the replacement of Instance 0 reports Ready and enters rotation; the engine takes Instance 0 out of the serving gate
+tick=10 apply clock.advance by=5s now=t+4m40s
+tick=10 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+4m40s
+tick=10 apply endpoint.rotationIn[target] pod=svc-a-engine-0-default-1 now=t+4m40s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pod status-patch name=svc-a-engine-0-default-1 serving=absent→True
+tick=10 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=SurgeDrain target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+4m35s lastProgressAt=t+4m40s deadline=t+34m35s} precondition=ok
+tick=10 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note the pod of Instance 0 leaves rotation; the engine deletes the pod of Instance 0
+tick=11 apply clock.advance by=5s now=t+4m45s
+tick=11 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+4m45s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 row=0 write no-op precondition=no-change
+tick=11 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note the old pod of Instance 0 is gone; Instance 0 promotes
+tick=12 apply clock.advance by=5s now=t+4m50s
+tick=12 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+4m50s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-c500c9bc activeOrdinal=1 readySince=t+4m50s op=nil precondition=ok
+tick=12 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc complete (activeOrdinal=1)
+tick=12 hold cleared
+tick=12 pass result=after:3s
+tick=13 note the roll takes Instance 1 by surge; the engine surges a replacement for Instance 1
+tick=13 apply clock.advance by=5s now=t+4m55s
+tick=13 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=13 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#3{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+4m55s lastProgressAt=t+4m55s deadline=t+34m55s} precondition=ok
+tick=13 event Normal RecreateUpdateStarted OMENative component=engine instance=1 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=13 pod create name=svc-a-engine-1-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note the replacement of Instance 1 reports Ready and enters rotation; the engine takes Instance 1 out of the serving gate
+tick=14 apply clock.advance by=5s now=t+5m0s
+tick=14 apply pod.ready[target] pod=svc-a-engine-1-default-1 now=t+5m0s
+tick=14 apply endpoint.rotationIn[target] pod=svc-a-engine-1-default-1 now=t+5m0s
+tick=14 row=1 write no-op precondition=no-change
+tick=14 pod status-patch name=svc-a-engine-1-default-1 serving=absent→True
+tick=14 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#3{type=Update step=SurgeDrain target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+4m55s lastProgressAt=t+5m0s deadline=t+34m55s} precondition=ok
+tick=14 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 note the pod of Instance 1 leaves rotation; the engine deletes the pod of Instance 1
+tick=15 apply clock.advance by=5s now=t+5m5s
+tick=15 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+5m5s
+tick=15 row=1 write no-op precondition=no-change
+tick=15 row=1 write no-op precondition=no-change
+tick=15 pod delete name=svc-a-engine-1-default-0 grace=default
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 note the old pod of Instance 1 is gone; Instance 1 promotes
+tick=16 apply clock.advance by=5s now=t+5m10s
+tick=16 apply pod.deleted[source] pod=svc-a-engine-1-default-0 now=t+5m10s
+tick=16 row=1 write no-op precondition=no-change
+tick=16 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-c500c9bc activeOrdinal=1 readySince=t+5m10s op=nil precondition=ok
+tick=16 event Normal RecreateUpdateCompleted OMENative component=engine instance=1 surge to revision svc-a-engine-c500c9bc complete (activeOrdinal=1)
+tick=16 hold cleared
+tick=16 pass result=after:3s
+tick=17 note the roll takes Instance 2 by surge; the engine surges a replacement for Instance 2
+tick=17 apply clock.advance by=5s now=t+5m15s
+tick=17 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=17 row=2 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#4{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+5m15s lastProgressAt=t+5m15s deadline=t+35m15s} precondition=ok
+tick=17 event Normal RecreateUpdateStarted OMENative component=engine instance=2 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=17 pod create name=svc-a-engine-2-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note the replacement of Instance 2 reports Ready and enters rotation; the engine takes Instance 2 out of the serving gate
+tick=18 apply clock.advance by=5s now=t+5m20s
+tick=18 apply pod.ready[target] pod=svc-a-engine-2-default-1 now=t+5m20s
+tick=18 apply endpoint.rotationIn[target] pod=svc-a-engine-2-default-1 now=t+5m20s
+tick=18 row=2 write no-op precondition=no-change
+tick=18 pod status-patch name=svc-a-engine-2-default-1 serving=absent→True
+tick=18 row=2 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#4{type=Update step=SurgeDrain target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+5m15s lastProgressAt=t+5m20s deadline=t+35m15s} precondition=ok
+tick=18 pod status-patch name=svc-a-engine-2-default-0 serving=True→False
+tick=18 hold cleared
+tick=18 pass result=after:5s
+tick=19 note the pod of Instance 2 leaves rotation; the engine deletes the pod of Instance 2
+tick=19 apply clock.advance by=5s now=t+5m25s
+tick=19 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+5m25s
+tick=19 row=2 write no-op precondition=no-change
+tick=19 row=2 write no-op precondition=no-change
+tick=19 pod delete name=svc-a-engine-2-default-0 grace=default
+tick=19 hold cleared
+tick=19 pass result=after:5s
+tick=20 note the old pod of Instance 2 is gone; Instance 2 promotes
+tick=20 apply clock.advance by=5s now=t+5m30s
+tick=20 apply pod.deleted[source] pod=svc-a-engine-2-default-0 now=t+5m30s
+tick=20 row=2 write no-op precondition=no-change
+tick=20 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-c500c9bc activeOrdinal=1 readySince=t+5m30s op=nil precondition=ok
+tick=20 event Normal RecreateUpdateCompleted OMENative component=engine instance=2 surge to revision svc-a-engine-c500c9bc complete (activeOrdinal=1)
+tick=20 hold cleared
+tick=20 pass result=after:3s
+tick=21 note the roll takes Instance 3 by surge; the engine surges a replacement for Instance 3
+tick=21 apply clock.advance by=5s now=t+5m35s
+tick=21 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=21 row=3 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+2m15s op=op#5{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+5m35s lastProgressAt=t+5m35s deadline=t+35m35s} lastFailure={pod=svc-a-engine-3-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=21 event Normal RecreateUpdateStarted OMENative component=engine instance=3 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=21 pod create name=svc-a-engine-3-default-1 revision=c500c9bc incarnation=2 ordinal=1
+tick=21 hold cleared
+tick=21 pass result=after:5s
+tick=22 note the replacement of Instance 3 reports Ready and enters rotation; the engine takes Instance 3 out of the serving gate
+tick=22 apply clock.advance by=5s now=t+5m40s
+tick=22 apply pod.ready[target] pod=svc-a-engine-3-default-1 now=t+5m40s
+tick=22 apply endpoint.rotationIn[target] pod=svc-a-engine-3-default-1 now=t+5m40s
+tick=22 row=3 write no-op precondition=no-change
+tick=22 pod status-patch name=svc-a-engine-3-default-1 serving=absent→True
+tick=22 row=3 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+2m15s op=op#5{type=Update step=SurgeDrain target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+5m35s lastProgressAt=t+5m40s deadline=t+35m35s} lastFailure={pod=svc-a-engine-3-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=22 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=22 hold cleared
+tick=22 pass result=after:5s
+tick=23 note the pod of Instance 3 leaves rotation; the engine deletes the pod of Instance 3
+tick=23 apply clock.advance by=5s now=t+5m45s
+tick=23 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+5m45s
+tick=23 row=3 write no-op precondition=no-change
+tick=23 row=3 write no-op precondition=no-change
+tick=23 pod delete name=svc-a-engine-3-default-0 grace=default
+tick=23 hold cleared
+tick=23 pass result=after:5s
+tick=24 note the old pod of Instance 3 is gone; Instance 3 promotes
+tick=24 apply clock.advance by=5s now=t+5m50s
+tick=24 apply pod.deleted[source] pod=svc-a-engine-3-default-0 now=t+5m50s
+tick=24 row=3 write no-op precondition=no-change
+tick=24 row=3 write incarnation=2 phase=Ready runningRevision=svc-a-engine-c500c9bc activeOrdinal=1 readySince=t+5m50s op=nil lastFailure={pod=svc-a-engine-3-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=24 event Normal RecreateUpdateCompleted OMENative component=engine instance=3 surge to revision svc-a-engine-c500c9bc complete (activeOrdinal=1)
+tick=24 hold cleared
+tick=24 pass result=requeue
+tick=25 note a pass that writes nothing
+tick=25 apply clock.advance by=5s now=t+5m55s
+tick=25 hold cleared
+tick=25 row=0 write no-op precondition=no-change
+tick=25 row=1 write no-op precondition=no-change
+tick=25 row=2 write no-op precondition=no-change
+tick=25 row=3 write no-op precondition=no-change
+tick=25 pass result=none
+tick=26 note a quiet pass; every Instance serves version 2 and nothing is held
+tick=26 apply clock.advance by=5s now=t+6m0s
+tick=26 hold cleared
+tick=26 row=0 write no-op precondition=no-change
+tick=26 row=1 write no-op precondition=no-change
+tick=26 row=2 write no-op precondition=no-change
+tick=26 row=3 write no-op precondition=no-change
+tick=26 pass result=none

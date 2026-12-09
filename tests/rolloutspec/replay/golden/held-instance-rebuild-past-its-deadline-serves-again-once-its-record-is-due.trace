@@ -1,0 +1,98 @@
+tick=1 note the step serves with seven Instances on version 1 and one on version 2; nothing moves
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note held Instance 2's pod is deleted; the Create pass rebuilds it on version 1, the revision the step holds it on
+tick=2 apply pod.deleted[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write incarnation=1 phase=Creating runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 pod create name=svc-a-engine-2-default-0 revision=8aa14b8b incarnation=1 ordinal=0 image=registry.example.com/runtime:v1
+tick=2 row=3 write no-op precondition=no-change
+tick=2 row=4 write no-op precondition=no-change
+tick=2 row=5 write no-op precondition=no-change
+tick=2 row=6 write no-op precondition=no-change
+tick=2 row=7 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=3 note the rebuilt pod is placed; its containers are still coming up
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-2-default-0 node=node-2 now=t+0s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=3 write no-op precondition=no-change
+tick=3 row=4 write no-op precondition=no-change
+tick=3 row=5 write no-op precondition=no-change
+tick=3 row=6 write no-op precondition=no-change
+tick=3 row=7 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note the readiness deadline runs out with the containers still not up; the escalation ends the attempt, Failed with no operation, and the failure counts as attempt 1 on version 1's retry record, which waits a minute
+tick=4 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 row=5 write no-op precondition=no-change
+tick=4 row=6 write no-op precondition=no-change
+tick=4 row=7 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 retryblock target=svc-a-engine-8aa14b8b persist nil→{state=Backoff attempts=1 nextRetryAt=t+31m1s reason=DeadlineExceeded}
+tick=4 row=2 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=4 warn instanceFailed index=2 pod=nil reason=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=4 pass result=after:5s
+tick=5 note the containers come up; the record's backoff still runs, so the Create pass writes nothing yet
+tick=5 apply pod.containersReady[source] pod=svc-a-engine-2-default-0 now=t+30m1s
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 row=4 write no-op precondition=no-change
+tick=5 row=5 write no-op precondition=no-change
+tick=5 row=6 write no-op precondition=no-change
+tick=5 row=7 write no-op precondition=no-change
+tick=5 pass result=none
+tick=6 note the record is due; the held Instance's whole set runs version 1, so the Create pass writes the serving gate on the pod and leaves the row Failed for the kubelet to fold the gate into Ready
+tick=6 apply timer.retryAt to=t+31m2s now=t+31m2s
+tick=6 hold cleared
+tick=6 pod status-patch name=svc-a-engine-2-default-0 serving=absent→True
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=3 write no-op precondition=no-change
+tick=6 row=4 write no-op precondition=no-change
+tick=6 row=5 write no-op precondition=no-change
+tick=6 row=6 write no-op precondition=no-change
+tick=6 row=7 write no-op precondition=no-change
+tick=6 pass result=after:5s
+tick=7 note the pod reports Ready and enters rotation, so the Instance returns to Ready on version 1
+tick=7 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+31m2s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+31m2s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+31m2s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=7 event Normal InstanceReady OMENative component=engine instance=2 is Ready (1 pod(s) serving)
+tick=7 row=3 write no-op precondition=no-change
+tick=7 row=4 write no-op precondition=no-change
+tick=7 row=5 write no-op precondition=no-change
+tick=7 row=6 write no-op precondition=no-change
+tick=7 row=7 write no-op precondition=no-change
+tick=7 pass result=none
+tick=8 note a further pass moves nothing; the step still holds the Instance on version 1
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 row=3 write no-op precondition=no-change
+tick=8 row=4 write no-op precondition=no-change
+tick=8 row=5 write no-op precondition=no-change
+tick=8 row=6 write no-op precondition=no-change
+tick=8 row=7 write no-op precondition=no-change
+tick=8 pass result=none

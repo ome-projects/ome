@@ -1,0 +1,175 @@
+tick=1 now=t+0s
+tick=1 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=1 engine partners instances=12 of 12 minimum=unresolved pods-with-a-partner/in-rotation 3ba3fa8f=12/12
+tick=1 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=1 decoder partners instances=8 of 8 minimum=unresolved pods-with-a-partner/in-rotation 3e5bf55b=8/8
+tick=1 first-start engine hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 first-start decoder hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 now=t+0s
+tick=2 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=2 engine partners instances=12 of 12 minimum=unresolved pods-with-a-partner/in-rotation 3ba3fa8f=12/12
+tick=2 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=2 decoder partners instances=8 of 8 minimum=unresolved pods-with-a-partner/in-rotation 3e5bf55b=8/8
+tick=2 first-start engine hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 first-start decoder hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=3 now=t+0s
+tick=3 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=3 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 3ba3fa8f=12/12
+tick=3 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=3 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=8/8
+tick=3 first-start engine allow reason=""
+tick=3 first-start decoder allow reason=""
+tick=4 now=t+1m0s
+tick=4 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=4 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 3ba3fa8f=12/12
+tick=4 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=4 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=8/8
+tick=4 first-start engine allow reason=""
+tick=4 first-start decoder allow reason=""
+tick=5 now=t+2m0s
+tick=5 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=5 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 3ba3fa8f=12/12
+tick=5 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=5 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=8/8
+tick=5 first-start engine allow reason=""
+tick=5 first-start decoder allow reason=""
+tick=6 now=t+2m0s
+tick=6 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=6 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 3ba3fa8f=12/12
+tick=6 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=6 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=8/8
+tick=6 first-start engine allow reason=""
+tick=6 first-start decoder allow reason=""
+tick=7 now=t+2m0s
+tick=7 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=7 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 3ba3fa8f=12/12
+tick=7 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving] 9306f99f=[svc-a-decoder-7-default-0:Ready/serving]
+tick=7 decoder partners instances=7 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=7/7 9306f99f=0/1
+tick=7 first-start engine allow reason=""
+tick=7 first-start decoder hold gate=Ratio reason="decoder batch 2 waits for engine batch 1 to serve (0 of 2 serving, 2 of 12 movable)"
+tick=8 now=t+2m0s
+tick=8 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=8 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=2/2 3ba3fa8f=10/10
+tick=8 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving] 9306f99f=[svc-a-decoder-7-default-0:Ready/serving]
+tick=8 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=7/7 9306f99f=1/1
+tick=8 first-start engine allow reason=""
+tick=8 first-start decoder allow reason=""
+tick=9 now=t+2m21s
+tick=9 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=9 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=2/2 3ba3fa8f=10/10
+tick=9 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving] 9306f99f=[svc-a-decoder-7-default-0:Ready/serving]
+tick=9 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=7/7 9306f99f=1/1
+tick=9 first-start engine allow reason=""
+tick=9 first-start decoder allow reason=""
+tick=10 now=t+2m21s
+tick=10 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=10 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=2/2 3ba3fa8f=10/10
+tick=10 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving] 9306f99f=[svc-a-decoder-7-default-0:Ready/serving]
+tick=10 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=7/7 9306f99f=1/1
+tick=10 first-start engine allow reason=""
+tick=10 first-start decoder allow reason=""
+tick=11 now=t+2m21s
+tick=11 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=11 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=2/2 3ba3fa8f=10/10
+tick=11 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving] 9306f99f=[svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=11 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=5/5 9306f99f=3/3
+tick=11 first-start engine allow reason=""
+tick=11 first-start decoder hold gate=Ratio reason="decoder batch 4 waits for engine batch 3 to serve (2 of 4 serving, 4 of 12 movable)"
+tick=12 now=t+2m21s
+tick=12 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=12 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=4/4 3ba3fa8f=8/8
+tick=12 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving] 9306f99f=[svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=12 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=5/5 9306f99f=3/3
+tick=12 first-start engine allow reason=""
+tick=12 first-start decoder allow reason=""
+tick=13 now=t+2m42s
+tick=13 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=13 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=4/4 3ba3fa8f=8/8
+tick=13 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving] 9306f99f=[svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=13 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=5/5 9306f99f=3/3
+tick=13 first-start engine allow reason=""
+tick=13 first-start decoder allow reason=""
+tick=14 now=t+2m42s
+tick=14 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=14 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=4/4 3ba3fa8f=8/8
+tick=14 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving] 9306f99f=[svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=14 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=5/5 9306f99f=3/3
+tick=14 first-start engine allow reason=""
+tick=14 first-start decoder hold gate=Ratio reason="decoder batch 4 waits for engine batch 3 to serve (4 of 6 serving, 8 of 12 movable)"
+tick=15 now=t+2m42s
+tick=15 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=15 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=4/4 3ba3fa8f=8/8
+tick=15 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving] 9306f99f=[svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=15 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=3/3 9306f99f=5/5
+tick=15 first-start engine allow reason=""
+tick=15 first-start decoder hold gate=Ratio reason="decoder batch 6 waits for engine batch 5 to serve (4 of 8 serving, 8 of 12 movable)"
+tick=16 now=t+2m42s
+tick=16 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=16 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=8/8 3ba3fa8f=4/4
+tick=16 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving] 9306f99f=[svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=16 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=3/3 9306f99f=5/5
+tick=16 first-start engine allow reason=""
+tick=16 first-start decoder allow reason=""
+tick=17 now=t+3m3s
+tick=17 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=17 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=8/8 3ba3fa8f=4/4
+tick=17 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving] 9306f99f=[svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=17 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=3/3 9306f99f=5/5
+tick=17 first-start engine allow reason=""
+tick=17 first-start decoder allow reason=""
+tick=18 now=t+3m3s
+tick=18 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=18 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=8/8 3ba3fa8f=4/4
+tick=18 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving] 9306f99f=[svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=18 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=3/3 9306f99f=5/5
+tick=18 first-start engine allow reason=""
+tick=18 first-start decoder hold gate=Ratio reason="decoder batch 6 waits for engine batch 5 to serve (8 of 10 serving, 11 of 12 movable)"
+tick=19 now=t+3m3s
+tick=19 engine pods 2a8b9043=[svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=19 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=8/8 3ba3fa8f=4/4
+tick=19 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving] 9306f99f=[svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=19 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=1/1 9306f99f=7/7
+tick=19 first-start engine allow reason=""
+tick=19 first-start decoder hold gate=Ratio reason="decoder batch 8 waits for engine batch 7 to serve (8 of 11 serving, 11 of 12 movable)"
+tick=20 now=t+3m3s
+tick=20 engine pods 2a8b9043=[svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving]
+tick=20 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=11/11 3ba3fa8f=1/1
+tick=20 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving] 9306f99f=[svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=20 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=1/1 9306f99f=7/7
+tick=20 first-start engine allow reason=""
+tick=20 first-start decoder allow reason=""
+tick=21 now=t+3m3s
+tick=21 engine pods 2a8b9043=[svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving] 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving]
+tick=21 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=11/11 3ba3fa8f=1/1
+tick=21 decoder pods 3e5bf55b=[svc-a-decoder-0-default-0:Ready/serving] 9306f99f=[svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=21 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 3e5bf55b=1/1 9306f99f=7/7
+tick=21 first-start engine allow reason=""
+tick=21 first-start decoder allow reason=""
+tick=22 now=t+3m3s
+tick=22 engine pods 2a8b9043=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=22 engine partners instances=12 of 12 minimum=12 pods-with-a-partner/in-rotation 2a8b9043=12/12
+tick=22 decoder pods 9306f99f=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=22 decoder partners instances=8 of 8 minimum=8 pods-with-a-partner/in-rotation 9306f99f=8/8
+tick=22 first-start engine allow reason=""
+tick=22 first-start decoder allow reason=""
+tick=23 now=t+3m3s
+tick=23 engine pods 2a8b9043=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=23 engine partners instances=12 of 12 minimum=unresolved pods-with-a-partner/in-rotation 2a8b9043=12/12
+tick=23 decoder pods 9306f99f=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=23 decoder partners instances=8 of 8 minimum=unresolved pods-with-a-partner/in-rotation 9306f99f=8/8
+tick=23 first-start engine hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=23 first-start decoder hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=24 now=t+3m3s
+tick=24 engine pods 2a8b9043=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=24 engine partners instances=12 of 12 minimum=unresolved pods-with-a-partner/in-rotation 2a8b9043=12/12
+tick=24 decoder pods 9306f99f=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=24 decoder partners instances=8 of 8 minimum=unresolved pods-with-a-partner/in-rotation 9306f99f=8/8
+tick=24 first-start engine hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=24 first-start decoder hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=25 now=t+4m3s
+tick=25 engine pods 2a8b9043=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-10-default-0:Ready/serving svc-a-engine-11-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving svc-a-engine-8-default-0:Ready/serving svc-a-engine-9-default-0:Ready/serving]
+tick=25 engine partners instances=12 of 12 minimum=unresolved pods-with-a-partner/in-rotation 2a8b9043=12/12
+tick=25 decoder pods 9306f99f=[svc-a-decoder-0-default-0:Ready/serving svc-a-decoder-1-default-0:Ready/serving svc-a-decoder-2-default-0:Ready/serving svc-a-decoder-3-default-0:Ready/serving svc-a-decoder-4-default-0:Ready/serving svc-a-decoder-5-default-0:Ready/serving svc-a-decoder-6-default-0:Ready/serving svc-a-decoder-7-default-0:Ready/serving]
+tick=25 decoder partners instances=8 of 8 minimum=unresolved pods-with-a-partner/in-rotation 9306f99f=8/8
+tick=25 first-start engine hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=25 first-start decoder hold gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"

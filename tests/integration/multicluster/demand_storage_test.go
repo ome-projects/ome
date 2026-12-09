@@ -18,6 +18,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	ometesting "sigs.k8s.io/ome/pkg/utils/testing"
+	"sigs.k8s.io/ome/tests/integration/util"
 )
 
 func TestDemandContractStorage(t *testing.T) {
@@ -53,7 +54,8 @@ func TestDemandContractStorage(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := cl.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}); err != nil {
+			setup := util.Fixtures{Client: cl}
+			if err := setup.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}); err != nil {
 				t.Fatal(err)
 			}
 			for _, tt := range []struct {

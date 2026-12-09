@@ -1,0 +1,45 @@
+scenario: two-engines-two-routers-highest-engine-not-ready-for-a-while
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  two engine and two router single-pod Instances serve version 1 with no
+  rollout group; the pod of engine Instance 1 stops passing readiness while it
+  keeps running: it leaves rotation at once and its row reports the drop;
+  readiness is the runtime's own out-of-rotation signal, not a failure, so no
+  restart policy rebuilds it and no run opens; twenty seconds on the probe
+  passes again and the same pod returns to rotation, so the row recovers with
+  no rebuild and no new revision; the routers keep the pods they started with
+  and never move
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service; two engine and two router single-pod Instances serve version 1; no rollout group stands in front of them"
+  - tick: 2
+    note: "two minutes pass; nothing moves"
+    events:
+      - clock.advance: 2m
+  - tick: 3
+    note: "the pod of engine Instance 1 stops passing its readiness probe while it keeps running, so it leaves rotation and its row reports the drop; nothing is rebuilt or surged"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1}
+  - tick: 4
+    note: "a minute on, a resync finds the same picture: no run opens with no group, the routers hold their pods and engine Instance 1 is still out of rotation"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: "twenty seconds on, the readiness switch is put back: the same pod of engine Instance 1 passes readiness and re-enters rotation, so its row recovers"
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 6
+    note: "a resync on the recovered service changes nothing; no run ever opened"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

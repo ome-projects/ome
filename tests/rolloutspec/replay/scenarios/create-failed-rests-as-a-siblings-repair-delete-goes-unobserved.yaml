@@ -1,0 +1,67 @@
+# Two gangs are created; the first's PodGroup name turns out to be held by
+# another controller, so its Create attempt is ended by the PodGroup
+# ownership check with the operation kept, while the second gang promotes.
+# The second gang then loses its worker from outside. Under
+# RecreateInstanceOnPodRestart the repair rebuilds that gang as a whole: it
+# deletes the leader once it has left rotation, and the leader keeps standing
+# past the time the controller waits to see the delete land. When that wait runs out the controller
+# stops counting on the delete and reads the live pods afresh. The lapsed
+# wait is the repair's alone: the ended Create rests as it did, since no
+# pass creates or deletes for it, and it is still there, Failed with its
+# Create kept, once the second gang is whole again.
+scenario: create-failed-rests-as-a-siblings-repair-delete-goes-unobserved
+arrows:
+  - T-ready-restart
+  - T-restart-ready
+cells:
+  - instance/Failed/Create/timer.expectationsTTL/before
+  - instance/Restart/Drain/timer.expectationsTTL/before
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    restartPolicy: RecreateInstanceOnPodRestart
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: each gang's PodGroup is written before its first member, and the Create pass materializes all four
+  - tick: 2
+    note: the second gang promotes as its members report Ready, while the first group's controller reference is rewritten to another owner; the ownership check ends that attempt alone, Failed with its Create operation kept
+    events:
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 3
+    note: the second gang's worker is deleted from outside; the repair takes that gang as a whole, Restarting, and waits for its leader to leave rotation before the delete, while the ended Create at the first index rests
+    events:
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 4
+    note: the leader leaves rotation, so the repair deletes it, and the pod keeps standing; the ended Create writes nothing
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 5
+    note: the controller stops waiting for the delete to land and reads the live pods afresh, finds the leader still Terminating and issues nothing new; the repair keeps waiting and the ended Create rests, since no pass creates or deletes for it
+    events:
+      - timer.expectationsTTL: {slack: 1s}
+  - tick: 6
+    note: the leader is gone, so the repair creates the second gang's members again
+    events:
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+  - tick: 7
+    note: both rebuilt members report Ready and the leader enters rotation, so the second gang is whole again; the ended Create is still there with its operation kept
+    events:
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}

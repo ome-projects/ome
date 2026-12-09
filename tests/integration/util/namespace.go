@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"sort"
 	"sync"
 	"time"
@@ -154,7 +155,7 @@ func (r cleanupRetry) run(ctx context.Context, what string, fn func() error) err
 	start := time.Now()
 	for attempt := 1; ; attempt++ {
 		err := fn()
-		if err == nil || !transientAPIError(err) || time.Since(start) >= r.window {
+		if err == nil || !IsTransientAPIError(err) || time.Since(start) >= r.window {
 			return err
 		}
 		fmt.Fprintf(ginkgo.GinkgoWriter, "%s: attempt %d got a transient apiserver error, retrying in %s: %v\n",
@@ -167,13 +168,16 @@ func (r cleanupRetry) run(ctx context.Context, what string, fn func() error) err
 	}
 }
 
-// transientAPIError reports whether an apiserver answer usually clears on
-// its own: an internal error such as an etcd timeout, a server or gateway
-// timeout, rate limiting, a brief outage, or a connection that timed out.
-func transientAPIError(err error) bool {
+// IsTransientAPIError reports whether a server or connection error usually clears on a later attempt.
+func IsTransientAPIError(err error) bool {
 	if apierrors.IsInternalError(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err) ||
-		apierrors.IsTooManyRequests(err) || apierrors.IsServiceUnavailable(err) || apierrors.IsUnexpectedServerError(err) {
+		apierrors.IsTooManyRequests(err) || apierrors.IsServiceUnavailable(err) {
 		return true
+	}
+	var status apierrors.APIStatus
+	if apierrors.IsUnexpectedServerError(err) && errors.As(err, &status) {
+		code := status.Status().Code
+		return code == http.StatusRequestTimeout || code >= http.StatusInternalServerError
 	}
 	var netErr net.Error
 	return errors.As(err, &netErr) && netErr.Timeout()

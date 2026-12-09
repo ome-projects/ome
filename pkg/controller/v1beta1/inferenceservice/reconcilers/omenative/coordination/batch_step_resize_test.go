@@ -32,6 +32,7 @@ func (a resizeAnswer) check(t *testing.T, side string, allowed bool, gate v1beta
 }
 
 // A resize changes the size of each batch. The next drain still waits for its peer batch to serve.
+// Cells: coordination/ScalingDown/spec.replicas[up]/before, coordination/ScalingDown/spec.replicas[down]/before, coordination/Shifting/spec.replicas[up]/before, coordination/Shifting/spec.replicas[down]/before
 func TestEvaluateUpdateGate_KeepRatioReplansTheBatchesFromTheResizedCounts(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
@@ -98,6 +99,8 @@ func TestEvaluateUpdateGate_KeepRatioReplansTheBatchesFromTheResizedCounts(t *te
 // waits for the first prefill batch of the plan made from the new counts:
 // 2 prefill before the resize, 3 once the prefill side is scaled to 24, and
 // 1 once it is scaled to 8.
+//
+// Cells: coordination/Surging/spec.replicas[up]/before, coordination/Surging/spec.replicas[down]/before
 func TestEvaluateUpdateGate_KeepRatioReplansTheFirstBatchFromTheResizedCounts(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent

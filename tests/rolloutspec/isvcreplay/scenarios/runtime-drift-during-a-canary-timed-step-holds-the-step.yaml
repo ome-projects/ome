@@ -1,0 +1,89 @@
+scenario: runtime-drift-during-a-canary-timed-step-holds-the-step
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - revision/Pinned/Stable/runtime.drifted/before
+  - revision/Pinned/Stable/runtime.synced[annotation]/before
+intentional: >-
+  four engines and four decoders with the service's own images, rendering a
+  recorded revision of the runtime the service names (spec.runtime.autoSync
+  false), under a two-step canary whose first step waits ten minutes. The
+  operator pushes version 2 and the first step serves 10 percent on both
+  members. Someone then edits the shared runtime, a drift the service must not
+  render, and it does not; but the controller ends every pass before the rollout
+  stages while the drift stands, so the ten minutes pass with the split held at
+  10 percent and the step never advances. Once the operator writes a new
+  ome.io/runtime-sync value the next pass finds the wait over and advances the
+  step.
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1, autoSync: false}
+    components:
+      engine: {replicas: 4, image: registry.example.com/engine:v1}
+      decoder: {replicas: 4, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {duration: 10m}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of four engines and four decoders rendering a recorded revision of the runtime; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/engine:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds three Instances of each member on version 1 and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instance is Ready on version 2 first; the engine's is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instance is Ready; the split serves at 10 percent on both members and the ten-minute wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: a minute in, the shared runtime is edited; the service renders its recorded revision, so no template moves, and the drift ends the pass before the rollout stages
+    events:
+      - clock.advance: 1m
+      - runtime.drifted: {image: registry.example.com/runtime:v2}
+  - tick: 7
+    note: the ten minutes are over, but no pass runs while the drift stands, so the step does not advance and the split stays at 10 percent
+    events:
+      - clock.advance: 10m
+      - ctrl.resync
+  - tick: 8
+    note: another minute later the step still has not advanced
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the operator writes a new ome.io/runtime-sync value; the pass runs again, finds the wait over and advances the step to the final one, which stages the rest of each member
+    events:
+      - runtime.synced[annotation]
+  - tick: 10
+    note: the final step's partition is projected onto both replicas and the step waits for its capacity
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: every staged engine Instance is Ready on version 2; the decoder's are still coming up
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 12
+    note: every staged decoder Instance is Ready on version 2; the final step moves the whole split to version 2 and the unit drains the old revision
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 13
+    note: a minute later the unit is still draining the old revision behind the final step
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

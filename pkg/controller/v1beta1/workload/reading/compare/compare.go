@@ -23,10 +23,10 @@ import (
 // Disagreement records one place where a reader the passes use and the
 // reading answer differently for the same pods.
 type Disagreement struct {
-	// Reader names the reader compared, such as "evidence.PodSetServesNothing".
+	// Reader names the reader compared, such as "status.CountServingPods".
 	Reader string
 	// Class is a short, stable key for grouping, such as
-	// "servesNothing/evidence=true/reading=false".
+	// "fullyServing/query=true/reading=false".
 	Class string
 	// Detail says what each side saw, for a person reading the report.
 	Detail string
@@ -82,356 +82,490 @@ const (
 // read; nil skips the row readers. The set readers come first, then the
 // row readers, then the per-pod readers.
 func Compare(pods []*corev1.Pod, desired int32, row *types.InstanceStatus, ctx reading.Context) []Disagreement {
-	r := reading.Read(pods, desired, ctx)
-	minReadySeconds := int32(ctx.AvailabilityWindow / time.Second)
-	var out []Disagreement
-	out = appendSetReaders(out, pods, desired, minReadySeconds, r, ctx)
+	c := comparison{
+		pods:            pods,
+		desired:         desired,
+		row:             row,
+		minReadySeconds: int32(ctx.AvailabilityWindow / time.Second),
+		reading:         reading.Read(pods, desired, ctx),
+		context:         ctx,
+	}
+	c.compareSetReaders()
 	if row != nil {
-		out = appendRowReaders(out, pods, desired, row, minReadySeconds, r, ctx)
+		c.compareRowReaders()
 	}
-	out = appendPodReaders(out, pods, row, minReadySeconds, r, ctx)
-	return out
+	c.comparePodReaders()
+	return c.out
 }
 
-// appendSetReaders compares the readers that take the pod set and no row.
-func appendSetReaders(out []Disagreement, pods []*corev1.Pod, desired, minReadySeconds int32, r reading.InstanceReading, ctx reading.Context) []Disagreement {
-	if got := status.CountServingPods(pods); got != r.Counts.Serving {
-		out = append(out, Disagreement{
-			Reader: ReaderCountServingPods,
-			Class:  "servingCount/status" + relation(got, r.Counts.Serving) + "reading",
-			Detail: fmt.Sprintf("status counts %d serving pods, the reading %d", got, r.Counts.Serving),
-		})
-	}
-	// The publication's ready count reads ContainersReady on every pod
-	// listed; the reading's RuntimeReady level reads it on live pods only.
-	if got := status.CountReadyPods(pods); got != r.Counts.RuntimeReady {
-		out = append(out, Disagreement{
-			Reader: ReaderCountReadyPods,
-			Class:  "readyCount/status" + relation(got, r.Counts.RuntimeReady) + "reading",
-			Detail: fmt.Sprintf("status counts %d ready pods, the reading %d runtime-ready", got, r.Counts.RuntimeReady),
-		})
-	}
-	out = appendBoolReader(out, ReaderPodSetFullyServing, "fullyServing", "query",
-		query.PodSetFullyServing(pods, desired), r.FullyServing())
-	out = appendBoolReader(out, ReaderPodSetServesNothing, "servesNothing", "evidence",
-		evidence.PodSetServesNothing(pods, ctx.Now, ctx.UnreadyGrace), r.ServesNothing())
-	out = appendBoolReader(out, ReaderPodSetOutOfRotation, "outOfRotation", "evidence",
-		evidence.PodSetOutOfRotation(pods), r.OutOfRotation())
-	out = appendBoolReader(out, ReaderUnavailableOnParked, "unavailableOnParkedMember", "evidence",
-		evidence.PodSetUnavailableOnParkedMember(pods, desired, ctx.Now, ctx.UnreadyGrace), r.UnavailableOnHeldMember())
-
-	// The publication's pod count is every pod listed, a pod being
-	// deleted or in a terminal phase included; the readers of the count
-	// for presence (a Ready row with no pod is demoted, a rebuild waits
-	// for a name still held) see such a pod as present. The reading's
-	// Live count is the pods that exist and can still run. The class says
-	// whether a terminal or a terminating pod made the difference.
-	if got := int32(len(pods)); got != r.Counts.Live {
-		why := "terminating"
-		if anyPod(r, func(p reading.PodReading) bool { return p.Terminal }) {
-			why = "terminal"
-		}
-		out = append(out, Disagreement{
-			Reader: ReaderPodCount,
-			Class:  "podCount/status" + relation(got, r.Counts.Live) + "reading[" + why + "]",
-			Detail: fmt.Sprintf("the publication counts %d pods, the reading %d live", got, r.Counts.Live),
-		})
-	}
-	// The Component's readyReplicas counts an Instance whose ready count
-	// (ContainersReady on every pod listed) reaches the desired count,
-	// and the top-level Ready condition reads "all Instances Ready" from
-	// it. The reading's answer is the same roll-up on the Serving level.
-	// The class says whether a pod on its way out still answering its
-	// probe made the difference, or a live pod whose containers are ready
-	// while it is not in rotation.
-	readyPods := status.CountReadyPods(pods)
-	readyToCounter := status.InstanceMeetsThreshold(int32(len(pods)), readyPods, desired)
-	servingToReading := status.InstanceMeetsThreshold(r.Counts.Pods, r.Counts.Serving, desired)
-	if readyToCounter != servingToReading {
-		class := fmt.Sprintf("readyReplicas/status=%t/reading=%t", readyToCounter, servingToReading)
-		switch {
-		case !readyToCounter:
-		case readyPods > r.Counts.RuntimeReady:
-			class += "[dead-pod]"
-		default:
-			class += "[not-serving]"
-		}
-		out = append(out, Disagreement{
-			Reader: ReaderReadyReplicas,
-			Class:  class,
-			Detail: fmt.Sprintf("readyReplicas counts the Instance as Ready=%t on %d ready pods, the reading as serving=%t on %d serving pods",
-				readyToCounter, readyPods, servingToReading, r.Counts.Serving),
-		})
-	}
-	// The restart trigger reads the Instance as short when its pods not
-	// in a terminal phase number fewer than desired, and the refill reads
-	// a pod name as held by the same rule; a pod being deleted counts for
-	// both. The reading's Live count leaves it out.
-	if live := int32(len(query.ExcludeTerminalPods(pods))); live != r.Counts.Live {
-		out = append(out, Disagreement{
-			Reader: ReaderLivePods,
-			Class:  "liveCount/query" + relation(live, r.Counts.Live) + "reading",
-			Detail: fmt.Sprintf("query counts %d pods not in a terminal phase, the reading %d live", live, r.Counts.Live),
-		})
-	}
-	// The writers admit the serving gate onto a set once every pod of it
-	// is live with ContainersReady True; the reading's RuntimeReady level
-	// is the same reading on live pods.
-	runtimeReadySet := r.Counts.Pods > 0 && r.Counts.RuntimeReady == r.Counts.Pods
-	out = appendBoolReader(out, ReaderAllPodsRuntimeReady, "gateAdmission", "query",
-		query.AllPodsRuntimeReady(pods), runtimeReadySet)
-	// Every Ready stamp but adoption waits for the set to be promotable:
-	// every pod live, ContainersReady, and PodReady held for the window,
-	// with the gate not read. The reading's Available level needs Serving
-	// as well, so the gate. The class says what the set lacks on the
-	// side that reads it short.
-	promotable, _ := query.PodSetPromotable(pods, minReadySeconds, ctx.Now)
-	availableSet := r.Counts.Pods > 0 && r.Counts.Available == r.Counts.Pods
-	if promotable != availableSet {
-		class := fmt.Sprintf("promotable/query=%t/reading=%t", promotable, availableSet)
-		if promotable {
-			class += "[not-serving]"
-		} else {
-			class += "[containers-not-ready]"
-		}
-		out = append(out, Disagreement{
-			Reader: ReaderPodSetPromotable,
-			Class:  class,
-			Detail: fmt.Sprintf("query reads the set promotable=%t, the reading counts %d of %d pods available", promotable, r.Counts.Available, r.Counts.Pods),
-		})
-	}
-	return out
+// comparison is one Instance's pods, its row and the reading of the pods,
+// with the disagreements listed so far.
+type comparison struct {
+	pods            []*corev1.Pod
+	desired         int32
+	row             *types.InstanceStatus
+	minReadySeconds int32
+	reading         reading.InstanceReading
+	context         reading.Context
+	out             []Disagreement
 }
 
-// appendRowReaders compares the readers that take the row beside the pods.
-func appendRowReaders(out []Disagreement, pods []*corev1.Pod, desired int32, row *types.InstanceStatus, minReadySeconds int32, r reading.InstanceReading, ctx reading.Context) []Disagreement {
-	// Only Failed instances starting a new update use the published serving count for this decision.
-	// That count can lag the routable pods by one pass.
-	if types.StateOf(row) == types.StateFailed && !types.UpdateContinuation(row) {
-		unserving := types.FreshStartOnUnservingRow(row)
-		if unserving != r.OutOfRotation() {
-			out = append(out, Disagreement{
-				Reader: ReaderFreshStartOnUnservingRow,
-				Class:  fmt.Sprintf("recreateOfDarkRow/row=%t/reading=%t", unserving, r.OutOfRotation()),
-				Detail: fmt.Sprintf("the Failed row persisted %d serving pods one pass ago; this pass the pods read outOfRotation=%t",
-					row.ServingPodCount, r.OutOfRotation()),
-			})
-		}
-	}
-	if row.ServingPodCount != r.Counts.Serving {
-		out = append(out, Disagreement{
-			Reader: ReaderPersistedServingPods,
-			Class:  "persistedServingCount/row" + relation(row.ServingPodCount, r.Counts.Serving) + "reading",
-			Detail: fmt.Sprintf("the row persisted %d serving pods one pass ago, the reading counts %d", row.ServingPodCount, r.Counts.Serving),
-		})
-	}
-	// The persisted available count is membership in the headless
-	// Service's rotation plus the availability window, one pass old;
-	// the reading's Available level is Serving plus the window, now.
-	// The class says when the two read different pods rather than
-	// the same pods a pass apart: an Available pod no Service
-	// publishes, or a published pod that is not Serving.
-	if row.AvailablePodCount != r.Counts.Available {
-		class := "persistedAvailableCount/row" + relation(row.AvailablePodCount, r.Counts.Available) + "reading"
-		switch {
-		case row.AvailablePodCount < r.Counts.Available && anyPod(r, func(p reading.PodReading) bool { return p.Available && !p.Routed }):
-			class += "[unrouted]"
-		case row.AvailablePodCount > r.Counts.Available && anyPod(r, func(p reading.PodReading) bool { return p.Routed && !p.Serving }):
-			class += "[routed-not-serving]"
-		}
-		out = append(out, Disagreement{
-			Reader: ReaderPersistedAvailablePods,
-			Class:  class,
-			Detail: fmt.Sprintf("the row persisted %d available pods one pass ago, the reading counts %d", row.AvailablePodCount, r.Counts.Available),
-		})
-	}
-	// The escalation exempts an Instance that is capacity from every
-	// escalation of a pod held past its grace: its pod set fully serving
-	// at the rotation bar (every live pod PodReady with the gate, which is
-	// the reading's FullyServing by the same membership rule), unless the
-	// operation reports that the source it replaces has left the rotation.
-	// For a row whose operation names a surge index, the escalation reads
-	// the replacement's pods, which this comparison does not hold, so such
-	// a row is left out.
-	if row.Operation == nil || row.Operation.SurgeIndex == nil {
-		capacity := query.PodSetReadyAndServing(pods, desired) && !types.OperationSourceUnrouted(row.Operation)
-		if capacity != r.FullyServing() {
-			class := fmt.Sprintf("podSetIsCapacity/escalation=%t/reading=%t", capacity, r.FullyServing())
-			if types.OperationSourceUnrouted(row.Operation) {
-				class += "[source-unrouted]"
-			}
-			out = append(out, Disagreement{
-				Reader: ReaderPodSetIsCapacity,
-				Class:  class,
-				Detail: fmt.Sprintf("the escalation reads the Instance as capacity=%t, the reading as fully serving=%t", capacity, r.FullyServing()),
-			})
-		}
-	}
-	// The roll reads an Instance it moved onto the target as unserving,
-	// so it holds no budget slot, when its pods on that revision number
-	// at least the desired count and each one serves or has served and
-	// then failed its readiness for the grace with its container still
-	// running: none is held in a waiting state, exited, terminal or still
-	// coming up, no runner restarted since the row entered Ready, and the
-	// row is no update continuation and no migration's. The comparison
-	// asks it of every row on its own running revision, as the roll asks
-	// it of a row on the target, with no revision birth time, as the
-	// replay hands the engine none. The reading's answer is the same rule
-	// composed from its per-pod levels (rolledInstanceUnserving). The
-	// class names the exclusion the roll applied that the composition
-	// does not read.
-	if row.RunningRevision != "" {
-		window := ops.ProvenWindowSeconds(minReadySeconds, ctx.UnreadyGrace)
-		unserving, _ := ops.RolledInstanceDark(row, row.RunningRevision, time.Time{}, pods, desired, window, ctx.UnreadyGrace, ctx.Now)
-		if composed := rolledInstanceUnserving(r, row.RunningRevision, desired); unserving != composed {
-			class := fmt.Sprintf("rolledInstanceUnserving/ops=%t/reading=%t", unserving, composed)
-			switch {
-			case unserving:
-			case types.UpdateContinuation(row) || row.Phase == types.InstancePhaseMigrating || types.ClaimOf(row) == types.OwnerMigrate:
-				class += "[continuation]"
-			case ops.RolledInstanceCrashed(row, row.RunningRevision, time.Time{}, pods, window):
-				class += "[crashed]"
-			case anyUnreadyContainerNotRunning(pods, r):
-				class += "[exited]"
-			}
-			out = append(out, Disagreement{
-				Reader: ReaderRolledInstanceDark,
-				Class:  class,
-				Detail: fmt.Sprintf("the roll reads the Instance on %s as unserving=%t, the reading composes unserving=%t from %d serving pods", row.RunningRevision, unserving, composed, r.Counts.Serving),
-			})
-		}
-	}
-	// Adoption stamps Ready a row with no running revision whose pods all
-	// carry the target revision and are live with ContainersReady True,
-	// with no gate and no window read; every other Ready stamp waits for
-	// the set to hold Ready for the window. The reading's bar for a Ready
-	// stamp is Available on every pod. The comparison is made on the rows
-	// adoption is asked of (adoptionAsked), with no running revision and
-	// at least one pod. The class says what the set still lacks when
-	// adoption would stamp it.
-	if row.RunningRevision == "" && len(pods) > 0 && adoptionAsked(row) {
-		adopt := query.AllPodsRuntimeReady(pods)
-		availableSet := r.Counts.Pods > 0 && r.Counts.Available == r.Counts.Pods
-		if adopt != availableSet {
-			class := fmt.Sprintf("adopt/query=%t/reading=%t", adopt, availableSet)
-			switch {
-			case !adopt:
-			case r.Counts.Serving < r.Counts.Pods:
-				class += "[not-serving]"
-			default:
-				class += "[window]"
-			}
-			out = append(out, Disagreement{
-				Reader: ReaderAdoption,
-				Class:  class,
-				Detail: fmt.Sprintf("adoption reads the set as Ready=%t on containers alone, the reading counts %d of %d pods available", adopt, r.Counts.Available, r.Counts.Pods),
-			})
-		}
-	}
-	return out
+func (c *comparison) add(reader, class, detail string) {
+	c.out = append(c.out, Disagreement{Reader: reader, Class: class, Detail: detail})
 }
 
-// appendPodReaders compares the readers that take one pod at a time.
-func appendPodReaders(out []Disagreement, pods []*corev1.Pod, row *types.InstanceStatus, minReadySeconds int32, r reading.InstanceReading, ctx reading.Context) []Disagreement {
-	for _, pod := range pods {
+// booleanReader is a reader whose whole answer is one boolean, beside the
+// reading's matching answer. class is the key's first segment and side
+// names the reader's side of the key.
+type booleanReader struct {
+	reader string
+	class  string
+	side   string
+	theirs bool
+	ours   bool
+}
+
+// addBooleanReader lists a disagreement when the two boolean answers differ.
+func (c *comparison) addBooleanReader(reader booleanReader) {
+	if reader.theirs == reader.ours {
+		return
+	}
+	c.add(reader.reader,
+		fmt.Sprintf("%s/%s=%t/reading=%t", reader.class, reader.side, reader.theirs, reader.ours),
+		fmt.Sprintf("%s reads %t, the reading %t", reader.reader, reader.theirs, reader.ours))
+}
+
+// countedReader is a reader whose whole answer is one count, beside the
+// reading's matching count. class is the key before the relation between
+// the counts, and suffix follows the reading side of the key.
+type countedReader struct {
+	reader       string
+	class        string
+	suffix       string
+	detailFormat string
+	theirs       int32
+	ours         int32
+}
+
+// addCountedReader lists a disagreement when the two counts differ.
+func (c *comparison) addCountedReader(reader countedReader) {
+	if reader.theirs == reader.ours {
+		return
+	}
+	c.add(reader.reader, reader.class+relation(reader.theirs, reader.ours)+"reading"+reader.suffix,
+		fmt.Sprintf(reader.detailFormat, reader.theirs, reader.ours))
+}
+
+// everyPodCounted reports whether the reading counts every pod it read at
+// one level, with at least one pod read.
+func (c *comparison) everyPodCounted(count int32) bool {
+	return c.reading.Counts.Pods > 0 && count == c.reading.Counts.Pods
+}
+
+// compareSetReaders compares the readers that take the pod set and no row,
+// in the order their disagreements are listed.
+func (c *comparison) compareSetReaders() {
+	c.compareServingCount()
+	c.compareReadyCount()
+	c.compareSetFullyServing()
+	c.compareSetServesNothing()
+	c.compareSetOutOfRotation()
+	c.compareSetUnavailableOnHeldMember()
+	c.comparePodCount()
+	c.compareReadyReplicas()
+	c.compareLiveCount()
+	c.compareGateAdmission()
+	c.comparePromotable()
+}
+
+// compareServingCount compares the publication's serving count, which is
+// zero when no routable pod serves, with the reading's Serving count.
+func (c *comparison) compareServingCount() {
+	got := status.CountServingPods(c.pods)
+	c.addCountedReader(countedReader{
+		reader: ReaderCountServingPods, class: "servingCount/status",
+		theirs: got, ours: c.reading.Counts.Serving,
+		detailFormat: "status counts %d serving pods, the reading %d",
+	})
+}
+
+// compareReadyCount compares the publication's ready count, ContainersReady
+// on every pod listed, with the reading's RuntimeReady count on live pods.
+func (c *comparison) compareReadyCount() {
+	got := status.CountReadyPods(c.pods)
+	c.addCountedReader(countedReader{
+		reader: ReaderCountReadyPods, class: "readyCount/status",
+		theirs: got, ours: c.reading.Counts.RuntimeReady,
+		detailFormat: "status counts %d ready pods, the reading %d runtime-ready",
+	})
+}
+
+func (c *comparison) compareSetFullyServing() {
+	c.addBooleanReader(booleanReader{
+		reader: ReaderPodSetFullyServing, class: "fullyServing", side: "query",
+		theirs: query.PodSetFullyServing(c.pods, c.desired),
+		ours:   c.reading.FullyServing(),
+	})
+}
+
+func (c *comparison) compareSetServesNothing() {
+	c.addBooleanReader(booleanReader{
+		reader: ReaderPodSetServesNothing, class: "servesNothing", side: "evidence",
+		theirs: evidence.PodSetServesNothing(c.pods, c.context.Now, c.context.UnreadyGrace),
+		ours:   c.reading.ServesNothing(),
+	})
+}
+
+func (c *comparison) compareSetOutOfRotation() {
+	c.addBooleanReader(booleanReader{
+		reader: ReaderPodSetOutOfRotation, class: "outOfRotation", side: "evidence",
+		theirs: evidence.PodSetOutOfRotation(c.pods),
+		ours:   c.reading.OutOfRotation(),
+	})
+}
+
+func (c *comparison) compareSetUnavailableOnHeldMember() {
+	c.addBooleanReader(booleanReader{
+		reader: ReaderUnavailableOnParked, class: "unavailableOnParkedMember", side: "evidence",
+		theirs: evidence.PodSetUnavailableOnParkedMember(c.pods, c.desired, c.context.Now, c.context.UnreadyGrace),
+		ours:   c.reading.UnavailableOnHeldMember(),
+	})
+}
+
+// comparePodCount compares the publication's pod count, every pod listed
+// including one being deleted or terminal, with the reading's Live count.
+// The class names a terminal pod when one is present, else a terminating one.
+func (c *comparison) comparePodCount() {
+	got := int32(len(c.pods))
+	if got == c.reading.Counts.Live {
+		return
+	}
+	suffix := "[terminating]"
+	if anyPod(c.reading, func(p reading.PodReading) bool { return p.Terminal }) {
+		suffix = "[terminal]"
+	}
+	c.addCountedReader(countedReader{
+		reader: ReaderPodCount, class: "podCount/status", suffix: suffix,
+		theirs: got, ours: c.reading.Counts.Live,
+		detailFormat: "the publication counts %d pods, the reading %d live",
+	})
+}
+
+// compareReadyReplicas compares the Instance's term in readyReplicas, the
+// ready count against the desired count, with the same threshold on the
+// reading's Serving count. The class names what the ready count counted.
+func (c *comparison) compareReadyReplicas() {
+	readyPods := status.CountReadyPods(c.pods)
+	readyToCounter := status.InstanceMeetsThreshold(int32(len(c.pods)), readyPods, c.desired)
+	servingToReading := status.InstanceMeetsThreshold(c.reading.Counts.Pods, c.reading.Counts.Serving, c.desired)
+	if readyToCounter == servingToReading {
+		return
+	}
+	class := fmt.Sprintf("readyReplicas/status=%t/reading=%t", readyToCounter, servingToReading)
+	switch {
+	case !readyToCounter:
+	case readyPods > c.reading.Counts.RuntimeReady:
+		class += "[dead-pod]"
+	default:
+		class += "[not-serving]"
+	}
+	c.add(ReaderReadyReplicas, class,
+		fmt.Sprintf("readyReplicas counts the Instance as Ready=%t on %d ready pods, the reading as serving=%t on %d serving pods",
+			readyToCounter, readyPods, servingToReading, c.reading.Counts.Serving))
+}
+
+// compareLiveCount compares the presence count, the pods not in a terminal
+// phase including one being deleted, with the reading's Live count.
+func (c *comparison) compareLiveCount() {
+	live := int32(len(query.ExcludeTerminalPods(c.pods)))
+	c.addCountedReader(countedReader{
+		reader: ReaderLivePods, class: "liveCount/query",
+		theirs: live, ours: c.reading.Counts.Live,
+		detailFormat: "query counts %d pods not in a terminal phase, the reading %d live",
+	})
+}
+
+// compareGateAdmission compares the writers' admission of the serving gate,
+// every pod live with ContainersReady True, with the reading counting every
+// pod RuntimeReady.
+func (c *comparison) compareGateAdmission() {
+	c.addBooleanReader(booleanReader{
+		reader: ReaderAllPodsRuntimeReady, class: "gateAdmission", side: "query",
+		theirs: query.AllPodsRuntimeReady(c.pods),
+		ours:   c.everyPodCounted(c.reading.Counts.RuntimeReady),
+	})
+}
+
+// comparePromotable compares the bar a Ready stamp waits for, every pod
+// live and ContainersReady with PodReady held for the window and no gate
+// read, with the reading counting every pod Available, which needs Serving.
+func (c *comparison) comparePromotable() {
+	promotable, _ := query.PodSetPromotable(c.pods, c.minReadySeconds, c.context.Now)
+	availableSet := c.everyPodCounted(c.reading.Counts.Available)
+	if promotable == availableSet {
+		return
+	}
+	class := fmt.Sprintf("promotable/query=%t/reading=%t", promotable, availableSet)
+	if promotable {
+		class += "[not-serving]"
+	} else {
+		class += "[containers-not-ready]"
+	}
+	c.add(ReaderPodSetPromotable, class,
+		fmt.Sprintf("query reads the set promotable=%t, the reading counts %d of %d pods available",
+			promotable, c.reading.Counts.Available, c.reading.Counts.Pods))
+}
+
+// compareRowReaders compares the readers that take the row beside the pods,
+// in the order their disagreements are listed.
+func (c *comparison) compareRowReaders() {
+	c.compareFreshStartOnUnservingRow()
+	c.comparePersistedServingCount()
+	c.comparePersistedAvailableCount()
+	c.comparePodSetCapacity()
+	c.compareRolledInstanceUnserving()
+	c.compareAdoption()
+}
+
+// compareFreshStartOnUnservingRow compares the fresh-start reading of a Failed row that
+// is no update continuation, on its serving count one pass old, with the
+// reading's OutOfRotation answer for the pods now.
+func (c *comparison) compareFreshStartOnUnservingRow() {
+	if types.StateOf(c.row) != types.StateFailed || types.UpdateContinuation(c.row) {
+		return
+	}
+	unserving := types.FreshStartOnUnservingRow(c.row)
+	outOfRotation := c.reading.OutOfRotation()
+	if unserving == outOfRotation {
+		return
+	}
+	c.add(ReaderFreshStartOnUnservingRow,
+		fmt.Sprintf("recreateOfDarkRow/row=%t/reading=%t", unserving, outOfRotation),
+		fmt.Sprintf("the Failed row persisted %d serving pods one pass ago; this pass the pods read outOfRotation=%t",
+			c.row.ServingPodCount, outOfRotation))
+}
+
+// comparePersistedServingCount compares the row's serving count, one pass
+// old, with the reading's Serving count now.
+func (c *comparison) comparePersistedServingCount() {
+	c.addCountedReader(countedReader{
+		reader: ReaderPersistedServingPods, class: "persistedServingCount/row",
+		theirs: c.row.ServingPodCount, ours: c.reading.Counts.Serving,
+		detailFormat: "the row persisted %d serving pods one pass ago, the reading counts %d",
+	})
+}
+
+// comparePersistedAvailableCount compares the row's available count, the
+// headless rotation plus the window one pass old, with the reading's
+// Available count now. The class names a pod the two counts read apart.
+func (c *comparison) comparePersistedAvailableCount() {
+	suffix := ""
+	switch {
+	case c.row.AvailablePodCount < c.reading.Counts.Available &&
+		anyPod(c.reading, func(p reading.PodReading) bool { return p.Available && !p.Routed }):
+		suffix = "[unrouted]"
+	case c.row.AvailablePodCount > c.reading.Counts.Available &&
+		anyPod(c.reading, func(p reading.PodReading) bool { return p.Routed && !p.Serving }):
+		suffix = "[routed-not-serving]"
+	}
+	c.addCountedReader(countedReader{
+		reader: ReaderPersistedAvailablePods, class: "persistedAvailableCount/row", suffix: suffix,
+		theirs: c.row.AvailablePodCount, ours: c.reading.Counts.Available,
+		detailFormat: "the row persisted %d available pods one pass ago, the reading counts %d",
+	})
+}
+
+// comparePodSetCapacity compares the escalation's capacity exemption, a
+// fully serving set whose source is still routed, with FullyServing. A row
+// naming a surge index is skipped: its replacement's pods are not held here.
+func (c *comparison) comparePodSetCapacity() {
+	if c.row.Operation != nil && c.row.Operation.SurgeIndex != nil {
+		return
+	}
+	sourceUnrouted := types.OperationSourceUnrouted(c.row.Operation)
+	capacity := query.PodSetReadyAndServing(c.pods, c.desired) && !sourceUnrouted
+	fullyServing := c.reading.FullyServing()
+	if capacity == fullyServing {
+		return
+	}
+	class := fmt.Sprintf("podSetIsCapacity/escalation=%t/reading=%t", capacity, fullyServing)
+	if sourceUnrouted {
+		class += "[source-unrouted]"
+	}
+	c.add(ReaderPodSetIsCapacity, class,
+		fmt.Sprintf("the escalation reads the Instance as capacity=%t, the reading as fully serving=%t", capacity, fullyServing))
+}
+
+// compareRolledInstanceUnserving compares the roll's unserving reading of a row on
+// its own running revision, with no revision birth time, with the same rule
+// composed from the reading. The class names the exclusion the roll applied.
+func (c *comparison) compareRolledInstanceUnserving() {
+	if c.row.RunningRevision == "" {
+		return
+	}
+	window := ops.ProvenWindowSeconds(c.minReadySeconds, c.context.UnreadyGrace)
+	unserving, _ := ops.RolledInstanceDark(c.row, c.row.RunningRevision, time.Time{},
+		c.pods, c.desired, window, c.context.UnreadyGrace, c.context.Now)
+	composed := rolledInstanceUnserving(c.reading, c.row.RunningRevision, c.desired)
+	if unserving == composed {
+		return
+	}
+	class := fmt.Sprintf("rolledInstanceUnserving/ops=%t/reading=%t", unserving, composed)
+	switch {
+	case unserving:
+	case types.UpdateContinuation(c.row) || c.row.Phase == types.InstancePhaseMigrating ||
+		types.ClaimOf(c.row) == types.OwnerMigrate:
+		class += "[continuation]"
+	case ops.RolledInstanceCrashed(c.row, c.row.RunningRevision, time.Time{}, c.pods, window):
+		class += "[crashed]"
+	case anyUnreadyContainerNotRunning(c.pods, c.reading):
+		class += "[exited]"
+	}
+	c.add(ReaderRolledInstanceDark, class,
+		fmt.Sprintf("the roll reads the Instance on %s as unserving=%t, the reading composes unserving=%t from %d serving pods",
+			c.row.RunningRevision, unserving, composed, c.reading.Counts.Serving))
+}
+
+// compareAdoption compares adoption's Ready stamp, every pod live with
+// ContainersReady True and no gate or window read, with the reading counting
+// every pod Available, on a row adoption is asked of with pods listed.
+func (c *comparison) compareAdoption() {
+	if c.row.RunningRevision != "" || len(c.pods) == 0 || !adoptionAsked(c.row) {
+		return
+	}
+	adopt := query.AllPodsRuntimeReady(c.pods)
+	availableSet := c.everyPodCounted(c.reading.Counts.Available)
+	if adopt == availableSet {
+		return
+	}
+	class := fmt.Sprintf("adopt/query=%t/reading=%t", adopt, availableSet)
+	switch {
+	case !adopt:
+	case c.reading.Counts.Serving < c.reading.Counts.Pods:
+		class += "[not-serving]"
+	default:
+		class += "[window]"
+	}
+	c.add(ReaderAdoption, class,
+		fmt.Sprintf("adoption reads the set as Ready=%t on containers alone, the reading counts %d of %d pods available",
+			adopt, c.reading.Counts.Available, c.reading.Counts.Pods))
+}
+
+// comparePodReaders compares the readers that take one pod at a time, pod
+// by pod in the order the pods were handed in. A nil pod is skipped.
+func (c *comparison) comparePodReaders() {
+	for _, pod := range c.pods {
 		if pod == nil {
 			continue
 		}
-		p := reading.ReadPod(pod, ctx)
-		// Coordination's serving predicate is set beside
-		// podreadiness.ReadyAndServing, the one the Serving level is
-		// built on.
-		byCoordination := coordination.PodReadyAndServing(pod)
-		byPodreadiness := podreadiness.ReadyAndServing(pod)
-		if byCoordination != byPodreadiness {
-			out = append(out, Disagreement{
-				Reader: ReaderPodReadyAndServing,
-				Class:  fmt.Sprintf("podReadyAndServing/coordination=%t/podreadiness=%t", byCoordination, byPodreadiness),
-				Detail: fmt.Sprintf("pod %s: coordination reads serving=%t, podreadiness reads %t, the reading's Serving level is %t",
-					pod.Name, byCoordination, byPodreadiness, p.Serving),
-			})
-		}
-		// The publication's availability predicate reads PodReady held
-		// for the window on a pod outside a terminal phase, with no gate
-		// and no filter for a pod being deleted; the reading's Available
-		// level needs Serving on a live pod as well. The class says which
-		// of the two the pod lacks.
-		available, _ := podreadiness.IsPodAvailable(pod, minReadySeconds, ctx.Now)
-		if available != p.Available {
-			why := "not-serving"
-			if !p.Live {
-				why = "not-live"
-			}
-			out = append(out, Disagreement{
-				Reader: ReaderIsPodAvailable,
-				Class:  fmt.Sprintf("podAvailable/podreadiness=%t/reading=%t[%s]", available, p.Available, why),
-				Detail: fmt.Sprintf("pod %s: podreadiness reads available=%t, the reading's Available level is %t",
-					pod.Name, available, p.Available),
-			})
-		}
-		// The writers read the gate alone to decide whether a gate write
-		// is still owed; the reading's Serving level needs PodReady as
-		// well, on a live pod. The class says what the pod lacks: its
-		// life, the kubelet's fold of the gate into PodReady, or its
-		// containers' readiness.
-		if gate := podreadiness.IsServing(pod); gate != p.Serving {
-			class := fmt.Sprintf("gateWritten/podreadiness=%t/reading=%t", gate, p.Serving)
-			switch {
-			case !gate:
-			case !p.Live:
-				class += "[not-live]"
-			case p.RuntimeReady:
-				class += "[not-folded]"
-			default:
-				class += "[containers-not-ready]"
-			}
-			out = append(out, Disagreement{
-				Reader: ReaderIsServing,
-				Class:  class,
-				Detail: fmt.Sprintf("pod %s: the gate reads %t, the reading's Serving level is %t", pod.Name, gate, p.Serving),
-			})
-		}
-		// The restart detector reads a Ready row's pod as restarted when
-		// its runner container carries a run or a termination dated after
-		// the row entered Ready, on a pod created before that; it keeps
-		// reading so until the row enters Ready again. The reading has no
-		// memory: it reads the pod out of service when it is held in a
-		// waiting state or served and then failed its readiness past the
-		// grace. The class
-		// says what the reading sees of a restarted pod, or why a pod the
-		// reading sees out of service is not restarted to the detector.
-		if row != nil && row.Phase == types.InstancePhaseReady {
-			_, restarted := ops.RunnerRestartedSinceReady(pod, row.ReadySince)
-			class := ""
-			switch {
-			case restarted && p.Serving:
-				class = "runnerRestarted/ops=true/reading=serving"
-			case restarted && !p.Live:
-				class = "runnerRestarted/ops=true/reading=not-live"
-			case restarted && !p.OutOfService():
-				class = "runnerRestarted/ops=true/reading=coming-up"
-			case !restarted && p.OutOfService():
-				class = "runnerRestarted/ops=false/reading=out-of-service"
-				switch {
-				case row.ReadySince == nil || row.ReadySince.IsZero():
-					class += "[no-anchor]"
-				case !pod.CreationTimestamp.IsZero() && pod.CreationTimestamp.After(row.ReadySince.Time):
-					class += "[rebuilt]"
-				default:
-					class += "[no-restart]"
-				}
-			}
-			if class != "" {
-				out = append(out, Disagreement{
-					Reader: ReaderRunnerRestarted,
-					Class:  class,
-					Detail: fmt.Sprintf("pod %s: the detector reads restarted since Ready=%t, the reading serving=%t, out of service=%t",
-						pod.Name, restarted, p.Serving, p.OutOfService()),
-				})
-			}
-		}
+		podReading := reading.ReadPod(pod, c.context)
+		c.comparePodReadyAndServing(pod, podReading)
+		c.comparePodAvailability(pod, podReading)
+		c.compareServingGate(pod, podReading)
+		c.compareRunnerRestart(pod, podReading)
 	}
-	return out
+}
+
+// comparePodReadyAndServing compares coordination's serving predicate with
+// podreadiness.ReadyAndServing, the predicate the Serving level is built on.
+func (c *comparison) comparePodReadyAndServing(pod *corev1.Pod, podReading reading.PodReading) {
+	byCoordination := coordination.PodReadyAndServing(pod)
+	byPodreadiness := podreadiness.ReadyAndServing(pod)
+	if byCoordination == byPodreadiness {
+		return
+	}
+	c.add(ReaderPodReadyAndServing,
+		fmt.Sprintf("podReadyAndServing/coordination=%t/podreadiness=%t", byCoordination, byPodreadiness),
+		fmt.Sprintf("pod %s: coordination reads serving=%t, podreadiness reads %t, the reading's Serving level is %t",
+			pod.Name, byCoordination, byPodreadiness, podReading.Serving))
+}
+
+// comparePodAvailability compares the publication's availability predicate,
+// PodReady held for the window outside a terminal phase with no gate and no
+// filter for a pod being deleted, with the reading's Available level.
+func (c *comparison) comparePodAvailability(pod *corev1.Pod, podReading reading.PodReading) {
+	available, _ := podreadiness.IsPodAvailable(pod, c.minReadySeconds, c.context.Now)
+	if available == podReading.Available {
+		return
+	}
+	why := "not-serving"
+	if !podReading.Live {
+		why = "not-live"
+	}
+	c.add(ReaderIsPodAvailable,
+		fmt.Sprintf("podAvailable/podreadiness=%t/reading=%t[%s]", available, podReading.Available, why),
+		fmt.Sprintf("pod %s: podreadiness reads available=%t, the reading's Available level is %t",
+			pod.Name, available, podReading.Available))
+}
+
+// compareServingGate compares the gate alone, which decides whether a gate
+// write is still owed, with the reading's Serving level. The class names
+// what the pod lacks beside the gate.
+func (c *comparison) compareServingGate(pod *corev1.Pod, podReading reading.PodReading) {
+	gate := podreadiness.IsServing(pod)
+	if gate == podReading.Serving {
+		return
+	}
+	class := fmt.Sprintf("gateWritten/podreadiness=%t/reading=%t", gate, podReading.Serving)
+	switch {
+	case !gate:
+	case !podReading.Live:
+		class += "[not-live]"
+	case podReading.RuntimeReady:
+		class += "[not-folded]"
+	default:
+		class += "[containers-not-ready]"
+	}
+	c.add(ReaderIsServing, class,
+		fmt.Sprintf("pod %s: the gate reads %t, the reading's Serving level is %t", pod.Name, gate, podReading.Serving))
+}
+
+// compareRunnerRestart compares the restart detector on a Ready row, which
+// remembers a runner restart since the row entered Ready, with the reading,
+// which has no memory of the pod.
+func (c *comparison) compareRunnerRestart(pod *corev1.Pod, podReading reading.PodReading) {
+	if c.row == nil || c.row.Phase != types.InstancePhaseReady {
+		return
+	}
+	_, restarted := ops.RunnerRestartedSinceReady(pod, c.row.ReadySince)
+	class := c.runnerRestartClass(pod, podReading, restarted)
+	if class == "" {
+		return
+	}
+	c.add(ReaderRunnerRestarted, class,
+		fmt.Sprintf("pod %s: the detector reads restarted since Ready=%t, the reading serving=%t, out of service=%t",
+			pod.Name, restarted, podReading.Serving, podReading.OutOfService()))
+}
+
+// runnerRestartClass is the class for a pod the detector and the reading
+// answer differently on, or empty when they agree: a restarted pod the
+// reading sees out of service, or an unrestarted pod it does not.
+func (c *comparison) runnerRestartClass(pod *corev1.Pod, podReading reading.PodReading, restarted bool) string {
+	switch {
+	case restarted && podReading.Serving:
+		return "runnerRestarted/ops=true/reading=serving"
+	case restarted && !podReading.Live:
+		return "runnerRestarted/ops=true/reading=not-live"
+	case restarted && !podReading.OutOfService():
+		return "runnerRestarted/ops=true/reading=coming-up"
+	case !restarted && podReading.OutOfService():
+		return "runnerRestarted/ops=false/reading=out-of-service" + c.runnerOutOfServiceSuffix(pod)
+	default:
+		return ""
+	}
+}
+
+// runnerOutOfServiceSuffix names why a pod the reading sees out of service
+// is not restarted to the detector.
+func (c *comparison) runnerOutOfServiceSuffix(pod *corev1.Pod) string {
+	switch {
+	case c.row.ReadySince == nil || c.row.ReadySince.IsZero():
+		return "[no-anchor]"
+	case !pod.CreationTimestamp.IsZero() && pod.CreationTimestamp.After(c.row.ReadySince.Time):
+		return "[rebuilt]"
+	default:
+		return "[no-restart]"
+	}
 }
 
 // rolledInstanceUnserving is the roll's rule for a rolled Instance that
@@ -483,7 +617,7 @@ func anyUnreadyContainerNotRunning(pods []*corev1.Pod, r reading.InstanceReading
 
 // adoptionAsked reports whether the update trigger asks adoption of the
 // row, by what the row alone says: a Ready row, a Failed row or a stopped
-// attempt (step Parked) that is not a migration's, not the target row of
+// attempt that is not a migration's, not the target row of
 // a gang surge replacement and not an attempt the PodGroup ownership
 // conflict ended. The target revision's retry schedule can still hold
 // such a row, which this comparison does not read.
@@ -507,19 +641,6 @@ func anyPod(r reading.InstanceReading, predicate func(reading.PodReading) bool) 
 		}
 	}
 	return false
-}
-
-// appendBoolReader appends a disagreement when a boolean reader and the
-// reading's matching answer differ; class is the key's first segment.
-func appendBoolReader(out []Disagreement, reader, class, side string, theirs, ours bool) []Disagreement {
-	if theirs == ours {
-		return out
-	}
-	return append(out, Disagreement{
-		Reader: reader,
-		Class:  fmt.Sprintf("%s/%s=%t/reading=%t", class, side, theirs, ours),
-		Detail: fmt.Sprintf("%s reads %t, the reading %t", reader, theirs, ours),
-	})
 }
 
 // relation renders which side of a count comparison is larger.

@@ -1,0 +1,92 @@
+scenario: pd-eight-engine-push-capacity-ahead-scaled-down-to-6-at-the-drain
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/pass.resync/before
+  - canary/Done/Rolling/spec.replicas[down]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  eight engines and eight decoders under a capacity-ahead canary (a quarter of
+  the Instances built at 0 percent traffic, then all of them, then the cutover);
+  the engine alone is pushed; the operator scales the engine from 8 to 6 while
+  the old revision drains after the last step. The done mark is already set, and
+  the one engine still on version 1 is released to roll. The replica
+  controller's planner removes that engine first, because the push has not moved
+  it, and the highest engine on version 2 next. Nothing is left to roll, so the
+  canary completes on the next pass and the run closes Completed with six
+  engines on version 2.
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "25%", traffic: 0, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 0, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines and eight decoders; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 6 Instances of the engine on the stable revision and stages the rest at 0 percent traffic, so the canary capacity is built before any traffic moves
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (2 of the engine on version 2); the split serves at 0 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the pause elapsed; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the next pass projects step 1's partition, which keeps 1 Instance of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: step 1's staged Instances are Ready (7 of the engine on version 2); the split serves at 0 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the pause elapsed; the record advances to step 2
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 9
+    note: the next pass projects step 2's partition, which keeps 1 Instance of the engine on the stable revision; the step's capacity already stands from the step before, so 100 percent shifts onto version 2 at once and the held Instances drain with no window
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the capacity count confirms the last step (7 of the engine on version 2); the done mark is set and the held Instances are released to roll
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: the operator scales the engine from 8 to 6 while the old revision drains; the planner removes Instance 0, the one engine still on version 1 and already released to roll, and then Instance 7, the highest on version 2
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 6}
+  - tick: 12
+    note: the next pass finds every engine on version 2 and the engine's replica promoted, so nothing is left to roll; the canary completes and the unit reads Stable
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 13
+    note: the run closes Completed
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: a resync a minute after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

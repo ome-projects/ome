@@ -1,0 +1,73 @@
+scenario: two-engine-gangs-no-group-surge-every-node-cordoned-first-new-gang-waits-past-the-placement-grace
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 engine gangs serve version 1 with no rollout group. The engine side rolls
+  under SurgeThenDrain with maxSurge 1 and maxUnavailable 0. Every node is
+  cordoned before the operator pushes version 2, so the replacement of gang 0
+  finds no node. Its row names the wait Unschedulable, and both old gangs keep
+  serving version 1. The cordon stays to the end of the walk, and the placement
+  grace is 2 minutes. 119 seconds after the wait showed nothing has changed. 2
+  seconds later the engine side ends the try as the cluster's doing: gang 0 and
+  its replacement row read Failed with reason Unschedulable. No retry record is
+  written against version 2. The replacement gang is torn down, gang 0 reads
+  Ready on version 1 again, and a fresh surge starts and is refused again.
+  Intent: both old gangs serve version 1 from the push to the end, and every
+  share of traffic stays on version 1. The stand-in holds one pod for each gang,
+  so this walk stands for gangs of two pods and of three. The lane has no cordon
+  and no quota of its own: the walk stages what the engine side's rows show. The
+  Instance walk
+  two-gangs-of-two-surge-every-node-cordoned-first-new-gang-waits-past-the-placement-grace-default-scheduler
+  records what the engine writes on its rows.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 2 engine gangs serve version 1 and nothing rolls."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "Every node is cordoned, and the operator pushes version 2. The pass carries the new template to the engine replica."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The engine side builds the replacement of gang 0 as a row of its own at index 2. The scheduler finds no node for it, and its row names the wait Unschedulable. Both old gangs keep serving version 1."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 2, waiting: Unschedulable}
+  - tick: 4
+    note: "60 seconds on the wait stands. Both old gangs serve version 1."
+    events:
+      - clock.advance: 60s
+  - tick: 5
+    note: "119 seconds after the wait showed, 1 second short of the placement grace, nothing has changed."
+    events:
+      - clock.advance: 59s
+  - tick: 6
+    note: "The placement grace of 2 minutes has passed. The engine side ends the try as the cluster's doing: gang 0 and its replacement row read Failed with reason Unschedulable. No retry record is written, and gang 0 still serves version 1."
+    events:
+      - clock.advance: 2s
+      - member.failed: {component: engine, index: 0, reason: Unschedulable}
+      - member.failed: {component: engine, index: 2, reason: Unschedulable}
+  - tick: 7
+    note: "The refused replacement gang is being torn down. Both old gangs keep serving version 1."
+    events:
+      - clock.advance: 1s
+  - tick: 8
+    note: "The replacement gang is gone. Gang 0 reads Ready on version 1 again, and no retry record counts the ended try."
+    events:
+      - clock.advance: 2s
+      - member.surgeFailed: {component: engine, index: 0, reason: Unschedulable}
+  - tick: 9
+    note: "The engine side starts a fresh surge for gang 0: the wait was the cluster's doing, so no backoff holds the roll. The new replacement gang finds no node either."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 2, waiting: Unschedulable}
+  - tick: 10
+    note: "30 seconds on the second wait stands. Both old gangs serve version 1, and version 2 has no serving pod."
+    events:
+      - clock.advance: 30s

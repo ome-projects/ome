@@ -1,0 +1,74 @@
+scenario: stale-pass-closes-a-completed-roll-again-then-a-push-reverted-a-second-later
+cells:
+  - coordination/Idle/flush.staleOverwrite/before
+  - coordination/Idle/ctrl.staleRead[phaseRegressed]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.converged/before
+  - run/Closed/spec.revision[revert]/before
+  - run/Closed/ctrl.resync/before
+intentional: >-
+  the timeline of a service whose roll to version 2 completes and whose
+  operator pushes version 3 and sets version 2 back 1.2 s later, before any
+  pod of version 3 exists: 3 engines and 1 decoder in one rollingUpdate
+  group. The pass after the run's close reads the copy of the service from
+  before that close; its run layer closes the run again and flushes at that
+  run boundary before the pass has computed any phase. That write keeps
+  the recorded close and the live Idle, and the pass's copy reads them
+  from then on, so the pass computes Idle against Idle, fires no second
+  completion event and moves no time; a watcher of the phase never reads
+  a roll that no pass computed. The push and the revert land within one pass of each other:
+  the group reads Surging for the one pass whose replica names version 3,
+  no run opens, and the group reads Idle from the revert on
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service on version 1; the group is first observed Idle
+  - tick: 2
+    note: the operator pushes version 2 on the engine; the replica records the target with no Instance on it, so the group reads Surging, and the run layer waits for the projection
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens on the live replica pair
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: two seconds later every engine Instance has its pod on version 2, Ready, with the old pod gone, and the replica promotes it; the group reads Idle and the run closes Completed
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 5
+    note: two seconds later the pass reads the copy from before the close; its run layer closes the run again and flushes at that run boundary before the pass has computed any phase
+    events:
+      - clock.advance: 2s
+      - ctrl.staleRead[phaseRegressed]
+  - tick: 6
+    note: 300 ms later the operator pushes version 3 on the engine; the replica records version 3 as its target with no Instance on it, so the group reads Surging, and the run layer waits for the projection
+    events:
+      - clock.advance: 300ms
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 7
+    note: 1.2 s after the push the operator sets version 2 back; the replica names version 2 again as target and current, so the group reads Idle, and the run layer waits for the projection, which writes version 2 back
+    events:
+      - clock.advance: 1200ms
+      - member.rollback: {component: engine}
+  - tick: 8
+    note: half a second later the projection is level with the spec; nothing diverges, so no run opens and the group stays Idle
+    events:
+      - clock.advance: 500ms
+      - ctrl.resync
+  - tick: 9
+    note: thirty seconds after the revert the group is still Idle, the window a watcher of the revert reads
+    events:
+      - clock.advance: 30s
+      - ctrl.resync

@@ -1,0 +1,48 @@
+# A gang's Create attempt was ended by the PodGroup ownership check: its PodGroup is
+# controlled by another owner, so the row rests at Failed with its Create
+# kept. The foreign group is deleted as a corrective revision lands, so the
+# roll replaces the kept Create with a recreate at the new revision and the
+# group is announced again under this owner. A second edit the tick after
+# is the recreate's own: it retargets the attempt in flight, and nothing is
+# read back on the Failed row it left.
+scenario: create-failed-corrective-then-a-second-edit
+arrows:
+  - T-failedcreate-corrective
+  - T-drain-retarget
+cells:
+  - instance/Failed/Create/spec.revision/after@T-failedcreate-corrective
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: the group's controller reference is rewritten to another owner; the PodGroup ownership check ends the attempt, Failed with its Create operation kept
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 3
+    note: the foreign group is deleted as the template moves to a corrected revision; the roll replaces the kept Create with a recreate at the corrective revision, no surge, Phase A deletes the ended attempt's members, and the group is announced again under this owner
+    events:
+      - gang.podGroup[Deleted]: {instance: 0}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the template moves again; the edit lands on the recreate in flight, which is retargeted at a bumped incarnation, and the Failed row it replaced reads nothing
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 5
+    note: the ended attempt's members are gone, so Phase B rebuilds the gang at the newest revision behind the re-announced group
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}

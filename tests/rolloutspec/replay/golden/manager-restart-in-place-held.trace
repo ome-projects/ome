@@ -1,0 +1,84 @@
+tick=1 note cold start materializes the three Instances on the starting revision
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 event Normal InstanceCreated OMENative component=engine instance=1 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-1-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 event Normal InstanceCreated OMENative component=engine instance=2 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-2-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note every pod becomes Ready and enters rotation
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-2-default-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=2 event Normal InstanceReady OMENative component=engine instance=1 is Ready (1 pod(s) serving)
+tick=2 event Normal InstanceReady OMENative component=engine instance=2 is Ready (1 pod(s) serving)
+tick=2 pass result=none
+tick=3 note version 2 is pushed; Instance 0 starts toward it and Instances 1 and 2 wait on the budget of one
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=3 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#4{type=Update step=InPlace target=svc-a-engine-6f8b1e6c strategy=InPlaceIfPossible started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-6f8b1e6c
+tick=3 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the pod of Instance 0 leaves rotation, so the transition record is written
+tick=4 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod patch name=svc-a-engine-0-default-0 annotations=[internal.ome.io/in-place-image-transition:nil→{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}]
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the image patch lands while the pod is out of rotation
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod patch name=svc-a-engine-0-default-0 images=main=registry.example.com/runtime:v1→main=registry.example.com/runtime:v2 labels=[ome.io/revision-hash:882059bb→6f8b1e6c]
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the new pod of Instance 0 never becomes Ready; the ready timeout elapses, the one attempt the retry schedule allows is spent, and the roll is held for the operator
+tick=6 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 retryblock target=svc-a-engine-6f8b1e6c persist nil→{state=Held attempts=1 reason=DeadlineExceeded}
+tick=6 warn retryHeld target=svc-a-engine-6f8b1e6c attempts=1 reason=DeadlineExceeded
+tick=6 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#4{type=Update step=Parked target=svc-a-engine-6f8b1e6c waiting=Held strategy=InPlaceIfPossible started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Update/InPlace exceeded InstanceReadyTimeout} precondition=ok
+tick=6 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/InPlace exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=6 pass result=after:5s
+tick=7 note the manager restarts on the held attempt; the new manager waits 60s for the Lease, reads the hold back from status and starts no new attempt
+tick=7 apply ctrl.crash expectations=dropped leaseWait=1m0s now=t+31m1s
+tick=7 hold gate=Held target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c held after 1 failed attempt(s): DeadlineExceeded
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 pass result=none
+tick=8 note ten minutes later nothing has moved: the hold still waits for the operator
+tick=8 apply clock.advance by=10m0s now=t+41m1s
+tick=8 hold gate=Held target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c held after 1 failed attempt(s): DeadlineExceeded
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 pass result=none
+tick=9 note the operator corrects the image to version 3; the held Instance starts again toward the corrected revision
+tick=9 apply spec.revision image=registry.example.com/runtime:v3 generation=2 now=t+41m1s
+tick=9 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-2dd013c9 readySince=t+0s op=op#5{type=Update step=InPlace target=svc-a-engine-2dd013c9 strategy=InPlaceIfPossible started=t+41m1s lastProgressAt=t+41m1s deadline=t+1h11m1s} lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Update/InPlace exceeded InstanceReadyTimeout} precondition=ok
+tick=9 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-2dd013c9
+tick=9 pod patch name=svc-a-engine-0-default-0 annotations=[internal.ome.io/in-place-image-transition:{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}→{"targetImages":{"main":"registry.example.com/runtime:v3"},"restartCounts":{"main":0}}]
+tick=9 hold cleared
+tick=9 retryblock target=svc-a-engine-6f8b1e6c remove {state=Held attempts=1 reason=DeadlineExceeded}→nil
+tick=9 pass result=after:5s
+tick=10 note a later pass carries the corrected roll on
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pod patch name=svc-a-engine-0-default-0 images=main=registry.example.com/runtime:v2→main=registry.example.com/runtime:v3 labels=[ome.io/revision-hash:6f8b1e6c→2dd013c9]
+tick=10 hold cleared
+tick=10 pass result=after:5s

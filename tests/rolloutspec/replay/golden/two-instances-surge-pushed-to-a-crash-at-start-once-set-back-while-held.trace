@@ -1,0 +1,41 @@
+tick=1 note both Instances serve version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed; the break is put on its first pod by hand, once
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.revision annotations=[perm.test/rev:v2] generation=1 now=t+2m5s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-c375d533 targetRevision=svc-a-engine-6a2e2996 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-6a2e2996 strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=t+3m35s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6a2e2996 (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=6a2e2996 incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the push's first pod shows the break: its runner is stopped once during its first start and the kubelet restarts it and counts the restart, which is all a cluster shows; the lane counts a restart only on a pod that has reported a container status, so the walk stages a back-off report first, and the engine acts on neither
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff now=t+2m10s
+tick=3 apply pod.containerRestart pod=svc-a-engine-0-default-1 container=ome-container reason=Error now=t+2m10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note version 1 is set back as soon as the break shows
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply spec.revision annotations=[perm.test/rev:v1] generation=2 now=t+2m15s
+tick=4 pod delete name=svc-a-engine-0-default-1 grace=default
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the pod of Instance 0 on version 2 is gone
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+2m20s
+tick=5 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-c375d533 readySince=t+2m20s op=nil precondition=ok
+tick=5 event Normal SurgeAbandoned OMENative component=engine instance=0 abandoned surge to withdrawn revision svc-a-engine-6a2e2996; the Instance stays on revision svc-a-engine-c375d533
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note a quiet pass; nothing is left to drive
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pass result=none

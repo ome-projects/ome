@@ -1,0 +1,119 @@
+scenario: pd-router-three-four-step-rolled-back-s2-canary-engine-node-lost-s2
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/pass.resync/before
+  - canary/Serving/Timed/capacity.reached[secondary]/before
+  - canary/Serving/Timed/capacity.dropped[secondary]/before
+  - canary/Serving/Timed/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  three engines and three decoders, each a single pod standing in for a gang
+  of one leader and one worker, behind two routers that roll in the same group
+  as the unit's primary under a four-step timed canary (10, 30, 60 and 100
+  percent, 20-second pauses); both sides are pushed; the operator rolls back
+  while step 2 serves; the rejected pods drain, the unit reads RolledBack and
+  the run closes RolledBack; the node under a canary engine pod stops while
+  step 2 serves and the rollback lands under the loss; the decoder's rejected
+  pods drain at once and the engine's once the node is started again after the
+  settle window, nothing is rebuilt elsewhere meanwhile, and the unit then
+  reads RolledBack; the stable revision serves every Instance at the end and
+  the rejected revision is recorded
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 3, image: registry.example.com/decode:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+  replicas:
+    decoder:
+      nodeName: node-b
+    engine:
+      nodeName: node-b
+      podNodes:
+        svc-a-engine-2-default-0: [node-b, node-a]
+    router:
+      nodeName: node-b
+timeline:
+  - tick: 1
+    note: a settled service of three engines and three decoders, each a single pod standing in for a gang of one leader and one worker, behind two routers that roll in the same group as the unit's primary; the unit reads Stable with no run
+  - tick: 2
+    note: the templates change in one edit to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 2 Instances of the engine, 2 Instances of the decoder on the stable revision and stages the rest at 10 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (1 of the engine, 1 of the decoder on version 2); the split serves at 10 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the pause elapsed; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the next pass projects step 1's partition, which keeps 2 Instances of the engine, 2 Instances of the decoder on the stable revision; the step's capacity already stands from the step before, so the split serves at 30 percent at once and the 20-second pause starts
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the capacity count confirms step 1 (1 of the engine, 1 of the decoder on version 2); the split stays at 30 percent
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 8
+    note: the pause elapsed; the record advances to step 2
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 9
+    note: the next pass projects step 2's partition, which keeps 1 Instance of the engine, 1 Instance of the decoder on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: step 2's staged Instances are Ready (2 of the engine, 2 of the decoder on version 2); the split serves at 60 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 11
+    note: the node under the canary pod of engine Instance 2 stops; the pod leaves Ready behind the unreachable taint, the step keeps its weight on the pods that serve and the capacity wait is clocked
+    events:
+      - member.capacityLost[newRevision]: {component: engine, index: 2, gone: false, kubeletStopped: true}
+  - tick: 12
+    note: the operator rolls back while the split serves; the rejection is recorded, the split goes back to the stable revision and the rejected pods drain, but the canary pod of engine Instance 2 sits on a node that is away
+    events:
+      - clock.advance: 10s
+      - verb.rollback[stableServes]
+  - tick: 13
+    note: "the rejected pods of the decoder are gone and its rows stand on the stable revision; the engine's rejected pods stay: the one on the node that is away cannot go, and this lane clears a member's rejected pods in one event, so the rest wait with it here; the dispatch still reads the revert draining"
+    events:
+      - pod.rejectedGone: {component: decoder}
+  - tick: 14
+    note: the loss has held for the settle window and the node is started again; the engine's rejected pods are gone and its rows stand on the stable revision, so the dispatch reports the unit RolledBack
+    events:
+      - clock.advance: 45s
+      - pod.rejectedGone: {component: engine}
+  - tick: 15
+    note: the run closes RolledBack; the rejected revision is recorded and the stable revision serves everything
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: a later pass changes nothing
+    events:
+      - ctrl.resync

@@ -11,6 +11,8 @@ import (
 // this authority is what turns that record into the wait an operator
 // reads. A create that completes with no refusal retires the record, and
 // that is the release.
+//
+// Cells: instance/Create/CreatePods/api.quotaDenied/before
 func TestQuota_ReportsTheRecordedRefusal(t *testing.T) {
 	t.Run("records the token from the refusal", func(t *testing.T) {
 		store, in := newStore(refused(creatingRow("")))

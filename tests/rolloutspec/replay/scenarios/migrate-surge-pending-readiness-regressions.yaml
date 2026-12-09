@@ -1,0 +1,99 @@
+# Readiness comes and goes on both sides of a migration at SurgePending.
+# The drive re-evaluates runtime readiness over the whole surge pod set
+# every pass, so a surge regression blocks the serving switch until it clears
+# and a surge running without readiness holds the shared tail to the
+# record's deadline; the availability window feeds the surge's published
+# available count, which the tail gate reads one pass later, and passing it
+# advances the record to Draining and takes the source out of the serving
+# gate while neither row moves; the source never leaves rotation, so the
+# drain never finishes; and no migration step gates on source readiness,
+# but the expiry re-reads it, so a source that is not runtime-ready when
+# the deadline lands takes the Failed branch instead of the restore branch,
+# with its serving gate given back.
+scenario: migrate-surge-pending-readiness-regressions
+intentional: >-
+  the status publication's available count is handed to the next pass, as
+  the adapter hands it, so the surge's availability passes the tail gate
+  one pass after the window elapses and the record reaches Draining with
+  the source out of the serving gate before the deadline ends the move
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-deadline
+  - T-migratetarget-expired
+cells:
+  - instance/Migrate/CreateSurge/pod.containersNotReady[target]/before
+  - instance/Migrate/SurgeTarget/pod.containersNotReady[target]/before
+  - instance/Migrate/CreateSurge/pod.runningNotReady[target]/before
+  - instance/Migrate/SurgeTarget/pod.runningNotReady[target]/before
+  - instance/Migrate/CreateSurge/timer.minReady/before
+  - instance/Migrate/SurgeTarget/timer.minReady/before
+  - instance/Migrate/CreateSurge/pod.containersNotReady[source]/before
+  - instance/Migrate/SurgeTarget/pod.containersNotReady[source]/before
+  - instance/Migrate/CreateSurge/pod.runningNotReady[source]/before
+  - instance/Migrate/SurgeTarget/pod.runningNotReady[source]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    minReadySeconds: 30
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, and the promote waits on the availability window
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the availability window elapses, so the Instance promotes on its running revision
+    events:
+      - clock.advance: 1m
+  - tick: 4
+    note: a minute into steady Ready the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - clock.advance: 1m
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 5
+    note: the surge binds off node-0 and its containers come up and drop readiness again before the pass reads them, so the serving flip is blocked and the record stays SurgePending
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.containersReady[target]: {pod: {index: 1}}
+      - pod.containersNotReady[target]: {pod: {index: 1}}
+  - tick: 6
+    note: two minutes on, longer than the stuck-pod grace, the surge still runs without readiness, which holds the shared tail and is judged by nothing but the record's deadline
+    events:
+      - pod.runningNotReady[target]: {pod: {index: 1}, slack: 1m}
+  - tick: 7
+    note: the surge's readiness returns, it reports PodReady and enters rotation, so the drive flips its serving gate on and waits on the tail gates
+    events:
+      - pod.containersReady[target]: {pod: {index: 1}}
+      - pod.ready[target]: {pod: {index: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1}}
+  - tick: 8
+    note: a minute passes, longer than the minReadySeconds window; the pass reads the available count published before the window elapsed and moves neither row, and the publication after it is the first to count the surge available
+    events:
+      - timer.minReady: {slack: 30s}
+  - tick: 9
+    note: the pass reads the surge available, so the record advances to SurgeReady and Draining and the source leaves the serving gate while both rows keep their pins; the source's containers stopping being ready in the same tick gates no step of the migration, and the drain waits on the source leaving rotation
+    events:
+      - pod.containersNotReady[source]: {pod: {index: 0}}
+  - tick: 10
+    note: two minutes on the source still runs without readiness and still holds its endpoint, so the drain waits and the drive re-derives the same record phases
+    events:
+      - pod.runningNotReady[source]: {pod: {index: 0}, slack: 1m}
+  - tick: 11
+    note: the record's deadline elapses with the drain incomplete, so the expiry clears both pins, gives the source its serving gate back, closes the record and restores a source that is not runtime-ready as Failed rather than Ready
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 12
+    note: the unpinned surge index is beyond the desired set, so the scale-down pipeline commits Phase Deleting on it

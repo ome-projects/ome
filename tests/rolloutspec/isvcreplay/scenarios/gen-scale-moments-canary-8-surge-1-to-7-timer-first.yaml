@@ -1,0 +1,314 @@
+scenario: gen-scale-moments-canary-8-surge-1-to-7-timer-first
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/spec.replicas[down]/before
+intentional: >-
+  The walk supplies pod changes for 8 single-pod engines using SurgeThenDrain
+  with maxSurge 1. OME sets traffic to 10, 30, 60 and 100 percent. The first
+  three steps have a 20-second pause. The operator scales from 8 to 7 after the
+  second timer advances, with traffic still at 30 percent. The service ends with
+  7 engines serving version 2. OME removes version 1 engines first, so a
+  scale-down during a canary step can remove the whole version 1 side.
+initial:
+  service:
+    components:
+      engine:
+        image: registry.example.com/runtime:v1
+        replicas: 8
+        updateStrategy: {rollingUpdate: {maxSurge: 1, maxUnavailable: 0}, type: SurgeThenDrain}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: 10%, traffic: 10, pause: {duration: 20s}}
+            - {capacity: 30%, traffic: 30, pause: {duration: 20s}}
+            - {capacity: 60%, traffic: 60, pause: {duration: 20s}}
+            - {capacity: 100%, traffic: 100}
+  config:
+    defaultReadyTimeout: 10m
+    parkedRequeue: 1m
+    requeue: 10s
+timeline:
+  - tick: 1
+    note: 8 engines serve version 1.
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: The operator pushes version 2.
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: 'registry.example.com/runtime:v2'}
+  - tick: 3
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 7, ordinal: 1}
+  - tick: 5
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 7}
+      - member.readyOnTarget: {component: engine, index: 7}
+  - tick: 10
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 12
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5, ordinal: 1}
+  - tick: 18
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 5}
+      - member.readyOnTarget: {component: engine, index: 5}
+  - tick: 23
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 25
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6, ordinal: 1}
+  - tick: 26
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    events:
+      - clock.advance: 5s
+  - tick: 29
+    events:
+      - clock.advance: 5s
+  - tick: 30
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 6}
+  - tick: 31
+    events:
+      - clock.advance: 5s
+  - tick: 32
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 33
+    events:
+      - clock.advance: 5s
+  - tick: 34
+    events:
+      - clock.advance: 5s
+  - tick: 35
+    events:
+      - clock.advance: 5s
+  - tick: 36
+    events:
+      - clock.advance: 5s
+  - tick: 37
+    note: The operator scales the engine from 8 to 7.
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 7}
+  - tick: 38
+    events:
+      - clock.advance: 5s
+  - tick: 39
+    events:
+      - clock.advance: 5s
+  - tick: 40
+    events:
+      - clock.advance: 5s
+  - tick: 41
+    events:
+      - clock.advance: 5s
+  - tick: 42
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2, ordinal: 1}
+  - tick: 43
+    events:
+      - clock.advance: 5s
+  - tick: 44
+    events:
+      - clock.advance: 5s
+  - tick: 45
+    events:
+      - clock.advance: 5s
+  - tick: 46
+    events:
+      - clock.advance: 5s
+  - tick: 47
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 48
+    events:
+      - clock.advance: 5s
+  - tick: 49
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 50
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3, ordinal: 1}
+  - tick: 51
+    events:
+      - clock.advance: 5s
+  - tick: 52
+    events:
+      - clock.advance: 5s
+  - tick: 53
+    events:
+      - clock.advance: 5s
+  - tick: 54
+    events:
+      - clock.advance: 5s
+  - tick: 55
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 56
+    events:
+      - clock.advance: 5s
+  - tick: 57
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 58
+    events:
+      - clock.advance: 5s
+  - tick: 59
+    events:
+      - clock.advance: 5s
+  - tick: 60
+    events:
+      - clock.advance: 5s
+  - tick: 61
+    events:
+      - clock.advance: 5s
+  - tick: 62
+    events:
+      - clock.advance: 5s
+  - tick: 63
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1, ordinal: 1}
+  - tick: 64
+    events:
+      - clock.advance: 5s
+  - tick: 65
+    events:
+      - clock.advance: 5s
+  - tick: 66
+    events:
+      - clock.advance: 5s
+  - tick: 67
+    events:
+      - clock.advance: 5s
+  - tick: 68
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 69
+    events:
+      - clock.advance: 5s
+  - tick: 70
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 71
+    events:
+      - clock.advance: 5s
+  - tick: 72
+    events:
+      - clock.advance: 5s
+  - tick: 73
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, ordinal: 1}
+  - tick: 74
+    events:
+      - clock.advance: 5s
+  - tick: 75
+    events:
+      - clock.advance: 5s
+  - tick: 76
+    events:
+      - clock.advance: 5s
+  - tick: 77
+    events:
+      - clock.advance: 5s
+  - tick: 78
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 79
+    events:
+      - clock.advance: 5s
+  - tick: 80
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 81
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 82
+    events:
+      - clock.advance: 5s
+  - tick: 83
+    events:
+      - clock.advance: 5s

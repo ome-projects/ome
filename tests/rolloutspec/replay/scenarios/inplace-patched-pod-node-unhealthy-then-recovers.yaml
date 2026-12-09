@@ -1,0 +1,57 @@
+# An in-place attempt whose patch has been issued when the node under the pod
+# stops reporting: the node is tainted unreachable and the pod's phase reads
+# Unknown. The attempt waits on the node, its deadline held, and resumes when
+# the node comes back and the pod reports Ready on the new image.
+scenario: inplace-patched-pod-node-unhealthy-then-recovers
+intentional: >-
+  the held name records the attempt's placement wait (placementWaitSince)
+  in the hold's own write, so the unschedulable grace of a member rebuilt
+  after the node loss runs from the start of the attempt's wait.
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+cells:
+  - instance/Update/InPlace/pod.nodeLost[UnreachableTaint]/before
+  - instance/Update/InPlace/pod.phaseTerminal[Unknown]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: InPlaceIfPossible
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the pod is bound to node-0, becomes Ready and enters rotation
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: only the image changed, so the update is eligible to run in place
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the pod leaves rotation, so the transition annotation is written
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the next pass issues the image patch and rewrites the revision label
+  - tick: 6
+    note: node-0 stops reporting and is tainted unreachable, which takes the pod out of Ready; the attempt waits for the node
+    events:
+      - pod.nodeLost[UnreachableTaint]: {pod: {index: 0}}
+  - tick: 7
+    note: the pod's phase reads Unknown; the attempt waits on and nothing is ended
+    events:
+      - pod.phaseTerminal[Unknown]: {pod: {index: 0}}
+  - tick: 8
+    note: the node comes back and the pod reports Ready on the new image and enters rotation, so the attempt promotes
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

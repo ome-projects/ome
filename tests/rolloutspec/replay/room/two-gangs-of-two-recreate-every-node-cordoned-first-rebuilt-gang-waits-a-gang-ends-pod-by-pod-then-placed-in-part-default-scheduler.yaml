@@ -1,0 +1,18 @@
+scenario: two-gangs-of-two-recreate-every-node-cordoned-first-rebuilt-gang-waits-a-gang-ends-pod-by-pod-then-placed-in-part-default-scheduler
+room:
+  # The cluster has room for 4 pods: two gangs of two. Every node is cordoned,
+  # so the room that is free is closed to new pods. The free room is what the
+  # pods of the deleted gang leave. The last of them is gone on tick 5, and
+  # the room is closed from that tick. The nodes are uncordoned one tick
+  # apart. The first is uncordoned on tick 8, where the walk places the
+  # leader. The others follow on tick 9, where the walk places the worker.
+  places: 4
+  others:
+    - who: the cordon on the node that is uncordoned first, which has room for 1 pod
+      takes: 1
+      from: 5
+      until: 8
+    - who: the cordon on the nodes that are uncordoned next, which have room for the other pod
+      takes: 1
+      from: 5
+      until: 9

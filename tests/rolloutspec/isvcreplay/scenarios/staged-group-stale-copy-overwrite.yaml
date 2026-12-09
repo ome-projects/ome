@@ -1,0 +1,42 @@
+scenario: staged-group-stale-copy-overwrite
+cells:
+  - coordination/Staged/ctrl.staleRead[phaseRegressed]/before
+  - coordination/Staged/flush.staleOverwrite/before
+intentional: >-
+  a group resting Staged under a partition is read again by a pass whose
+  cached copy still shows it Surging: the pass recomputes Staged from fresh
+  facts, the merge against the stale entry restamps the transition, and the
+  flush copies the restamped entry over the live one with no preserve rule
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, partition: 1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service under a partition of one records no run and an idle group
+  - tick: 2
+    note: the template edit lands; the projection stamps the new generation after the run layer read the replica, so the open waits one pass
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replica pair is fresh and diverged, so the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the higher Instance stands Ready on the new revision while the lower is held on the old one, and the replica withdraws its current revision; the member is at its staged shape under the partition, so the group rests Staged
+    events:
+      - ir.straggling: {component: engine, trailing: 1}
+      - replica.currentWithdrawn: {component: engine}
+  - tick: 5
+    note: a minute later the pass reads the copy from before the Staged write; Staged is computed again, the entry is restamped and the flush writes it over the live one
+    events:
+      - clock.advance: 1m
+      - ctrl.staleRead[phaseRegressed]
+  - tick: 6
+    note: a current pass finds the group resting Staged, which is a run that reached its plan, so the run closes Completed and the group stays Staged
+    events:
+      - ctrl.resync

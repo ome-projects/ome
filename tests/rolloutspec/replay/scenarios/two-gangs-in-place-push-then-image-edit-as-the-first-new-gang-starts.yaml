@@ -1,0 +1,120 @@
+scenario: two-gangs-in-place-push-then-image-edit-as-the-first-new-gang-starts
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/spec.revision/before
+intentional: >-
+  Two gangs of a leader and one worker serve version 1 under InPlaceIfPossible
+  with maxSurge 0 and maxUnavailable 1. The service sets no restart policy, so
+  the engine applies its default for gangs, RecreateInstanceOnPodRestart. The
+  walk keeps the pace of a cluster: the pods are 20 s old and have been Ready
+  for 5 s when the fault lands. The operator pushes the service by changing an
+  annotation of the pod template, which makes version 2. The engine creates
+  the first version 2 gang, the scheduler binds it, and 2 s after its creation
+  the runtime edit lands. The operator edits the image of the runtime the
+  service inherits, which makes version 3. The engine rebuilds a gang whole
+  for any change, so an image edit and an argument edit take the same path.
+  The engine deletes the version 2 pods it had started and builds gang 0 on
+  version 3. After the edit the engine takes gang 0 and gang 1 to version 3 in
+  that order, one at a time. Every gang gets one new pod set after the edit,
+  and every gang is Ready on version 3 36 s after the edit. The live pods
+  never exceed 2 gangs' worth, and at least 1 gang serves throughout.
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    podAnnotations: {release: one}
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "The four pods of the two gangs were created 15 s ago and have just reported Ready on version 1. Nothing rolls."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The fleet has been Ready for 5 s when the fault lands. The operator pushes the service: an annotation of the pod template changes, which is version 2. The engine starts gang 0 toward version 2 and takes the two version 1 pods of gang 0 out of rotation."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {release: two}}
+  - tick: 3
+    note: "The version 1 leader of gang 0 leaves the endpoints. The engine deletes the two version 1 pods of gang 0."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "The two version 1 pods of gang 0 are gone. The engine creates the two version 2 pods of gang 0."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: "The scheduler binds the two new pods of gang 0 to their nodes. The engine writes nothing on this pass."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-2}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-3}
+  - tick: 6
+    note: "The two new pods are 2 s old, bound and not yet Ready. The operator edits the runtime the service inherits: a new image, which is version 3. The engine starts gang 0 again, toward version 3 and deletes the two version 2 pods of gang 0."
+    events:
+      - clock.advance: 1s
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 7
+    note: "The two version 2 pods of gang 0 are gone. The engine creates the two version 3 pods of gang 0."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 8
+    note: "The two version 3 pods of gang 0 report Ready, and the leader enters the endpoints. Gang 0 now runs version 3. The engine marks the two version 3 pods of gang 0 as serving."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 9
+    note: "The engine's own writes bring its next pass 1 s later. The engine starts gang 1 toward version 3 and takes the two version 1 pods of gang 1 out of rotation."
+    events:
+      - clock.advance: 1s
+  - tick: 10
+    note: "The version 1 leader of gang 1 leaves the endpoints. The engine deletes the two version 1 pods of gang 1."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 11
+    note: "The two version 1 pods of gang 1 are gone. The engine creates the two version 3 pods of gang 1."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 12
+    note: "The two version 3 pods of gang 1 report Ready, and the leader enters the endpoints. Gang 1 now runs version 3. The engine marks the two version 3 pods of gang 1 as serving."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 13
+    note: "A last pass on the settled Component changes nothing."
+    events:
+      - clock.advance: 5s

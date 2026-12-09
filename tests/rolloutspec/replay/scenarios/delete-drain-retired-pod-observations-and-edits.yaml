@@ -1,0 +1,85 @@
+# A single-pod Instance retired by a scale-down whose drain takes a while: a
+# freeze comes and goes before the pod leaves rotation, two cadences are
+# re-tuned, and once the deletion is issued the Terminating pod reports Ready
+# again, switches its gate twice, loses its node's health and runs without
+# readiness past the grace; none of it moves the row, which is removed when
+# the pod is gone.
+scenario: delete-drain-retired-pod-observations-and-edits
+arrows:
+  - T-ready-scaledown
+  - T-delete-done
+cells:
+  - instance/Delete/Drain/spec.pauseFreeze/before
+  - instance/Delete/Drain/config.changed[scaleDownInterval]/before
+  - instance/Delete/Drain/config.changed[requeue]/before
+  - instance/Delete/Drain/pod.ready[source]/before
+  - instance/Delete/Drain/pod.servingOn[source]/before
+  - instance/Delete/Drain/pod.servingOff[source]/before
+  - instance/Delete/Drain/pod.nodeLost[UnreachableTaint]/before
+  - instance/Delete/Drain/pod.runningNotReady[source]/before
+initial:
+  spec:
+    replicas: 2
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+    stuckPodGrace: 1m
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+timeline:
+  - tick: 1
+    note: the operator halves the replica count, and the retired Instance is admitted into a Delete operation
+    events:
+      - spec.replicasDown: {to: 1}
+  - tick: 2
+    note: the operator sets the pause mode to Freeze; a scale-down runs under a pause in either mode and the drain goes on
+    events:
+      - spec.pauseFreeze: {}
+  - tick: 3
+    note: the Freeze pause is cleared and nothing changes
+    events:
+      - spec.unpause: {}
+  - tick: 4
+    note: the scale-down cadence is re-tuned; the next pass is asked for on the new cadence and nothing is written
+    events:
+      - config.changed[scaleDownInterval]: {config: {scaleDownRequeueInterval: 1m}}
+  - tick: 5
+    note: the requeue cadences are re-tuned and nothing is written
+    events:
+      - config.changed[requeue]: {config: {requeueOperation: 7s, requeueGate: 4s}}
+  - tick: 6
+    note: the retired Instance leaves rotation, so the wave deletes its pod, which its kubelet holds Terminating
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 7
+    note: the Terminating pod reports Ready again, which no drain reads
+    events:
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 8
+    note: the Terminating pod's serving gate flips on, which no drain reads
+    events:
+      - pod.servingOn[source]: {pod: {index: 1}}
+  - tick: 9
+    note: the serving gate flips off again and nothing changes
+    events:
+      - pod.servingOff[source]: {pod: {index: 1}}
+  - tick: 10
+    note: the node under the Terminating pod stops reporting; force delete is not configured, so the drain waits on
+    events:
+      - pod.nodeLost[UnreachableTaint]: {pod: {index: 1}}
+  - tick: 11
+    note: the Terminating pod runs without readiness past the grace; a Delete operation reads no readiness and nothing is written
+    events:
+      - pod.runningNotReady[source]: {pod: {index: 1}, slack: 1s}
+  - tick: 12
+    note: the kubelet finishes the drain, so the row is removed
+    events:
+      - pod.deleted[source]: {pod: {index: 1}}

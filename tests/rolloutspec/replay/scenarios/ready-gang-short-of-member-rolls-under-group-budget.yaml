@@ -1,0 +1,97 @@
+# Two leader+worker gangs roll by recreate under an unavailability budget
+# of one on both layers: the Component's own maxUnavailable and a rollout
+# group's budget, which the driver stands in for. The first gang is
+# recreated onto the new revision. While it rebuilds, the second gang's
+# worker is taken away by its node, so that gang serves nothing as a
+# whole: the group's serving count already carries it as the one Instance
+# unavailable, and its repair is left to the roll because the gang is off
+# the roll target. When the roll reaches it, its recreate takes nothing
+# further out of serving, so the group gate is not asked for it: the
+# gang is replaced onto the new revision and the roll finishes, instead
+# of holding on the budget its own outage already fills.
+scenario: ready-gang-short-of-member-rolls-under-group-budget
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/pod.deleted[source]/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "1"
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, ready: true, serving: true}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, ready: true, serving: true}
+timeline:
+  - tick: 1
+    note: both gangs serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the budget of one admits the first gang's recreate, whose leader leaves the serving gate, and holds the second gang
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the first gang's leader leaves rotation, so both of its members are deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: the first gang's members are gone, so it is rebuilt on version 2; the node under the second gang's worker takes the worker away, and the lost member is the roll's to replace, not a repair's, because the gang is off the roll target
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 5
+    note: the first gang's new members report Ready and its leader enters rotation, so the first gang promotes on version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: the roll reaches the second gang, which is already the one Instance out of the serving count, so the group gate is not asked and its recreate opens; its leader leaves the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: the second gang's leader leaves rotation, so it is deleted; the worker is already gone
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 8
+    note: the second gang's leader is gone, so the gang is rebuilt whole on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+  - tick: 9
+    note: the second gang's new members report Ready and its leader enters rotation, so it promotes on version 2 and the roll is complete
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 10
+    note: a quiet pass; both gangs serve version 2 and nothing is held
+    events:
+      - clock.advance: 5s

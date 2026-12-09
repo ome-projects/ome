@@ -1,0 +1,79 @@
+scenario: pd-three-analysis-rolled-back-after-the-first-split-canary-engine-pod-lost-s0
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Analysis/pod.canaryDeleted[primary]/before
+  - canary/Serving/Analysis/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  three engines and three decoders, each a single pod standing in for a gang
+  of one leader and one worker under a four-step canary (10, 30, 60 and 100
+  percent) with a metric gate at every step but the last; both sides are
+  pushed; the operator rolls back once the first split serves; the rejected
+  pods drain and the unit reads RolledBack; a pod of a canary gang of the
+  engine is deleted by hand while step 0 serves; the step keeps its weight
+  through the dip and the workload rebuilds the pod on the canary revision;
+  the stable revision serves every Instance at the end and the rejected
+  revision is recorded
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 3, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "30%", traffic: 30, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "60%", traffic: 60, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of three engines and three decoders, each a single pod standing in for a gang of one leader and one worker; the unit reads Stable with no run
+  - tick: 2
+    note: the templates change in one edit to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 2 Instances of the engine, 2 Instances of the decoder on the stable revision and stages the rest at 10 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (1 of the engine, 1 of the decoder on version 2); the split serves at 10 percent and the metric gate holds for a sample past its initial delay
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: a pod of the canary gang of engine Instance 2 is deleted by hand; the step keeps its weight through the dip and the workload rebuilds the pod on the canary revision at once
+    events:
+      - member.capacityLost[newRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 6
+    note: the rebuilt pod of engine Instance 2 is Ready on the canary revision and the Instance serves again
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 7
+    note: the operator rolls back once the first split serves; the rejection is recorded, the split goes back to the stable revision and the rejected pods drain
+    events:
+      - clock.advance: 10s
+      - verb.rollback[stableServes]
+  - tick: 8
+    note: the rejected pods are gone and the rows stand on the stable revision; the dispatch still reads the revert draining
+    events:
+      - pod.rejectedGone: {component: engine}
+      - pod.rejectedGone: {component: decoder}
+  - tick: 9
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the run closes RolledBack; the rejected revision is recorded and the stable revision serves everything
+    events:
+      - ctrl.resync

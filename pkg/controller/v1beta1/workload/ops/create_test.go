@@ -80,6 +80,8 @@ func gangPodCount(t *testing.T, f *gangRejectionFixture) int {
 // PodGroup callback wired, the create choke point itself is the gate —
 // the replacement gang gets no members and the pass reports no progress
 // rather than an error.
+//
+// Cells: instance/Update/GangSurgeTarget/gang.podGroup[OwnershipConflict]/before
 func TestGangSurgeCreate_BlockedPodGroupNameWithholdsMembers(t *testing.T) {
 	f := blockedGangFixture(t, workload.GangStateOwnershipConflict)
 
@@ -99,6 +101,8 @@ func TestGangSurgeCreate_BlockedPodGroupNameWithholdsMembers(t *testing.T) {
 // inline surge ensure reports the same collision as an error. That is
 // classified evidence about one row, so the pass defers instead of
 // taking every other Instance down with it.
+//
+// Cells: instance/Update/GangSurgeTarget/gang.podGroup[Terminating]/before
 func TestGangSurgeCreate_BlockedPodGroupEnsureDefersToEscalation(t *testing.T) {
 	f := blockedGangFixture(t, workload.GangStateTerminating)
 	f.deps.EnsureGangPodGroup = func(context.Context, workload.ReconcileInput, workload.ComponentPlan, workload.InstancePlan) (string, error) {
@@ -121,6 +125,8 @@ func TestGangSurgeCreate_BlockedPodGroupEnsureDefersToEscalation(t *testing.T) {
 // the states that make a name unusable. A group this owner controls and
 // can write gets its members, so the gate cannot quietly stall a healthy
 // surge.
+//
+// Cells: instance/Update/GangSurgeTarget/gang.podGroup[Deleted]/before
 func TestGangSurgeCreate_UnblockedGangStillCreates(t *testing.T) {
 	f := blockedGangFixture(t, workload.GangStateNone)
 
@@ -206,6 +212,8 @@ func persistCalls(calls []retryBlockCall) []retryBlockCall {
 // no pods, no status writes, no requeue (Held has no time bound), and
 // the operator warning stays the ONE emitted at the Held transition
 // (the writer's dedup); repeated denied passes add nothing.
+//
+// Cells: instance/Failed/gate.deny[Held]/before
 func TestCreate_RetryBlockHeld_DeniesFreshStart(t *testing.T) {
 	t0 := time.Now()
 	input, plan, tcr, calls, c, isvc := createGateFixture(t, t0, disposedFreshStart())
@@ -451,6 +459,8 @@ func pendingGangMemberLost(t *testing.T, t0 time.Time) (*workload.ReconcileInput
 // a member the row lost is held on the same record — nothing is created and
 // the row is not stamped — and the pass keeps its cadence because a row short
 // of its pod set has not converged.
+//
+// Cells: instance/Pending/gate.deny[Held]/before
 func TestCreate_RetryBlockHeld_DeniesMissingMemberRebuild(t *testing.T) {
 	t0 := time.Now()
 	input, plan, tcr, calls, c, isvc := pendingGangMemberLost(t, t0)
@@ -481,6 +491,8 @@ func TestCreate_RetryBlockHeld_DeniesMissingMemberRebuild(t *testing.T) {
 // TestCreate_RetryBlockReleased_RebuildsMissingMember: once the record
 // releases the revision the rebuild proceeds unchanged — the missing member
 // is created under a stamped Create attempt.
+//
+// Cells: instance/Pending/gate.deny[Held]/before
 func TestCreate_RetryBlockReleased_RebuildsMissingMember(t *testing.T) {
 	t0 := time.Now()
 	input, plan, tcr, _, c, isvc := pendingGangMemberLost(t, t0)
@@ -500,6 +512,8 @@ func TestCreate_RetryBlockReleased_RebuildsMissingMember(t *testing.T) {
 // TestCreate_RetryBlockBackoffNotDue_AllowsMissingMemberRebuild: the milder
 // states gate the opening of an attempt, not the pods of a row already
 // holding some. A not-yet-due Backoff therefore leaves the rebuild alone.
+//
+// Cells: instance/Pending/gate.deny[Held]/before
 func TestCreate_RetryBlockBackoffNotDue_AllowsMissingMemberRebuild(t *testing.T) {
 	t0 := time.Now()
 	input, plan, tcr, _, c, isvc := pendingGangMemberLost(t, t0)
@@ -521,6 +535,8 @@ func TestCreate_RetryBlockBackoffNotDue_AllowsMissingMemberRebuild(t *testing.T)
 // attempt's set — the pods it has yet to create are pods at the held revision
 // like any other. The attempt is left in place with no external wait
 // recorded, so its own deadline stays the backstop.
+//
+// Cells: instance/Create/CreatePods/gate.deny[Held]/before
 func TestCreate_RetryBlockHeld_DeniesRemainderOfInFlightAttempt(t *testing.T) {
 	t0 := time.Now()
 	input, _, tcr, calls, c, isvc := createGateFixture(t, t0, v1beta1.OMENativeInstanceStatus{
@@ -843,6 +859,8 @@ func siteInvalidError() error {
 // without an error (so the dispatcher's restart interval owns the retry,
 // not controller-runtime's escalating backoff) and record the quota as
 // the operation's waiting reason rather than failing the Instance.
+//
+// Cells: instance/Restart/Drain/api.quotaDenied/before
 func TestRestartPhaseB_QuotaExceeded_WaitsWithoutFailing(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := legacyISVCReadyAtIncarnation("llama-70b", "prod", 1)
@@ -890,6 +908,8 @@ func TestRestartPhaseB_QuotaExceeded_WaitsWithoutFailing(t *testing.T) {
 // clean and deposits the server's suggested delay on the pass pacing, so
 // the dispatcher's requeue is floored by it instead of the error path
 // escalating a backoff the server never asked for.
+//
+// Cells: instance/Update/Drain/api.throttled[TooManyRequests]/before
 func TestRecreatePhaseB_Throttled_HonorsServerDelay(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := legacyISVCReadyAtIncarnation("llama-70b", "prod", 1)
@@ -973,6 +993,8 @@ func recreatePhaseBFixture(t *testing.T) (client.Client, *v1beta1.InferenceServi
 // wait, not a failure: the pass ends clean and the quota lands as the
 // operation's waiting token, which is what parks the deadline clock
 // while the namespace has no room.
+//
+// Cells: instance/Update/Drain/api.quotaDenied/before
 func TestRecreatePhaseB_QuotaExceeded_WaitsWithoutFailing(t *testing.T) {
 	base, isvc, input, tcr, targetSpec := recreatePhaseBFixture(t)
 	c := rejectPodCreates(t, base, siteQuotaError())
@@ -1000,6 +1022,8 @@ func TestRecreatePhaseB_QuotaExceeded_WaitsWithoutFailing(t *testing.T) {
 // about the revision, so the attempt ends with the revision blamed; a
 // terminating namespace ends it with the revision blameless, since no
 // corrected pod spec would be admitted either.
+//
+// Cells: instance/Update/Drain/api.invalid/before, instance/Update/Drain/api.namespaceTerminating/before
 func TestRecreatePhaseB_RejectionDispositions(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -1056,6 +1080,8 @@ func TestRecreatePhaseB_RejectionDispositions(t *testing.T) {
 // TestSurgeCreate_QuotaExceeded_WaitsWithoutFailing: the per-pod surge's
 // Phase 1 create is quota-blocked. The source stays serving and the
 // rollout waits with its clock parked — it must not surface an error.
+//
+// Cells: instance/Update/Surge/api.quotaDenied/before
 func TestSurgeCreate_QuotaExceeded_WaitsWithoutFailing(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := surgeISVCReady("llama-70b", "prod", 1)
@@ -1161,6 +1187,8 @@ func gangSurgeRejectionFixture(t *testing.T) (workload.ReconcileInput, *terminal
 // and deadline govern the rollout while the pods are created under the
 // surge index. The test drives the two readers that consume it (the
 // deadline park, the escalation skip) to prove the source is held.
+//
+// Cells: instance/Update/GangSurgeTarget/api.quotaDenied/before
 func TestGangSurgeCreate_QuotaExceeded_WaitsWithoutFailing(t *testing.T) {
 	input, store, surgeIndex, revision := gangSurgeRejectionFixture(t)
 	base := legacyNewFakeClient(t)
@@ -1293,6 +1321,8 @@ func restartPhaseBRow() v1beta1.OMENativeInstanceStatus {
 // them the same way — a 422 is permanent and ends the attempt with the
 // revision blamed, a terminating namespace ends it with the revision
 // blameless, and a 429 is pacing that writes nothing at all.
+//
+// Cells: instance/Restart/Drain/api.invalid/before, instance/Restart/Drain/api.namespaceTerminating/before, instance/Restart/Drain/api.throttled[TooManyRequests]/before
 func TestRestartPhaseB_RejectionDispositions(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -1391,6 +1421,8 @@ func gangNamespaceTerminatingError(name string) error {
 // first rejection rather than idling it to the deadline, and they differ
 // only in whether a revision is to blame. A 429 is neither: it is pacing,
 // and it writes nothing at all.
+//
+// Cells: instance/Update/GangSurgeTarget/api.invalid/before, instance/Update/GangSurgeTarget/api.namespaceTerminating/before, instance/Update/GangSurgeTarget/api.throttled[TooManyRequests]/before
 func TestGangSurgeCreate_RejectionDispositions(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -2088,6 +2120,8 @@ func requireRenderedAt(t *testing.T, pod *corev1.Pod, rev *appsv1.ControllerRevi
 // template, stamped with that revision, so the Instance never holds two
 // revisions. The attempt pins the revision it renders and starts on that
 // revision's RetryBlock, and the row keeps the revision it runs.
+//
+// Cells: instance/Ready/pod.deleted[source]/before
 func TestCreate_MemberRefillKeepsTheRunningRevision(t *testing.T) {
 	f := newRefillFixture(t, time.Now(), v1beta1.OMENativeInstanceStatus{
 		Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady,
@@ -2122,6 +2156,8 @@ func TestCreate_MemberRefillKeepsTheRunningRevision(t *testing.T) {
 // the dead pod and commits the attempt pinned to the running revision; the
 // next pass, reading that pin, renders the worker at the running revision
 // although the roll target has not changed.
+//
+// Cells: instance/Ready/pod.phaseTerminal[Succeeded]/before, instance/Create/CreatePods/pod.phaseTerminal[Succeeded]/after@T-create-recycle-terminal
 func TestCreate_MemberRefillAfterTheRecycleKeepsTheRunningRevision(t *testing.T) {
 	f := newRefillFixture(t, time.Now(), v1beta1.OMENativeInstanceStatus{
 		Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady,
@@ -2151,6 +2187,8 @@ func TestCreate_MemberRefillAfterTheRecycleKeepsTheRunningRevision(t *testing.T)
 // member refilled at the revision the Instance runs. A Held block on the
 // running revision does deny the refill: the pod would be one more at a
 // revision the block holds, and the row is left unstamped.
+//
+// Cells: instance/Ready/gate.deny[Held]/before
 func TestCreate_MemberRefillAnswersToTheRunningRevisionsBlock(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -2193,6 +2231,8 @@ func TestCreate_MemberRefillAnswersToTheRunningRevisionsBlock(t *testing.T) {
 // nothing: rendering the current template under that revision's label would
 // put a pod of the target inside an Instance of the running revision. The
 // attempt stays open on the pin and the row says why.
+//
+// Cells: instance/Ready/api.notFound/before
 func TestCreate_MemberRefillHoldsWhenTheRunningRevisionIsGone(t *testing.T) {
 	f := newRefillFixture(t, time.Now(), v1beta1.OMENativeInstanceStatus{
 		Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstanceReady,
@@ -2222,6 +2262,8 @@ func TestCreate_MemberRefillHoldsWhenTheRunningRevisionIsGone(t *testing.T) {
 
 // An Instance with no row at all renders the roll target: a first
 // materialization has no revision of its own to keep.
+//
+// Cells: instance/Empty/spec.replicasUp/before
 func TestCreate_FirstMaterializationRendersTheTarget(t *testing.T) {
 	input, _, target, _, c, isvc := createGateFixture(t, time.Now())
 	plan := legacyMultiPodComponentPlan(workload.UpdateStrategySurgeThenDrain)
@@ -2247,6 +2289,8 @@ func TestCreate_FirstMaterializationRendersTheTarget(t *testing.T) {
 // A row demoted for losing every pod still records the revision it ran, but
 // serves nothing: its rebuild renders the roll target as a unit, with no pod
 // set torn down for it, and the row keeps its record until the promote.
+//
+// Cells: instance/Pending/spec.revision/before
 func TestCreate_PodlessDemotedRowRendersTheTarget(t *testing.T) {
 	f := newRefillFixture(t, time.Now(), v1beta1.OMENativeInstanceStatus{
 		Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstancePending,
@@ -2274,6 +2318,8 @@ func TestCreate_PodlessDemotedRowRendersTheTarget(t *testing.T) {
 // the last attempt did, and the Instance would stay down until the roll
 // moves. A target whose backoff is due is one the roll can start on, and
 // the rebuild renders it as before.
+//
+// Cells: instance/Ready/pod.deleted[source]/before, instance/Pending/spec.revision/before
 func TestCreate_PodlessRowUnderAHeldRollRendersItsRevision(t *testing.T) {
 	now := time.Now()
 	at := func(d time.Duration) *metav1.Time { return ptr.To(metav1.NewTime(now.Add(d))) }
@@ -2331,6 +2377,8 @@ func planGateHolds() (bool, workload.RolloutHoldGate, string) {
 // from the stored template, and the passes after neither retire the attempt
 // onto the held target nor build a pod there. Once the gate admits a start,
 // the refill in flight, nothing of it up, is retired onto the target.
+//
+// Cells: instance/Pending/spec.revision/before, instance/Create/CreatePods/spec.revision/before
 func TestCreate_PodlessRowUnderAHeldPlanGateKeepsItsRevisionAcrossPasses(t *testing.T) {
 	f := newRefillFixture(t, time.Now(), v1beta1.OMENativeInstanceStatus{
 		Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstancePending,
@@ -2382,6 +2430,8 @@ func TestCreate_PodlessRowUnderAHeldPlanGateKeepsItsRevisionAcrossPasses(t *test
 // the same row renders the roll target under that record; a Failed row
 // whose attempt was disposed follows the same rule, and so does a held
 // attempt whose pods are gone, in either phase its pods last gave it.
+//
+// Cells: instance/Pending/spec.revision/before, instance/Pending/spec.partition/before, instance/Failed/spec.partition/before, instance/Update/Parked/spec.partition/before, instance/Failed/Parked/pod.deleted[source]/before
 func TestCreate_PodlessHeldRowKeepsItsRevision(t *testing.T) {
 	t0 := time.Now()
 	for _, tc := range []struct {
@@ -2484,6 +2534,8 @@ func TestCreate_PodlessHeldRowKeepsItsRevision(t *testing.T) {
 // Two Instances that lost every pod under a canary step holding one of them
 // come back on different revisions in one pass: the held Instance on the
 // revision it ran, the Instance the step promoted on the roll target.
+//
+// Cells: instance/Pending/spec.partition/before
 func TestCreate_PodlessRowsRebuildOnTheirSideOfTheCanaryStep(t *testing.T) {
 	input, _, target, _, c, isvc := createGateFixture(t, time.Now(),
 		v1beta1.OMENativeInstanceStatus{Index: 0, Incarnation: 1, Phase: v1beta1.OMENativeInstancePending, RunningRevision: runningRevisionName},
@@ -2603,6 +2655,8 @@ func (f *stepStableSideFixture) requireGangRenderedAt(t *testing.T, rev *appsv1.
 // as its target and starts on that revision's retry record. The share of the fleet on the
 // canary revision then stays what the step set, and the step's roll, not the
 // Create pass, moves the Instance onto the target.
+//
+// Cells: instance/Empty/spec.partition/before, instance/Empty/spec.replicasUp/before, instance/Failed/spec.partition/before
 func TestCreate_FirstMaterializationUnderACanaryStepJoinsTheStableSide(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -2642,6 +2696,8 @@ func TestCreate_FirstMaterializationUnderACanaryStepJoinsTheStableSide(t *testin
 // which is no step; under a step that released the Component; before the
 // Component has promoted any revision; and while the roll returns to the
 // revision the status reports as current.
+//
+// Cells: instance/Empty/spec.partition/before, instance/Empty/spec.replicasUp/before
 func TestCreate_FirstMaterializationRendersTheTargetWithNoStepStableSide(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -2684,6 +2740,8 @@ func TestCreate_FirstMaterializationRendersTheTargetWithNoStepStableSide(t *test
 // pass finishes while the step holds the Component: its pods are rendered under
 // the same operation. Once the step releases the Component the attempt is
 // retired into a fresh one at the roll target, as any attempt off the target.
+//
+// Cells: instance/Create/CreatePods/spec.partition/before, instance/Create/CreatePods/spec.revision/before
 func TestCreate_StableSideAttemptFinishesWhileTheStepHoldsAndIsRetiredOnRelease(t *testing.T) {
 	now := time.Now()
 	committed := func() v1beta1.OMENativeInstanceStatus {
@@ -2763,6 +2821,8 @@ func TestCreateFreshStart_StoppedAttemptIsAFreshStart(t *testing.T) {
 // name is still foreign or free again: no member is built, nothing is
 // written and no wake-up is asked for. The row waits for the reset
 // mailbox or a corrective revision.
+//
+// Cells: instance/Failed/Create/gang.podGroup[Deleted]/before, instance/Failed/Create/ctrl.resync/before
 func TestCreate_AttemptEndedByTheGangVerdictIsLeftAlone(t *testing.T) {
 	t0 := time.Now()
 	ended := disposedFreshStart()
@@ -2815,6 +2875,8 @@ func gangObservationsFor(idx int32, state workload.GangState) *workload.GangObse
 // returns to rotation: with PodReady already folded the row promotes in the
 // same pass, and without it the row waits on the promote bar with its pod
 // routable again.
+//
+// Cells: instance/Failed/spec.revision/before
 func TestCreate_PutsASourceBackIntoServiceByLiftingTheDrainHoldItsSurgeLeft(t *testing.T) {
 	const running = "llama-70b-engine-rev-v1hash"
 	for _, tc := range []struct {
@@ -2870,6 +2932,8 @@ func TestCreate_PutsASourceBackIntoServiceByLiftingTheDrainHoldItsSurgeLeft(t *t
 // rows as they are and writes nothing on their pods. Two shapes, the
 // source serving under its pin in both: the surge still coming up, and the
 // surge stamped Failed by the scheduler grace.
+//
+// Cells: instance/Migrate/CreateSurge/spec.policyTuning[migrationPolicy]/before, instance/Migrate/SurgeTarget/spec.policyTuning[migrationPolicy]/before, instance/Failed/MigrateTarget/spec.policyTuning[migrationPolicy]/before
 func TestCreate_MigrationPairStandsUnderModeNever(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -2930,6 +2994,8 @@ func TestCreate_MigrationPairStandsUnderModeNever(t *testing.T) {
 }
 
 // A refill can choose a different width after the plan has sized the group.
+//
+// Cells: instance/Pending/spec.gangWidth[shrink]/before, instance/Update/Drain/spec.gangWidth[shrink]/before
 func TestCreateMissingPods_SizesTheGangsGroupForTheSetItCreates(t *testing.T) {
 	const plannedKey = "topology.example.com/planned"
 	const groupKey = "topology.example.com/group"
@@ -3185,6 +3251,8 @@ func TestCreate_RevisionVerificationIgnoresTheInactiveSurgePod(t *testing.T) {
 // on the revision it records. A Failed row the roll may take is the roll's,
 // one that keeps a target toward the roll is a failed surge source the roll
 // holds on, and one that keeps an operation is its owner's.
+//
+// Cells: instance/Failed/spec.partition/before, instance/Failed/pod.containersReady[source]/before
 func TestSurgeFreeIndex_AFailedRowJoinsTheFreshScopeOnTheTargetOrUnderTheHold(t *testing.T) {
 	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "svc-engine-target"}}
 	failed := func(rev, kept string, op *workload.InstanceOperation) workload.InstanceStatus {

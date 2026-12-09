@@ -1,0 +1,75 @@
+scenario: kept-competitor-service-two-pods-in-place-push-no-group
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  Two engine gangs of a leader and one worker serve version 1 with no
+  rollout group. The engine side rolls under InPlaceIfPossible with maxSurge 0 and
+  maxUnavailable 1. The operator pushes version 2 by pod annotation. The run
+  layer opens nothing and records no event. The engine side rolls one gang at
+  a time: each gang leaves service, is built again on version 2 and serves it
+  before the next gang moves, so one gang serves throughout. Intent: with no
+  rollout group no run opens and no group event is recorded, while the side's
+  own budget of one down holds every tick. The stand-in models every worker
+  of each gang. The member steps are the lane's drawing of the roll: this
+  walk holds the missing event, the workers and the budget row, and no
+  mechanics of the push.
+initial:
+  replicas:
+    engine:
+      nodeName: node-a
+      headlessEndpoints: true
+  service:
+    components:
+      engine: {replicas: 2, workers: 1, image: registry.example.com/runtime:v1, updateStrategy: {type: InPlaceIfPossible, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 2 engine gangs serve version 1 and nothing rolls."
+  - tick: 2
+    note: "The operator pushes version 2 by pod annotation on the engine template alone; the replica spec moves."
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2}}}
+  - tick: 3
+    note: "With no rollout group the run layer opens nothing and records nothing; the replica rolls under its own budget and the service only publishes what it reports."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Gang 0 leaves service, is deleted and is built again on version 2. The other gang serves alone."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "16 s later the rebuilt gang 0 reports Ready and serves version 2, past the 15 s startup wait."
+    events:
+      - clock.advance: 16s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 6
+    note: "Gang 1 leaves service, is deleted and is built again on version 2. The other gang serves alone."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 7
+    note: "16 s later the rebuilt gang 1 reports Ready and serves version 2, past the 15 s startup wait."
+    events:
+      - clock.advance: 16s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 8
+    note: "The engine replica promotes version 2. Nothing is held."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 9
+    note: "A quiet pass after the promotion changes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "A resync finds every replica settled on version 2; the run layer records nothing without a group."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

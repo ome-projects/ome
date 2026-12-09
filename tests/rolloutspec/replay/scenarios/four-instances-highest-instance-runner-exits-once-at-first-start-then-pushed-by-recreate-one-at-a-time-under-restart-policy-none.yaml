@@ -1,0 +1,153 @@
+scenario: four-instances-highest-instance-runner-exits-once-at-first-start-then-pushed-by-recreate-one-at-a-time-under-restart-policy-none
+cells:
+  - instance/Create/CreatePods/pod.containerRestart/before
+  - instance/Ready/spec.revision/before
+intentional: >-
+  four single-pod Instances come up on version 1 under restart policy None,
+  which leaves a restarting runner to its kubelet and rebuilds a pod only once
+  it is out of service past the grace or gone; the pod of Instance 3 exits
+  once during its first start, before it was ever Ready, and the kubelet
+  starts it again; once every Instance serves, the operator pushes version 2
+  and the roll lands it drain first, one Instance at a time; no repair opens
+  for a runner the kubelet restarted: no RestartTriggered event names the
+  Instance and its pod keeps its identity; nothing escalates the Instance to
+  Failed or holds it; every Instance ends Ready and serving on version 2,
+  every row Ready with no operation open, no pod left mid-deletion and the
+  live pods never over the ceiling
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: "the Component is created: the engine opens a Create attempt on each of the four Instances and creates their pods; the engine creates the pod of Instance 0; the engine creates the pod of Instance 1; the engine creates the pod of Instance 2; the engine creates the pod of Instance 3"
+    events:
+      - clock.advance: 5s
+  - tick: 2
+    note: "the pod of Instance 0 reports Ready and enters rotation; the pod of Instance 1 reports Ready and enters rotation; the pod of Instance 2 reports Ready and enters rotation; the pod of Instance 3 comes up and its runner exits once before it is Ready; the kubelet starts it again; the other pods report Ready; Instance 0 promotes; Instance 1 promotes; Instance 2 promotes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - pod.containersReady[source]: {pod: {index: 3}}
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+  - tick: 3
+    note: "the restarted runner of Instance 3 reports Ready and the pod enters rotation; Instance 3 promotes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 4
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "the operator pushes version 2; the roll takes Instance 0 by recreate; the engine takes Instance 0 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: v2}}
+  - tick: 6
+    note: "the pod of Instance 0 leaves rotation; the engine deletes the pod of Instance 0"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "the old pod of Instance 0 is gone; the engine creates the pod of Instance 0"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 8
+    note: "the pod of Instance 0 reports Ready and enters rotation; Instance 0 promotes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 9
+    note: "the roll takes Instance 1 by recreate; the engine takes Instance 1 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "the pod of Instance 1 leaves rotation; the engine deletes the pod of Instance 1"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 11
+    note: "the old pod of Instance 1 is gone; the engine creates the pod of Instance 1"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 12
+    note: "the pod of Instance 1 reports Ready and enters rotation; Instance 1 promotes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 13
+    note: "the roll takes Instance 2 by recreate; the engine takes Instance 2 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "the pod of Instance 2 leaves rotation; the engine deletes the pod of Instance 2"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 15
+    note: "the old pod of Instance 2 is gone; the engine creates the pod of Instance 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 16
+    note: "the pod of Instance 2 reports Ready and enters rotation; Instance 2 promotes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 17
+    note: "the roll takes Instance 3 by recreate; the engine takes Instance 3 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: "the pod of Instance 3 leaves rotation; the engine deletes the pod of Instance 3"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 19
+    note: "the old pod of Instance 3 is gone; the engine creates the pod of Instance 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 20
+    note: "the pod of Instance 3 reports Ready and enters rotation; Instance 3 promotes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 21
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    note: "every Instance serves version 2; a quiet minute passes and nothing is rebuilt again"
+    events:
+      - clock.advance: 1m
+  - tick: 23
+    note: "a further pass changes nothing: every row Ready with no operation open and no hold"
+    events:
+      - clock.advance: 5s

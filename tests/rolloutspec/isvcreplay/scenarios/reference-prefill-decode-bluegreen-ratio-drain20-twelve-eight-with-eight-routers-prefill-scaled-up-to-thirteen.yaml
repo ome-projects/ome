@@ -1,0 +1,49 @@
+scenario: reference-prefill-decode-bluegreen-ratio-drain20-twelve-eight-with-eight-routers-prefill-scaled-up-to-thirteen
+cells:
+  - coordination/Idle/spec.replicas[up]/before
+intentional: >-
+  a reference shape seen whole: 12 prefill Instances drain-first at
+  maxUnavailable 20%, 8 decode Instances drain-first at maxUnavailable 20%, 8
+  router Instances surging at maxSurge 1; the prefill and decode sides roll in
+  one blueGreen group that keeps their ratio within 20 percent; the engine
+  side is scaled from 12 to 13 at steady state; the new Instance comes up on
+  the running revision and the others keep their pods; no side falls below its
+  serving minimum and no side runs more pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+      router: {replicas: 8, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 12 prefill, 8 decode, 8 router pods serve version 1; the group reads Idle
+  - tick: 2
+    note: the operator scales the prefill side from 12 to 13 at steady state; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - spec.replicas[up]: {component: engine, to: 13}
+  - tick: 3
+    note: prefill Instance 12 is created and its pod starts; the run opens and records the plan; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 12}
+  - tick: 4
+    note: the pods started last pass are still coming up; the group reads Idle
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: the pod of prefill Instance 12 is Ready; it stands on the running revision; the run closes Completed; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 12}
+  - tick: 6
+    note: a quiet pass on the settled service; the group reads Idle
+    events:
+      - clock.advance: 5s

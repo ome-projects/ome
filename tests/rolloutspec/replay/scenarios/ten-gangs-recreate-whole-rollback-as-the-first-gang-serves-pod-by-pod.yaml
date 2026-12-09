@@ -1,0 +1,302 @@
+scenario: ten-gangs-recreate-whole-rollback-as-the-first-gang-serves-pod-by-pod
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+intentional: >-
+  a reference shape: 10 gangs of a leader and one worker, drain-first at
+  maxUnavailable 100%; version 2 is pushed and the starting revision is
+  re-applied on the pass the first gang reports Ready on version 2, while the
+  other gangs are at different steps of their roll; the kubelet reports one
+  pod at a time: on a tick one deleted pod is gone (the lowest first) and the
+  containers of one new pod pass readiness (the highest first); a pod reports
+  Ready and enters rotation on the pass after the engine gives it the serving
+  gate, as the kubelet holds Ready back until that gate is set; a gang gets
+  the gate once the containers of its last pod pass readiness; the Service
+  drops a pod one pass later than the pass after its serving gate goes off;
+  the pods that enter rotation on the pass of the rollback are the exception,
+  and the Service drops them on the pass after their serving gate goes off;
+  every Instance ends on version 1 with no pod of version 2 left; restart
+  policy RecreateInstanceOnPodRestart; the surge ceiling and the serving
+  minimum hold through the whole walk
+initial:
+  spec:
+    replicas: 10
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "100%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-w0}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-w0}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-w0}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3-w0}
+    - {index: 4, runner: leader, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 4, runner: worker, ready: true, serving: true, node: node-4-w0}
+    - {index: 5, runner: leader, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 5, runner: worker, ready: true, serving: true, node: node-5-w0}
+    - {index: 6, runner: leader, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 6, runner: worker, ready: true, serving: true, node: node-6-w0}
+    - {index: 7, runner: leader, ready: true, serving: true, routed: true, node: node-7}
+    - {index: 7, runner: worker, ready: true, serving: true, node: node-7-w0}
+    - {index: 8, runner: leader, ready: true, serving: true, routed: true, node: node-8}
+    - {index: 8, runner: worker, ready: true, serving: true, node: node-8-w0}
+    - {index: 9, runner: leader, ready: true, serving: true, routed: true, node: node-9}
+    - {index: 9, runner: worker, ready: true, serving: true, node: node-9-w0}
+timeline:
+  - tick: 1
+    note: 10 gangs serve version 1; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: version 2 is pushed; the engine takes gangs 0, 1, 2, 3, 4, 5, 6, 7, 8 and 9 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the version 1 leaders of gangs 0, 1, 2, 3, 4, 5, 6, 7, 8 and 9 the engine took out of the serving gate stay in rotation for one more pass
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the version 1 leaders of gangs 0, 1, 2, 3, 4, 5, 6, 7, 8 and 9 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 3, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 4, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 5, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 6, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 7, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 8, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 9, runner: leader}}
+  - tick: 5
+    note: the version 1 leader of gang 0 the engine deleted is gone; 19 more deleted pods are still listed while they stop
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: the version 1 worker of gang 0 the engine deleted is gone; 18 more deleted pods are still listed while they stop; the engine creates pods for gang 0
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 7
+    note: the version 1 leader of gang 1 the engine deleted is gone; 17 more deleted pods are still listed while they stop; the containers of the version 2 worker of gang 0 pass readiness; one more pod has not passed readiness yet
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 8
+    note: the version 1 worker of gang 1 the engine deleted is gone; 16 more deleted pods are still listed while they stop; the containers of the version 2 leader of gang 0 pass readiness; the engine creates pods for gang 1
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+  - tick: 9
+    note: "the first gang that holds the serving gate reports Ready on this pass, and the operator re-applies the starting revision: every Instance is to end on version 1 with no pod of version 2 left; the version 1 leader of gang 2 the engine deleted is gone; 15 more deleted pods are still listed while they stop; the containers of the version 2 worker of gang 1 pass readiness; one more pod has not passed readiness yet; the pods of gang 0 hold the serving gate, so they report Ready and the leader enters rotation; the engine takes gang 0 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v1}
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+  - tick: 10
+    note: the version 2 leader of gang 1 the engine deleted is gone; 16 more deleted pods are still listed while they stop; the version 2 leader of gang 0 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: the version 2 leader of gang 0 the engine deleted is gone; 17 more deleted pods are still listed while they stop
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 12
+    note: the version 2 worker of gang 0 the engine deleted is gone; 16 more deleted pods are still listed while they stop; the engine creates pods for gang 0
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 13
+    note: the version 2 worker of gang 1 the engine deleted is gone; 15 more deleted pods are still listed while they stop; the containers of the version 1 worker of gang 0 pass readiness; one more pod has not passed readiness yet; the engine creates pods for gang 1
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 14
+    note: the version 1 worker of gang 2 the engine deleted is gone; 14 more deleted pods are still listed while they stop; the containers of the version 1 worker of gang 1 pass readiness; 2 more pods have not passed readiness yet; the engine creates pods for gang 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+  - tick: 15
+    note: the version 1 leader of gang 3 the engine deleted is gone; 13 more deleted pods are still listed while they stop; the containers of the version 1 worker of gang 2 pass readiness; 3 more pods have not passed readiness yet
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 2, runner: worker}}
+  - tick: 16
+    note: the version 1 worker of gang 3 the engine deleted is gone; 12 more deleted pods are still listed while they stop; the containers of the version 1 leader of gang 2 pass readiness; 2 more pods have not passed readiness yet; the engine creates pods for gang 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 2, runner: leader}}
+  - tick: 17
+    note: the version 1 leader of gang 4 the engine deleted is gone; 11 more deleted pods are still listed while they stop; the containers of the version 1 worker of gang 3 pass readiness; 3 more pods have not passed readiness yet; the pods of gang 2 hold the serving gate, so they report Ready and the leader enters rotation; the engine marks gang 2 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 3, runner: worker}}
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+  - tick: 18
+    note: the version 1 worker of gang 4 the engine deleted is gone; 10 more deleted pods are still listed while they stop; the containers of the version 1 leader of gang 3 pass readiness; 2 more pods have not passed readiness yet; the engine creates pods for gang 4
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 3, runner: leader}}
+  - tick: 19
+    note: the version 1 leader of gang 5 the engine deleted is gone; 9 more deleted pods are still listed while they stop; the containers of the version 1 worker of gang 4 pass readiness; 3 more pods have not passed readiness yet; the pods of gang 3 hold the serving gate, so they report Ready and the leader enters rotation; the engine marks gang 3 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 4, runner: worker}}
+      - pod.ready[source]: {pod: {index: 3, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 3, runner: leader}}
+      - pod.ready[source]: {pod: {index: 3, runner: worker}}
+  - tick: 20
+    note: the version 1 worker of gang 5 the engine deleted is gone; 8 more deleted pods are still listed while they stop; the containers of the version 1 leader of gang 4 pass readiness; 2 more pods have not passed readiness yet; the engine creates pods for gang 5
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 4, runner: leader}}
+  - tick: 21
+    note: the version 1 leader of gang 6 the engine deleted is gone; 7 more deleted pods are still listed while they stop; the containers of the version 1 worker of gang 5 pass readiness; 3 more pods have not passed readiness yet; the pods of gang 4 hold the serving gate, so they report Ready and the leader enters rotation; the engine marks gang 4 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 5, runner: worker}}
+      - pod.ready[source]: {pod: {index: 4, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 4, runner: leader}}
+      - pod.ready[source]: {pod: {index: 4, runner: worker}}
+  - tick: 22
+    note: the version 1 worker of gang 6 the engine deleted is gone; 6 more deleted pods are still listed while they stop; the containers of the version 1 leader of gang 5 pass readiness; 2 more pods have not passed readiness yet; the engine creates pods for gang 6
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 5, runner: leader}}
+  - tick: 23
+    note: the version 1 leader of gang 7 the engine deleted is gone; 5 more deleted pods are still listed while they stop; the containers of the version 1 worker of gang 6 pass readiness; 3 more pods have not passed readiness yet; the pods of gang 5 hold the serving gate, so they report Ready and the leader enters rotation; the engine marks gang 5 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 7, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 6, runner: worker}}
+      - pod.ready[source]: {pod: {index: 5, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 5, runner: leader}}
+      - pod.ready[source]: {pod: {index: 5, runner: worker}}
+  - tick: 24
+    note: the version 1 worker of gang 7 the engine deleted is gone; 4 more deleted pods are still listed while they stop; the containers of the version 1 leader of gang 6 pass readiness; 2 more pods have not passed readiness yet; the engine creates pods for gang 7
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 7, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 6, runner: leader}}
+  - tick: 25
+    note: the version 1 leader of gang 8 the engine deleted is gone; 3 more deleted pods are still listed while they stop; the containers of the version 1 worker of gang 7 pass readiness; 3 more pods have not passed readiness yet; the pods of gang 6 hold the serving gate, so they report Ready and the leader enters rotation; the engine marks gang 6 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 8, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 7, runner: worker}}
+      - pod.ready[source]: {pod: {index: 6, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 6, runner: leader}}
+      - pod.ready[source]: {pod: {index: 6, runner: worker}}
+  - tick: 26
+    note: the version 1 worker of gang 8 the engine deleted is gone; 2 more deleted pods are still listed while they stop; the containers of the version 1 leader of gang 7 pass readiness; 2 more pods have not passed readiness yet; the engine creates pods for gang 8
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 8, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 7, runner: leader}}
+  - tick: 27
+    note: the version 1 leader of gang 9 the engine deleted is gone; one more deleted pod is still listed while it stops; the containers of the version 1 worker of gang 8 pass readiness; 3 more pods have not passed readiness yet; the pods of gang 7 hold the serving gate, so they report Ready and the leader enters rotation; the engine marks gang 7 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 9, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 8, runner: worker}}
+      - pod.ready[source]: {pod: {index: 7, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 7, runner: leader}}
+      - pod.ready[source]: {pod: {index: 7, runner: worker}}
+  - tick: 28
+    note: the version 1 worker of gang 9 the engine deleted is gone; the containers of the version 1 leader of gang 8 pass readiness; 2 more pods have not passed readiness yet; the engine creates pods for gang 9
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 9, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 8, runner: leader}}
+  - tick: 29
+    note: the containers of the version 1 worker of gang 9 pass readiness; 3 more pods have not passed readiness yet; the pods of gang 8 hold the serving gate, so they report Ready and the leader enters rotation; the engine marks gang 8 Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 9, runner: worker}}
+      - pod.ready[source]: {pod: {index: 8, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 8, runner: leader}}
+      - pod.ready[source]: {pod: {index: 8, runner: worker}}
+  - tick: 30
+    note: the containers of the version 1 leader of gang 9 pass readiness; 2 more pods have not passed readiness yet
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 9, runner: leader}}
+  - tick: 31
+    note: the containers of the version 1 leader of gang 1 pass readiness; one more pod has not passed readiness yet; the pods of gang 9 hold the serving gate, so they report Ready and the leader enters rotation; the engine marks gang 9 Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 9, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 9, runner: leader}}
+      - pod.ready[source]: {pod: {index: 9, runner: worker}}
+  - tick: 32
+    note: the containers of the version 1 leader of gang 0 pass readiness; the pods of gang 1 hold the serving gate, so they report Ready and the leader enters rotation; the engine marks gang 1 Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+  - tick: 33
+    note: the pods of gang 0 hold the serving gate, so they report Ready and the leader enters rotation; the engine marks gang 0 Ready
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+  - tick: 34
+    note: a quiet pass; every gang is back on version 1 serving, no pod of version 2 is left and nothing is held
+    events:
+      - clock.advance: 5s

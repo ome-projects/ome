@@ -1,0 +1,453 @@
+# Cells for Adopted: a run pinned around a canary unit whose ladder or
+# revert was already in flight with no pin. The pass that opens it reports
+# Adopted and binds the unit's record without a reset; from then on the run
+# is judged exactly as an Open one, except that a unit adopted mid-revert
+# was pinned at its rejected revision so its revert closes the run
+# RolledBack (observe.go canaryMidFlight, unitLadderInFlight,
+# revertInFlight; rolloutrun.go openRun, closedOutcome).
+cells:
+- state: Adopted
+  event: spec.revision
+  variants: [new]
+  windows: [before]
+  outcome: transition
+  to: Open
+  guard: "A member has a fresh target outside the recorded and rejected revisions. Every replica is fresh, the plan composes, and the condition for newOverAFinishedRoll is false."
+  note: "an adopted run retargets like a fresh one: it closes Superseded and a fresh run opens under a new RunID; the adopted unit, whose targets moved, is reset by BindRun to step zero and its ladder restarts. A plan that no longer composes parks instead (T-adopted-retarget-park); the close is flushed at once in either case, and its event says what follows it"
+  invariants: [one.active.run, decision.reads.live.replicas]
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunRetargetsAndTheNextPassFindsTheFreshPin/Adopted/new], kind: [], replay: [adopted-run-retargets-to-a-plan-that-cannot-compose]}
+  status: decided
+- state: Adopted
+  event: spec.revision
+  variants: [newOverAFinishedRoll]
+  windows: [before]
+  outcome: transition
+  to: Closed
+  guard: "Every canary has passed its last step without a failure or rollback. Every member has promoted the revision recorded by the run."
+  note: "OME records the completed run and its revisions. On the next pass it opens a run for the new target using the promoted revisions as fallbacks."
+  invariants: [one.active.run, decision.reads.live.replicas]
+  placement: unit
+  coverage: {cluster: [], unit: [TestAnAdoptedRunOverAFinishedRollClosesCompletedOnAPush], kind: []}
+  status: decided
+- state: Adopted
+  event: spec.revision
+  variants: [newOverAFinishedRoll]
+  windows: [boundary, after]
+  outcome: ignore
+  note: "A push that arrives after the read is handled on the next pass."
+  placement: unit
+  coverage: {cluster: [], unit: [TestAnAdoptedRunOverAFinishedRollClosesCompletedOnAPush], kind: []}
+  status: decided
+- state: Adopted
+  event: spec.revision
+  variants: [new]
+  windows: [boundary, after]
+  outcome: ignore
+  note: "the superseding pin is in memory from one live read; a target that moves again is the next pass's retarget against that pin"
+  placement: unit
+  coverage: {cluster: [], unit: [TestATargetThatMovesAfterTheReadIsTheNextPassesRetarget/Adopted, TestAPinnedRunRetargetsAndTheNextPassFindsTheFreshPin/Adopted/new], kind: []}
+  status: decided
+- state: Adopted
+  event: spec.revision
+  variants: [revert]
+  windows: [before]
+  outcome: transition
+  to: Open
+  guard: "the target returned to the revision the member's Instances run while some still trail it"
+  note: "a revert of an adopted unit closes the run Superseded and reopens toward the restored revision while Instances trail it; with nothing trailing the close settles with no fresh run, flushed at once, its event saying that nothing diverges and no run opens, and the taken-over record, written for targets the members no longer have, is not a roll in flight: the executor ends it on the same pass with a CanaryTargetReverted event and the unit reads Stable with no record (T-adopted-revert-settle)"
+  invariants: [one.active.run]
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunRetargetsAndTheNextPassFindsTheFreshPin/Adopted/revert], kind: [], replay: [taken-over-canary-push-reverted-before-any-pod-moved-ends-with-its-run]}
+  status: decided
+- state: Adopted
+  event: spec.revision
+  variants: [revert]
+  windows: [boundary, after]
+  outcome: ignore
+  note: the revert was read once against the pin; the fresh run or the settled close is what the next pass finds
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunRetargetsAndTheNextPassFindsTheFreshPin/Adopted/revert], kind: []}
+  status: decided
+- state: Adopted
+  event: spec.revision
+  variants: [rejected]
+  outcome: ignore
+  note: "a target that lands on its unit's rejected revision is a hold, not a retarget: the retarget check skips it and the run continues on its pin; the plan gate keeps that member's Instances on the stable revision"
+  invariants: [rejected.target.is.a.hold]
+  placement: unit
+  coverage: {cluster: [], unit: [TestATargetOnItsUnitsRejectedRevisionIsAHoldUnderAPinnedRun/Adopted], kind: []}
+  status: decided
+- state: Adopted
+  event: spec.planEdit
+  variants: [inlineBody]
+  outcome: ignore
+  note: the pinned plan continues; RolloutPlanDrift reads True with reason SpecNewerThanRun until the next open or an applied repin
+  invariants: [plan.executes.only.pinned]
+  placement: unit
+  coverage: {cluster: [], unit: ["TestAPinnedRunContinuesOnItsPin/Adopted/spec.planEdit[inlineBody]"], kind: [], replay: [adopted-run-stale-reads]}
+  status: decided
+- state: Adopted
+  event: spec.planEdit
+  variants: [pacing]
+  outcome: ignore
+  note: "as Open: the run keeps its revisions and the plan it recorded, RolloutPlanDrift stays InSync, and the coordination gates read the rule and a rolling group's budgets from the spec at the next start; an adopted run is read as an open one from the pass after the adoption, and the gates read the recorded plan the same way"
+  invariants: [plan.executes.only.pinned]
+  placement: unit
+  coverage: {cluster: [], unit: [TestEvaluateUpdateGate_ARaisedToleranceReachesTheNextStart, TestEvaluateUpdateGate_ARemovedRatioRuleLeavesEachSideOnItsOwnStep, TestEvaluateUpdateGate_ALoweredGroupBudgetSizesTheNextBatchWhileTheOpenAttemptsFinish], kind: []}
+  status: decided
+- state: Adopted
+  event: spec.planEdit
+  variants: [groupShape]
+  outcome: ignore
+  note: "the run keeps its revisions under RolloutPlanDrift SpecNewerThanRun; a rolling or blue-green group that shares no member with any spec group any more stops pacing at once (its coordination entry is pruned and its members roll on their own budgets, and the pairing gates keep its pairable minimum through a pairing-protocol change in flight); a group that still shares a member with a spec group continues as recorded (spec.planEdit[membersChanged]); a canary group that left the spec keeps its recorded steps and gets a RolloutGroupRemovedMidRun warning, since deleting a group never aborts a pinned run"
+  invariants: [plan.executes.only.pinned]
+  placement: unit
+  coverage: {cluster: [], unit: ["TestAPinnedRunContinuesOnItsPin/Adopted/spec.planEdit[groupShape]"], kind: []}
+  status: decided
+- state: Adopted
+  event: spec.planEdit
+  variants: [allGroupsRemoved]
+  outcome: ignore
+  note: "the run keeps its revisions under RolloutPlanDrift SpecNewerThanRun with a RolloutGroupRemovedMidRun warning and a ten-second requeue; a rolling or blue-green group stops pacing at once while the pairing gates keep its pairable minimum through a pairing-protocol change in flight, a canary keeps its recorded steps; the run is judged by the members it recorded, so it still closes: Completed when its unit finishes, RolledBack when its unit's revert settles, Superseded when a recorded member retargets, after which no run opens since nothing is declared; the rollback verb ends it sooner and a repin to the empty plan closes it at once"
+  invariants: [plan.executes.only.pinned]
+  placement: unit
+  coverage: {cluster: [], unit: ["TestAPinnedRunContinuesOnItsPin/Adopted/spec.planEdit[allGroupsRemoved]", TestARunWhoseGroupsLeftTheSpecStillCloses/Adopted/canary.completed, "TestARunWhoseGroupsLeftTheSpecStillCloses/Adopted/canary.rolledBack[settled]", "TestARunWhoseGroupsLeftTheSpecStillCloses/Adopted/spec.revision[new]"], kind: []}
+  status: decided
+- state: Adopted
+  event: spec.planEdit
+  variants: [membersChanged]
+  outcome: ignore
+  note: "as Open: the recorded plan continues with the members it names and the coordination gates keep pacing them; RolloutPlanDrift reads True with reason SpecNewerThanRun naming the members before and after, since the digests cover the progression bodies alone; a plan reread replaces the plan with the members the spec names now, and a member the new plan does not name is no longer read"
+  placement: unit
+  coverage: {cluster: [], unit: [TestAMemberSwapUnderAnUnchangedBodyIsDriftAndAPlanRereadTakesIt/Adopted], kind: []}
+  status: decided
+- state: Adopted
+  event: spec.modeSwitch
+  variants: [lastMember]
+  windows: [before]
+  outcome: transition
+  to: Closed
+  guard: "every recorded member left the OMENative mode"
+  note: "as Open: nothing of a member that left the mode can retarget or converge again: admission took it out of every rollout group in the same write and the cleanup deletes its replica; so the run closes as replaced on the pass that reads the switch, before any replica is read, and the groups the spec names now open their own run on a later pass; the cleanup clears the member's OMENative status, its canary record included"
+  invariants: [one.active.run]
+  placement: unit
+  coverage: {cluster: [], unit: [TestARunClosesOnceItsOnlyMemberLeftTheMode/Adopted], kind: []}
+  status: decided
+- state: Adopted
+  event: spec.modeSwitch
+  variants: [lastMember]
+  windows: [boundary, after]
+  outcome: ignore
+  note: "the close consumed the departure; Closed is what the next pass reads"
+  placement: unit
+  coverage: {cluster: [], unit: [TestARunClosesOnceItsOnlyMemberLeftTheMode/Adopted], kind: []}
+  status: decided
+- state: Adopted
+  event: spec.modeSwitch
+  variants: [otherMembersRemain]
+  outcome: ignore
+  note: "as Open: the member that left is no longer read for the close and its replica is not read, so one still being deleted holds no pass; the run closes Completed once the members that remain converge, or as replaced once one of them retargets, and the group edit that came with the switch reads as drift until then"
+  placement: unit
+  coverage: {cluster: [], unit: [TestARunIsDecidedOnTheMembersThatStayedInTheMode/Adopted], kind: []}
+  status: decided
+- state: Adopted
+  event: policy.changed
+  outcome: ignore
+  note: the pinned body keeps executing; RolloutPlanDrift reads True with reason PolicyNewerThanRun and the next open composes the new body from a live read
+  invariants: [plan.executes.only.pinned]
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunReportsPolicyDriftAndKeepsExecuting/Adopted], kind: []}
+  status: decided
+- state: Adopted
+  event: policy.unresolved
+  outcome: ignore
+  note: "a reference that stops resolving mid-run does not park a pinned run: the live digest reads unresolvable, RolloutPlanDrift reads True, and the pin keeps executing"
+  invariants: [plan.executes.only.pinned]
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunReportsPolicyDriftAndKeepsExecuting/Adopted], kind: [], replay: [adopted-run-retargets-to-a-plan-that-cannot-compose]}
+  status: decided
+- state: Adopted
+  event: policy.resolved
+  outcome: ignore
+  note: RolloutPlanDrift returns to InSync when the live digest equals the pinned one again
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunReportsPolicyDriftAndKeepsExecuting/Adopted], kind: []}
+  status: decided
+- state: Adopted
+  event: ir.stale
+  outcome: defer
+  note: "no retarget or close is judged on a replica whose status trails its spec or whose projection trails the service's generation; the pass requeues in ten seconds"
+  invariants: [decision.reads.live.replicas]
+  placement: unit
+  coverage: {cluster: [], unit: [TestAnAdoptedRunClosesOnceItsUnitIsDone], kind: []}
+  status: decided
+- state: Adopted
+  event: ir.missing
+  outcome: defer
+  note: "a member with no replica reads as an empty pair: never retargeted, never converged; the run stays pinned until the replica reappears"
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Adopted/ir.missing], kind: []}
+  status: decided
+- state: Adopted
+  event: ir.converged
+  windows: [before]
+  outcome: transition
+  to: Closed
+  guard: "every pinned member's current and target revisions equal its pinned revision with no Instance trailing, and every canary unit is done and reads Stable"
+  note: the close keeps a bounded record with the targets and per-group provenance; a member that converged while another still rolls keeps the run open
+  placement: unit
+  coverage: {cluster: [], unit: [TestAnAdoptedRunClosesOnceItsUnitIsDone], kind: [], replay: [held-plan-adopts-the-canary-when-the-policy-returns, adopted-run-closes-when-the-canary-reads-stable, completed-run-adopts-the-next-canary-when-its-run-is-lost]}
+  status: decided
+- state: Adopted
+  event: ir.converged
+  windows: [boundary, after]
+  outcome: ignore
+  note: the close consumed the convergence; a converged member is what Closed reads
+  placement: unit
+  coverage: {cluster: [], unit: [TestAnAdoptedRunClosesOnceItsUnitIsDone], kind: []}
+  status: decided
+- state: Adopted
+  event: ir.straggling
+  outcome: defer
+  note: "the close waits for every Instance to reach the pinned revision; the canary's done sentinel can lead the replica counters by a pass and closing early would reopen at once through the straggler trigger"
+  placement: unit
+  coverage: {cluster: [], unit: [TestAnAdoptedRunClosesOnceItsUnitIsDone], kind: []}
+  status: decided
+- state: Adopted
+  event: canary.progress
+  outcome: ignore
+  note: "the step counter is read only at the close; a step short of the ladder's end keeps the run pinned"
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Adopted/canary.progress], kind: [], replay: [held-plan-adopts-the-canary-when-the-policy-returns, adopted-run-closes-when-the-canary-reads-stable, completed-run-adopts-the-next-canary-when-its-run-is-lost, adopted-run-closes-on-a-staged-group]}
+  status: decided
+- state: Adopted
+  event: canary.completed
+  windows: [before]
+  outcome: transition
+  to: Closed
+  guard: "the step counter is at the ladder's end, the primary reads Stable, no member of the group trails, and every other pinned member converged"
+  note: an adopted ladder that reaches its end and reads Stable closes the run Completed like a fresh one; a run adopted past the last step, around a cutover still to land, closes the same way once the cutover lands
+  placement: unit
+  coverage:
+    cluster: []
+    unit: [TestFinishedRefCanaryOpensNoRun, TestARunLostPastTheLastStepIsAdoptedAndClosesWithTheCutover]
+    replay: [held-plan-adopts-the-canary-when-the-policy-returns, adopted-run-closes-when-the-canary-reads-stable, completed-run-adopts-the-next-canary-when-its-run-is-lost, canary-finishes-its-cutover-with-no-run, new-decoder-is-recorded-by-a-cutover-with-no-run]
+    kind: []
+  status: decided
+- state: Adopted
+  event: canary.completed
+  windows: [boundary, after]
+  outcome: ignore
+  note: the close consumed the completion; the done sentinel stays on the record
+  placement: unit
+  coverage: {cluster: [], unit: [TestAnAdoptedRunClosesOnceItsUnitIsDone], kind: []}
+  status: decided
+- state: Adopted
+  event: canary.rolledBack
+  variants: [inFlight]
+  outcome: defer
+  note: a run adopted around a draining revert stays pinned, with the same RunID, until the primary reads RolledBack
+  placement: unit
+  coverage:
+    cluster: []
+    unit: [TestRunLostWhileRollingBackIsAdopted]
+    kind: []
+    replay: [adopted-revert-settles-as-a-hold]
+  status: decided
+- state: Adopted
+  event: canary.rolledBack
+  variants: [settled]
+  windows: [before]
+  outcome: transition
+  to: RejectedSticky
+  guard: "the adopted unit's primary reads RolledBack; it was pinned at its rejected revision, so the rejection is this run's own"
+  note: "the run adopted mid-revert is the one the revert's completion closes, RolledBack, and the hold stands with no pin"
+  invariants: [rejected.target.is.a.hold]
+  placement: unit
+  coverage:
+    cluster: []
+    unit: [TestRunLostWhileRollingBackIsAdopted]
+    kind: []
+    replay: [adopted-revert-settles-as-a-hold]
+  status: decided
+- state: Adopted
+  event: canary.rolledBack
+  variants: [settled]
+  windows: [boundary, after]
+  outcome: ignore
+  note: the close consumed the settled revert; the rejected hash stays on the record as the hold
+  placement: unit
+  coverage: {cluster: [], unit: [TestRunLostWhileRollingBackIsAdopted], kind: []}
+  status: decided
+- state: Adopted
+  event: canary.failed
+  outcome: defer
+  note: "a unit parked Failed is short of its ladder's end, so the run stays pinned while the stable revision serves; a rollback or resume verb or a new target ends the park, and nothing in the run layer closes on it"
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Adopted/canary.failed], kind: []}
+  status: decided
+- state: Adopted
+  event: canary.parked
+  outcome: defer
+  note: "a rollback that found no stable revision parks the unit with the rejected hash recorded and nothing draining, and the run layer reads that record as a revert that never settles: the run stays pinned until a retarget or a repin ends it and neither a rolled-back nor a completed close can fire; the park is terminal for the unit, so the run has no closing path of its own"
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Adopted/canary.parked], kind: []}
+  status: decided
+- state: Adopted
+  event: canary.resumed
+  outcome: ignore
+  note: the executor re-arms the unit under the pin; the run continues on the same targets
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Adopted/canary.resumed], kind: []}
+  status: decided
+- state: Adopted
+  event: coord.staged
+  windows: [before]
+  outcome: transition
+  to: Closed
+  guard: every member that has not converged rests at the shape its partition asks for and belongs to a coordination group whose persisted phase is Staged, and every other pinned member converged
+  note: "A partition deliberately keeps more than one version running. The service reads the group phase published by the preceding coordination pass. At completion each partitioned member saves the version most of its instances run. The target wins a tie."
+  placement: unit
+  coverage: {cluster: [], unit: [TestAStagedGroupClosesAPinnedRun/Adopted], kind: [runtime_partition_sequential_kind_test.go], replay: [adopted-run-closes-on-a-staged-group]}
+  status: decided
+- state: Adopted
+  event: coord.staged
+  windows: [boundary, after]
+  outcome: ignore
+  note: "the close consumed the staged rest; the staged member stays off its target under the partition, and the passes after the close read a member whose rows rest at the shape its partition asks for as no pending work, so no run opens again and the service rests Closed until the spec changes"
+  placement: unit
+  coverage: {cluster: [], unit: [TestAStagedGroupClosesAPinnedRun/Adopted], kind: []}
+  status: decided
+- state: Adopted
+  event: coord.settled
+  outcome: ignore
+  note: the run layer reads the replica pairs, not the group phase; an Idle group with a converged member is ir.converged
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Adopted/coord.settled], kind: []}
+  status: decided
+- state: Adopted
+  event: verb.repin
+  windows: [before]
+  outcome: transition
+  to: RepinPending
+  note: the annotation is persisted metadata; the next pass consumes it before it reads freshness, retargets or closes
+  placement: unit
+  coverage: {cluster: [], unit: [TestARepinOnAnAdoptedRunKeepsItsIdentity], kind: [], replay: [adopted-run-stale-reads]}
+  status: decided
+- state: Adopted
+  event: verb.repin
+  windows: [boundary, after]
+  outcome: ignore
+  note: the annotation is already present; a rewrite of its value is what the consuming pass reads
+  placement: unit
+  coverage: {cluster: [], unit: [TestARepinOnAnAdoptedRunKeepsItsIdentity], kind: []}
+  status: decided
+- state: Adopted
+  event: verb.rollback
+  outcome: ignore
+  note: "the rollback verb is the canary executor's: it records the rejection on the unit and drives the revert; the run layer sees the result as canary.rolledBack"
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Adopted/verb.rollback], kind: [], replay: [adopted-revert-settles-as-a-hold]}
+  status: decided
+- state: Adopted
+  event: ctrl.staleRead
+  variants: [missesOpen]
+  outcome: transition
+  to: Adopted
+  note: "a pass whose cached copy lacks the pin finds the record still mid-ladder and adopts it again under a new RunID and OpenedAt, which the newer clock keeps at the flush, with the unit bound by its unchanged TargetID and not reset; the adoption over an identical record re-mints the run's identity and fires a second RolloutPlanRepinned for the same ladder"
+  invariants: [pin.newer.wins]
+  placement: sim
+  coverage: {cluster: [], unit: [], kind: [], replay: [adopted-run-stale-reads]}
+  status: decided
+- state: Adopted
+  event: ctrl.staleRead
+  variants: [missesClose]
+  outcome: transition
+  to: Open
+  note: "a cached copy that still shows the adopted run pinned re-judges it against the live replicas, closes it again and opens a successor; the flush keeps the live close, so the first close of the adopted run stands, but the successor's fresher clock still replaces the live successor, so a stale pass overwrites the newer one"
+  invariants: [first.close.stands, pin.newer.wins]
+  placement: sim
+  coverage: {cluster: [], unit: [], kind: [], replay: [adopted-run-stale-reads]}
+  status: decided
+- state: Adopted
+  event: ctrl.staleRead
+  variants: [missesRepin]
+  outcome: ignore
+  note: "a cached copy with the old plan reports RolloutPlanDrift True against the live render for that one pass; the flush keeps the live pin by its newer PinnedAt and the live unit record by its difference from the base, so the pre-step hold the repin armed stays on the per-unit record and the next pass reads the repinned plan again"
+  invariants: [pin.newer.wins]
+  placement: sim
+  coverage: {cluster: [], unit: [], kind: [], replay: [adopted-run-stale-reads]}
+  status: decided
+- state: Adopted
+  event: ctrl.resync
+  outcome: ignore
+  note: drift is re-evaluated from the cached policies and RolloutPlanReady Pinned is re-stamped only on change
+  placement: unit
+  coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Adopted/ctrl.resync], kind: [], replay: [held-plan-adopts-the-canary-when-the-policy-returns, adopted-run-closes-when-the-canary-reads-stable, completed-run-adopts-the-next-canary-when-its-run-is-lost, adopted-run-closes-on-a-staged-group]}
+  status: decided
+- state: Adopted
+  event: api.flushFailed
+  variants: [afterOpen, afterClose]
+  windows: [before, after]
+  outcome: "n/a"
+  reason: a boundary flush exists only while a retarget or a close is in memory and not yet persisted
+  status: decided
+- state: Adopted
+  event: api.flushFailed
+  variants: [afterOpen, afterClose]
+  windows: [boundary]
+  outcome: defer
+  note: "the pass returns the error with nothing persisted; the next pass recomputes the same boundary from the persisted pin and the live replicas, as for a fresh run: a retarget re-mints its RunID and a close lands a later ClosedAt"
+  placement: sim
+  coverage: {cluster: [], unit: [], kind: [], replay: [adopted-run-closes-when-the-canary-reads-stable]}
+  status: decided
+- state: Adopted
+  event: api.conflict
+  outcome: defer
+  note: the flush is rebased onto the live object; the ActiveRun and LastRun pair with the newer clock is kept, so a rebase from a stale copy never rolls the pin back to a predecessor
+  invariants: [pin.newer.wins]
+  placement: unit
+  coverage:
+    cluster: []
+    unit: [TestPreserveNewerRunKeepsFresherPin]
+    kind: []
+  status: decided
+- state: Adopted
+  event: ir.staged
+  variants: [grouped]
+  outcome: defer
+  note: "the close reads a member's rest through its group's phase, which the coordination pass writes on the same pass and the run layer reads from its cached copy one flush later, so the run closes Completed on the pass after the member rests (coord.staged); until then the pass leaves the run open. The open rule reads the same rest on the rows instead, so nothing reopens once the close lands"
+  invariants: [decision.reads.live.replicas, close.reads.the.spec.shape]
+  placement: sim
+  coverage: {cluster: [], unit: [TestAStagedGroupClosesAPinnedRun/Adopted], kind: [], replay: [prefill-decode-recreate-partition-held-while-version-three-lands, partitioned-roll-rests-staged, prefill-decode-recreate-partition-holds-two-prefill]}
+  status: decided
+- state: Adopted
+  event: ir.staged
+  variants: [sequential]
+  windows: [before]
+  outcome: transition
+  to: Closed
+  guard: "every member that has not converged rests at the shape its partition asks for and every other member the run recorded converged"
+  note: "a member at its staged shape is at the shape its spec asks for, partition included, so with every other member converged the run has reached its plan and closes Completed; the engine reads a staged member only through its group's Staged phase, which a Sequential chain never computes (its group reads the staged member as done for the next turn and the chain as complete, Idle), so the run stays open for as long as the partition stands, the service reporting an active run beside an Idle group: the golden records that open run on the quiet passes after the last member finishes"
+  invariants: [one.active.run, close.reads.the.spec.shape]
+  placement: sim
+  coverage: {cluster: [], unit: [], kind: [], replay: [sequential-chain-rests-at-a-partition-with-the-run-open]}
+  status: decided
+- state: Adopted
+  event: ir.staged
+  variants: [sequential]
+  windows: [boundary, after]
+  outcome: ignore
+  note: "the close consumed the rest; a member resting at its staged shape under a closed run is what Closed reads"
+  invariants: [close.reads.the.spec.shape]
+  placement: sim
+  coverage: {cluster: [], unit: [], kind: [], replay: [sequential-chain-rests-at-a-partition-with-the-run-open]}
+  status: decided
+- state: Adopted
+  event: ctrl.crash
+  outcome: ignore
+  note: "an adopted run record is status like a fresh one; the new manager continues the same run under the same id"
+  placement: sim
+  coverage: {cluster: [], unit: [], kind: [], replay: [manager-restart-canary-adopted-run]}
+  status: decided

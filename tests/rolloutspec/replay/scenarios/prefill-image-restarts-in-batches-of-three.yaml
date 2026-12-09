@@ -1,0 +1,356 @@
+scenario: prefill-image-restarts-in-batches-of-three
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+intentional: The replica patches 24 prefill pods in batches of three. Each runner takes 15 seconds to serve its new image.
+initial:
+  spec:
+    component: engine
+    replicas: 24
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "10%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: example.com/runner:v1
+    containerName: ome-container
+    env: {TEST_STARTUP_DELAY: "15"}
+    ports: [{name: http, containerPort: 8080, protocol: TCP}]
+    readinessProbe:
+      exec:
+        command: ["sh", "-c", '[ -z "$TEST_UNREADY" ] && [ ! -e /tmp/unready ] && wget -q -O /dev/null -T 2 http://127.0.0.1:8080/']
+      periodSeconds: 2
+      failureThreshold: 2
+    instanceReadyTimeout: 30m
+  config:
+    groupMaxUnavailable: "25%"
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 16, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 17, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 18, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 19, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 20, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 21, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 22, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 23, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 1, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 2, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 3, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 4, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 5, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 6, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 7, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 8, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 9, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 10, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 11, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 12, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 13, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 14, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 15, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 16, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 17, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 18, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 19, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 20, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 21, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 22, node: node-a, ready: true, serving: true, routed: true}
+    - {index: 23, node: node-a, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    events:
+      - clock.advance: 65s
+  - tick: 2
+    events:
+      - spec.revision: {renderedFrom: runtime, image: example.com/runner:v2}
+  - tick: 3
+    events:
+      - pod.containersReady[source]: {pod: {index: 0}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 1}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 2}, observeReadinessGates: true}
+  - tick: 4
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 5
+  - tick: 6
+    events:
+      - clock.advance: 1s
+      - pod.imageRestarted: {pod: {index: 0}}
+      - pod.imageRestarted: {pod: {index: 1}}
+      - pod.imageRestarted: {pod: {index: 2}}
+  - tick: 7
+    events:
+      - clock.advance: 15s
+      - pod.containersReady[source]: {pod: {index: 0}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 1}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 2}, runningFor: 15s, observeReadinessGates: true}
+  - tick: 8
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+  - tick: 9
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 10
+  - tick: 11
+    events:
+      - pod.containersReady[source]: {pod: {index: 3}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 4}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 5}, observeReadinessGates: true}
+  - tick: 12
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 13
+  - tick: 14
+    events:
+      - clock.advance: 1s
+      - pod.imageRestarted: {pod: {index: 3}}
+      - pod.imageRestarted: {pod: {index: 4}}
+      - pod.imageRestarted: {pod: {index: 5}}
+  - tick: 15
+    events:
+      - clock.advance: 15s
+      - pod.containersReady[source]: {pod: {index: 3}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 4}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 5}, runningFor: 15s, observeReadinessGates: true}
+  - tick: 16
+    events:
+      - pod.ready[source]: {pod: {index: 3}}
+      - pod.ready[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+  - tick: 17
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 18
+  - tick: 19
+    events:
+      - pod.containersReady[source]: {pod: {index: 6}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 7}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 8}, observeReadinessGates: true}
+  - tick: 20
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+      - endpoint.rotationOut[source]: {pod: {index: 8}}
+  - tick: 21
+  - tick: 22
+    events:
+      - clock.advance: 1s
+      - pod.imageRestarted: {pod: {index: 6}}
+      - pod.imageRestarted: {pod: {index: 7}}
+      - pod.imageRestarted: {pod: {index: 8}}
+  - tick: 23
+    events:
+      - clock.advance: 15s
+      - pod.containersReady[source]: {pod: {index: 6}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 7}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 8}, runningFor: 15s, observeReadinessGates: true}
+  - tick: 24
+    events:
+      - pod.ready[source]: {pod: {index: 6}}
+      - pod.ready[source]: {pod: {index: 7}}
+      - pod.ready[source]: {pod: {index: 8}}
+  - tick: 25
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+  - tick: 26
+  - tick: 27
+    events:
+      - pod.containersReady[source]: {pod: {index: 9}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 10}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 11}, observeReadinessGates: true}
+  - tick: 28
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 9}}
+      - endpoint.rotationOut[source]: {pod: {index: 10}}
+      - endpoint.rotationOut[source]: {pod: {index: 11}}
+  - tick: 29
+  - tick: 30
+    events:
+      - clock.advance: 1s
+      - pod.imageRestarted: {pod: {index: 9}}
+      - pod.imageRestarted: {pod: {index: 10}}
+      - pod.imageRestarted: {pod: {index: 11}}
+  - tick: 31
+    events:
+      - clock.advance: 15s
+      - pod.containersReady[source]: {pod: {index: 9}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 10}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 11}, runningFor: 15s, observeReadinessGates: true}
+  - tick: 32
+    events:
+      - pod.ready[source]: {pod: {index: 9}}
+      - pod.ready[source]: {pod: {index: 10}}
+      - pod.ready[source]: {pod: {index: 11}}
+  - tick: 33
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+      - endpoint.rotationIn[source]: {pod: {index: 11}}
+  - tick: 34
+  - tick: 35
+    events:
+      - pod.containersReady[source]: {pod: {index: 12}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 13}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 14}, observeReadinessGates: true}
+  - tick: 36
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 12}}
+      - endpoint.rotationOut[source]: {pod: {index: 13}}
+      - endpoint.rotationOut[source]: {pod: {index: 14}}
+  - tick: 37
+  - tick: 38
+    events:
+      - clock.advance: 1s
+      - pod.imageRestarted: {pod: {index: 12}}
+      - pod.imageRestarted: {pod: {index: 13}}
+      - pod.imageRestarted: {pod: {index: 14}}
+  - tick: 39
+    events:
+      - clock.advance: 15s
+      - pod.containersReady[source]: {pod: {index: 12}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 13}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 14}, runningFor: 15s, observeReadinessGates: true}
+  - tick: 40
+    events:
+      - pod.ready[source]: {pod: {index: 12}}
+      - pod.ready[source]: {pod: {index: 13}}
+      - pod.ready[source]: {pod: {index: 14}}
+  - tick: 41
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 12}}
+      - endpoint.rotationIn[source]: {pod: {index: 13}}
+      - endpoint.rotationIn[source]: {pod: {index: 14}}
+  - tick: 42
+  - tick: 43
+    events:
+      - pod.containersReady[source]: {pod: {index: 15}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 16}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 17}, observeReadinessGates: true}
+  - tick: 44
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 15}}
+      - endpoint.rotationOut[source]: {pod: {index: 16}}
+      - endpoint.rotationOut[source]: {pod: {index: 17}}
+  - tick: 45
+  - tick: 46
+    events:
+      - clock.advance: 1s
+      - pod.imageRestarted: {pod: {index: 15}}
+      - pod.imageRestarted: {pod: {index: 16}}
+      - pod.imageRestarted: {pod: {index: 17}}
+  - tick: 47
+    events:
+      - clock.advance: 15s
+      - pod.containersReady[source]: {pod: {index: 15}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 16}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 17}, runningFor: 15s, observeReadinessGates: true}
+  - tick: 48
+    events:
+      - pod.ready[source]: {pod: {index: 15}}
+      - pod.ready[source]: {pod: {index: 16}}
+      - pod.ready[source]: {pod: {index: 17}}
+  - tick: 49
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 15}}
+      - endpoint.rotationIn[source]: {pod: {index: 16}}
+      - endpoint.rotationIn[source]: {pod: {index: 17}}
+  - tick: 50
+  - tick: 51
+    events:
+      - pod.containersReady[source]: {pod: {index: 18}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 19}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 20}, observeReadinessGates: true}
+  - tick: 52
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 18}}
+      - endpoint.rotationOut[source]: {pod: {index: 19}}
+      - endpoint.rotationOut[source]: {pod: {index: 20}}
+  - tick: 53
+  - tick: 54
+    events:
+      - clock.advance: 1s
+      - pod.imageRestarted: {pod: {index: 18}}
+      - pod.imageRestarted: {pod: {index: 19}}
+      - pod.imageRestarted: {pod: {index: 20}}
+  - tick: 55
+    events:
+      - clock.advance: 15s
+      - pod.containersReady[source]: {pod: {index: 18}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 19}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 20}, runningFor: 15s, observeReadinessGates: true}
+  - tick: 56
+    events:
+      - pod.ready[source]: {pod: {index: 18}}
+      - pod.ready[source]: {pod: {index: 19}}
+      - pod.ready[source]: {pod: {index: 20}}
+  - tick: 57
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 18}}
+      - endpoint.rotationIn[source]: {pod: {index: 19}}
+      - endpoint.rotationIn[source]: {pod: {index: 20}}
+  - tick: 58
+  - tick: 59
+    events:
+      - pod.containersReady[source]: {pod: {index: 21}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 22}, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 23}, observeReadinessGates: true}
+  - tick: 60
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 21}}
+      - endpoint.rotationOut[source]: {pod: {index: 22}}
+      - endpoint.rotationOut[source]: {pod: {index: 23}}
+  - tick: 61
+  - tick: 62
+    events:
+      - clock.advance: 1s
+      - pod.imageRestarted: {pod: {index: 21}}
+      - pod.imageRestarted: {pod: {index: 22}}
+      - pod.imageRestarted: {pod: {index: 23}}
+  - tick: 63
+    events:
+      - clock.advance: 15s
+      - pod.containersReady[source]: {pod: {index: 21}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 22}, runningFor: 15s, observeReadinessGates: true}
+      - pod.containersReady[source]: {pod: {index: 23}, runningFor: 15s, observeReadinessGates: true}
+  - tick: 64
+    events:
+      - pod.ready[source]: {pod: {index: 21}}
+      - pod.ready[source]: {pod: {index: 22}}
+      - pod.ready[source]: {pod: {index: 23}}
+  - tick: 65
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 21}}
+      - endpoint.rotationIn[source]: {pod: {index: 22}}
+      - endpoint.rotationIn[source]: {pod: {index: 23}}
+  - tick: 66
+  - tick: 67

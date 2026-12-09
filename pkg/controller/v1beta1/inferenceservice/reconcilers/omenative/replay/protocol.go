@@ -48,12 +48,26 @@ func (v *memberVersion) metadata() *metav1.ObjectMeta {
 
 // A replica can publish the new revision once its own spec carries that template.
 func (v *memberVersion) projectedOn(ir *v1beta1.InferenceReplica) bool {
-	return v != nil && projectedImage(ir) == v.image && v.workerProjectedOn(ir) &&
-		slices.Equal(ir.Spec.Runners[0].Template.Spec.Containers[0].Args, v.args) &&
-		ptr.Deref(ir.Spec.PairingProtocol, "") == v.protocol &&
-		maps.Equal(revisionAnnotationsOf(ir.Spec.Runners[0].Template.Annotations), v.annotations) &&
-		equality.Semantic.DeepEqual(ir.Spec.Runners[0].Template.Spec.Containers[0].Env, v.env) &&
-		equality.Semantic.DeepEqual(ir.Spec.Runners[0].Template.Spec.Containers[0].ReadinessProbe, v.probes.primary)
+	if v == nil || projectedImage(ir) != v.image {
+		return false
+	}
+	if !v.workerProjectedOn(ir) {
+		return false
+	}
+	return v.matchesProjectedTemplate(&ir.Spec.Runners[0].Template, ir.Spec.PairingProtocol)
+}
+
+// Publication uses the primary runner's rendered probe and the annotations that identify a revision.
+func (version *memberVersion) matchesProjectedTemplate(template *corev1.PodTemplateSpec, protocol *string) bool {
+	primary := &template.Spec.Containers[0]
+	if !slices.Equal(primary.Args, version.args) || ptr.Deref(protocol, "") != version.protocol {
+		return false
+	}
+	if !maps.Equal(revisionAnnotationsOf(template.Annotations), version.annotations) {
+		return false
+	}
+	return equality.Semantic.DeepEqual(primary.Env, version.env) &&
+		equality.Semantic.DeepEqual(primary.ReadinessProbe, version.probes.primary)
 }
 
 func (v *memberVersion) sameProbe(other *memberVersion) bool {
@@ -90,15 +104,17 @@ func (m *member) versionWithWorker(image, protocol string, cs ComponentState, wo
 	return m.versionForRunners(corev1.Container{Image: image, Env: cs.Env}, worker, protocol, cs)
 }
 
+// A member reuses the first version with the same protocol, revision annotations and runner templates.
 func (m *member) versionForRunners(primary, worker corev1.Container, protocol string, cs ComponentState) *memberVersion {
 	if role, _ := v1beta1.RoleOf(m.component); !role.Pairs {
 		protocol = ""
 	}
 	annotations := revisionAnnotationsOf(cs.Annotations)
 	for _, v := range m.versions {
-		if v.protocol == protocol && maps.Equal(v.annotations, annotations) && v.sameRunner(primary.Image, primary.Env, primary.Args) &&
-			slices.Equal(v.workerArgs, worker.Args) && v.workerImage == worker.Image && equality.Semantic.DeepEqual(v.workerEnv, worker.Env) &&
-			equality.Semantic.DeepEqual(v.readinessProbe, cs.readinessProbe) && v.probes.equal(cs.probes) {
+		if v.protocol != protocol || !maps.Equal(v.annotations, annotations) {
+			continue
+		}
+		if v.matchesRunnerTemplates(primary, worker, cs) {
 			return v
 		}
 	}
@@ -106,11 +122,22 @@ func (m *member) versionForRunners(primary, worker corev1.Container, protocol st
 		image: primary.Image, env: slices.Clone(primary.Env), args: slices.Clone(primary.Args),
 		workerImage: worker.Image, workerEnv: slices.Clone(worker.Env), workerArgs: slices.Clone(worker.Args),
 		protocol: protocol, annotations: maps.Clone(annotations),
+		readinessProbe: cs.readinessProbe.DeepCopy(), probes: cs.probes,
 	}
-	v.readinessProbe = cs.readinessProbe.DeepCopy()
-	v.probes = cs.probes
 	m.versions = append(m.versions, v)
 	return v
+}
+
+func (version *memberVersion) matchesRunnerTemplates(primary, worker corev1.Container, componentState ComponentState) bool {
+	if !version.sameRunner(primary.Image, primary.Env, primary.Args) || !version.sameWorker(worker) {
+		return false
+	}
+	return equality.Semantic.DeepEqual(version.readinessProbe, componentState.readinessProbe) && version.probes.equal(componentState.probes)
+}
+
+func (version *memberVersion) sameWorker(worker corev1.Container) bool {
+	return slices.Equal(version.workerArgs, worker.Args) && version.workerImage == worker.Image &&
+		equality.Semantic.DeepEqual(version.workerEnv, worker.Env)
 }
 
 func (s *ServiceState) protocol() string {
@@ -130,6 +157,7 @@ func validateProtocolEvent(ev TimelineEvent) error {
 	return nil
 }
 
+// A protocol edit writes the service before any member starts following its new template.
 func applyPairingProtocol(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
 	if err := validateProtocolEvent(ev); err != nil {
 		return "", err
@@ -139,41 +167,59 @@ func applyPairingProtocol(ctx context.Context, d *driver, ev TimelineEvent) (str
 		return "", err
 	}
 	next := live.DeepCopy()
-	if next.Spec.Rollout == nil {
-		next.Spec.Rollout = &v1beta1.RolloutSpec{}
-	}
-	next.Spec.Rollout.PairingProtocol = nil
-	if ev.Args.Protocol != "" {
-		next.Spec.Rollout.PairingProtocol = ptr.To(ev.Args.Protocol)
-	}
-	if err := validation.ValidatePairingProtocolUpdate(&live.Spec, &next.Spec); err != nil {
+	if err := setAndValidatePairingProtocol(&live.Spec, &next.Spec, ev.Args.Protocol); err != nil {
 		return "", fmt.Errorf("replay: %s: %w", ev.ID, err)
 	}
-	if err := validation.ValidateRolloutOrderingEnforcedUpdate(&live.Spec, &next.Spec); err != nil {
-		return "", fmt.Errorf("replay: %s: %w", ev.ID, err)
-	}
-	for name, patch := range ev.Args.Annotations {
-		m, err := d.member(name)
-		if err != nil {
-			return "", err
-		}
-		ext := v1beta1.SpecOf(&next.Spec, m.component).Extension
-		ext.Annotations = patchAnnotations(ext.Annotations, patch)
+	if err := d.patchProtocolAnnotations(&next.Spec, ev.Args.Annotations); err != nil {
+		return "", err
 	}
 	if err := d.cluster.staging(func() error { return d.cluster.cli.Update(ctx, next) }); err != nil {
 		return "", fmt.Errorf("replay: %s: %w", ev.ID, err)
 	}
-	d.service.PairingProtocol = next.Spec.Rollout.PairingProtocol
-	d.service.hasRollout = true
-	for _, c := range d.declaredComponents() {
-		cs := d.service.Components[string(c)]
-		cs.Annotations = v1beta1.SpecOf(&next.Spec, c).Extension.Annotations
-		d.service.Components[string(c)] = cs
-	}
+	d.rememberProtocolSpec(&next.Spec)
 	if err := d.followPairingProtocol(next); err != nil {
 		return "", err
 	}
 	return fmt.Sprintf("protocol=%q generation=%d", ev.Args.Protocol, next.Generation), nil
+}
+
+// Admission checks pairing first, then whether the group order can be honored.
+func setAndValidatePairingProtocol(live, next *v1beta1.InferenceServiceSpec, protocol string) error {
+	if next.Rollout == nil {
+		next.Rollout = &v1beta1.RolloutSpec{}
+	}
+	next.Rollout.PairingProtocol = nil
+	if protocol != "" {
+		next.Rollout.PairingProtocol = ptr.To(protocol)
+	}
+	if err := validation.ValidatePairingProtocolUpdate(live, next); err != nil {
+		return err
+	}
+	return validation.ValidateRolloutOrderingEnforcedUpdate(live, next)
+}
+
+// Each annotation patch belongs to a component declared by the service.
+func (replay *driver) patchProtocolAnnotations(spec *v1beta1.InferenceServiceSpec, patches map[string]map[string]*string) error {
+	for name, patch := range patches {
+		member, err := replay.member(name)
+		if err != nil {
+			return err
+		}
+		extension := v1beta1.SpecOf(spec, member.component).Extension
+		extension.Annotations = patchAnnotations(extension.Annotations, patch)
+	}
+	return nil
+}
+
+// A render error must leave every component's saved annotations in step with the stored service.
+func (replay *driver) rememberProtocolSpec(spec *v1beta1.InferenceServiceSpec) {
+	replay.service.PairingProtocol = spec.Rollout.PairingProtocol
+	replay.service.hasRollout = true
+	for _, role := range replay.declaredComponents() {
+		componentState := replay.service.Components[string(role)]
+		componentState.Annotations = v1beta1.SpecOf(spec, role).Extension.Annotations
+		replay.service.Components[string(role)] = componentState
+	}
 }
 
 // A service edit reaches each replica when the projector writes its template.

@@ -1,0 +1,56 @@
+# A surge replacement cannot pull an image the registry cannot serve, and
+# with a retry budget configured the roll is ended with the revision in Backoff: the
+# source keeps serving the old revision and the row is Failed with no
+# attempt in flight. Rather than let the retry start a second pod again,
+# the operator removes the broken replacement and switches the strategy
+# to in-place. When the block comes due the roll re-runs the Instance
+# in place at the same target: the serving pod leaves the serving gate so
+# it can be patched where it runs.
+scenario: failed-retry-inplace-after-strategy-switch
+arrows:
+  - T-ready-surge
+  - T-surge-stuck
+  - T-failed-retry-inplace
+cells:
+  - instance/Failed/timer.retryAt/before
+  - instance/Failed/spec.strategy/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the source becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: the pod template changes, so the rollout surges a replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement is still booting two minutes on, which is longer than the grace but proves nothing on its own
+    events:
+      - clock.advance: 2m
+  - tick: 5
+    note: the pull wedges on a replacement already older than the grace, so the escalation disposes the surge and the revision goes into Backoff while the source keeps serving
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, ordinal: 1}, message: "manifest unknown"}
+  - tick: 6
+    note: the operator removes the wedged replacement and switches the strategy to in-place; the block is not due yet, so nothing re-drives the row
+    events:
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+      - spec.strategy: {strategy: InPlaceIfPossible}
+  - tick: 7
+    note: the block comes due and the roll re-drives the Instance in place at the same target, taking the serving pod out of the serving gate first
+    events:
+      - timer.retryAt: {slack: 1s}

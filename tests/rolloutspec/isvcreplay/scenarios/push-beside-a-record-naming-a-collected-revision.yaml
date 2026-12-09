@@ -1,0 +1,62 @@
+scenario: push-beside-a-record-naming-a-collected-revision
+cells:
+  - revision/Behind/cr.collected/before
+  - revision/Ahead/run.open[stableFromSettledCurrent]/before
+  - revision/Pinned/Stable/write.coordRolledOut/before
+intentional: >-
+  an engine rolled to version 2 whose new pods all dropped out of
+  readiness, so its record still names version 1, which the retention
+  sweep has since removed; the decoder is then pushed to version 2. The
+  run that opens records the decoder with version 1 as its stable and the
+  engine, settled on version 2 with no Instance trailing, at its own
+  revision as both target and stable: the record naming the collected
+  revision is never read for the run's stable. The engine's pods come back and the
+  record catches up under the run; the decoder rolls and the run closes
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+      - components: [decoder]
+        blueGreen: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service records one revision per Component and no run
+  - tick: 2
+    note: the engine's template edit lands; the projection catches up one pass behind it
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the engine's replica has promoted version 2 before the run layer reads the pair fresh, and every version 2 pod has dropped out of readiness; no run opens and the engine's record keeps naming version 1
+    events:
+      - ir.converged: {component: engine}
+      - member.capacityLost: {component: engine}
+  - tick: 4
+    note: version 1's ControllerRevision has no live name left on the engine and the sweep removes it; the record still names it
+    events:
+      - clock.advance: 1m
+      - cr.collected: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 5
+    note: the decoder's template edit lands while the engine's pods are still not Ready
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 6
+    note: the run opens; the decoder is pinned with version 1 as its stable and the engine, settled on version 2, at version 2 as both target and stable
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the engine's pods are Ready again and coordination records version 2 under the run with the collected revision as previous; the decoder's new pod exists but is not Ready
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.surgePodCreated: {component: decoder}
+  - tick: 8
+    note: the decoder stands Ready on version 2 with its old pod gone and its replica promotes; the run closes Completed
+    events:
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.converged: {component: decoder}

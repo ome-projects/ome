@@ -1,0 +1,63 @@
+scenario: completed-run-then-a-push-that-cannot-compose
+cells:
+  - run/Closed/policy.unresolved[notFound]/before
+  - run/Closed/spec.revision[new]/before
+  - run/Parked/ctrl.resync/before
+intentional: >-
+  two engines behind a blueGreen policy roll to version 2 and the run
+  closes Completed. The policy is deleted, which changes nothing while no
+  member diverges. Version 3 is pushed: its plan cannot be composed, so the
+  push is held with RolloutPlanReady False PolicyNotFound, the closed run's
+  record stands and version 2 keeps serving
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: bluegreen-policy, progression: blueGreen}
+  policies:
+    - name: bluegreen-policy
+      spec: {blueGreen: {}}
+  config: {requeue: 10s, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; the policy resolves and no run is on file
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens from the live policy and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: every Instance stands Ready on version 2 and the old pods are gone
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 5
+    note: the replica promotes its current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 6
+    note: the policy is deleted after the close; no member diverges, so nothing is composed and nothing changes
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: bluegreen-policy}
+  - tick: 7
+    note: the third template edit lands; the projection catches up one pass later
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 8
+    note: the engine diverges but its plan cannot be composed; the push is held with RolloutPlanReady False PolicyNotFound and the closed run's record stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: a minute later the pass finds the same hold and writes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

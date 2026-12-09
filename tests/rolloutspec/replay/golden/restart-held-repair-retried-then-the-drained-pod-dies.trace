@@ -1,0 +1,42 @@
+tick=1 note the Ready row is steady on its one serving pod
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the pod is deleted out from under the Instance, so the repair opens a Restart and rebuilds it
+tick=2 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 0 below desired 1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod count 0 below desired 1 (incarnation=2)
+tick=2 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=2 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note the rebuilt pod crash-loops and is older than the grace when the failing pull is read, so the row fails with its operation preserved
+tick=3 apply clock.advance by=2m0s now=t+2m0s
+tick=3 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+2m0s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 0 below desired 1 started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=3 warn instanceFailed index=0 pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff
+tick=3 pass result=after:5s
+tick=4 note the retry schedule's delay elapses, so the held repair starts again as a fresh Restart at the next incarnation and the pod whose pull keeps failing is drained
+tick=4 apply timer.repairRetry to=t+7m1s now=t+7m1s
+tick=4 row=0 write incarnation=3 phase=Restarting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#2{type=Restart step=Drain reason=repair re-armed (attempt 1) after pod svc-a-engine-0-default-0 container main stuck (CrashLoopBackOff) retryCount=1 started=t+7m1s lastProgressAt=t+7m1s deadline=t+37m1s} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=4 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: repair re-armed (attempt 1) after pod svc-a-engine-0-default-0 container main stuck (CrashLoopBackOff) (incarnation=3)
+tick=4 pod delete name=svc-a-engine-0-default-0 grace=default uidPrecondition=set
+tick=4 pass result=after:5s
+tick=5 note the drained pod exits with phase Failed on its way out; the loss belongs to the Restart in flight, whose delete is already issued, so the row stays where the retry put it
+tick=5 apply pod.phaseTerminal[Failed] pod=svc-a-engine-0-default-0 now=t+7m1s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pass result=after:5s
+tick=6 note the drained pod is gone, so the rebuild lands at the bumped incarnation
+tick=6 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+7m1s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=3 ordinal=0
+tick=6 pass result=after:5s
+tick=7 note the rebuilt pod reports Ready, so the repair promotes the row on the same revision
+tick=7 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+7m1s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=7 row=0 write incarnation=3 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+7m1s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=7 event Normal RestartCompleted OMENative component=engine instance=0 restart complete (incarnation=3)
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=7 pass result=after:1m0s

@@ -1,0 +1,128 @@
+scenario: prefill-decode-four-four-rolling-surge-pull-failure-quota-before-push
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.capacityLost[oldRevision]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/Shifting/member.converged/before
+intentional: >-
+  four prefill and four decode single-pod Instances beside two routers, both
+  sides pushed to version 2 under one rollingUpdate group that names no budget,
+  rolling by surge, one Instance a side at a time, each replacement serving
+  before its old pod leaves; the pod of prefill Instance 3, the one the roll
+  would reach last, is pointed at an image that cannot be pulled as the push
+  lands and serves nothing from that moment, so the prefill side takes it first;
+  a quota refusal at that moment is read in the Instance walk, since the service
+  lane stages no quota refusal; every Instance of both sides ends on version 2
+  serving, the run closes Completed, nothing is held, the live pods of each side
+  never exceed its ceiling and the routers never move
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service; four prefill, four decode and two routers serve version 1; the group is first observed Idle"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed on both members of the group; the routers are not pushed; in the same window the pod of prefill Instance 3, the one the roll would reach last, is pointed at an image that cannot be pulled, so it sits in ImagePullBackOff and serves nothing from that moment"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3}
+  - tick: 3
+    note: "the run opens and records the plan; no replacement starts before the record"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "round 1: the prefill side surges a replacement for Instance 3, which serves nothing and so is taken before its peers; the decode side surges a replacement for Instance 0"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "round 1 serves: the replacement of prefill Instance 3 reports Ready on version 2; the replacement of decode Instance 0 reports Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 6
+    note: "the old pod of prefill Instance 3 leaves; the old pod of decode Instance 0 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 7
+    note: "round 2: the prefill side surges a replacement for Instance 0; the decode side surges a replacement for Instance 1"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 8
+    note: "round 2 serves: the replacement of prefill Instance 0 reports Ready on version 2; the replacement of decode Instance 1 reports Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 9
+    note: "the old pod of prefill Instance 0 leaves; the old pod of decode Instance 1 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 10
+    note: "round 3: the prefill side surges a replacement for Instance 1; the decode side surges a replacement for Instance 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 11
+    note: "round 3 serves: the replacement of prefill Instance 1 reports Ready on version 2; the replacement of decode Instance 2 reports Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 2}
+  - tick: 12
+    note: "the old pod of prefill Instance 1 leaves; the old pod of decode Instance 2 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 13
+    note: "round 4: the prefill side surges a replacement for Instance 2; the decode side surges a replacement for Instance 3"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 14
+    note: "round 4 serves: the replacement of prefill Instance 2 reports Ready on version 2; the replacement of decode Instance 3 reports Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 3}
+  - tick: 15
+    note: "the old pod of prefill Instance 2 leaves; the old pod of decode Instance 3 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 16
+    note: "both sides converge; the group reads Idle and the run closes"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 17
+    note: "a quiet pass on the settled service"
+    events:
+      - clock.advance: 5s

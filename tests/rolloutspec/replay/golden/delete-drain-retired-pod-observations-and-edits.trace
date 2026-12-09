@@ -1,0 +1,52 @@
+tick=1 note the operator halves the replica count, and the retired Instance is admitted into a Delete operation
+tick=1 apply spec.replicasDown replicas=1 generation=1 now=t+0s
+tick=1 row=1 write incarnation=1 phase=Deleting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Delete step=Drain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 pass result=requeue
+tick=2 note the operator sets the pause mode to Freeze; a scale-down runs under a pause in either mode and the drain goes on
+tick=2 apply spec.pauseFreeze paused=true freeze=true generation=2 now=t+0s
+tick=2 row=1 write no-op precondition=no-change
+tick=2 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=2 pass result=after:30s
+tick=3 note the Freeze pause is cleared and nothing changes
+tick=3 apply spec.unpause paused=false freeze=false generation=3 now=t+0s
+tick=3 row=1 write no-op precondition=no-change
+tick=3 pass result=after:30s
+tick=4 note the scale-down cadence is re-tuned; the next pass is asked for on the new cadence and nothing is written
+tick=4 apply config.changed[scaleDownInterval] scaleDownInterval=1m now=t+0s
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pass result=after:1m0s
+tick=5 note the requeue cadences are re-tuned and nothing is written
+tick=5 apply config.changed[requeue] requeue={operation=7s gate=4s} now=t+0s
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pass result=after:1m0s
+tick=6 note the retired Instance leaves rotation, so the wave deletes its pod, which its kubelet holds Terminating
+tick=6 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pod delete name=svc-a-engine-1-default-0 grace=default uidPrecondition=set
+tick=6 pass result=after:1m0s
+tick=7 note the Terminating pod reports Ready again, which no drain reads
+tick=7 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pass result=after:1m0s
+tick=8 note the Terminating pod's serving gate flips on, which no drain reads
+tick=8 apply pod.servingOn[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=8 row=1 write no-op precondition=no-change
+tick=8 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=8 pass result=after:1m0s
+tick=9 note the serving gate flips off again and nothing changes
+tick=9 apply pod.servingOff[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=9 row=1 write no-op precondition=no-change
+tick=9 pass result=after:1m0s
+tick=10 note the node under the Terminating pod stops reporting; force delete is not configured, so the drain waits on
+tick=10 apply pod.nodeLost[UnreachableTaint] pod=svc-a-engine-1-default-0 node=node-1 evidence=UnreachableTaint since=t+0s now=t+0s
+tick=10 row=1 write no-op precondition=no-change
+tick=10 pass result=after:1m0s
+tick=11 note the Terminating pod runs without readiness past the grace; a Delete operation reads no readiness and nothing is written
+tick=11 apply pod.runningNotReady[source] pod=svc-a-engine-1-default-0 unreadySince=t+0s to=t+1m1s now=t+1m1s
+tick=11 row=1 write no-op precondition=no-change
+tick=11 pass result=after:1m0s
+tick=12 note the kubelet finishes the drain, so the row is removed
+tick=12 apply pod.deleted[source] pod=svc-a-engine-1-default-0 now=t+1m1s
+tick=12 row=1 write no-op precondition=no-change
+tick=12 row=1 remove incarnation=1 phase=Deleting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Delete step=Drain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=12 pass result=requeue

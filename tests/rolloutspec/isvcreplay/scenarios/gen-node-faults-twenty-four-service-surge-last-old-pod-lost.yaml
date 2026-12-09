@@ -1,0 +1,390 @@
+scenario: gen-node-faults-twenty-four-service-surge-last-old-pod-lost
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  The operator updates 24 engines with room for 3 extra pods.
+  The replica reports the last version 1 pod gone. Its version 2 replacement survives.
+  The walk supplies the replica's pod reports. The service assigns traffic to the versions that serve.
+initial:
+  service:
+    components:
+      engine:
+        replicas: 24
+        image: registry.example.com/runtime:v1
+        updateStrategy:
+          type: SurgeThenDrain
+          rollingUpdate:
+            maxSurge: 10%
+            maxUnavailable: 0
+        restartPolicy: None
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 15m}
+timeline:
+  - tick: 1
+    note: 24 engine Instances serve version 1.
+  - tick: 2
+    note: The operator pushes the new templates.
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: The service observes the requested versions.
+    events:
+      - clock.advance: 1s
+      - ctrl.resync
+  - tick: 4
+    note: The replica reports new pods for Instances 0, 1, 2.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, ordinal: 1}
+      - member.surgePodCreated: {component: engine, index: 1, ordinal: 1}
+      - member.surgePodCreated: {component: engine, index: 2, ordinal: 1}
+  - tick: 5
+    note: The old pods stop serving for Instances 0, 1. The replica reports new pods Ready for Instances 0, 1.
+    events:
+      - clock.advance: 25s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 6
+    note: The old pods disappear for Instances 0, 1. The replica reports the update finished for Instances 0, 1.
+    events:
+      - clock.advance: 15s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 7
+    note: The replica reports new pods for Instances 3, 4.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3, ordinal: 1}
+      - member.surgePodCreated: {component: engine, index: 4, ordinal: 1}
+  - tick: 8
+    note: The old pod stops serving for Instance 2. The replica reports a new pod Ready for Instance 2.
+    events:
+      - clock.advance: 20s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 9
+    note: The old pod stops serving for Instance 3. The replica reports a new pod Ready for Instance 3.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 10
+    note: The old pod disappears for Instance 2. The replica reports the update finished for Instance 2.
+    events:
+      - clock.advance: 10s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 11
+    note: The old pod disappears for Instance 3. The replica reports a new pod for Instance 5. The replica reports the update finished for Instance 3.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 5, ordinal: 1}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 12
+    note: The replica reports a new pod for Instance 6.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6, ordinal: 1}
+  - tick: 13
+    note: The old pod stops serving for Instance 4. The replica reports a new pod Ready for Instance 4.
+    events:
+      - clock.advance: 20s
+      - member.capacityLost[oldRevision]: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 4}
+  - tick: 14
+    note: The old pod stops serving for Instance 5. The replica reports a new pod Ready for Instance 5.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 5}
+      - member.readyOnTarget: {component: engine, index: 5}
+  - tick: 15
+    note: The old pod disappears for Instance 4. The replica reports the update finished for Instance 4.
+    events:
+      - clock.advance: 10s
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 16
+    note: The old pod disappears for Instance 5. The replica reports a new pod for Instance 7. The replica reports the update finished for Instance 5.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.surgePodCreated: {component: engine, index: 7, ordinal: 1}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 17
+    note: The replica reports a new pod for Instance 8.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 8, ordinal: 1}
+  - tick: 18
+    note: The old pod stops serving for Instance 6. The replica reports a new pod Ready for Instance 6.
+    events:
+      - clock.advance: 20s
+      - member.capacityLost[oldRevision]: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 6}
+  - tick: 19
+    note: The old pod stops serving for Instance 7. The replica reports a new pod Ready for Instance 7.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 7}
+      - member.readyOnTarget: {component: engine, index: 7}
+  - tick: 20
+    note: The old pod disappears for Instance 6. The replica reports the update finished for Instance 6.
+    events:
+      - clock.advance: 10s
+      - member.capacityLost[oldRevision]: {component: engine, index: 6, gone: true}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 21
+    note: The old pod disappears for Instance 7. The replica reports a new pod for Instance 9. The replica reports the update finished for Instance 7.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+      - member.surgePodCreated: {component: engine, index: 9, ordinal: 1}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 22
+    note: The replica reports a new pod for Instance 10.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 10, ordinal: 1}
+  - tick: 23
+    note: The old pod stops serving for Instance 8. The replica reports a new pod Ready for Instance 8.
+    events:
+      - clock.advance: 20s
+      - member.capacityLost[oldRevision]: {component: engine, index: 8}
+      - member.readyOnTarget: {component: engine, index: 8}
+  - tick: 24
+    note: The old pod stops serving for Instance 9. The replica reports a new pod Ready for Instance 9.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 9}
+      - member.readyOnTarget: {component: engine, index: 9}
+  - tick: 25
+    note: The old pod disappears for Instance 8. The replica reports the update finished for Instance 8.
+    events:
+      - clock.advance: 10s
+      - member.capacityLost[oldRevision]: {component: engine, index: 8, gone: true}
+      - member.oldPodsGone: {component: engine, index: 8}
+  - tick: 26
+    note: The old pod disappears for Instance 9. The replica reports a new pod for Instance 11. The replica reports the update finished for Instance 9.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 9, gone: true}
+      - member.surgePodCreated: {component: engine, index: 11, ordinal: 1}
+      - member.oldPodsGone: {component: engine, index: 9}
+  - tick: 27
+    note: The replica reports a new pod for Instance 12.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 12, ordinal: 1}
+  - tick: 28
+    note: The old pod stops serving for Instance 10. The replica reports a new pod Ready for Instance 10.
+    events:
+      - clock.advance: 20s
+      - member.capacityLost[oldRevision]: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 10}
+  - tick: 29
+    note: The old pod stops serving for Instance 11. The replica reports a new pod Ready for Instance 11.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 11}
+      - member.readyOnTarget: {component: engine, index: 11}
+  - tick: 30
+    note: The old pod disappears for Instance 10. The replica reports the update finished for Instance 10.
+    events:
+      - clock.advance: 10s
+      - member.capacityLost[oldRevision]: {component: engine, index: 10, gone: true}
+      - member.oldPodsGone: {component: engine, index: 10}
+  - tick: 31
+    note: The old pod disappears for Instance 11. The replica reports a new pod for Instance 13. The replica reports the update finished for Instance 11.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 11, gone: true}
+      - member.surgePodCreated: {component: engine, index: 13, ordinal: 1}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 32
+    note: The replica reports a new pod for Instance 14.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 14, ordinal: 1}
+  - tick: 33
+    note: The old pod stops serving for Instance 12. The replica reports a new pod Ready for Instance 12.
+    events:
+      - clock.advance: 20s
+      - member.capacityLost[oldRevision]: {component: engine, index: 12}
+      - member.readyOnTarget: {component: engine, index: 12}
+  - tick: 34
+    note: The old pod stops serving for Instance 13. The replica reports a new pod Ready for Instance 13.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 13}
+      - member.readyOnTarget: {component: engine, index: 13}
+  - tick: 35
+    note: The old pod disappears for Instance 12. The replica reports the update finished for Instance 12.
+    events:
+      - clock.advance: 10s
+      - member.capacityLost[oldRevision]: {component: engine, index: 12, gone: true}
+      - member.oldPodsGone: {component: engine, index: 12}
+  - tick: 36
+    note: The old pod disappears for Instance 13. The replica reports a new pod for Instance 15. The replica reports the update finished for Instance 13.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 13, gone: true}
+      - member.surgePodCreated: {component: engine, index: 15, ordinal: 1}
+      - member.oldPodsGone: {component: engine, index: 13}
+  - tick: 37
+    note: The replica reports a new pod for Instance 16.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 16, ordinal: 1}
+  - tick: 38
+    note: The old pod stops serving for Instance 14. The replica reports a new pod Ready for Instance 14.
+    events:
+      - clock.advance: 20s
+      - member.capacityLost[oldRevision]: {component: engine, index: 14}
+      - member.readyOnTarget: {component: engine, index: 14}
+  - tick: 39
+    note: The old pod stops serving for Instance 15. The replica reports a new pod Ready for Instance 15.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 15}
+      - member.readyOnTarget: {component: engine, index: 15}
+  - tick: 40
+    note: The old pod disappears for Instance 14. The replica reports the update finished for Instance 14.
+    events:
+      - clock.advance: 10s
+      - member.capacityLost[oldRevision]: {component: engine, index: 14, gone: true}
+      - member.oldPodsGone: {component: engine, index: 14}
+  - tick: 41
+    note: The old pod disappears for Instance 15. The replica reports a new pod for Instance 17. The replica reports the update finished for Instance 15.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 15, gone: true}
+      - member.surgePodCreated: {component: engine, index: 17, ordinal: 1}
+      - member.oldPodsGone: {component: engine, index: 15}
+  - tick: 42
+    note: The replica reports a new pod for Instance 18.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 18, ordinal: 1}
+  - tick: 43
+    note: The old pod stops serving for Instance 16. The replica reports a new pod Ready for Instance 16.
+    events:
+      - clock.advance: 20s
+      - member.capacityLost[oldRevision]: {component: engine, index: 16}
+      - member.readyOnTarget: {component: engine, index: 16}
+  - tick: 44
+    note: The old pod stops serving for Instance 17. The replica reports a new pod Ready for Instance 17.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 17}
+      - member.readyOnTarget: {component: engine, index: 17}
+  - tick: 45
+    note: The old pod disappears for Instance 16. The replica reports the update finished for Instance 16.
+    events:
+      - clock.advance: 10s
+      - member.capacityLost[oldRevision]: {component: engine, index: 16, gone: true}
+      - member.oldPodsGone: {component: engine, index: 16}
+  - tick: 46
+    note: The old pod disappears for Instance 17. The replica reports a new pod for Instance 19. The replica reports the update finished for Instance 17.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 17, gone: true}
+      - member.surgePodCreated: {component: engine, index: 19, ordinal: 1}
+      - member.oldPodsGone: {component: engine, index: 17}
+  - tick: 47
+    note: The replica reports a new pod for Instance 20.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 20, ordinal: 1}
+  - tick: 48
+    note: The old pod stops serving for Instance 18. The replica reports a new pod Ready for Instance 18.
+    events:
+      - clock.advance: 20s
+      - member.capacityLost[oldRevision]: {component: engine, index: 18}
+      - member.readyOnTarget: {component: engine, index: 18}
+  - tick: 49
+    note: The old pod stops serving for Instance 19. The replica reports a new pod Ready for Instance 19.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 19}
+      - member.readyOnTarget: {component: engine, index: 19}
+  - tick: 50
+    note: The old pod disappears for Instance 18. The replica reports the update finished for Instance 18.
+    events:
+      - clock.advance: 10s
+      - member.capacityLost[oldRevision]: {component: engine, index: 18, gone: true}
+      - member.oldPodsGone: {component: engine, index: 18}
+  - tick: 51
+    note: The old pod disappears for Instance 19. The replica reports a new pod for Instance 21. The replica reports the update finished for Instance 19.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 19, gone: true}
+      - member.surgePodCreated: {component: engine, index: 21, ordinal: 1}
+      - member.oldPodsGone: {component: engine, index: 19}
+  - tick: 52
+    note: The replica reports a new pod for Instance 22.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 22, ordinal: 1}
+  - tick: 53
+    note: The old pod stops serving for Instance 20. The replica reports a new pod Ready for Instance 20.
+    events:
+      - clock.advance: 20s
+      - member.capacityLost[oldRevision]: {component: engine, index: 20}
+      - member.readyOnTarget: {component: engine, index: 20}
+  - tick: 54
+    note: The old pod stops serving for Instance 21. The replica reports a new pod Ready for Instance 21.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 21}
+      - member.readyOnTarget: {component: engine, index: 21}
+  - tick: 55
+    note: The old pod disappears for Instance 20. The replica reports the update finished for Instance 20.
+    events:
+      - clock.advance: 10s
+      - member.capacityLost[oldRevision]: {component: engine, index: 20, gone: true}
+      - member.oldPodsGone: {component: engine, index: 20}
+  - tick: 56
+    note: The old pod disappears for Instance 21. The replica reports a new pod for Instance 23. The replica reports the update finished for Instance 21.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 21, gone: true}
+      - member.surgePodCreated: {component: engine, index: 23, ordinal: 1}
+      - member.oldPodsGone: {component: engine, index: 21}
+  - tick: 57
+    note: The old pod stops serving for Instance 22. The replica reports a new pod Ready for Instance 22.
+    events:
+      - clock.advance: 25s
+      - member.capacityLost[oldRevision]: {component: engine, index: 22}
+      - member.readyOnTarget: {component: engine, index: 22}
+  - tick: 58
+    note: The replica reports a pod gone from Instance 23.
+    events:
+      - clock.advance: 10s
+      - pod.stableGone: {component: engine, index: 23, gone: true}
+  - tick: 59
+    note: The old pod disappears for Instance 22. The replica reports the update finished for Instance 22.
+    events:
+      - clock.advance: 10s
+      - member.capacityLost[oldRevision]: {component: engine, index: 22, gone: true}
+      - member.oldPodsGone: {component: engine, index: 22}
+  - tick: 60
+    note: The replica reports a new pod Ready for Instance 23. The replica reports the update finished for Instance 23.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 23}
+      - member.oldPodsGone: {component: engine, index: 23}
+  - tick: 61
+    note: The replica reports 24 engines serving version 2.
+    events:
+      - clock.advance: 10s
+      - member.converged: {component: engine}
+  - tick: 62
+    note: The service has observed completion.
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

@@ -1,0 +1,49 @@
+scenario: sixteen-prefill-eight-decode-ratio-group-at-five-the-node-under-a-stable-pod-deleted-on-the-prefill-side-at-rest
+cells:
+  - coordination/Idle/member.capacityLost[oldRevision]/before
+intentional: >-
+  16 prefill and 8 decode single-pod Instances serving version 1; the group
+  the prefill and decode sides roll in one rollingUpdate group with
+  maintainRatio at tolerance 5, so neither side's share of version 2 runs
+  ahead of the other's by more than the tolerance and the serving ratio stays
+  within it; on the settled service, with nothing rolling the Node under a
+  serving prefill pod of the running version is deleted from the API with the
+  pod still bound to it, so the pod leaves with it; the Instance that lost its
+  pod gets a new one on its running version without touching the group's gate,
+  and the fleet is back at its count serving; nothing rolls, and no run opens
+initial:
+  service:
+    components:
+      engine: {replicas: 16, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: "10%"}}}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: "10%"}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 5}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    engine: {nodeName: node-b}
+    decoder: {nodeName: node-b}
+timeline:
+  - tick: 1
+    note: a settled service; 16 prefill, 8 decode pods serve version 1 and the group is first observed Idle; the group reads Idle
+  - tick: 2
+    note: the Node under the pod of prefill Instance 15 is deleted from the API; the pod leaves with it and the Instance serves nothing; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 15, gone: true}
+  - tick: 3
+    note: prefill Instance 15 gets a new pod on its running revision; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 15}
+  - tick: 4
+    note: the new pod of prefill Instance 15 is Ready and its old one is gone; it stands on the running revision; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 15}
+      - member.oldPodsGone: {component: engine, index: 15}
+  - tick: 5
+    note: a quiet pass on the settled service; the group reads Idle
+    events:
+      - clock.advance: 5s

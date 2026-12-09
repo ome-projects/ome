@@ -1,0 +1,131 @@
+scenario: twelve-eight-canary-promoted-before-the-push
+cells:
+  - canary/Idle/verb.promote[stale]/before
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  twelve engines and eight decoders in one canary group under a four-step timed
+  canary at 10, 30, 60 and 100 percent with a 20s wait at each step but the
+  cutover, both sides pushed: the operator promotes before the push, on the
+  settled service; the canary completes with every Instance of the pushed
+  members on the newest version serving and the run closed. The member stand-in
+  stages capacity by count, so the walk reads the same under SurgeThenDrain and
+  under RecreatePod
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of twelve engines and eight decoders; the unit reads Stable with no run
+  - tick: 2
+    note: a promote naming the stable revision is written on the settled service; no record applies it, so the value is left in place
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 3
+    note: both templates change in one edit to version 2; the pass that first sees the new generation projects the replicas and waits
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 4
+    note: the run opens with the pushed members recorded at version 2; the bind writes the record at step 0, which stages two engines and one decoder and holds the rest on the version they run
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: the decoder's staged Instances are Ready on version 2 (one decoder); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 6
+    note: the engine's staged Instances are Ready on version 2 (two engines); the step's capacity stands and the split serves at 10 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 7
+    note: the timed wait of 20s elapses since the split first served; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 8
+    note: step 1's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the decoder's staged Instances are Ready on version 2 (three decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 10
+    note: the engine's staged Instances are Ready on version 2 (four engines); the step's capacity stands and the split serves at 30 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: the timed wait of 20s elapses since the split first served; the record advances to step 2
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 12
+    note: step 2's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the decoder's staged Instances are Ready on version 2 (five decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 14
+    note: the engine's staged Instances are Ready on version 2 (eight engines); the step's capacity stands and the split serves at 60 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 15
+    note: the timed wait of 20s elapses since the split first served; the record advances to step 3
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 16
+    note: step 3's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: the decoder's staged Instances are Ready on version 2 (seven decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 18
+    note: the engine's staged Instances are Ready on version 2 (eleven engines); 100 percent shifts onto the new version
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 19
+    note: the drain completes at once with no window; the record moves past its last step and the held Instances are released
+    events:
+      - ctrl.resync
+  - tick: 20
+    note: the released Instances rolled; every Instance of the pushed members stands on version 2 while the replicas still name the old version as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 21
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 22
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 23
+    note: a later pass finds the closed service and the finished unit; nothing changes
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -1,0 +1,972 @@
+# Cells for Restart/Drain — repair under RecreateInstanceOnPodRestart at the
+# Instance's running revision. One persisted step spans all three phases of
+# the repair: drain plus delete of the old incarnation (A), recreate at the
+# bumped incarnation (B), and the serving flip before promotion (C). Which
+# phase an event lands in is therefore a guard on this state, never a state
+# of its own.
+#
+# A shrink that puts a restarting index beyond the desired set stamps
+# Delete/Drain over Restart/Drain (T-restart-scaledown): the extras scan
+# excludes only Migrate-owned rows and the delete admission overwrites
+# whatever phase it finds.
+cells:
+  # --- pod, source generation ---------------------------------------------
+  - state: Restart/Drain
+    event: pod.scheduled
+    variants: [source]
+    outcome: ignore
+    note: the pass re-derives its phase from the live pod set on every wake-up, so a fresh pod binding to a node is progress toward the readiness wait rather than a step boundary
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuilt-pod-signals-ignored]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    windows: [before]
+    outcome: transition
+    to: Ready
+    guard: old-incarnation pods are gone on the live read, the bumped-incarnation set is complete, every pod is PodReady, and the minReadySeconds window has elapsed
+    note: Phase C writes the serving gate on the fresh pods, then promotes with ReadySince restamped and the operation cleared once the rebuilt set clears the one promote bar every path shares (ops/restart.go)
+    invariants: [one.operation.per.instance]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestRestart_ConvergesAcrossPasses, TestRestart_CreatesNewPodAtBumpedIncarnation], kind: [], replay: [restart-rebuilt-pod-ready-at-deadline]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    transition: T-restart-recycle-terminal
+    outcome: defer
+    note: the recycle returns before the recreate, so the promote is not evaluated on the pass that issues the delete; readiness on the surviving members is re-read once the dead name is free and its pod rebuilt
+    placement: sim
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Restart-Drain-pod.containersReady[source]@T-restart-recycle-terminal"], kind: [], replay: [restart-gang-member-dies-during-rebuild]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    transition: T-restart-rebuilt-pod-off-a-lost-node
+    outcome: defer
+    note: the removal of a member that never ran returns before the recreate, so the promote is not evaluated on the pass that issues the delete; readiness on the other members is re-read once the name is created again on a live node and its pod reports
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-gang-member-never-ran-on-a-lost-node-readiness-waits]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    transition: T-restart-ready
+    outcome: ignore
+    note: the promote consumed the readiness and cleared the operation, so a repeated report finds a Ready row and writes nothing
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-promoted-row-ignores-late-signals]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    windows: [boundary]
+    transition: T-restart-deadline
+    outcome: transition
+    to: Ready
+    note: the restart pass runs before the end-of-pass escalation, so a promote landing in the same reconcile clears the operation and the buffered Failed stamp no-ops on the cleared operation (workload/deadline.go)
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-promote-deadline-race]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    windows: [after]
+    transition: T-restart-deadline
+    outcome: transition
+    to: Ready
+    note: the row is Failed with the Restart operation preserved, and the restart pass resumes the promote from there once the rebuilt set is complete, at the row's incarnation and ContainersReady - serving gate, then Ready on the running revision with the spent operation cleared, no new attempt (T-failed-repair-resume); a gang short of a member instead re-arms the whole Restart over the spent attempt, and a set still wedged waits for the retry ladder
+    placement: unit
+    coverage:
+      cluster: []
+      unit: [TestRestart_DeadlineFailedRowResumesItsPromote]
+      kind: []
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    windows: [boundary]
+    transition: T-restart-stuck
+    outcome: transition
+    to: Ready
+    note: the restart pass runs before the end-of-pass escalation, so the promote lands first; the stuck stamp decided on the pass's earlier pod read is still applied to the promoted row, because it checks the phase and the blamed incarnation but not the cleared operation and the serving exemption is judged on that earlier read (status.StampFailedOnStuckPod, workload/escalation.go). The row therefore reads Failed with no operation for a pass before a later pass promotes the healthy set again; the two reads diverge only when the cache moves between them
+    placement: sim
+    coverage: {cluster: [], unit: [TestStampFailedOnStuckPod_LandsOnARowPromotedSinceTheObservation], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    windows: [after]
+    transition: T-restart-stuck
+    outcome: transition
+    to: Ready
+    note: the row is Failed with the Restart operation preserved, and the restart pass resumes the promote from there once the rebuilt set is complete, at the row's incarnation and ContainersReady (T-failed-repair-resume); the kubelet's retry succeeding once the cause is gone is exactly this readiness
+    placement: unit
+    coverage:
+      cluster: []
+      unit: [TestSpentRepair_RebuiltSetComesUp_ResumesThePromote]
+      kind: [failed_repair_heal]
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    transition: T-restart-teardown
+    outcome: ignore
+    note: the teardown branch runs the scale-down pipeline alone, so no restart pass observes the readiness (workload/reconcile.go)
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-teardown-with-readiness]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    windows: [boundary, after]
+    transition: T-restart-scaledown
+    outcome: ignore
+    note: the index has left the planned set, so the scale-down wave claims it whatever its pods report; a completed recreate no longer keeps it alive
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-scaledown-then-teardown]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.ready
+    variants: [source]
+    outcome: ignore
+    note: PodReady is one guard of the promote bar the repair shares with every other path; it commits nothing on its own, because the bumped set must also be complete, serving and past its minReadySeconds window; two single-pod Instances that lose their only pod a pass apart are each rebuilt at once on the revision they ran, a repair of a set that serves nothing being paced by no budget, and each promotes as its pod serves
+    placement: kind
+    coverage: {cluster: [], unit: [TestRestart_PromotionWaitsForPodReadyAndWindow], kind: [], replay: [ready-podless-twice-under-the-restart-policy]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.servingOn
+    variants: [source]
+    outcome: ignore
+    note: Phase C owns the flip and skips a pod that already serves; an old-incarnation pod that reappears in rotation is marked not-serving again by Phase A
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuilt-pod-signals-ignored]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.servingOff
+    variants: [source]
+    outcome: ignore
+    note: Phase A's own drain write; the pass then polls the per-revision routed Service endpoints before deleting, and a fresh pod that drops out of rotation is marked serving again by Phase C
+    placement: cluster
+    coverage: {cluster: [], unit: [TestRestart_DrainOldPod_FlipsServingFalse], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: pod.deleted
+    variants: [source]
+    windows: [before]
+    outcome: ignore
+    note: the in-flight restart owns the pod set — Phase A counts the deletion as drain progress and Phase B recreates any missing pod at the bumped incarnation; every delete carries the UID from the authoritative observation, so it cannot remove a same-name replacement that won the race; the loss-below-Ready trigger excludes Phase Restarting, so no second restart is armed
+    placement: cluster
+    coverage: {cluster: [], unit: [TestRestart_DeletesOldPodOnceDrained, TestRestart_ConvergesAcrossPasses, TestDeadlineElapsesAsTheDrainDeletes_RepairKeepsItsPodSet], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: pod.deleted
+    variants: [source]
+    windows: [boundary, after]
+    outcome: ignore
+    note: the transition's own write owns the row, and a loss seen at or after it is evaluated against the state that landed — a Ready row arms a fresh restart, and a Failed row arms one too when a gang member is missing, because a preserved Restart operation is a spent attempt rather than an owner
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-repeats-after-promote]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.waiting
+    variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError]
+    windows: [before]
+    outcome: escalate
+    to: Failed
+    guard: the reason is in the terminal waiting set, the pod is at the row's incarnation, it has held the reason past StuckPodGrace since its waiting episode began, and the pod set is not fully serving
+    note: the fast escalation stamps Phase Failed with the waiting reason and the pod's termination detail on LastFailure and preserves the operation with no deadline on it, since a Restart attempt is never disposed and no pass reads a Failed row's clock (workload/escalation.go). A pod of the incarnation before the row's is the set the repair drains and deletes - the repair owns it until the rebuild runs - so its wedge is the repair's reason and never fails the row (evidence.AttemptStuckPods), and a stamp decided on an observation older than the repair's claim is withheld on the fresh row (status.StampFailedOnStuckPod); a row never holds a Restart operation at Failed with no pod set behind it
+    placement: cluster
+    coverage: {cluster: [], unit: [TestRestart_CapturesLastFailureBeforeDrain], kind: [], replay: [restart-stuck, restart-config-key-missing-short-deadlines]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.waiting
+    variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError]
+    windows: [boundary, after]
+    outcome: ignore
+    note: the stamp is idempotent and the escalation pass skips an already-Failed row, so repeated evidence writes nothing
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-wedge-stamp-repeats-nothing]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.waiting
+    variants: [DeadlineExceeded]
+    outcome: defer
+    guard: the pod is still Running
+    note: DeadlineExceeded is outside the terminal waiting set, so the fast escalation ignores it and the step holds. Once the container death drives the pod to phase Failed the recycle claims it instead - the name is freed and rebuilt - so the operation deadline is the only exit for a pod that keeps the reason while still Running (workload/escalation.go, ops/terminal_pod_replacement.go)
+    placement: sim
+    coverage: {cluster: [], unit: [TestEscalation_RestartDeadlineExceededWaiting_NoFastFail], kind: [], replay: [restart-gang-rebuild-podgroup-signals-and-waits]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containerRestart
+    outcome: ignore
+    note: restart evidence is read only for a Ready row, a Restarting row re-selects unconditionally, and the promote restamps ReadySince so a container restart during the recreate never reads as a post-Ready failure
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDetectRestartTrigger_RunnerRestartAfterReady, TestDetectRestartTrigger_BootRestartsForgiven], kind: []}
+    status: decided
+  - {state: Restart/Drain, event: pod.causeRemoved, outcome: ignore, note: "The operator clears the fault outside OME. The replay records that action without changing a pod.", placement: unit, coverage: {cluster: [], unit: [TestApplyCauseRemovedRecordsTheRemovalAndChangesNothing], kind: []}, status: decided}
+  - state: Restart/Drain
+    event: pod.uidRotated
+    outcome: ignore
+    note: the pass partitions pods by the incarnation label and addresses the recreate by name, so a pod that reappears under a new UID is reclassified on the next wake-up — an old-incarnation reappearance is drained and deleted, a bumped-incarnation one satisfies the recreate
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuild-ignores-edits]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.stuckTerminating
+    outcome: defer
+    note: Phase A blocks on the live old-pod check until the object disappears. The Component-wide force-delete sweep runs ahead of every verb pass, the restart pass included, so under a configured policy it frees the name at the overdue-slack or node-death clock and Phase B rebuilds; with none configured nothing frees the name and the operation deadline is this state's single exit - a pod deleting past its own deletion deadline is live for the stamp, so the elapsed deadline parks the repair at Failed with the Restart kept, and the close waits on the object going away
+    placement: kind
+    coverage: {cluster: [], unit: [TestRepairDrainStuckTerminatingOnADeadNode_ParksAtTheDeadline, TestEscalation_RestartDeadlineParksOnlyALiveSet], kind: [], replay: [restart-drain-stuck-pod-swept-at-node-death, restart-old-pod-stuck-terminating]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.nodeLost
+    windows: [before]
+    outcome: transition
+    to: Restart/Drain
+    guard: a pod of the rebuilt set that never ran a container (phase Pending, no container status with a run started, ended or restarted) sits on the node, lifecycle.forceDelete is configured, and the node has read unreachable or NotReady for at least nodeUnreachableThreshold (a missing Node object has no age and is not this rule's); every other pod of the row keeps the wait the note describes
+    note: "an old pod the drain already deleted stays Terminating on a node that stopped reporting and holds Phase A on the drain check; node-death evidence is read for it by the Component-wide force-delete sweep under a configured policy, and with no policy no node is read, so the row waits on the object until the operation deadline parks the repair. An old pod on a Node that no longer exists, Terminating or still Running, is removed ahead of the pass with no policy, so Phase A finds nothing to wait on. An old pod still Running when its kubelet stops reporting it is not drained at all; Phase A hands it to the same sweep, which frees it on proven node death under a configured policy or holds the drain of the set, so no graceful delete is ever issued on a node with no kubelet to honor it. The set Phase B builds is read by its own first start while the row still carries the ReadySince of the set it lost, since a pod created after the row entered Ready is a new pod and never a restart against that time, so the roll reads the new set by its serving state alone and nothing rebuilds it a second time. A pod of the rebuilt set that never ran a container on the lost node served nothing and holds no state, so at the policy's threshold Phase B removes it with grace zero under its UID (ops/force_delete.go, forceDeleteNeverRanPodsOnNodeDeath), writes the PodForceDeleted warning that says it never ran and what the node reads, and creates the name again on the next pass, where the scheduler places it on a node it still admits; with no policy no node is read and such a pod waits for its kubelet like any other. The roll's own starts (an Update, Create or Migrate attempt's pods) and every pod that ran a container keep the wait, since their container may still run on the node"
+    placement: unit
+    coverage: {cluster: [], unit: [TestRepairRebuild_PodThatNeverRanOnALostNodeIsRebuiltElsewhereAtTheThreshold, TestRepairRebuild_PodThatRanOnALostNodeKeepsWaitingForItsKubelet, TestRepairRebuild_PassBeforeTheThresholdRequeuesAtTheThreshold, TestForceDeleteNeverRanPods_RemovesOnlyPodsThatNeverRanOnALostNode, TestForceDeleteNeverRanPods_NilPolicyReadsNothing, TestForceDeleteNeverRanPods_CacheScreensAndTheLiveNodeDecides, TestNodeDeathScreened, TestPodNeverRanAContainer], kind: [], replay: [restart-rebuilt-pod-never-ran-on-a-lost-node-rebuilt-elsewhere, restart-drain-stuck-pod-swept-at-node-death, restart-old-pod-stuck-terminating]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.nodeLost
+    windows: [boundary, after]
+    outcome: defer
+    note: a loss read while an outgoing guard already holds lands on the same row and is read again on the next pass, where the before cell of this event decides it
+    placement: kind
+    coverage: {cluster: [], unit: [TestRepairDrainStuckTerminatingOnADeadNode_ParksAtTheDeadline, TestNodeLoss_WholeGangOnTheDeadNodeIsRebuiltElsewhere, TestDetectRestartTrigger_PodCreatedAfterReadyIsNotARestart, TestRolledInstanceNotServing_RebuiltSetIsReadByItsOwnServing], kind: [force_delete_gang], replay: []}
+    status: decided
+  - state: Restart/Drain
+    event: pod.schedulingGated
+    outcome: defer
+    note: a gated pod parks the operation deadline and the escalation pass skips a gated Instance, so the recreate waits for admission with no clock running
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileGatedDeadlines_RestartsOnUngate], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: pod.evicted
+    outcome: transition
+    to: Restart/Drain
+    guard: the evicted pod carries the bumped incarnation and the attempt's deadline has not elapsed; an evicted old-incarnation pod is simply drained and deleted by Phase A
+    note: an eviction leaves the pod in phase Failed, so the recycle in ops/terminal_pod_replacement.go treats it as absent, deletes the dead occupant with the expectation recorded first and frees the name for Phase B to rebuild on a later pass; the attempt's own deadline still bounds how many recycles it gets
+    placement: sim
+    coverage: {cluster: [], unit: [TestRestart_RecyclesEvictedNewIncarnationPod], kind: []}
+    status: decided
+
+  # --- operator edits ------------------------------------------------------
+  - state: Restart/Drain
+    event: spec.revision
+    outcome: defer
+    guard: a rebuild that has created no pod of its own yet renders the roll target when the row is off it, the roll could start on it - not paused, and not held on its target by its retry schedule - and the roll's partition - the canary step's projected one, else the user's rollingUpdate partition - does not hold the Instance, and the row records the target before the first create; a rebuild whose pods exist and are short of serving - a member missing, or a pod not yet runtime-ready - under the same three conditions replaces that set at the target; a rebuild whose pods are one promote from serving, or stand under a pause, a roll held on its target or a held Instance, renders the stored template of the revision it stamped, label and content alike; a rebuild that drains survivors records the revision they ran before it deletes them, unless the row records the Component's current revision
+    note: an open repair is driven on whatever the target says. While no pod of the rebuild exists the Instance serves nothing and the rebuild is the pass that puts it on the target (ops/restart.go rebuildFollowsTarget), so the Instance comes back once, on the fix, with the row's revision and the pods' labels naming it, no pod of the superseded revision is created after the push, and the update pass finds the row on target at Ready; the roll's budget is not charged, since no serving capacity was removed for it. Once pods of the rebuild exist the rebuild still follows the target until the set is one promote from serving - a set that carries a revision the roll could start on and has moved off, and is short of serving, is replaced at the target by the repair that built it - the row's set number moves on in one write, the set is drained and deleted as the old set, the pass that finds it gone rebuilds the Instance on the target, and RestartRetargeted names both revisions - as the roll replaces its own in-flight attempt when the target moves under it (ops/restart.go replaceRebuiltSetOffTheTarget); the update pass, which takes Ready or Failed rows only, cannot reach such a set. A set whose every member is present and runtime-ready is one promote from serving, so the repair finishes on the revision it carries and the update pass takes the row from Ready under its budget. A pause or a roll held on its target by its retry schedule keeps every rebuild off the roll target, as the roll it would follow cannot start, so the rebuild renders the revision the lost pods ran, read from their labels while one is still visible and recorded on the row before the drain deletes them, so a row naming a pushed revision a rollback superseded is rebuilt on the rollback target its pods ran; a row that records the Component's current revision keeps it, since a parked attempt at a held target returns there; with no lost pod left to read, the rebuild renders the revision the row records. An Instance the canary step's partition holds keeps the revision it records as well, since it is the step's stable side, which the step machine alone promotes, so the rebuild never grows the canary by one Instance beyond the step. A recorded revision whose ControllerRevision is gone rebuilds nothing - the pass announces RepairRevisionGone once per attempt and the attempt runs to its deadline - because rendering the moved template under the old label would route, count and drain one revision while running another
+    placement: cluster
+    coverage: {cluster: [], unit: [TestPlan_Restart_OpenRepairIsDrivenWhateverTheTarget, TestRepairYieldsToTarget, TestDetectUpdateTrigger_NewTargetAgainstACrashLoopRepair, TestReconcile_OpenRepair_TargetMovesBeforeTheCreate, TestReconcile_OpenRepair_TargetMovesAfterThePodsExist, TestReconcile_OpenRepair_PeersStayInRotationWhileTheTargetMoves, TestRepair_RebuildsTheRevisionItStamps_UnderPause, TestRestart_RebuildWithNoPodYetFollowsTheTarget, TestRestart_RebuildOnADroppedRevisionIsRebuiltAtTheTarget, TestRestart_RebuildWithNoPodYetKeepsTheRevisionTheCanaryStepHolds, TestRestart_RendersTheStampedRevisionTemplate, TestStoredTemplate_RendersTheRevisionItNames, TestReconcile_PushedGangCrashesAfterPromotion_RollbackLandsOnItsRepair, TestRestart_RebuildsTheRevisionTheLostPodsRan, TestRollback_OverARebuildThatNeverServed_TheRowFollowsTheSetThatStandsAndTheRolloutClosesOnce, TestRepairYieldsToTarget_RollHeldOnItsRetryScheduleKeepsTheRepair], kind: [crashloop_open_repair_retarget], replay: [restart-retarget, restart-retarget-rollback-member-lost, restart-followed-push-rollback-names-no-revision, restart-rebuilt-on-a-dropped-revision-is-rebuilt-at-the-fix, restart-retarget-rendered-from-runtime]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.annotationOnly
+    outcome: ignore
+    note: an excluded annotation or label leaves the revision hash alone, and the repair reads only the Instance's running revision
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuild-ignores-edits]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.strategy
+    outcome: ignore
+    note: the repair path never consults lifecycle.updateStrategy; the edited strategy applies to the next update the Instance takes from Ready
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-strategy-edit-ignored]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.replicasUp
+    outcome: ignore
+    note: the repair keeps this index while the Create pass materializes the other fresh indices from a plan that excludes every restart selection (planExcludingRestartSelections)
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcile_ScaleUpDuringRestart_CreatesFreshIndices, TestReconcile_ScaleUpDuringRestart_ExcludesRestartSelectedCreateOwner, TestScaleUp_BesideAnOpenRepair_AddsExactlyOneInstance], kind: [scale_up_beside_open_repair]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.replicasDown
+    windows: [before]
+    outcome: transition
+    to: Delete/Drain
+    guard: the index falls beyond the desired set and the scale-down wave admits it within its pod budget
+    note: scale-down is selected ahead of the restart pass and the delete admission stamps Deleting with a Delete Drain operation over the restart's
+    placement: cluster
+    coverage: {cluster: [], unit: [TestPlan_ScaleDownPrecedesRestart, TestScaleDown_BesideAnOpenRepair_RemovesTheBrokenInstanceFirst], kind: [], replay: [restart-scaledown]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.replicasDown
+    windows: [boundary, after]
+    outcome: ignore
+    note: a shrink seen at or after the transition's write is re-evaluated against the state that landed
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-promoted-then-scaled-down, restart-promoted-then-another-index-scaled-down]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.pauseTrue
+    outcome: ignore
+    note: a standard pause plans scale-down and repair only, so the restart keeps converging at the running revision while updates and creates are held. Repair is not what an ordinary pause holds, so the attempt takes no Paused token and its clock keeps running with it; a pause suspends the escalation pass, so the elapsed deadline is consumed once the pause is cleared, while the hold pass that runs before it goes on recording and releasing what the authorities observe throughout
+    placement: cluster
+    coverage: {cluster: [], unit: [TestPlan_Paused_RepairRunsFleetChangesDoNot, TestPause_LandsOnAnOpenGangRestart_APushDuringTheHoldRollsItAfterTheUnpause], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: spec.pauseFreeze
+    outcome: defer
+    note: freeze suspends the repair pass, but the step already under way still runs to its boundary — pods the repair deleted are recreated at the bumped incarnation — so no Instance is left with nothing serving; the hold lands after that, carrying Operation.Waiting=Paused with its deadline parked
+    placement: cluster
+    coverage: {cluster: [], unit: [TestPlan_Paused_RepairRunsFleetChangesDoNot, TestPauseFreeze_LandsOnAnOpenGangRestart_TheRepairFinishesUnderIt], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: spec.unpause
+    outcome: ignore
+    note: the restart pass is planned again and resumes at the same step from its durable operation; a Paused token, which only a freeze puts on a repair, is released and the deadline it parked re-arms with a full window measured from the unpause
+    placement: cluster
+    coverage: {cluster: [], unit: [TestPauseFreeze_LandsOnAnOpenGangRestart_TheRepairFinishesUnderIt], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: spec.teardown
+    windows: [before]
+    outcome: transition
+    to: Delete/Drain
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    note: the teardown branch runs the scale-down pipeline alone — no pause gate, no repair, no escalation (workload/reconcile.go)
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-teardown]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.teardown
+    windows: [boundary, after]
+    outcome: ignore
+    note: the delete operation owns the row once its stamp lands, and teardown is re-asserted on every pass regardless
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-scaledown-then-teardown]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.migrateRequest
+    outcome: defer
+    note: the migrate pass requires a steady source — Phase Ready, no operation, a recorded running revision — so a request against a restarting Instance stays an unallocated record and is re-picked after the promote; a rebuild that put the Instance on a node other than the one the request names closes the request Completed without a move
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-migrate-request-waits]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.partition
+    outcome: ignore
+    note: rollingUpdate.partition holds update dispatch for the selected Instances; repair is never partitioned, but a rebuild that has created no pod yet keeps the revision its row records while the roll's partition - the canary step's projected one, else the user's rollingUpdate partition - holds the Instance, instead of following the roll target; the same hold keeps the repair of a held Instance from yielding to the roll in the first place
+    placement: unit
+    coverage: {cluster: [], unit: [TestRestart_RebuildWithNoPodYetKeepsTheRevisionTheCanaryStepHolds], kind: []}
+    status: decided
+
+  # --- timers --------------------------------------------------------------
+  - state: Restart/Drain
+    event: timer.operationDeadline
+    windows: [before]
+    outcome: escalate
+    to: Failed
+    guard: the deadline elapsed, no pod of the Instance is held by an admission scheduling gate, the pod set is not in rotation at the desired count (every live pod PodReady with the serving gate), and a pod of the Instance is live on a fresh read - not deleting, or deleting past its own deletion deadline
+    note: a Restart attempt is not disposable, so the stamp keeps the operation and records on LastFailure the blamed pod's workload-caused waiting reason when one exists, falling back to the bare DeadlineExceeded diagnostic when none does, because the teardown that follows deletes the blamed pods. Two readiness limbos are named rather than left bare — a pod that ran every container without ever reporting ContainersReady is recorded under reason ContainersNotReady, and a pod whose containers all report ready but whose Ready condition never follows a readiness gate it declares is recorded under reason ReadinessGateNotSatisfied with the unsatisfied gates. Both are evidence only and select no branch, since either limbo is ambiguous between the revision and the node. The preserved operation does not park the row for good, because a Restart parked at Failed is read as a spent attempt whose exits are read off its pod set - a rebuilt set that comes up resumes the promote, a wedged one re-arms on the ladder, and a gang short of a member re-arms through the lost-member trigger under a fresh deadline. A set the repair's drain has already deleted - every pod of the Instance gone, or deleting inside its own deletion deadline, on a fresh read - is the repair's until the rebuilt set exists, so the stamp waits for the pass that observes it (escalation.repairSetGone); a row never holds a Restart operation at Failed with no pod set behind it. A pod deleting past its own deletion deadline is not that delete in flight - a live kubelet removes a pod within moments of the deadline, and only its kubelet, a finalizer owner or the force-delete sweep ever will - so it is live for the stamp, and the elapsed deadline parks the repair with the Restart kept over the name it holds; the close on the object going away, or the sweep under a configured policy, is the way out
+    placement: cluster
+    coverage: {cluster: [], unit: [TestEscalation_RestartDeadlineElapsed_FailsInstance, TestEscalation_RestartDeadlineParksOnlyALiveSet, TestDeadlineElapsesAsTheDrainDeletes_RepairKeepsItsPodSet, TestDeadlineElapsesOnAWedgedRebuild_RepairParksWithItsPodSet, TestRepairDrainStuckTerminatingOnADeadNode_ParksAtTheDeadline, TestEscalation_RestartDeadlineWithGateWrittenButNeverReady_NamesTheGate, TestEscalation_RestartDeadlineWithOneGangMemberNeverReady_NamesItsGate, TestRestart_RebuiltPodGateWrittenButNeverReady_FailsAtTheDeadline], kind: [], replay: [restart-deadline, restart-running-not-ready-to-deadline, restart-old-pod-stuck-terminating]}
+    status: decided
+  - state: Restart/Drain
+    event: timer.operationDeadline
+    windows: [boundary, after]
+    outcome: ignore
+    note: the Failed row's kept Restart carries no deadline and the escalation pass skips an already-Failed row; the stamp no-ops against a slot whose operation the promote cleared
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-deadline-repeats-nothing]}
+    status: decided
+  - state: Restart/Drain
+    event: timer.minReady
+    outcome: defer
+    note: the elapsed window releases the last promote guard but commits nothing by itself; the next pass re-checks that the bumped set is complete, serving and PodReady before stamping Ready
+    placement: cluster
+    coverage: {cluster: [], unit: [TestRestart_PromotionWaitsForPodReadyAndWindow], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: timer.expectationsTTL
+    outcome: ignore
+    note: an expectation past its TTL reads as satisfied, which releases the guard that holds Phase A's deletes and Phase B's creates; the next pass re-derives the outstanding work from the live pod read, so the lapse costs at most one redundant write (types/expectations.go)
+    placement: unit
+    coverage: {cluster: [], unit: [TestExpectations_TTLBoundary], kind: []}
+    status: decided
+
+  # --- controller and apiserver -------------------------------------------
+  - state: Restart/Drain
+    event: ctrl.crash
+    outcome: ignore
+    note: phase, operation and the bumped Incarnation are durable in status, so the next manager re-enters at the same step; the emptied expectation cache reports satisfied and the pass re-derives its phase from the live pod set
+    placement: kind
+    coverage: {cluster: [], unit: [TestRestart_ConvergesAcrossPasses], kind: [], replay: [restart-resumed-from-status, manager-restart-crash-loop-repair-open]}
+    status: decided
+  - state: Restart/Drain
+    event: ctrl.staleRead
+    outcome: ignore
+    note: the restart pass screens with the cache, then selects and executes from one authoritative Component-wide pod snapshot, so informer lag cannot delay the rebuild; endpoints are still read live during the drain, a same-name create race converges through AlreadyExists, and UID-preconditioned deletes preserve a replacement created after the snapshot
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuild-stale-cache]}
+    status: decided
+  - state: Restart/Drain
+    event: api.conflict
+    outcome: ignore
+    note: every status write goes through the adapter's conflict retry, and each phase of the repair is idempotent on re-entry
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuild-create-raced]}
+    status: decided
+  - state: Restart/Drain
+    event: api.alreadyExists
+    outcome: ignore
+    note: a pod create that races the cache is tolerated and the target counts as present, so the recreate converges without a second object
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuild-create-raced]}
+    status: decided
+  - state: Restart/Drain
+    event: api.notFound
+    outcome: ignore
+    note: a pod delete that reports NotFound counts as drained and the pass continues; an owner that has disappeared ends the reconcile through the owner-gone sentinel; a running revision whose ControllerRevision reads NotFound leaves the rebuild with no template to render, so the pass creates nothing rather than rendering the current template under that revision's label, announces RepairRevisionGone once per attempt, and the attempt runs to its deadline, from where the roll takes the row (ops/template.go)
+    placement: cluster
+    coverage: {cluster: [], unit: [TestRestart_HoldsWhenTheStampedRevisionIsGone, TestRepair_HoldsWhenTheStampedRevisionIsGone, TestStoredTemplate_GoneOrEmptyRevisionIsNotTheCurrentTemplate], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: api.quotaDenied
+    outcome: defer
+    note: the refused Phase B create is classified as capacity-blocked, so the refusal is recorded on the operation and the InstanceReadyTimeout deadline parks on that pass, while the QuotaExceeded waiting token names the wait from the next one while it is held rather than counting a wait an operator controls against the repair. The pass ends quietly on the repair requeue, and the token is released on the first pass whose creates all land. The rebuilt set is such a set, and a set of more than one pod is created only when the namespace's quotas leave room for all of it; when the room is short, nothing is created, the refusal is recorded the same way and the wait names the set's size; a refusal the apiserver gives after part of the set was admitted retires the members that pass created, so a gang that cannot start whole holds nothing
+    placement: cluster
+    coverage: {cluster: [], unit: [TestRestartPhaseB_QuotaExceeded_WaitsWithoutFailing], kind: []}
+    status: decided
+
+  # --- pod inputs -----------------------------------------------------------
+  - state: Restart/Drain
+    event: pod.unschedulable
+    variants: [source]
+    outcome: defer
+    guard: the row is not fully serving and its operation carries no other authority's waiting token except an operator pause, which a fact about the Instance takes the row from; the hold lasts while lifecycle.unschedulableGracePeriod is unconfigured or unelapsed, and past it the attempt is failed environment-caused
+    note: an unplaceable recreated pod holds Phase C on the runtime-ready check, and the hold pass records the Unschedulable waiting token on the Restart operation, which parks the clock so the repair is not failed for a placement the cluster cannot give it. The scheduler's message reaches LastFailure once per hold, unless the row carries a record naming a container - the exit the repair opened with - which the wait leaves in place beside the token, so the rebuilt set's death inside the crash window is still read as the set's and counted on the running revision's RetryBlock (status/observed.go RecordWaiting). Past the configured grace the attempt is failed with the scheduler's message and no RetryBlock, since an unplaceable pod proves nothing about the pod template (ops/restart.go, escalation.go). A rebuilt pod with the queue-name label may still carry its queue gate's time when its PodScheduled time is no later than its creation. Its grace then runs from the attempt's placement wait. The first pass that sees the refusal records that start on the operation, beside the kept exit record
+    placement: kind
+    coverage: {cluster: [], unit: [TestEscalation_UnschedulableRestartHoldsThenFailsPastGrace, TestEscalation_UnschedulableGatedRestartKeepsTheExitAndFailsPastGrace, TestPreemptedPod_ReturnsAndSaysWhyUntilPlaced, TestRecordWaiting_WaitReadingNeverReplacesAnExitRecord], kind: [], replay: [ready-restart-exit-then-wait-rebuilt-set-counts]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersNotReady
+    variants: [source]
+    outcome: defer
+    note: Phase C re-reads the bumped-incarnation set on every wake-up and promotes only over the one bar every path shares — every pod PodReady with its minReadySeconds window elapsed — and losing ContainersReady drops a pod below the first guard of it, so a regression withholds the promote until the deadline; a regression landing at or after a transition's write is re-evaluated against the state that landed (ops/restart.go)
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuilt-pod-readiness-regresses]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.terminating
+    variants: [source]
+    outcome: defer
+    note: Phase A skips re-deleting a pod that already carries a deletionTimestamp and keeps returning until the old object is gone from the live list; a bumped-incarnation pod that starts terminating counts as present for Phase B and not runtime-ready for Phase C, so the promote waits for it to disappear and be recreated (ops/restart.go)
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-drain-waits-on-old-pod]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.phaseTerminal
+    variants: [Failed, Succeeded]
+    windows: [before]
+    outcome: transition
+    to: Restart/Drain
+    guard: the dead pod carries the bumped incarnation and holds one of the rebuild's target names, the attempt's deadline has not elapsed, and its outstanding expectations are satisfied; a terminal pod at the old incarnation is drained and deleted by Phase A like any other
+    note: query.ExcludeTerminalPods makes the dead pod absent for Phase B's name diff and for the survivor count, so the recycle deletes it - expectation recorded before the delete, diagnostics captured onto LastFailure, TerminalPodRecycled warning - and returns before the recreate; the name is rebuilt on a later pass, paced inside the attempt by the same-target retry ladder (ops/terminal_pod_replacement.go)
+    placement: unit
+    coverage: {cluster: [], unit: [TestRestart_RecyclesSucceededNewIncarnationPod, TestRestart_RecyclesTerminalNewIncarnationPod, TestRestart_TerminalNewIncarnationPodIsNotPromoted], kind: [], replay: [restart-recycle-terminal]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.phaseTerminal
+    variants: [Failed, Succeeded]
+    windows: [boundary, after]
+    outcome: defer
+    note: the recycle writes no phase or step, so a re-observed terminal phase lands on the same row and is either paced by the ladder or already satisfied by the delete in flight
+    placement: unit
+    coverage: {cluster: [], unit: [TestRestart_TerminalPodReobservedKeepsPhaseAndStep], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: pod.phaseTerminal
+    variants: [Unknown]
+    outcome: defer
+    guard: node death is proven - the Node object is gone, or has carried an unreachable taint or a NotReady condition past the threshold - and a force-delete policy is configured; with neither, the row holds instead of acting
+    note: an Unknown pod is never recycled by name, because the node has stopped reporting rather than the pod having died and a returning kubelet may still be running it. It is routed to the force-delete sweep instead, the same authority pod.nodeLost answers to, which deletes it only on proven node death under a configured force-delete policy; until then the operation carries a NodeUnknown waiting token with its deadline parked, so the hold is visible rather than silently spending the attempt's budget, and the rebuild resumes on the resulting absence
+    placement: sim
+    coverage: {cluster: [], unit: [TestRestart_UnknownPhasePodHoldsWithoutForceDeletePolicy, TestRestart_UnknownPhasePodForceDeletedOnProvenNodeDeath, TestNodeUnknown_HoldsATargetNameASilentNodeKeeps, TestRestart_UnknownPhasePodOnLiveNodeIsNeverDeleted], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: pod.admitted
+    outcome: ignore
+    note: the gate-exit edge re-arms the parked operation deadline at now plus instanceReadyTimeout and the escalation pass stops skipping the row, so the recreate resumes on a fresh clock rather than a spent one (workload/deadline.go)
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileGatedDeadlines_RestartsOnUngate], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    windows: [boundary]
+    transition: T-restart-stuckgrace
+    outcome: transition
+    to: Ready
+    note: the restart pass runs before the end-of-pass escalation, so the promote lands first; the stuck stamp decided on the pass's earlier pod read is still applied to the promoted row, because it checks the phase and the blamed incarnation but not the cleared operation and the serving exemption is judged on that earlier read (status.StampFailedOnStuckPod, workload/escalation.go). The row therefore reads Failed with no operation for a pass before a later pass promotes the healthy set again; the two reads diverge only when the cache moves between them
+    placement: sim
+    coverage: {cluster: [], unit: [TestStampFailedOnStuckPod_LandsOnARowPromotedSinceTheObservation], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    windows: [after]
+    transition: T-restart-stuckgrace
+    outcome: transition
+    to: Ready
+    note: the row is Failed with the Restart operation preserved, and the restart pass resumes the promote from there once the rebuilt set is complete, at the row's incarnation and ContainersReady (T-failed-repair-resume); the kubelet's retry succeeding once the cause is gone is exactly this readiness
+    placement: unit
+    coverage:
+      cluster: []
+      unit: [TestSpentRepair_RebuiltSetComesUp_ResumesThePromote]
+      kind: [failed_repair_heal]
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    windows: [boundary, after]
+    transition: T-restart-teardown-deadline
+    outcome: ignore
+    note: the finalizer release deletes the owner and every InstanceStatus row with it, so no pass is left to observe the readiness (inferencereplica/teardown.go)
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-teardown-deadline]}
+    status: decided
+
+  # --- gang ----------------------------------------------------------------
+  - state: Restart/Drain
+    event: gang.podGroup
+    variants: [Terminating]
+    outcome: defer
+    guard: the repair is in flight, the pod set is not fully serving, and no other authority except an operator pause already holds the operation's waiting token
+    note: the deterministic name is still occupied by an object being collected, so Phase B withholds every member rather than enlisting a rebuilt pod in a group this owner does not yet control. The hold pass records the PodGroupTerminating waiting token, which parks the InstanceReadyTimeout clock, and the group is announced again on the pass after the old object is gone; the wait resolves itself and never escalates (inferencereplica/reconciler.go, podgroup/podgroup.go)
+    invariants: [podgroup.before.pods]
+    placement: unit
+    coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnARepairRow], kind: [], replay: [restart-gang-rebuild-podgroup-signals-and-waits]}
+    status: decided
+  - state: Restart/Drain
+    event: gang.podGroup
+    variants: [OwnershipConflict]
+    outcome: escalate
+    to: Failed
+    guard: the repair is in flight to end and the pod set is not fully serving
+    note: a group held by another owner is neither updated nor deleted, and nothing this controller does frees the name, so the repair ends on it - LastFailure carries PodGroupOwnershipConflict naming the foreign controller, Phase goes Failed and the Operation is preserved with no deadline on it. ENVIRONMENT-CAUSED, so no RetryBlock is recorded, and the verdict is scoped to this row while the PodGroup pass finishes the other gangs (podgroup/podgroup.go)
+    placement: unit
+    coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnARepairRow], kind: [], replay: [restart-gang-rebuild-podgroup-signals-and-waits]}
+    status: decided
+  - state: Restart/Drain
+    event: gang.podGroup
+    variants: [Deleted]
+    outcome: ignore
+    note: the PodGroup pass re-creates the deterministic group from the plan before the restart pass runs, and the surviving pods keep the group label, so the gang is re-announced without a step of its own; a gang waiting token the row was carrying is released in the same pass (gang/gang.go)
+    invariants: [podgroup.before.pods]
+    placement: kind
+    coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnARepairRow], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: gang.podGroup
+    variants: [PhaseFailed]
+    outcome: defer
+    guard: the index is planned and its outcome belongs to this machine
+    note: the gang scheduler's Failed phase is absorbing, so the PodGroup pass deletes the group and builds a fresh one on the next reconcile, withholding the rebuild's members meanwhile and emitting one PodGroupReset warning with the group's own failure message. The repair row is untouched - no phase change, no waiting token, no RetryBlock - and a member pod still phase Failed holds the reset back until Phase A's recycle removes it (gang/gang.go)
+    placement: unit
+    coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnARepairRow, TestGang_FailedPodGroupIsResetNotEscalated], kind: [], replay: [restart-gang-rebuild-podgroup-signals-and-waits]}
+    status: decided
+  - state: Restart/Drain
+    event: gang.podGroup
+    variants: [Unschedulable, ScheduleTimeout]
+    outcome: defer
+    note: neither reading exists on the PodGroup the controller watches - the vendored gang scheduler writes no Unknown phase and no ScheduleStartTime - so there is no group-level clock to consult. A rebuilt gang that cannot be placed reaches the repair on its MEMBER PODS, as PodScheduled=False with reason Unschedulable, and the pod-level scheduler hold parks the clock on that (see pod.unschedulable)
+    placement: sim
+    coverage: {cluster: [], unit: [TestObserveGang_SchedulingPhasesReportNothing], kind: []}
+    status: decided
+
+  # --- endpoints -----------------------------------------------------------
+  - state: Restart/Drain
+    event: endpoint.rotationIn
+    variants: [source]
+    outcome: defer
+    note: Phase A polls the per-revision routed Service's EndpointSlices live before deleting, so an old pod that is still or again a ready endpoint holds the drain; a fresh pod entering rotation is the consequence of Phase C's serving flip and is not read back (ops/restart.go, workload/drain)
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-drain-waits-on-old-pod]}
+    status: decided
+  - state: Restart/Drain
+    event: endpoint.rotationOut
+    variants: [source]
+    outcome: ignore
+    note: absence from the ready endpoint set is the level Phase A polls for, so it releases the delete rather than being a step of its own; a fresh pod dropping out of rotation is re-marked serving by Phase C (ops/restart.go, workload/drain)
+    placement: cluster
+    coverage: {cluster: [], unit: [TestRestart_DeletesOldPodOnceDrained], kind: []}
+    status: decided
+
+  # --- operator edits -------------------------------------------------------
+  - {state: Restart/Drain, event: spec.gangWidth, variants: [grow, shrink], outcome: defer, note: "the width is part of the revision, so the edit is spec.revision: an open repair is driven on; a rebuild that has created no pod yet follows the new target at its width, one whose pods exist but are short of serving replaces that set at the new target and width (restart-gang-shrink-after-rebuild), and one whose pods are one promote from serving finishes on the revision they carry at that revision's width, so the roll takes the row at Ready (restart-gang-width-grow) (pkg/controller/v1beta1/workload/ops/restart.go)", placement: unit, coverage: {cluster: [], unit: [TestGangWidth_EditCutsANewRevision, TestBuildPlan_InstanceKeepsTheWidthOfItsOwnRevision, TestRestart_RebuildOnADroppedRevisionIsRebuiltAtTheTarget], kind: [], replay: [restart-gang-width-grow, restart-gang-shrink-after-rebuild]}, status: decided}
+  - {state: Restart/Drain, event: spec.gangWidth, variants: [runnerSetChanged], outcome: n/a, reason: "adding or removing a Runner rewrites the hashed worker template, so the edit reaches this state as spec.revision", status: decided}
+  - state: Restart/Drain
+    event: spec.rollbackTarget
+    outcome: defer
+    note: the override moves the Component's roll target only, and the rebuild reads it as it reads any target move (the spec.revision row of this state); a rebuild whose set is still short of serving replaces that set at the rollback target, one whose set is one promote from serving finishes on the revision its pods carry, so the rollback is taken up by the update pass once the promote lands Ready (ops/restart.go replaceRebuiltSetOffTheTarget, rebuildFollowsTarget)
+    placement: unit
+    coverage: {cluster: [], unit: [TestRestart_RebuildOnADroppedRevisionIsRebuiltAtTheTarget], kind: [], replay: [restart-rollback-waits-for-promote]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.policyTuning
+    variants: [restartPolicy]
+    windows: [before]
+    outcome: ignore
+    note: an open repair is driven to completion whatever the policy says — the policy governs whether a repair starts, and a half-drained Instance abandoned mid-repair is worse than one never repaired (ops/restart.go DetectRestartTriggerWithPods); the new policy is read against the Ready row the repair leaves and governs the next trigger
+    placement: sim
+    coverage: {cluster: [], unit: [TestDetectRestartTrigger_OpenRepairKeepsDrivingUnderPolicyNone], kind: [], replay: [restart-policy-flip-mid-repair-ignored]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.policyTuning
+    variants: [restartPolicy]
+    windows: [boundary, after]
+    outcome: ignore
+    note: the transition's own write owns the row, and the policy is re-read against the state that landed
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-promoted-row-ignores-late-signals]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.policyTuning
+    variants: [instanceReadyTimeout]
+    outcome: ignore
+    note: the Restart operation's deadline is stamped once at entry and preserved by the skip-write guard, so a new value reaches this row only through the gate-exit re-arm; the PodGroup's ScheduleTimeoutSeconds is the placement grace, not this timeout, so the change never reaches the group (ops/restart.go, workload/deadline.go, podgroup/podgroup.go)
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuild-ignores-edits]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.policyTuning
+    variants: [minReadySeconds]
+    outcome: ignore
+    note: the promote re-reads the window from the live plan on every pass (ops/restart.go), so a change re-aims the availability wait the repair already waits out; the edit itself stamps nothing
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuilt-pod-readiness-regresses]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.policyTuning
+    variants: [markNotReady]
+    outcome: ignore
+    note: the knob is consulted on the in-place path only; Phase A marks every serving old pod not-serving unconditionally before it deletes (ops/restart.go, ops/update_inplace.go)
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuild-ignores-edits]}
+    status: decided
+  - state: Restart/Drain
+    event: spec.policyTuning
+    variants: [migrationPolicy]
+    outcome: ignore
+    note: the mode gates the disposition's relocation branch, and a Restart attempt is never disposed, so the repair never reaches it (escalation/deadline_decision.go, workload/escalation.go)
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuild-ignores-edits]}
+    status: decided
+
+  # --- operator configuration ----------------------------------------------
+  - state: Restart/Drain
+    event: config.changed
+    variants: [updateRetry, scaleDownInterval, autoMigrateBudget]
+    outcome: ignore
+    note: none of the three is read on the repair path — the retry gate is consulted before an attempt starts, the scale-down cadence belongs to the delete pipeline, and a Restart attempt is never disposed so the auto-migrate budget is never consulted (ops/restart.go, escalation/deadline_decision.go)
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuild-ignores-edits]}
+    status: decided
+  - state: Restart/Drain
+    event: config.changed
+    variants: [stuckPodGrace]
+    outcome: ignore
+    note: the grace is re-read from config on every reconcile, so a shortened value can arm the fast escalation against pods the previous pass tolerated and a zero or negative value disables that path outright; neither is a step of this state (workload/escalation.go, status/aggregate.go)
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-stuck-grace-shortened]}
+    status: decided
+  - state: Restart/Drain
+    event: config.changed
+    variants: [forceDelete]
+    outcome: ignore
+    note: the policy is read by the next pass's Component sweep (ops/force_delete.go), so one configured after the wedge frees the old pod at its clock and one changed later moves that clock; nothing on the row changes on the edit itself
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-drain-stuck-pod-swept-at-node-death]}
+    status: decided
+  - state: Restart/Drain
+    event: config.changed
+    variants: [teardownDeadline]
+    outcome: ignore
+    note: the deadline re-times the finalizer-release arrow, which becomes reachable only once the owner carries a deletionTimestamp (inferencereplica/teardown.go)
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuild-ignores-edits]}
+    status: decided
+  - state: Restart/Drain
+    event: config.changed
+    variants: [gangScheduleTimeout]
+    outcome: ignore
+    note: the clamp is applied where the PodGroup is built, not where the operation is stamped, so a new bound reaches this repair through the next ensure of the Instance's group; with none configured the timeout derived from InstanceReadyTimeout is passed through unbounded, and a Component whose timeout is unusable as a gang deadline leaves the field unset for the scheduler's own default
+    placement: unit
+    coverage: {cluster: [], unit: [TestRestart_OperatorConfigChangesDoNotChangeWhatItDecides], kind: []}
+    status: decided
+  - state: Restart/Drain
+    event: config.changed
+    variants: [requeue]
+    outcome: ignore
+    note: the operation cadence is re-read per pass and only paces how soon a repair with work left wakes again; with none configured the pass rides the controller's rate-limited backoff. An explicit wait the pass already holds - a promote window remainder, a RetryBlock due time - still wins over the cadence, and neither changes what the repair decides
+    placement: unit
+    coverage: {cluster: [], unit: [TestRestart_OperatorConfigChangesDoNotChangeWhatItDecides], kind: [], replay: [restart-gang-rebuild-podgroup-signals-and-waits]}
+    status: decided
+  - state: Restart/Drain
+    event: config.changed
+    variants: [audit, retryBlockHistoryLimit]
+    outcome: ignore
+    note: neither is read on the repair path - the migration capacity caps bound new requests a repair never raises, and the RetryBlock history cap shapes the end-of-pass prune of superseded blocks rather than anything on this row
+    placement: unit
+    coverage: {cluster: [], unit: [TestRestart_OperatorConfigChangesDoNotChangeWhatItDecides], kind: []}
+    status: decided
+
+  # --- controller ticks ----------------------------------------------------
+  - state: Restart/Drain
+    event: ctrl.resync
+    outcome: ignore
+    note: the restart pass is level-triggered — a tick re-lists the pods live, re-derives the phase, and the Restarting stamp's skip-write guard keeps an unchanged row from being written at all (ops/restart.go)
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-rebuilt-pod-signals-ignored]}
+    status: decided
+
+  # --- apiserver rejections ------------------------------------------------
+  - state: Restart/Drain
+    event: api.invalid
+    outcome: escalate
+    to: Failed
+    guard: the rejected write is the Phase B pod create, whose object is a faithful render of the revision the repair is rebuilding on
+    note: a 422 on the rebuild create is permanent, so the repair stops issuing it instead of erroring every pass - LastFailure carries InvalidPodSpec plus the apiserver's explanation with no pod named, and Phase goes Failed. What else happens depends on the revision the rebuild rendered. The revision the Instance already ran (the row's running revision) served, so a refusal of it is the cluster's answer (a webhook, a policy) and not the revision's - no RetryBlock is written, the Restart is kept with no deadline on it (a Failed row carries none; the schedule below is measured from the refusal, and the attempt it opens writes a deadline of its own) so the repair's own schedule (lifecycle.updateRetry measured from the refusal, indexed by RetryCount) issues the create again, the Create pass leaves the row alone meanwhile, and only a Held block on that revision stops the retry, as it stops every rebuild of the revision. A rebuild that follows the roll target is the push's first create at that revision, so a refusal of it charges the target's RetryBlock and clears the operation, as a refused Update create does. An unclassified rejection instead returns the pass error, which changes nothing about the other rows - the end-of-pass escalation and the superseded-RetryBlock prune run after every eligible pass, errored or not, so one row's failed write never freezes another's deadline clock (ops/create.go, ops/create_rejection.go, ops/restart.go, workload/reconcile.go)
+    placement: unit
+    coverage: {cluster: [], unit: [TestRestart_RefusedRebuildOfTheRevisionTheInstanceRan_RetriesOnTheRepairsSchedule, TestRestart_RefusedRebuildFollowingTheRollTarget_ChargesTheTarget, TestRepair_RefusedRebuildOfTheServedRevision_RetriesOnTheRepairsSchedule, TestRestartPhaseB_RejectionDispositions, TestRejectedWriteKeepingTheOperation_CarriesNoDeadline], kind: [], replay: [restart-gang-rebuild-refused-as-invalid]}
+    status: decided
+  - state: Restart/Drain
+    event: api.throttled
+    outcome: defer
+    note: a shed create is classified as throttled and writes nothing; the server's Retry-After is deposited on the pass pacing, which floors the requeue so the repair wakes no earlier than the apiserver asked. The pass ends quietly rather than erroring, and the operation deadline is evaluated as usual and keeps running - an errored pass would be evaluated the same way, since the end-of-pass escalation runs after every eligible pass whatever the op returned (ops/create.go, workload/reconcile.go)
+    placement: unit
+    coverage: {cluster: [], unit: [TestRestartPhaseB_RejectionDispositions], kind: [], replay: [restart-held-repair-edits-and-requests]}
+    status: decided
+  - state: Restart/Drain
+    event: api.namespaceTerminating
+    outcome: escalate
+    to: Failed
+    guard: the rejected write is the Phase B pod create
+    note: no rebuild can succeed in a terminating namespace, so the repair ends on the first rejection with NamespaceTerminating plus the apiserver's message on LastFailure and the operation cleared. Environment-caused, so the revision keeps a clean retry ladder; the namespace GC deleting the owner is what removes the row (ops/create.go, workload/reconcile.go)
+    placement: unit
+    coverage: {cluster: [], unit: [TestRestartPhaseB_RejectionDispositions], kind: []}
+    status: decided
+  - {state: Restart/Drain, event: api.admissionUnavailable, outcome: defer, note: "the repair's rebuild create is refused: the wait is recorded on the Restart operation with the apiserver's words and named in one event, the InstanceReadyTimeout is set aside, and the rebuild is retried on the repair's interval; the pods the repair took down stay down until admission answers", placement: unit, coverage: {cluster: [], unit: [TestNodeLoss_ForceDeleteRunsWhileAnotherRepairWaitsOnAdmission, TestSeededRowsAnswerTheirEvents/Restart-Drain-api.admissionUnavailable], kind: [], replay: []}, status: decided}
+  - {state: Restart/Drain, event: api.admissionRestored, outcome: defer, note: "the restore changes no row by itself: the waiting attempt's next create goes through admission, which releases the wait and restores the set-aside deadline, and the row moves on when its own step lands (the rebuilt set is created and the Instance comes back whole)", placement: unit, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Restart-Drain-api.admissionRestored], kind: [], replay: []}, status: decided}
+
+  # --- timers ---------------------------------------------------------------
+  - state: Restart/Drain
+    event: timer.stuckPodGrace
+    windows: [before]
+    outcome: escalate
+    to: Failed
+    guard: a recreated pod, at the row's incarnation, has held a terminal waiting reason for the configured grace since its waiting episode began - its creation, or the moment its containers last stopped being ready - and the pod set is not fully serving
+    note: the fast path fails the Instance without waiting out the operation deadline, recording the waiting reason and the pod's termination detail on LastFailure and preserving the operation with no deadline on it, since a Restart attempt is never disposed and no pass reads a Failed row's clock (workload/escalation.go)
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-stuckgrace]}
+    status: decided
+  - state: Restart/Drain
+    event: timer.stuckPodGrace
+    windows: [boundary, after]
+    outcome: ignore
+    note: the escalation pass skips an already-Failed row, and the stamp no-ops against a slot whose operation the promote cleared
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-wedge-stamp-repeats-nothing]}
+    status: decided
+  - state: Restart/Drain
+    event: timer.forceDelete
+    outcome: transition
+    to: Restart/Drain
+    guard: a force-delete policy is configured and the old pod Phase A deleted is past its deletion deadline plus the overdue slack while its node is gone or has been unreachable or not ready past the threshold (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period)
+    note: the Component sweep runs ahead of every verb pass and force-deletes the wedged old pod with grace zero under a UID precondition (ops/force_delete.go); the name is free on the same pass, so Phase B rebuilds the set at the bumped incarnation and the repair goes on. Without skipGracePeriodOnUnreachableNode one clock alone frees nothing - the overdue slack elapsed on a pod whose node is still under the unreachable threshold leaves it where it is - and with no policy configured neither clock fires, so Phase A stays blocked on the live old-pod check
+    placement: cluster
+    coverage: {cluster: [], unit: [TestUnreachableInsideGrace, TestForceDelete_InsideGrace_UnreachableNodeSkipsTheGracePeriod, TestForceDelete_InsideGrace_CacheScreensAndTheLiveNodeDecides], kind: [], replay: [restart-drain-stuck-pod-swept-at-node-death]}
+    status: decided
+  - state: Restart/Drain
+    event: timer.teardownDeadline
+    windows: [before]
+    outcome: transition
+    to: Empty
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    note: reachable only when the teardown branch never got its Delete stamp onto this row; the finalizer release purges the owner and every InstanceStatus row it carried in one delete, leaving surviving pods to background GC (inferencereplica/teardown.go)
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-teardown-deadline]}
+    status: decided
+  - state: Restart/Drain
+    event: timer.teardownDeadline
+    windows: [boundary, after]
+    outcome: ignore
+    note: the row is gone with the owner, so a later expiry has nothing to act on
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [restart-teardown-deadline, teardown-deadline-observed-again-repair-and-update-shapes]}
+    status: decided
+
+  # --- kubelet admission and slow readiness ---------------------------------
+  - state: Restart/Drain
+    event: pod.admissionRejected
+    windows: [before]
+    outcome: transition
+    to: Restart/Drain
+    guard: the rejected pod carries the bumped incarnation and holds one of the rebuild's target names, the attempt's deadline has not elapsed, and its outstanding expectations are satisfied
+    note: a rejection is phase Failed, so query.ExcludeTerminalPods drops it from Phase B's name diff and ops/terminal_pod_replacement.go deletes it before the recreate; terminalPodTermination captures the pod-level status.reason onto LastFailure, so a rebuild that keeps being refused for capacity says so instead of reporting a bare PodFailed, unless the record names a container that ran and ended (the runner exit the repair answers), which stays so the rebuilt set's next death is read against it (status/terminal.go containerExitOutranks); the delete's event carries the refusal either way. Environment-caused throughout - the node's capacity accounting refused a pod the revision renders correctly, so no RetryBlock is charged. A rejected pod at the old incarnation is drained and deleted by Phase A like any other
+    placement: kind
+    coverage: {cluster: [], unit: [TestRestart_ReplacingARefusedRebuiltMemberKeepsTheRunnersExit, TestRecordOfAMemberThatNeverRan_KeepsTheRunnerExit], kind: [], replay: [restart-rebuilt-pod-admission-rejected, gang-rebuilt-after-its-leader-exits-keeps-the-exit-when-a-worker-is-refused]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.admissionRejected
+    windows: [boundary, after]
+    outcome: defer
+    note: the recycle writes no phase or step, so a re-observed rejection lands on the same row and is either paced by the ladder or already satisfied by the delete in flight
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Restart-Drain-pod.admissionRejected[OutOfResource]@T-restart-recycle-terminal"], kind: [], replay: [restart-rebuilt-pod-admission-rejected]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.runningNotReady
+    variants: [source]
+    outcome: defer
+    note: Phase C re-reads the bumped-incarnation set every wake-up and promotes only over the one bar every path shares - every pod PodReady with its minReadySeconds window elapsed - so a pod that runs but never passes its probes holds the repair to the operation deadline, and so does a pod whose containers are ready and whose serving gate is written but whose Ready never follows because another readiness gate stays unsatisfied - such a pod is in no Service's endpoints, so the escalation's capacity exemption (which reads PodReady and the gate together) does not keep the row from its deadline. At that deadline the readiness wait is evidence - the record names the pod, its first unready container and the readiness condition's message under reason ContainersNotReady rather than a bare DeadlineExceeded, or names the unsatisfied readiness gates under reason ReadinessGateNotSatisfied when the containers are ready and only the gate is missing - but it decides no branch, because readiness limbo is ambiguous between the revision and the node and charges no ladder (pkg/controller/v1beta1/workload/ops/restart.go, pkg/controller/v1beta1/workload/escalation/escalation.go)
+    placement: kind
+    coverage: {cluster: [], unit: [TestEscalation_RestartDeadlineWithGateWrittenButNeverReady_NamesTheGate, TestEscalation_RestartDeadlineWithOneGangMemberNeverReady_NamesItsGate, TestRestart_RebuiltPodGateWrittenButNeverReady_FailsAtTheDeadline], kind: [], replay: [restart-running-not-ready-to-deadline, restart-rebuilt-pod-never-ready]}
+    status: decided
+
+  # --- Failed/Repair (planned): the repair parked at Failed with its spent
+  # Restart kept. The engine resolves this shape to Failed; the Failed row's
+  # notes describe it, and these cells are its own. Entered through the
+  # parent arrows T-restart-deadline, T-restart-stuck and
+  # T-restart-stuckgrace, the gang verdict on the repair's group, and the
+  # scheduler grace on a rebuilt pod. "source" is a pod of the repair's own
+  # set, at the row's incarnation or an older one the drain never finished.
+  - {state: Failed/Repair, event: pod.scheduled, variants: [source], outcome: ignore, note: "binding is observation only; the exits read readiness, incarnation and count, never the node", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: pod.unschedulable, variants: [source], outcome: ignore, note: "the scheduler hold reads a row nobody owns as one with no attempt to hold, and the escalation pass skips a Failed row, so the grace never arms; an unplaceable rebuilt pod only keeps its name until the re-arm drains it or the reset deletes it", placement: unit, coverage: {cluster: [], unit: [TestRun_SkipsRowsNoFactMayTouch], kind: []}, status: decided}
+  - {state: Failed/Repair, event: pod.containersReady, variants: [source], windows: [before], outcome: transition, to: Ready, guard: "the live set is complete, every pod at the row's incarnation and ContainersReady", note: "the rebuilt set came up on its own - the kubelet's retry succeeded once a missing image tag or ConfigMap key was back - so the restart pass resumes the promote with no new attempt: serving gate, then Ready on the running revision once the set clears the shared promote bar, with the spent operation cleared (T-failedrepair-resume). A complete set carrying an older incarnation is a drain the attempt never finished and is rebuilt on the ladder instead", placement: unit, coverage: {cluster: [], unit: [TestSpentRepair_RebuiltSetComesUp_ResumesThePromote, TestRestart_DeadlineFailedRowResumesItsPromote, TestRestart_KubeletRetriedCauseClearedResumesThePromote, TestDetectRestartTrigger_SpentRepairOldIncarnationSetReArms], kind: [failed_repair_heal], replay: [failed-repair-resume, failed-repair-waits-on-workload]}, status: decided}
+  - {state: Failed/Repair, event: pod.containersReady, variants: [source], windows: [boundary, after], outcome: ignore, note: "the resume is re-derived idempotently until the promote lands; after it the row is Ready and the repair is over", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-resume-steps]}, status: decided}
+  - {state: Failed/Repair, event: pod.containersNotReady, variants: [source], outcome: defer, note: "a member losing readiness withdraws the resume's precondition and the set reads wedged again; the ladder decides whether it is rebuilt (T-failedrepair-rearm) and the row keeps this state meanwhile", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-resume-steps]}, status: decided}
+  - {state: Failed/Repair, event: pod.ready, variants: [source], outcome: defer, note: "PodReady is the promote bar the resume waits on after it writes the serving gate; the stamp lands on the pass that finds every pod PodReady past its minReadySeconds window", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-pause-and-unpause]}, status: decided}
+  - {state: Failed/Repair, event: pod.servingOn, variants: [source], outcome: defer, note: "the gate is what the resume writes first; it folds into PodReady on the kubelet's side and the promote follows on a later pass", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-resume-steps]}, status: decided}
+  - {state: Failed/Repair, event: pod.servingOff, variants: [source], outcome: ignore, note: "a parked repair's set is out of rotation already; the gate leaving a member moves counters and nothing else", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: pod.terminating, variants: [source], outcome: defer, note: "a pod still terminating holds its name and counts as live, so the close waits for it to be gone and the re-arm's drain skips it", placement: cluster, coverage: {cluster: [], unit: [TestDetectRestartTrigger_SpentRepairWithALivePodIsNotClosed], kind: []}, status: decided}
+  - {state: Failed/Repair, event: pod.deleted, variants: [source], windows: [before], outcome: transition, to: Restart/Drain, guard: "RecreateInstanceOnPodRestart, a multi-pod Instance with at least one survivor, no RetryBlock denying the rebuild, the running revision still the roll target, and the repair not waiting on a refused rebuild create (api.invalid), which its own schedule retries", note: "a spent Restart is an attempt, not an owner, so the lost-member trigger re-arms the whole gang over it with the RetryCount continued (T-failedrepair-member-lost); with no live pod left the restart pass closes the operation instead (T-failedrepair-close) and the Create pass rebuilds the row as a fresh start on the pass after. Under a restart policy other than RecreateInstanceOnPodRestart a lost member is not re-armed: the Create pass's missing-pod fill is what reaches the gang", placement: unit, coverage: {cluster: [], unit: [TestDetectRestartTrigger_SpentRepairWithNoPodsCloses, TestSpentRepair_NoPodsLeft_ClosesAndRebuildsAsAFreshStart, TestSpentRepair_LiveSetIsNeverClosed, TestCloseSpentRepair], kind: [], replay: [restart-parked-repair-gang-member-lost]}, status: decided}
+  - {state: Failed/Repair, event: pod.deleted, variants: [source], windows: [boundary, after], outcome: ignore, note: "the loss is consumed once; after the re-arm lands the row is Restarting, after the close it is the Failed row with no operation", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-close-on-loss, restart-parked-repair-gang-member-lost, restart-old-pod-stuck-terminating]}, status: decided}
+  - {state: Failed/Repair, event: pod.phaseTerminal, variants: [Failed, Succeeded], windows: [before], outcome: transition, to: Failed, guard: "every remaining pod of the set is in a terminal phase, and the repair not waiting on a refused rebuild create, which made no pod and is retried on the repair's schedule", note: "terminal pods are absent for the repair's exits, so a set that is all terminal is a set with no live pod left: the restart pass closes the spent operation (T-failedrepair-close-terminal) and the Create pass recycles the occupants and rebuilds the row on the pass after; a terminal pod beside a live survivor is a lost member", placement: unit, coverage: {cluster: [], unit: [TestDetectRestartTrigger_SpentRepairWithOnlyATerminalPodCloses, TestSpentRepair_PodsEvicted_ClosesAndRebuildsAsAFreshStart], kind: [], replay: [restart-parked-repair-terminal-closes]}, status: decided}
+  - {state: Failed/Repair, event: pod.phaseTerminal, variants: [Failed, Succeeded], windows: [boundary, after], outcome: ignore, note: "the close writes no phase; the failure this pod reports is already on LastFailure", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-terminal-closes, restart-held-repair-retried-then-the-drained-pod-dies]}, status: decided}
+  - {state: Failed/Repair, event: pod.phaseTerminal, variants: [Unknown], outcome: ignore, note: "phase Unknown is not terminal, so the pod stays a live name-holder: the close never counts it out, the node-unknown hold records nothing on a row nobody owns, and the Component sweep reads Terminating pods alone, so the name is freed only once the ladder's re-arm drains the pod and the sweep clears the stuck object on proven node death", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: pod.waiting, outcome: ignore, note: "the escalation pass skips a Failed row, so a terminal waiting reason neither ends the repair a second time nor charges anything; the recorded reason is refreshed once when it was the generic deadline, and a workload-caused cause (CreateContainerConfigError, ErrImagePull, ImagePullBackOff, InvalidImageName) makes the park one the ladder owes no re-arm, announced once as RepairWaitingOnWorkload with the wait noted on the failure message", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [TestEscalation_RepairWaitingOnWorkloadIsAnnouncedOnce, TestAnnounceRepairWaiting_RecordsOncePerParkedAttempt, TestSpentRepair_KubeletRetriedCause_WaitsForTheFixWithoutReArm], kind: []}, status: decided}
+  - {state: Failed/Repair, event: pod.admissionRejected, windows: [before], outcome: transition, to: Failed, guard: "the rejected pods are the whole remaining set, and the repair not waiting on a refused rebuild create, which its own schedule retries", note: "a rejection is phase Failed, so the set reads as having no live pod left and the restart pass closes the spent operation; the Create pass then deletes the occupants and rebuilds the row; the crash-loop record stays on LastFailure (a refused pod never ran and names no container, status/terminal.go containerExitOutranks) and the delete's event carries the kubelet's reason, environment-caused and uncharged", placement: kind, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-admission-rejected-closes]}, status: decided}
+  - {state: Failed/Repair, event: pod.admissionRejected, windows: [boundary, after], outcome: ignore, note: "the close writes no phase, and the recycle that follows is the Create pass's", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-admission-rejected-closes]}, status: decided}
+  - {state: Failed/Repair, event: pod.containerRestart, outcome: ignore, note: "restart evidence is read against ReadySince and only for a Ready row; a container dying under a parked repair is the wedge already recorded, and the set coming back up takes the resume", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: pod.causeRemoved, outcome: ignore, note: "The operator clears the fault outside OME. The replay records that action without changing a pod.", placement: unit, coverage: {cluster: [], unit: [TestApplyCauseRemovedRecordsTheRemovalAndChangesNothing], kind: []}, status: decided}
+  - {state: Failed/Repair, event: pod.runningNotReady, variants: [source], outcome: defer, note: "a rebuilt pod running without readiness is a set that has not come up: the resume waits for ContainersReady and the ladder decides whether the set is rebuilt again; no clock runs on the row itself", placement: unit, coverage: {cluster: [], unit: [TestSpentRepair_Gang_AllMembersWedged_ReArmsOnTheLadder], kind: [], replay: [restart-held-repair-edits-and-requests]}, status: decided}
+  - {state: Failed/Repair, event: pod.uidRotated, outcome: ignore, note: "the exits read the incarnation label, not the UID; a pod that reappears under a new UID is reclassified on the next pass", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: pod.stuckTerminating, outcome: defer, note: "a pod carrying a deletionTimestamp is live until it is gone, so the close waits on it; the force-delete sweep judges it on its own evidence", placement: kind, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-close-on-loss, restart-old-pod-stuck-terminating]}, status: decided}
+  - {state: Failed/Repair, event: pod.nodeLost, outcome: ignore, note: "node-death evidence reaches the row through its pods - terminal, unready or gone - and through the force-delete sweep; no exit reads it directly; a pod on a Node that no longer exists is removed at once", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: pod.schedulingGated, outcome: ignore, note: "a gate on a rebuilt pod parks no clock: the deadline parking step applies to transient phases only, and the row's clock is the ladder's, measured from the recorded failure", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: pod.admitted, outcome: ignore, note: "the deadline reconciler restarts a parked clock only for a transient phase; an admitted pod simply joins the set the resume reads", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: pod.evicted, outcome: transition, to: Restart/Drain, guard: "RecreateInstanceOnPodRestart, a multi-pod Instance with a live survivor once the evicted member is excluded as terminal, no RetryBlock denying the rebuild, the running revision still the roll target, and the repair not waiting on a refused rebuild create, which its own schedule retries", note: "an evicted member is a terminal pod, which the lost-member count reads as lost at once, so the repair re-arms over the spent attempt on the tick the eviction is observed, with the RetryCount continued, the survivors drained and the evicted pod deleted with them (T-failedrepair-member-evicted); a set evicted whole has no live pod left, so the restart pass closes the spent operation instead (T-failedrepair-close-evicted) and the Create pass recycles the occupants and rebuilds the row on the pass after. Under a restart policy other than RecreateInstanceOnPodRestart the row is untouched: the Create pass's missing-pod fill is what reaches the gang. The eviction is consumed once: after the re-arm lands the row is Restarting, after the close it is the Failed row with no operation", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-member-evicted-rearms]}, status: decided}
+  - {state: Failed/Repair, event: gang.podGroup, variants: [Terminating], outcome: defer, note: "the PodGroup pass classifies every planned gang index and withholds the members a re-arm would place while the name is collected; no waiting token is recorded, since the hold pass skips a row nobody owns", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnAFailedRowAreInert], kind: []}, status: decided}
+  - {state: Failed/Repair, event: gang.podGroup, variants: [OwnershipConflict], outcome: defer, note: "the collision is recorded and the members a re-arm would place are withheld, but no verdict is raised: the escalation pass skips a Failed row and a spent attempt is not in flight. The name is freed only by an operator", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnAFailedRowAreInert], kind: []}, status: decided}
+  - {state: Failed/Repair, event: gang.podGroup, variants: [Deleted], outcome: ignore, note: "the ensure pass re-creates the missing PodGroup from the plan in the same pass; the row is untouched", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-gang-member-lost]}, status: decided}
+  - {state: Failed/Repair, event: gang.podGroup, variants: [PhaseFailed], outcome: defer, note: "the PodGroup pass resets a failed group for a planned index whatever its row reads, with one PodGroupReset warning; the row's phase and spent operation are untouched, and a member pod still phase Failed holds the reset back until the recycle removes it", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [TestGang_FailedPodGroupIsResetNotEscalated], kind: []}, status: decided}
+  - {state: Failed/Repair, event: gang.podGroup, variants: [Unschedulable, ScheduleTimeout], outcome: ignore, note: "the vendored gang scheduler reports neither reading at group level; an unplaceable rebuilt gang reaches the row on its member pods, and a row nobody owns records no hold for them", placement: unit, coverage: {cluster: [], unit: [TestObserveGang_SchedulingPhasesReportNothing], kind: []}, status: decided}
+  - {state: Failed/Repair, event: endpoint.rotationIn, variants: [source], outcome: ignore, note: "rotation moves the Available counters; the resume reads ContainersReady and PodReady, never the endpoints", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: endpoint.rotationOut, variants: [source], outcome: ignore, note: "a parked repair's set is out of rotation; leaving it moves counters and nothing else", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: spec.revision, windows: [before], outcome: transition, to: Update/Drain, guard: "the new revision differs from the held revision, and the plan and component budget allow the update. The group must also allow it if the instance still serves", note: "a row whose running revision is not the roll target is never repaired - the restart pass yields it and the roll replaces the pod set at the target, resolving the mode per pass: a recreate (T-failedrepair-corrective), a surge (T-failedrepair-corrective-surge) or an in-place patch (T-failedrepair-corrective-inplace), each stamping its own operation over the spent Restart. A corrective revision that equals the running revision changes nothing: the repair's own exits stand. A spent repair whose rebuild followed a push records a running revision the Instance never served, so the recreate that replaces that set drops the record in the same write: the row names no revision until a set of its own promotes, the next attempt opens from the pods alone, and the Component's revision rollup is never emptied again by an attempt recorded on a revision the Instance never ran", placement: unit, coverage: {cluster: [], unit: [TestRepairYieldsToTarget, TestRollback_OverARebuildThatNeverServed_TheRowFollowsTheSetThatStandsAndTheRolloutClosesOnce], kind: [], replay: [restart-retarget-rollback-member-lost, restart-followed-push-rollback-names-no-revision, restart-failed-repair-corrective-rendered-from-runtime, ready-once-recreated-with-no-revision-holds-the-roll]}, status: decided}
+  - {state: Failed/Repair, event: spec.revision, windows: [boundary, after], outcome: ignore, note: "the corrective edit is consumed once; after the roll's stamp lands the row is that attempt's", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-corrective-roll, restart-failed-repair-corrective-rendered-from-runtime]}, status: decided}
+  - {state: Failed/Repair, event: spec.annotationOnly, outcome: ignore, note: "excluded annotations and labels are kept out of the revision hash, so the target is unchanged and the repair's exits stand", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: spec.strategy, outcome: defer, note: "a repair rebuilds at the running revision whatever the strategy says; the edited strategy is read by the roll that replaces the row once its revision is not the target", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: spec.gangWidth, variants: [grow, shrink], windows: [before], outcome: transition, to: Update/Drain, guard: "as for spec.revision: the corrective revision is a different RetryBlock subject than the held one and the budget and the gate admit the start", note: "the width is part of the revision, so the edit is spec.revision: the parked repair yields the row to the roll, which replaces the pod set at the new revision and width under the strategy the spec names at that pass - a recreate in place into this cell's Update/Drain under RecreatePod (T-failedrepair-corrective), a surge beside the broken set into Update/Surge under SurgeThenDrain (T-failedrepair-corrective-surge), an in-place patch where the mode resolves to one (T-failedrepair-corrective-inplace); the coverage names a golden of the first two (pkg/controller/v1beta1/workload/ops/restart.go RepairYieldsToTarget)", placement: cluster, coverage: {cluster: [], unit: [TestGangWidth_EditCutsANewRevision], kind: [], replay: [restart-parked-repair-gang-width-grow, restart-parked-repair-gang-shrink, restart-held-repair-gang-width-grow-under-recreate]}, status: decided}
+  - {state: Failed/Repair, event: spec.gangWidth, variants: [grow, shrink], windows: [boundary, after], outcome: ignore, note: "as for spec.revision at this window: the corrective edit is consumed once; after the roll's stamp lands the row is that attempt's", placement: cluster, coverage: {cluster: [], unit: [TestGangWidth_EditCutsANewRevision], kind: [], replay: []}, status: decided}
+  - {state: Failed/Repair, event: spec.gangWidth, variants: [runnerSetChanged], outcome: n/a, reason: "adding or removing a Runner rewrites the hashed worker template, so the edit reaches this state as spec.revision", status: decided}
+  - {state: Failed/Repair, event: spec.replicasUp, outcome: ignore, note: "a scale-up adds fresh indices and leaves this row's index in the desired set exactly as it was", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: spec.replicasDown, windows: [before], outcome: transition, to: Delete/Drain, guard: "the index is beyond the new desired set and the scale-down wave admits it within its pod budget", note: "a spent repair pins nothing in the plan, so the index falls out when replicas drop and the wave commits Phase Deleting over the kept Restart (T-failedrepair-scaledown)", placement: unit, coverage: {cluster: [], unit: [TestPlan_ScaleDown_SelectsExtras], kind: [], replay: [restart-parked-repair-scaledown]}, status: decided}
+  - {state: Failed/Repair, event: spec.replicasDown, windows: [boundary, after], outcome: ignore, note: "the admission is committed once per wave; a re-observed reduction re-derives the same Delete stamp", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-scaledown]}, status: decided}
+  - {state: Failed/Repair, event: spec.pauseTrue, outcome: ignore, note: "the repair's exits hold under the plain pause like every repair - the resume, the re-arm and the close keep running - while the roll that would replace a row off the target starts nothing", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-pause-and-unpause]}, status: decided}
+  - {state: Failed/Repair, event: spec.pauseFreeze, outcome: defer, note: "a frozen pause suspends the restart pass, so the resume, the re-arm and the close wait for the unpause; only the status-only truth pass runs", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-pause-and-unpause, manager-restart-under-a-pause-while-a-repair-waits-for-its-retry]}, status: decided}
+  - {state: Failed/Repair, event: spec.unpause, outcome: defer, note: "clearing the pause only un-parks the passes; the row leaves through whichever exit the next pass finds - the resume, the ladder, a lost member, or the roll", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-pause-and-unpause]}, status: decided}
+  - {state: Failed/Repair, event: spec.teardown, windows: [before], outcome: transition, to: Delete/Drain, guard: "the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra", note: "teardown ignores pause and the failure alike; the Delete operation replaces the spent Restart and takes ownership of the drain (T-failedrepair-teardown)", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-teardown]}, status: decided}
+  - {state: Failed/Repair, event: spec.teardown, windows: [boundary, after], outcome: ignore, note: "the Delete stamp is committed once; a re-observed teardown re-derives it and the row is then Deleting", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-teardown]}, status: decided}
+  - {state: Failed/Repair, event: spec.migrateRequest, outcome: defer, note: "a Failed row at its running revision with a repair waiting on it is not steady, so the pass that picks the record defers without taking ownership and without going mute: the record stays Accepted naming the failure and where the repair and its retry schedule stand, one MigrationDeferred event per cause change, and the row coming back Ready lets the same record allocate; a deadline that passes first closes the record naming that wait. A running revision whose retry block is Held rejects the move at once instead, naming the held revision and the operator action (ops/migrate.go migrationSourceRepairParked, migrationSourceRevisionHeld)", placement: unit, coverage: {cluster: [], unit: [TestMigrate_SourceFailedAtItsRunningRevision_WaitsNamingTheParkedRepair, TestMigrateExpiry_AcceptedRecordNamesTheCauseItWaitedOn, TestMigrate_SourceRunsAHeldRevision_RejectedAtOnce], kind: [], replay: [restart-held-repair-edits-and-requests]}, status: decided}
+  - {state: Failed/Repair, event: spec.resetInstances, windows: [before], outcome: transition, to: Failed, guard: "no pod of the Instance is still in the serving rotation", note: "the operator mailbox is the manual exit from a parked repair: every pod is live-listed and deleted with the expectation recorded before each delete, then the spent Restart is cleared through the MutateInstance seam with Phase and LastFailure kept, so the row lands in the fresh-start shape the Create pass rebuilds (T-failedrepair-reset)", placement: unit, coverage: {cluster: [], unit: [TestConsumeResetInstances_RepairOwnedTargets_Reset, TestSpentRepair_ResetMailboxStillRebuilds, TestClearFailedInstanceOperation], kind: []}, status: decided}
+  - {state: Failed/Repair, event: spec.resetInstances, windows: [boundary, after], outcome: ignore, note: "the mailbox is consumed before the workload input is built, so at most one reset runs per pass; a request re-delivered while another edge commits finds nothing left to tear down and is answered as a skip", placement: unit, coverage: {cluster: [], unit: [TestConsumeResetInstances_CrashBeforeConsume_RedeliveryIsNoOp], kind: []}, status: decided}
+  - {state: Failed/Repair, event: spec.releaseHeldRevision, outcome: defer, note: "the mailbox rewrites the Component's RetryBlock and never touches a row; a Held block on the running revision is what denies the re-arm, so releasing it lets the ladder re-arm on the next pass it is due, and releasing the target's block lets the roll take a row off the target", placement: unit, coverage: {cluster: [], unit: [TestDetectRestartTrigger_SpentRepairHeldRevisionDeniesTheReArm], kind: []}, status: decided}
+  - {state: Failed/Repair, event: spec.partition, outcome: defer, note: "a Failed row with no preserved Update operation is an ordinary partition candidate and is simply not selected by the roll while held, with no RolloutHold recorded; the repair's own exits run either way, since the restart pass is not partitioned", placement: unit, coverage: {cluster: [], unit: [TestPartitionHeldIndices], kind: [], replay: [restart-held-repair-edits-and-requests]}, status: decided}
+  - {state: Failed/Repair, event: spec.rollbackTarget, windows: [before], outcome: transition, to: Update/Drain, guard: "the resolved roll target is not the running revision and is a different RetryBlock subject than the held one, with the budget and the gate admitting", note: "the roll target swaps to the stored revision while UpdateRevision keeps reporting the spec target, so the row re-drives exactly as a corrective revision does, resolving the mode per pass; a rollback onto the running revision changes nothing and the repair's exits stand", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-rollback-roll]}, status: decided}
+  - {state: Failed/Repair, event: spec.rollbackTarget, windows: [boundary, after], outcome: ignore, note: "the override is consumed once; after the roll's stamp lands the row is that attempt's", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-rollback-roll]}, status: decided}
+  - {state: Failed/Repair, event: spec.policyTuning, variants: [restartPolicy], outcome: defer, note: "the resume, the ladder's re-arm and the close run whatever the policy says - the policy governs whether a repair starts, and this one did - while the lost-member re-arm fires only under RecreateInstanceOnPodRestart, so the knob arms or disarms that one exit for the next pass", placement: unit, coverage: {cluster: [], unit: [TestSpentRepair_CrashLoopRepairUnderPolicyNone_ReArmsOnTheLadder], kind: [], replay: [restart-held-repair-edits-and-requests]}, status: decided}
+  - {state: Failed/Repair, event: spec.policyTuning, variants: [migrationPolicy, instanceReadyTimeout, minReadySeconds, markNotReady], outcome: ignore, note: "none is hashed; the re-armed attempt opens under the fresh InstanceReadyTimeout and the resume's promote reads the fresh minReadySeconds, the edit itself writes nothing", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: config.changed, outcome: ignore, note: "the ladder, the grace and the budgets are read afresh on every pass - the re-arm instant is the recorded failure plus the ladder's delay for the next attempt, computed each pass rather than stamped - and no edit writes the row; a re-tuned ladder moves the next re-arm, never the recorded failure", placement: unit, coverage: {cluster: [], unit: [TestDetectRestartTrigger_SpentRepairLadderGrows], kind: [], replay: [restart-held-repair-edits-and-requests]}, status: decided}
+  - {state: Failed/Repair, event: gate.allow, outcome: ignore, note: "Resuming or retrying the repair takes no serving capacity and uses no update budget. A Failed instance that still serves waits its turn in the group. A new surge always needs space for extra pods.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-corrective-roll]}, status: decided}
+  - {state: Failed/Repair, event: gate.deny, variants: [Held], outcome: defer, note: "a Held block on the running revision denies the re-arm until an operator releases it or a new revision arrives; a Held block on the roll target keeps a row off the target where it is, with the repair's own exits still running", invariants: [retryblock.gates.fresh.attempts], placement: unit, coverage: {cluster: [], unit: [TestDetectRestartTrigger_SpentRepairHeldRevisionDeniesTheReArm], kind: []}, status: decided}
+  - {state: Failed/Repair, event: gate.deny, variants: [RetryBlock], outcome: defer, note: "a not-yet-due Backoff block on the roll target denies the fresh start that would replace a row off the target; one on the running revision paces the push's attempts, not the repair of an Instance that served the revision, so the re-arm waits for the repair's own retry alone (timer.repairRetry) and only a Held block on the running revision denies it (gate.deny[Held])", invariants: [retryblock.gates.fresh.attempts], placement: unit, coverage: {cluster: [], unit: [TestDetectRestartTrigger_SpentRepairWaitsForTheLadder], kind: []}, status: decided}
+  - {state: Failed/Repair, event: gate.deny, variants: [Plan, Pairing, Ratio, Sequential, Budget], outcome: defer, note: "A fresh rollout start answers to the plan and the component budget. A surge also needs room under the group and placement limits. A Failed instance still serving traffic also needs the group's approval. When it serves zero pods, the rollout can replace it while a peer holds the healthy instances. OME records a denial and checks again on the next pass. The re-arm and the resume take nothing out of serving and are consulted by neither budget nor gate, and a Failed repair is not an attempt in flight for the unavailability budget; while its Instance serves nothing it counts as an Instance down outside the roll, so the roll takes no serving Instance down beside it (ops/update.go InstanceNotServingOutsideRoll)", placement: unit, coverage: {cluster: [], unit: [TestCurrentUnavailableInFlight, TestReconcile_FailedRestart_RecreateBypassesCoordGate, TestInstanceNotServingOutsideRoll_ReadsTheRowsTheRollLeavesOut, TestReconcile_FailedGangBeforeThePush_RollReplacesItWhileTheGateHoldsEveryStart], kind: [], replay: [failed-gang-before-the-push-surges-while-the-gate-holds-every-start, failed-gang-before-the-push-is-replaced-with-no-gate-asked]}, status: decided}
+  - {state: Failed/Repair, event: timer.operationDeadline, outcome: ignore, note: "the kept operation carries no deadline, whichever path parked the repair, so none keeps elapsing; the escalation pass skips a Failed row and the Failed stamps are no-ops on one, so nothing fires twice. The row's clock is the ladder's", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [TestDeadlineElapsesOnAWedgedRebuild_RepairParksWithItsPodSet], kind: []}, status: decided}
+  - {state: Failed/Repair, event: timer.minReady, outcome: transition, to: Ready, guard: "the rebuilt set is complete, serving and PodReady, so the window was the last guard of the resume's promote bar", note: "the pass that runs once the window has elapsed re-checks the set and writes Ready in that same pass: the write is the resume's (T-failedrepair-resume), read at the clock that releases it; past that write, or beside another arrow, the window gates nothing", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-minready-window]}, status: decided}
+  - {state: Failed/Repair, event: timer.retryAt, windows: [before], outcome: transition, to: Update/Drain, guard: "the running revision is not the roll target and the target's Backoff block is due, with the budget and the gate admitting", note: "a due block for the roll target lets the roll replace a row off the target, resolving the mode per pass (T-failedrepair-retry, T-failedrepair-retry-surge, T-failedrepair-retry-inplace); a block for the running revision, due or not, is no gate on the re-arm, which waits for the repair's own retry schedule alone (timer.repairRetry)", invariants: [retryblock.gates.fresh.attempts], placement: unit, coverage: {cluster: [], unit: [TestDetectRestartTrigger_SpentRepairHeldRevisionDeniesTheReArm], kind: [], replay: [restart-parked-repair-retry-roll]}, status: decided}
+  - {state: Failed/Repair, event: timer.retryAt, windows: [boundary, after], outcome: ignore, note: "the due block admits exactly one attempt; the RetryInProgress flip written with the attempt stamp is what keeps the next pass from starting a second one", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-retry-roll]}, status: decided}
+  - {state: Failed/Repair, event: timer.repairRetry, windows: [before], outcome: transition, to: Restart/Drain, guard: "the live set is complete and wedged, or empty because the apiserver refused the rebuild create (api.invalid); the recorded failure not a cause the kubelet retries in place, lifecycle.updateRetry configured, its delay for the next attempt elapsed since the recorded failure, attempts not spent, and the running revision's RetryBlock not Held (a block in Backoff paces the push's attempts, not the repair of an Instance that served the revision)", note: "the ladder is lifecycle.updateRetry, indexed by the operation's RetryCount, which the re-armed Restart carries forward (T-failedrepair-rearm). Not yet due, the pass deposits the remaining wait as its wake-up; with the attempts spent the row parks for good and RepairRetriesExhausted is announced once; with no ladder configured nothing runs and the row waits for the reset mailbox or a new revision; a park on a cause the kubelet retries in place is owed no re-arm and leaves through the resume", invariants: [one.operation.per.instance], placement: unit, coverage: {cluster: [], unit: [TestRestart_RefusedRebuildOfTheRevisionTheInstanceRan_RetriesOnTheRepairsSchedule, TestRepair_RefusedRebuildOfTheServedRevision_RetriesOnTheRepairsSchedule, TestSpentRepair_CrashLoopSet_ReArmsOnTheLadderAndHeals, TestSpentRepair_Gang_AllMembersWedged_ReArmsOnTheLadder, TestSpentRepair_NeverHeals_ParksAfterTheLadderIsSpent, TestSpentRepair_NoLadder_StaysParked, TestDetectRestartTrigger_SpentRepairReArmsWhenTheLadderIsDue, TestDetectRestartTrigger_SpentRepairWaitsForTheLadder, TestDetectRestartTrigger_SpentRepairStopsAtMaxAttempts, TestDetectRestartTrigger_SpentRepairWithoutALadderStaysParked, TestDetectRestartTrigger_SpentRepairOnAKubeletRetriedCauseOwesNoReArm, TestEscalation_ExhaustedRepairIsAnnouncedOnce, TestSpentRepair_CrashLoopRepairUnderPolicyNone_ReArmsOnTheLadder, TestSpentRepair_KubeletRetriedCause_WaitsForTheFixWithoutReArm, TestDetectRestartTrigger_SpentRepairLadderGrows, TestDetectRestartTrigger_SpentRepairOldIncarnationSetReArms, TestRepairRetryAt_OwesNoReArmToAKubeletRetriedCause, TestRepairRetriesExhausted_SkipsAKubeletRetriedCause, TestEscalation_RepairWaitingOnWorkloadIsAnnouncedOnce, TestAnnounceRepairWaiting_RecordsOncePerParkedAttempt, TestDeadlineElapsesOnAWedgedRebuild_RepairParksWithItsPodSet, TestDetectRestartTrigger_SpentRepairWithNoPodsCloses, TestDetectRestartTrigger_SpentRepairWithALivePodIsNotClosed, TestSpentRepair_NoPodsLeft_ClosesAndRebuildsAsAFreshStart, TestSpentRepair_LiveSetIsNeverClosed, TestMissingKey_RepairUnderPolicyNone_ParksNamingTheWaitingPod], kind: [failed_repair_heal], replay: [repair-retry-due-beside-the-push-record-in-backoff, failed-repair-rearm, failed-repair-waits-on-workload, restart-gang-rebuild-refused-as-invalid, manager-restart-crash-loop-repair-waits-for-its-retry, manager-restart-under-a-pause-while-a-repair-waits-for-its-retry]}, status: decided}
+  - {state: Failed/Repair, event: timer.repairRetry, windows: [boundary, after], outcome: ignore, note: "the re-arm is written once; after it lands the row is Restarting and the open repair is driven on, never re-armed again until it parks anew", placement: unit, coverage: {cluster: [], unit: [TestDetectRestartTrigger_SpentRepairReArmsWhenTheLadderIsDue], kind: []}, status: decided}
+  - {state: Failed/Repair, event: timer.expectationsTTL, outcome: ignore, note: "a spent repair has no create or delete outstanding of its own; an expectation past its TTL reads as satisfied, which only lets the Create pass's fresh start proceed after the close", placement: unit, coverage: {cluster: [], unit: [TestExpectations_TTLBoundary], kind: []}, status: decided}
+  - {state: Failed/Repair, event: timer.stuckPodGrace, outcome: ignore, note: "the fast escalator skips a row already stamped Failed, so the grace keeps running against the kept Restart without a second stamp; the ladder is the clock that moves the row", invariants: [failed.is.sticky], placement: unit, coverage: {cluster: [], unit: [TestEscalation_StuckPodNotServing_IdenticalDispositionOutcome], kind: []}, status: decided}
+  - {state: Failed/Repair, event: timer.forceDelete, outcome: transition, to: Create/CreatePods, guard: "a force-delete policy is configured and the swept pod - Terminating past its deletion deadline plus the slack on a node that is gone or unreachable past the threshold (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period) - was the last pod of the set", note: "the Component sweep runs ahead of the verb passes and frees the name with a grace-zero delete (ops/force_delete.go), so the restart pass reads no live pod left and the spent repair is closed on the resulting absence, as T-failedrepair-close closes it on a loss, and the Create pass's write-ahead stamp replaces it with a fresh Create operation at the running revision in the same pass; with a live member left the close does not fire and the row is untouched", placement: cluster, coverage: {cluster: [], unit: [TestUnreachableInsideGrace, TestForceDelete_InsideGrace_UnreachableNodeSkipsTheGracePeriod, TestForceDelete_InsideGrace_CacheScreensAndTheLiveNodeDecides], kind: [], replay: [restart-parked-repair-stuck-pod-swept-rebuilds]}, status: decided}
+  - {state: Failed/Repair, event: timer.teardownDeadline, windows: [before], outcome: transition, to: Empty, guard: "the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held", note: "the teardown pass tests the deadline before any row is read, so the release is phase-blind: the finalizer goes and the owner and every row it carried are purged in one delete (T-failedrepair-teardown-deadline; inferencereplica/teardown.go)", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-teardown-deadline]}, status: decided}
+  - {state: Failed/Repair, event: timer.teardownDeadline, windows: [boundary, after], outcome: ignore, note: "the finalizer is removed once; a re-observed deadline finds no finalizer and the teardown pass returns immediately", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-teardown-deadline, teardown-deadline-observed-again-repair-and-update-shapes]}, status: decided}
+  - {state: Failed/Repair, event: ctrl.crash, outcome: ignore, note: "the kept operation, its RetryCount and the recorded failure are persisted, so the next manager reads the same park and the same ladder position; lost expectations only mean the pods are re-read live", placement: kind, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations, manager-restart-crash-loop-repair-waits-for-its-retry, manager-restart-under-a-pause-while-a-repair-waits-for-its-retry]}, status: decided}
+  - {state: Failed/Repair, event: ctrl.staleRead, outcome: ignore, note: "every exit re-reads the row and the re-arm, the close and the promote re-check the operation identity they expected, so a stale observation writes nothing", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: ctrl.resync, outcome: defer, note: "a tick re-evaluates the ladder's due time and the set's readiness and re-arms the requeue with the remaining wait; by itself it changes nothing, and what it observes about the pods or the clocks is those events' own cells", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-observations]}, status: decided}
+  - {state: Failed/Repair, event: api.conflict, outcome: defer, note: "status writers re-read and re-apply under conflict retry; exhausted retries requeue and the same exit is re-derived from the evidence next pass", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-promote-conflict]}, status: decided}
+  - {state: Failed/Repair, event: api.alreadyExists, outcome: ignore, note: "a parked repair creates nothing until it re-arms, and the re-armed attempt's creates are Restart/Drain's", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-rearm-meets-answers]}, status: decided}
+  - {state: Failed/Repair, event: api.notFound, outcome: ignore, note: "a missing pod is the outcome the close and the lost-member re-arm wait for; a missing owner ends the pass through the owner-gone sentinel", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-rearm-meets-answers]}, status: decided}
+  - {state: Failed/Repair, event: api.quotaDenied, outcome: ignore, note: "a parked repair creates nothing, so no refusal is recorded on it now; a refusal the repair's own Phase B recorded on the kept operation stays there, and the quota authority reports it on any row, this one included, until a create completes without one (holds/quota.go)", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-rearm-meets-quota]}, status: decided}
+  - {state: Failed/Repair, event: api.invalid, outcome: defer, note: "a parked repair issues no pod write, so a 422 can meet only the status write its re-arm or its announcements make; it leaves the pass through the error path with the row as it was, and the next pass re-derives the same exit", placement: unit, coverage: {cluster: [], unit: [TestSpentRepair_RefusedStatusWriteLeavesTheRowParked], kind: []}, status: decided}
+  - {state: Failed/Repair, event: api.throttled, outcome: defer, note: "a parked repair issues no pod write, so a shed write can only be the status write its re-arm or its announcements make; it leaves the pass through the error path with the row as it was, and controller-runtime backoff paces the next pass, which re-derives the same exit", placement: unit, coverage: {cluster: [], unit: [TestSpentRepair_RefusedStatusWriteLeavesTheRowParked], kind: [], replay: [restart-held-repair-edits-and-requests]}, status: decided}
+  - {state: Failed/Repair, event: api.namespaceTerminating, outcome: defer, note: "a parked repair creates nothing until it re-arms; the teardown that follows owns the row", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [restart-parked-repair-teardown]}, status: decided}
+  - {state: Failed/Repair, event: api.admissionUnavailable, outcome: ignore, note: "a repair held at Failed creates nothing until it starts again; the rebuild it then issues records the wait on the kept operation, as Restart/Drain does", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Failed-Repair-api.admissionUnavailable], kind: [], replay: []}, status: decided}
+  - {state: Failed/Repair, event: api.admissionRestored, outcome: ignore, note: "no wait stands on this row, so the restore changes nothing; the next create any pass issues goes through admission", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Failed-Repair-api.admissionRestored], kind: [], replay: []}, status: decided}
+
+  # --- a clock that belongs to another attempt, another record or no
+  # operation lands on these rows and moves nothing ---
+  - {state: Restart/Drain, event: timer.retryAt, outcome: ignore, note: "a repair already open is driven to its end whatever a record in backoff says; a record coming due while it runs opens nothing on this row and the pass leaves it as it is. A record that turned Held is the one answer the repair reads again, once, before the first create of its rebuilt set (gate.deny[Held])", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [pending-gang-short-of-a-member-while-the-block-runs]}, status: decided}
+
+  # --- clocks of another Instance landing on this row: a repair's retry that came due
+  # beside a roll, a repair or a retirement, and a move's deadline that came due beside
+  # a roll or a repair; the pass answers the clock on the row it belongs to ---
+  - {state: Restart/Drain, event: timer.repairRetry, outcome: ignore, note: "the retry that comes due is the clock of another Instance whose repair stopped; the restart pass starts that repair again beside this one, and this repair keeps waiting for its rebuilt pod", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [repair-retry-due-beside-a-scale-up-and-a-lost-pod]}, status: decided}
+  - {state: Restart/Drain, event: timer.migrationDeadline, outcome: ignore, note: "the deadline that comes due is a move record's; the expiry runs ahead of the restart pass, so the move closes on its own rows in the pass the deadline comes due, and this row is left as it is until its rebuilt pod serves", placement: cluster, coverage: {cluster: [], unit: [TestReconcile_MoveDeadlineDueBesideARepairClosesTheMoveThatPass], kind: [], replay: [move-deadline-due-beside-a-repair-and-a-scale-up]}, status: decided}
+
+  # --- a move record's deadline beside a stopped repair ---
+  - {state: Failed/Repair, event: timer.migrationDeadline, outcome: ignore, note: "the deadline that comes due is a move record's; a move whose source is another, steady Instance is admitted beside a stopped repair and paces the pass until it ends, and the expiry closes it on its own rows. This repair's retry clock is untouched: it starts the repair again when its delay has run, after the released index is retired", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [move-deadline-due-beside-a-stopped-repair]}, status: decided}
+
+  # --- the retry record of the revision a repair rebuilds turns Held while the
+  # repair is open: another Instance's crash spent the record's last attempt
+  # after the trigger read a record that admitted the rebuild. The record is
+  # read again in the pass that reaches the first create of the rebuilt set,
+  # and a held revision gets no set ---
+  - state: Restart/Drain
+    event: gate.deny
+    variants: [Held]
+    windows: [before]
+    outcome: transition
+    to: Failed
+    guard: the record of the revision the row runs is Held by a failure that landed once the repair had started, the rebuild does not follow the roll target, and no pod of the rebuilt set is live when the repair reaches its first create
+    note: "the drain and the delete of the old set complete whatever the record says, and the pass that finds the old set gone reads the record before it creates anything: Held, the repair builds nothing, writes the row Failed with no operation and the failure that opened it kept, and emits the InstanceFailed warning once, naming the held revision and its spent attempts. The Create pass owns the row from there: it waits on the Held record (Failed/gate.deny[Held]) and rebuilds the Instance once the operator releases the revision or pushes another, and a corrected push takes the row first, as it takes every Instance that serves nothing. A rebuilt set with a live pod finishes toward Ready: the record admitted that set when its first pod was created, and a gang left half built serves nobody, so a member of it that died is created again. A record in backoff stops nothing: a rebuild of a revision the Instance served is no attempt of the push (gate.deny[RetryBlock] is n/a here). A record held before the repair opened was read by the trigger, which admits the rebuild where the table keeps it - a set waiting at Failed on a held rollback target that lost a member is rebuilt there (Failed/Parked/pod.deleted[source]) - and a rebuild that follows the roll target is not stopped: the target's record admits a start, or the row never recorded a revision and renders the target's template whatever the hold says (Restart/Drain/spec.revision)"
+    placement: unit
+    coverage: {cluster: [], unit: [TestRestart_HeldRevisionBeforeTheFirstCreate_BuildsNoSet, TestRestart_HeldRevisionBeforeTheFirstCreate_StillBuilds, TestRepairOpenWhenItsRevisionTurnsHeld_BuildsNoSetAndTheRowSaysWhy], kind: [], replay: [restart-held-before-its-first-create-gang, restart-held-before-its-first-create-canary-step-then-corrected-push, restart-held-after-its-first-create-finishes-the-gang]}
+    status: decided
+  - state: Restart/Drain
+    event: gate.deny
+    variants: [Held]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "in the tick the repair stops on the hold, the hold is the cause of that move and adds nothing beyond it; at the boundary of any other arrow of this state the hold changes nothing about the move, since a repair that promotes, stops at its deadline or on a pod that cannot start, is scaled down or torn down in that tick does so as without it. After an arrow into another state the row answers the hold under that state's own row (Ready and Failed/Repair defer on it, Failed waits on it for the Create pass, Delete/Drain ignores it); after a self arrow of this state the row is still here and the next pass reads the record as the before row says"
+    placement: unit
+    coverage: {cluster: [], unit: [TestRepairOpenWhenItsRevisionTurnsHeld_BuildsNoSetAndTheRowSaysWhy], kind: [], replay: [restart-held-before-its-first-create-gang, restart-held-before-its-first-create-canary-step-then-corrected-push]}
+    status: decided
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    windows: [boundary, after]
+    transition: T-restart-revision-held
+    outcome: n/a
+    reason: "no pod of the row exists when the repair stops on the hold - the rebuild is reached only once the old set is gone, and the rebuilt set was never created - so no readiness report of a pod of the row can share that tick or follow it; a pod the Create pass builds later, on a released or corrected revision, reports to that pass"
+    status: decided

@@ -1,0 +1,85 @@
+# Three single-pod Instances roll one surge at a time onto an image the
+# kubelet cannot pull. The first replacement waits on its image past the
+# grace, which counts one failed attempt and puts the revision in Backoff
+# with the failed replacement left standing beside its serving source.
+# Each time the block comes due the retry opens, deletes the replacement
+# the previous attempt failed on and builds a fresh one, and only the
+# fresh pod's own failure, after its own grace, counts the next attempt:
+# three pods for three attempts, then the revision Holds. The other two
+# Instances wait on the one surge slot throughout and keep serving.
+scenario: surge-retry-builds-a-fresh-replacement
+arrows:
+  - T-ready-surge
+  - T-surge-stuckgrace
+  - T-failed-retry-surge
+cells:
+  - instance/Update/Surge/pod.waiting[ImagePullBackOff]/before
+  - instance/Failed/timer.retryAt/before
+  - instance/Failed/timer.retryAt/boundary@T-failed-retry-surge
+initial:
+  spec:
+    replicas: 3
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start materializes the three Instances on the starting revision
+  - tick: 2
+    note: every source becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 1, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 2, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 3
+    note: an image the kubelet cannot pull is pushed, so the first Instance surges a replacement and the other two wait on the one surge slot
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the pull fails at once, but the replacement is younger than the grace, so the surge keeps polling
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, ordinal: 1}, message: "manifest unknown"}
+  - tick: 5
+    note: the grace elapses on the waiting replacement; the attempt is ended, the first failure counts on the revision's block, and the replacement is left standing beside the source
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 6
+    note: the block comes due; the retry opens on the first Instance, flips the block to RetryInProgress and deletes the replacement the previous attempt failed on, while the other two Instances still wait on the slot
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 7
+    note: the deletion is observed, so the retry builds a fresh replacement under the same name while the source keeps serving
+    events:
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 8
+    note: the fresh replacement fails the same way and its own grace elapses, so the second failure counts on the block and the revision goes back into Backoff
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, ordinal: 1}, message: "manifest unknown"}
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 9
+    note: the block comes due again and the retry deletes the second replacement too
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 10
+    note: the deletion is observed, so the third replacement is built
+    events:
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 11
+    note: the third replacement waits past its grace; the third failure reaches the bound, so the revision Holds with the RetryHeld warning and every source keeps serving
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, ordinal: 1}, message: "manifest unknown"}
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 12
+    note: nothing re-drives a Held revision
+    events:
+      - clock.advance: 10m

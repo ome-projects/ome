@@ -1,0 +1,54 @@
+scenario: staged-group-whose-held-pods-disappear-reads-scaling-down-until-rebuilt
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.staged/before
+  - coordination/Staged/member.oldPodsGone/before
+  - coordination/ScalingDown/member.staged/before
+  - coordination/Staged/member.converged/before
+  - revision/Ahead/replica.currentPromoted[roll]/before
+intentional: >-
+  three engines under a partition of one rest Staged with Instance 0 held
+  on the old revision; when the held Instance's pod disappears before the
+  replica rebuilds it, the member's total pod count equals its count on
+  the target and nothing of the old revision remains, so the group reads
+  ScalingDown; once the replica rebuilds the held Instance on the old
+  revision the staged shape holds again and the group rests Staged; the
+  partition cleared, the held Instance rolls on and the group reads Idle
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1, partition: 1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service of three Instances under a partition of one; the group is first observed Idle
+  - tick: 2
+    note: the template edit lands and Instances 1 and 2 stand Ready on the new revision in the same pass while Instance 0 is held; the group rests Staged
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 3
+    note: the held Instance's pod disappears before the replica rebuilds it; no old pod remains, so the group reads ScalingDown
+    events:
+      - member.capacityLost[oldRevision]: {component: engine, gone: true}
+  - tick: 4
+    note: the replica rebuilds the held Instance on the old revision with its pod Ready; the staged shape holds and the group rests Staged
+    events:
+      - ir.straggling: {component: engine, trailing: 1}
+      - replica.currentWithdrawn: {component: engine}
+  - tick: 5
+    note: the partition is cleared, the held Instance is rebuilt on the new revision and the replica promotes it in the same pass; the group reads Idle
+    events:
+      - spec.partition[cleared]: {component: engine}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.converged: {component: engine}

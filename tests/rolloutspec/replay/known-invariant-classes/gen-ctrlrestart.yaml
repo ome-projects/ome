@@ -1,0 +1,36 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+  - reading: "ceiling/live-pods-over"
+    means: "the live pods exceed replicas plus the allowance while the desired shape has just shrunk under pods already built (the scale-down deletes retired Instances one wave at a time, so their pods stand for a pass or two after replicas drops, and a gang narrowed under a surge or a move keeps the member built above the new width until the Instance is rebuilt), or while a move's replacement stands beside its source under a plan whose maxSurge is zero; driver pacing accounts for none of it"
+classes:
+  - class: "I4/podcount-differs[Migrate/SurgeTarget]"
+    means: "the migration created its surge pod this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-recreate-instance-zero-moved-manager-restart-while-the-move-runs
+      - two-gangs-recreate-instance-zero-moved-manager-restart-while-the-move-runs
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain]"
+    means: "replicas dropped while a gang was being rebuilt; the serving gang the scale retires is admitted to delete only once the rebuilt gang serves, so its pods stand beside the kept gangs' for the length of its drain; or a plain scale-down whose retired Instances drain beyond the new count plus maxSurge; a scale-down transient, not a defect"
+    scenarios:
+      - four-instances-recreate-scaled-down-to-two-manager-restart-as-the-tail-drains
+      - four-instances-scaled-down-to-two-the-manager-restarted-as-the-tail-drains
+      - two-gangs-recreate-scaled-down-to-one-manager-restart-as-the-last-gang-drains
+  - class: "ceiling/live-pods-over[maxSurge][Migrate/SurgeTarget]"
+    means: "The rollout allows zero extra engines. A move with its own migration capacity starts one copy while the source still serves."
+    scenarios:
+      - four-instances-recreate-instance-zero-moved-manager-restart-while-the-move-runs
+      - two-gangs-recreate-instance-zero-moved-manager-restart-while-the-move-runs

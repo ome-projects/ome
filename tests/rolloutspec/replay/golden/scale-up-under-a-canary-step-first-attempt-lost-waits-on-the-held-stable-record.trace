@@ -1,0 +1,62 @@
+tick=1 note Two instances serve version 1 and two serve version 2.
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The operator scales to five. The canary keeps three instances on version 1, including the new instance.
+tick=2 apply spec.replicasUp replicas=5 generation=1 now=t+0s
+tick=2 apply spec.partition canaryPartition=3 generation=2 now=t+0s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 row=3 write no-op precondition=no-change
+tick=2 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Normal InstanceCreated OMENative component=engine instance=4 materialized; 1 pod(s) requested
+tick=2 pod create name=svc-a-engine-4-default-0 revision=882059bb incarnation=1 ordinal=0 image=registry.example.com/runtime:v1
+tick=2 pass result=after:5s
+tick=3 note The scheduler binds the new pod. Its container never starts.
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-4-default-0 node=node-0 now=t+0s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 row=3 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note The first attempt times out. The record for version 1 reaches its retry limit.
+tick=4 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 retryblock target=svc-a-engine-882059bb persist nil→{state=Held attempts=1 reason=DeadlineExceeded}
+tick=4 warn retryHeld target=svc-a-engine-882059bb attempts=1 reason=DeadlineExceeded
+tick=4 row=4 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=4 warn instanceFailed index=4 pod=nil reason=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=4 pass result=after:5s
+tick=5 note Instance 4 loses its pod. The Held record for version 1 prevents another attempt.
+tick=5 apply pod.deleted[source] pod=svc-a-engine-4-default-0 now=t+30m1s
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 pass result=none
+tick=6 note OME leaves instance 4 Failed.
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=3 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note The two instances on each version keep serving.
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 pass result=none

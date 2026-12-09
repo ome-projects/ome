@@ -762,6 +762,8 @@ func stableSideCases() []struct {
 // a revision to hold its Instances on and the step stages its share from
 // there; at the final step, with no record, after the cutover's release, and
 // under a stop with no stable revision it comes up on the spec's revision.
+//
+// Cells: canary/Idle/replica.reprojected[primary]/before, canary/Staging/replica.reprojected[primary]/before, canary/Staging/Final/replica.reprojected[primary]/before, canary/Serving/Manual/replica.reprojected[primary]/before, canary/Serving/Timed/replica.reprojected[primary]/before, canary/Serving/Analysis/replica.reprojected[primary]/before, canary/PreHold/replica.reprojected[primary]/before, canary/Draining/replica.reprojected[primary]/before, canary/Draining/Held/replica.reprojected[primary]/before, canary/Draining/ShortInWindow/replica.reprojected[primary]/before, canary/Draining/ShortElapsed/replica.reprojected[primary]/before, canary/Done/Rolling/replica.reprojected[primary]/before, canary/Done/replica.reprojected[primary]/before, canary/RollingBack/replica.reprojected[primary]/before, canary/RolledBack/replica.reprojected[primary]/before, canary/Failed/replica.reprojected[primary]/before, canary/Failed/StableMissing/replica.reprojected[primary]/before
 func TestStableSideTarget_AReplicaCreatedUnderEachUnitState(t *testing.T) {
 	for _, tc := range stableSideCases() {
 		t.Run(tc.state, func(t *testing.T) {

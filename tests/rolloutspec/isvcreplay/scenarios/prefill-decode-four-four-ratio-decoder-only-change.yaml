@@ -1,0 +1,83 @@
+scenario: prefill-decode-four-four-ratio-decoder-only-change
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - revision/Settled/run.open[stableFromSettledCurrent]/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/Shifting/member.converged/before
+  - coordination/Surging/ratio.met/before
+  - coordination/ScalingDown/ratio.met/before
+intentional: >-
+  4 prefill and 4 decode pods in one rollingUpdate group with maintainRatio at
+  tolerance 20; the decode template alone changes; both sides roll
+  drain-first, so the batch step paces the group and counts the unchanged
+  engine as promoted: the decoder is rebuilt one Instance at a time with no
+  Ratio hold (the gate record beside this trace shows each decode start
+  admitted while nothing of its own is open) while no prefill pod moves; the
+  run closes Completed with the engine still on version 1
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; 4 prefill and 4 decode pods serve version 1 and the group is first observed Idle with its ratio anchor
+  - tick: 2
+    note: the decode template alone changes; the projection writes the new generation after the run layer read the replicas, so the open waits one pass
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the decoder's pair is fresh and diverged, so the run opens with the engine recorded at the revision it already runs; the group reads Surging on the decoder alone
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: old decode pod 0 stops serving and its replacement on version 2 is created (the stand-in keeps the old pod beside it until the new one is Ready); prefill pods never move
+    events:
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: new decode pod 0 is Ready and the old pod is gone; Instance 0 serves version 2 (1 of 4)
+    events:
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: old decode pod 1 stops serving and its replacement on version 2 is created (the stand-in keeps the old pod beside it until the new one is Ready)
+    events:
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 7
+    note: new decode pod 1 is Ready and the old pod is gone; Instance 1 serves version 2 (2 of 4)
+    events:
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 8
+    note: old decode pod 2 stops serving and its replacement on version 2 is created (the stand-in keeps the old pod beside it until the new one is Ready)
+    events:
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 9
+    note: new decode pod 2 is Ready and the old pod is gone; Instance 2 serves version 2 (3 of 4)
+    events:
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 10
+    note: old decode pod 3 stops serving and its replacement on version 2 is created (the stand-in keeps the old pod beside it until the new one is Ready)
+    events:
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 11
+    note: new decode pod 3 is Ready and the old pod is gone; Instance 3 serves version 2 (4 of 4)
+    events:
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 12
+    note: the decoder replica promotes its current revision; the group reads Idle and the run closes Completed with the engine still on version 1
+    events:
+      - member.converged: {component: decoder}
+  - tick: 13
+    note: a resync after the close changes nothing
+    events:
+      - ctrl.resync

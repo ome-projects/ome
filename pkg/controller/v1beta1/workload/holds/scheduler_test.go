@@ -30,6 +30,8 @@ func creatingRow(waiting string) types.InstanceStatus {
 // scheduler's own message on LastFailure and released the moment the pod
 // is placed. The row is never failed here — only the operator's grace
 // does that, in the escalation pass.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestScheduler_RecordsAndReleasesTheHold(t *testing.T) {
 	since := metav1.NewTime(time.Now().Add(-5 * time.Minute))
 	pod := fixture.UnschedulablePod("svc-a-engine-0-default-0", schedulerMessage, since.Time)
@@ -110,6 +112,8 @@ func TestScheduler_RecordsAndReleasesTheHold(t *testing.T) {
 // room went to a higher-priority pod in between — waits on the scheduler
 // exactly like a first create: the Update row reports the token with the
 // scheduler's message in the pass that observes the pod.
+//
+// Cells: instance/Update/Drain/pod.unschedulable[source]/before
 func TestScheduler_HoldsTheRecreateWhoseReplacementHasNoPlacement(t *testing.T) {
 	since := metav1.NewTime(time.Now().Add(-time.Minute))
 	pod := fixture.UnschedulablePod("svc-a-engine-1-default-0", schedulerMessage, since.Time)

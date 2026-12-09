@@ -202,6 +202,8 @@ func TestRecordCapacityRefusal_ReportsOnlyTheFirstRefusal(t *testing.T) {
 
 // The note writes: recorded once on a Ready, operation-free row, cleared
 // exactly on a row of any phase with the record's time kept; others stay.
+//
+// Cells: instance/Ready/gate.deny[Held]/before
 func TestCrashLoopNote_RecordedOnceAndCleared(t *testing.T) {
 	at := metav1.NewTime(time.Date(2026, time.August, 15, 12, 0, 0, 0, time.UTC))
 	const note = "crash loop on a held revision"

@@ -1,0 +1,119 @@
+# The prefill side of a prefill/decode service of 4 prefill and 2 decode
+# gangs, under RecreatePod and rolled one gang at a time (the group's budget
+# of 25 percent caps the side's own maxUnavailable of 2 at 1, which this
+# single-side replay declares directly), is pushed to version 2 and scaled
+# from four gangs to three two seconds after gang 0's old members were
+# deleted. The plan keeps gang 0, the gang being rebuilt, with gangs 1 and
+# 2, and the scale-down keeps gang 3 serving until gang 0 serves version 2;
+# then gang 3 is deleted and the roll goes on with gang 1. The side serves
+# at least three gangs at every tick. The decode side of the same roll is
+# decode-side-recreate-gang-scaled-to-one-keeps-the-last-serving-gang.
+scenario: prefill-side-recreate-gang-scaled-to-three-keeps-the-rebuild
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+  - T-ready-scaledown
+  - T-delete-done
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/spec.revision/before
+  - instance/Update/Drain/spec.replicasDown/before
+  - instance/Ready/spec.replicasDown/before
+  - instance/Ready/spec.replicasDown/boundary@T-ready-scaledown
+  - instance/Delete/Drain/pod.deleted[source]/boundary@T-delete-done
+intentional: >-
+  version 2 is pushed, gang 0 is taken down and its new members are still
+  starting when the operator scales the side from four to three; the plan
+  keeps the gang being rebuilt and the two lowest serving gangs, so the
+  scale-down retires gang 3, but the wave leaves gang 3 in rotation while
+  gang 0's rebuild is coming up and says so once; once gang 0 serves
+  version 2 the wave takes gang 3 out of rotation, deletes its members once
+  its leader has left the routed Service and removes its row, and the roll
+  takes gang 1 down next, beside two serving gangs; nothing the roll
+  rebuilt is thrown away
+initial:
+  spec:
+    replicas: 4
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-1}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-1}
+timeline:
+  - tick: 1
+    note: four gangs serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the budget of one admits gang 0, whose members stop serving, and holds the other three
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: gang 0's leader is out of the routed Service, so both old members are deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: gang 0's old members are gone and its new members are created on version 2; three gangs serve
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: the operator scales the side to three while gang 0's new members are still starting; the plan keeps gang 0 with gangs 1 and 2 and retires gang 3, and the wave keeps gang 3 serving until gang 0 serves, saying so once
+    events:
+      - clock.advance: 2s
+      - spec.replicasDown: {to: 3}
+  - tick: 6
+    note: a quiet pass; gang 0's members are still starting, three gangs still serve, and nothing is said twice
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: gang 0's new members are Ready and its leader is in rotation; the wave still reads gang 0 as being rebuilt and keeps gang 3, then the roll promotes gang 0 on version 2 and, with gang 0 still charged to the budget it read at the start of the pass, starts nothing else
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 8
+    note: gang 0 serves version 2, so the wave admits gang 3 into a Delete operation; four gangs serve for the length of the drain
+    events:
+      - clock.advance: 1s
+  - tick: 9
+    note: the wave takes gang 3's members out of rotation and waits for the routed Service to drop its leader; the roll waits behind the wave
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: gang 3's leader is out of the routed Service, so both members are deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, runner: leader}}
+  - tick: 11
+    note: gang 3's members are gone and its row is removed; three gangs serve, one of them version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 3, runner: worker}}
+  - tick: 12
+    note: the roll goes on; the budget of one admits gang 1, whose members stop serving, beside gangs 0 and 2 serving
+    events:
+      - clock.advance: 1s

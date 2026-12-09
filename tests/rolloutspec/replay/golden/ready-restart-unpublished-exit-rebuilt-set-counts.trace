@@ -1,0 +1,80 @@
+tick=1 note cold start opens the attempt on the Component's current revision and creates the pod
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the pod reports Ready, so the Instance promotes and ReadySince is stamped
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=2 pass result=none
+tick=3 note twenty seconds of steady serving, inside the crash window
+tick=3 apply clock.advance by=20s now=t+20s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pass result=none
+tick=4 note the runner dies and the kubelet starts it again; the pass reads the new run's start before the kubelet has published the run that ended, so the policy rebuilds the set and the row records the runner with its exit unobserved
+tick=4 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error termination=unpublished now=t+20s
+tick=4 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#2{type=Restart step=Drain reason=pod svc-a-engine-0-default-0 container ome-container restarted after Ready started=t+20s lastProgressAt=t+20s deadline=t+30m20s} lastFailure={pod=svc-a-engine-0-default-0 reason=RunnerExitUnobserved container=ome-container message=the runner restarted after the Instance entered Ready; the kubelet showed no termination for the run that ended} precondition=ok
+tick=4 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod svc-a-engine-0-default-0 container ome-container restarted after Ready (incarnation=2)
+tick=4 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=4 pod delete name=svc-a-engine-0-default-0 grace=default uidPrecondition=set
+tick=4 pass result=after:5s
+tick=5 note the drained pod is gone, so the rebuild creates the set at the bumped incarnation
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+20s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod create name=svc-a-engine-0-default-0 revision=8aa14b8b incarnation=2 ordinal=0
+tick=5 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-8aa14b8b not serving
+tick=5 pass result=after:5s
+tick=6 note the rebuilt pod reports Ready, so the repair completes and ReadySince is restamped
+tick=6 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+20s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=6 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+20s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=RunnerExitUnobserved container=ome-container message=the runner restarted after the Instance entered Ready; the kubelet showed no termination for the run that ended} precondition=ok
+tick=6 event Normal RestartCompleted OMENative component=engine instance=0 restart complete (incarnation=2)
+tick=6 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-8aa14b8b not serving
+tick=6 row=0 write no-op precondition=no-change
+tick=6 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=6 pass result=after:1m0s
+tick=7 note twenty seconds of steady serving, inside the crash window of the rebuilt set
+tick=7 apply clock.advance by=20s now=t+40s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 pass result=after:40s
+tick=8 note the rebuilt runner dies and the kubelet starts it again, the termination published this time; the set was built right after the recorded failure, so its death is the revision's crash loop and the ladder counts one failed attempt, the row remembers the crash, and no rebuild opens
+tick=8 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+40s
+tick=8 retryblock target=svc-a-engine-8aa14b8b persist nil→{state=Backoff attempts=1 nextRetryAt=t+1m40s reason=Error}
+tick=8 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+20s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=8 pass result=after:5s
+tick=9 note ten seconds later the pass reports the ladder in backoff, naming the Instance as the rebuild its attempt makes
+tick=9 apply clock.advance by=10s now=t+50s
+tick=9 hold gate=RetryBlock target=svc-a-engine-8aa14b8b reason=update to svc-a-engine-8aa14b8b in backoff after 1 failed attempt(s): Error; Instance 0 on revision svc-a-engine-8aa14b8b serving, not yet proven (pod svc-a-engine-0-default-0 restarted since Ready, Ready again for less than the 60s window (30s left)); the attempt rebuilds Instance 0
+tick=9 row=0 write no-op precondition=no-change
+tick=9 pass result=after:30s
+tick=10 note the backoff comes due, so the ladder admits the rebuild and the attempt opens, draining the crashed pod
+tick=10 apply timer.retryAt to=t+1m41s now=t+1m41s
+tick=10 row=0 write incarnation=3 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+20s op=op#3{type=Restart step=Drain reason=pod svc-a-engine-0-default-0 container ome-container restarted after Ready: Error (exit 1) started=t+1m41s lastProgressAt=t+1m41s deadline=t+31m41s} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=10 retryblock target=svc-a-engine-8aa14b8b persist {state=Backoff attempts=1 nextRetryAt=t+1m40s reason=Error}→{state=RetryInProgress attempts=1 nextRetryAt=t+1m40s reason=Error}
+tick=10 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod svc-a-engine-0-default-0 container ome-container restarted after Ready: Error (exit 1) (incarnation=3)
+tick=10 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=10 pod delete name=svc-a-engine-0-default-0 grace=default uidPrecondition=set
+tick=10 pass result=after:5s
+tick=11 note the drained pod is gone, so the attempt's rebuild creates the set
+tick=11 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+1m41s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 pod create name=svc-a-engine-0-default-0 revision=8aa14b8b incarnation=3 ordinal=0
+tick=11 hold gate=RetryBlock target=svc-a-engine-8aa14b8b reason=update to svc-a-engine-8aa14b8b retrying one attempt at a time after 1 failed attempt(s): Error; Instance 0 on revision svc-a-engine-8aa14b8b not serving; the attempt rebuilds Instance 0
+tick=11 pass result=after:5s
+tick=12 note the rebuilt pod reports Ready, so the attempt completes and the Instance is Ready on its revision again
+tick=12 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+1m41s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=12 row=0 write incarnation=3 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+1m41s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=12 event Normal RestartCompleted OMENative component=engine instance=0 restart complete (incarnation=3)
+tick=12 hold gate=RetryBlock target=svc-a-engine-8aa14b8b reason=update to svc-a-engine-8aa14b8b retrying one attempt at a time after 1 failed attempt(s): Error; Instance 0 on revision svc-a-engine-8aa14b8b not serving; the attempt rebuilds Instance 0
+tick=12 row=0 write no-op precondition=no-change
+tick=12 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=12 pass result=none

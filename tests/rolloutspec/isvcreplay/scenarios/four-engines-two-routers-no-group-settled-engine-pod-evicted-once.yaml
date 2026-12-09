@@ -1,0 +1,43 @@
+scenario: four-engines-two-routers-no-group-settled-engine-pod-evicted-once
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  four engines behind two routers with no rollout group serve version 1. Nobody
+  pushes anything. The pod of engine Instance 0 is evicted through the Eviction
+  API, as a node drain would. The engine's own restart policy, which the
+  Instance lane plays, brings Instance 0 back on its running revision. Intent: a
+  repair is no roll. No run opens, the routers keep every pod and never stand
+  above their count, the other engines keep theirs, and the service settles with
+  every Instance Ready on version 1.
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: four engines behind two routers serve version 1. No group is declared and no run is open."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The pod of engine Instance 0 is evicted through the Eviction API, as a node drain would, and is gone. Instance 0 stops serving. No revision changes, so no run opens."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 3
+    note: "The engine rebuilds Instance 0 on its running revision: a new pod, not yet Ready."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 4
+    note: "The rebuilt pod is Ready on version 1, and all four engines serve again."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 5
+    note: "A resync on the settled service changes nothing. The routers still hold the pods they started with."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

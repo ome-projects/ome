@@ -1,0 +1,84 @@
+scenario: canary-completes-before-the-replica-promotes
+cells:
+  - run/Open/canary.completed/before
+  - run/Closed/ir.converged/before
+  - revision/Pinned/Stable/write.canaryPromoted/before
+  - revision/Pinned/Stable/canary.cutoverCleared/before
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+intentional: >-
+  the replica promotes its current revision in the publication after every
+  Instance is Ready on the target, the same pass in which the unit reads
+  Stable; the run layer closes the run Completed on the next pass, and the
+  passes after it, the replica's converged reading among them, open nothing,
+  so a finished canary is never followed by a second run toward the same
+  revision
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit arms at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes; the record advances to the final step and waits on its capacity
+    events:
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: the final step's capacity already stands, so 100% shifts onto it; the held stable Instance drains through the window
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the window elapsed with the capacity Ready; the sentinel is set and partition 0 projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 8
+    note: the released Instance rolled; every Instance stands on the target while the replica still names the old revision as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 9
+    note: the replica promotes its current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the run layer reads the Stable unit with the replica's current revision on the target and closes the run Completed
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: a further pass after the close opens no second run
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the converged reading on the closed run changes nothing
+    events:
+      - member.converged: {component: engine}
+  - tick: 13
+    note: a resync after the close opens nothing; the service reads Closed
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -1,0 +1,436 @@
+# Cells for Open: a run is pinned by a fresh open. Executors read the plan
+# through the pin; the run layer re-judges the pin on every pass against
+# the live replica revision pairs (retarget, close) and the canary unit's
+# persisted record and phase (rolled back, completed), and reports edits
+# as drift (rolloutrun.go reconcile, retargeted, closedOutcome, updateDrift).
+cells:
+  - state: Open
+    event: spec.revision
+    variants: [new]
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "A member has a fresh target outside the recorded and rejected revisions. Every replica is fresh, the plan composes, and the condition for newOverAFinishedRoll is false."
+    note: "the pinned run closes Superseded and a fresh run opens in the same pass under a new RunID; a member that moved carries its pinned stable revision forward, a member still on its pinned revision is on its stable, and a canary unit whose targets moved is reset by BindRun to step zero. A plan that no longer composes parks instead after the Superseded close (T-open-retarget-park); the close is flushed at once in either case, and its event says what follows it: a fresh run, or a plan for the new target that does not compose"
+    invariants: [one.active.run, decision.reads.live.replicas]
+    placement: unit
+    coverage: {cluster: [], unit: [TestRetargetClosesSupersededAndReopens, TestRetargetDoesNotGuessMissingStableRevision, TestRetargetKeepsUnmovedComponentStableKnown, TestASecondMemberChangeMidRollKeepsTheFirstMembersTarget, TestACompletedCanaryWhoseMemberMovesOnClosesSuperseded, TestACloseWithNoFreshRunReportsItsBoundary], kind: [canary_retarget_rollback_kind_test.go], replay: [stale-read-misses-close, pd-router-unit-pushed-again-then-rolled-back, retarget-parks-and-reopens, prefill-decode-canary-analysis-step-retargeted, pd-router-three-decoder-push-two-step-re-push-at-the-drain, prefill-decode-canary-drain-short-retargeted-after-its-window, prefill-decode-canary-drain-short-retargeted-inside-its-window, prefill-decode-canary-drain-window-retargeted, prefill-decode-canary-held-final-gate-retargeted, prefill-decode-canary-pre-step-hold-retargeted, prefill-decode-canary-pushed-again-while-the-final-step-stages, prefill-decode-canary-timed-step-decoder-pod-lost-past-the-ready-timeout, prefill-decode-canary-timed-step-retargeted-during-its-pause, runtime-edit-at-a-serving-canary-step-restarts-the-canary, runtime-edit-on-the-decoder-piece-at-a-serving-canary-step, runtime-edit-mid-roll-under-a-rolling-update-recreate, runtime-edit-mid-roll-under-a-rolling-update-surge, adopted-run-stale-reads, prefill-decode-rolling-decoder-changed-while-the-engine-rolls]}
+    status: decided
+  - state: Open
+    event: spec.revision
+    variants: [newOverAFinishedRoll]
+    windows: [before]
+    outcome: transition
+    to: Closed
+    guard: "Every canary has passed its last step without a failure or rollback. Every member has promoted the revision recorded by the run."
+    note: "OME records the completed run and its revisions. On the next pass it opens a run for the new target using the promoted revisions as fallbacks."
+    invariants: [one.active.run, decision.reads.live.replicas]
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPushOverAFinishedCanaryClosesItCompletedAndOpensWithThePromotedStable], replay: [push-after-the-cutover-carries-a-collected-stable, push-one-pass-after-the-cutover-keeps-the-record, prefill-decode-canary-cutover-retargeted-while-the-released-instances-roll], kind: []}
+    status: decided
+  - state: Open
+    event: spec.revision
+    variants: [newOverAFinishedRoll]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "A push that arrives after the read is handled on the next pass."
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPushOverAFinishedCanaryClosesItCompletedAndOpensWithThePromotedStable], kind: []}
+    status: decided
+  - state: Open
+    event: spec.revision
+    variants: [new]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the superseding pin is in memory from one live read; a target that moves again is the next pass's retarget against that pin"
+    placement: unit
+    coverage: {cluster: [], unit: [TestATargetThatMovesAfterTheReadIsTheNextPassesRetarget/Open], kind: []}
+    status: decided
+  - state: Open
+    event: spec.revision
+    variants: [revert]
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "the target returned to the revision the member's Instances run while some still trail it"
+    note: "a revert is a retarget like any other: the run closes Superseded and a fresh run opens toward the restored revision so the plan gate admits the trailing Instances' roll back; when nothing trails the close is not followed by an open and the service reads Closed, whatever step the unit's record stood at: a record the run started toward the reverted revision is not a roll in flight, so it opens nothing, and the executor ends it on the same pass with a CanaryTargetReverted event, so the unit reads Stable with no record (T-open-revert-settle); that close is flushed at once too, and its event says that nothing diverges and no run opens"
+    invariants: [one.active.run]
+    placement: unit
+    coverage: {cluster: [], unit: [TestRevertMidSurgeKeepsOneRunOpen, TestRevertAtTheLastInPlaceInstanceClosesTheRunSuperseded, TestACloseWithNoFreshRunReportsItsBoundary, TestARevertBeforeAnyInstanceMovedOpensNoRunOverItsRecord, TestSequentialGate_APushBackUnderAPartitionKeepsInstancesOnTheRejectedVersion], kind: [cancel_midrollout_kind_test.go], replay: [member-rollback-from-each-rolling-phase, failed-row-blocks-then-releases-the-pair, revert-before-any-pod-moved-closes-the-run, canary-push-reverted-before-any-pod-moved-ends-with-its-run, prefill-decode-canary-push-reverted-after-the-crash-loop-stop, prefill-decode-canary-push-reverted-at-the-analysis-step, prefill-decode-canary-push-reverted-at-the-manual-step, prefill-decode-canary-push-reverted-behind-the-held-final-gate, prefill-decode-canary-push-reverted-during-the-timed-pause, prefill-decode-canary-push-reverted-in-the-drain-window, prefill-decode-canary-push-reverted-under-the-pre-step-hold, prefill-decode-canary-push-reverted-while-the-drain-is-short-after-its-window, prefill-decode-canary-push-reverted-while-the-drain-is-short-inside-its-window, prefill-decode-canary-push-reverted-while-the-final-step-stages, four-engines-rolling-in-place-one-rolled-back-at-settling, four-engines-rolling-in-place-one-rolled-back-at-the-first-new-pod, four-engines-rolling-in-place-one-rolled-back-at-the-last-instance, four-engines-rolling-in-place-one-rolled-back-while-held, four-engines-rolling-recreate-one-rolled-back-at-settling, four-engines-rolling-recreate-one-rolled-back-at-the-first-new-pod, four-engines-rolling-recreate-one-rolled-back-at-the-first-old-pod-draining, four-engines-rolling-recreate-one-rolled-back-at-the-last-instance, four-engines-rolling-recreate-one-rolled-back-while-held, four-engines-rolling-surge-one-rolled-back-at-settling, four-engines-rolling-surge-one-rolled-back-at-the-first-new-pod, four-engines-rolling-surge-one-rolled-back-at-the-first-old-pod-draining, four-engines-rolling-surge-one-rolled-back-at-the-last-instance, four-engines-rolling-surge-one-rolled-back-while-held, four-engines-rolling-surge-two-rolled-back-at-settling, four-engines-rolling-surge-two-rolled-back-at-the-first-new-pod, four-engines-rolling-surge-two-rolled-back-at-the-first-old-pod-draining, four-engines-rolling-surge-two-rolled-back-at-the-last-instance, four-engines-rolling-surge-two-rolled-back-while-held, prefill-decode-four-four-rolling-in-place-one-rolled-back-at-settling, prefill-decode-four-four-rolling-in-place-one-rolled-back-at-the-first-new-pod, prefill-decode-four-four-rolling-in-place-one-rolled-back-at-the-last-instance, prefill-decode-four-four-rolling-in-place-one-rolled-back-while-held, prefill-decode-four-four-rolling-recreate-one-rolled-back-at-settling, prefill-decode-four-four-rolling-recreate-one-rolled-back-at-the-first-new-pod, prefill-decode-four-four-rolling-recreate-one-rolled-back-at-the-first-old-pod-draining, prefill-decode-four-four-rolling-recreate-one-rolled-back-at-the-last-instance, prefill-decode-four-four-rolling-recreate-one-rolled-back-while-held, prefill-decode-four-four-rolling-surge-one-rolled-back-at-settling, prefill-decode-four-four-rolling-surge-one-rolled-back-at-the-first-new-pod, prefill-decode-four-four-rolling-surge-one-rolled-back-at-the-first-old-pod-draining, prefill-decode-four-four-rolling-surge-one-rolled-back-at-the-last-instance, prefill-decode-four-four-rolling-surge-one-rolled-back-while-held, push-back-to-the-stable-during-a-canary-revert-reopens-the-run-every-pass, push-back-to-the-stable-while-an-instance-rebuilds-ends-the-canary]}
+    status: decided
+  - state: Open
+    event: spec.revision
+    variants: [revert]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the revert was read once against the pin; the fresh run or the settled close is what the next pass finds"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPinnedRunRetargetsAndTheNextPassFindsTheFreshPin/Open/revert], kind: []}
+    status: decided
+  - state: Open
+    event: spec.revision
+    variants: [rejected]
+    outcome: ignore
+    note: "a target that lands on its unit's rejected revision is a hold, not a retarget: the retarget check skips it and the run continues on its pin; the plan gate keeps that member's Instances on the stable revision"
+    invariants: [rejected.target.is.a.hold]
+    placement: unit
+    coverage: {cluster: [], unit: [TestATargetOnItsUnitsRejectedRevisionIsAHoldUnderAPinnedRun/Open], kind: []}
+    status: decided
+  - state: Open
+    event: spec.planEdit
+    variants: [inlineBody]
+    outcome: ignore
+    note: "the pinned plan continues; RolloutPlanDrift reads True with reason SpecNewerThanRun until the next open or an applied repin (a canary or blue-green body, or the progression kind: a rolling group changed to blue-green keeps rolling as recorded; a changed member list is spec.planEdit[membersChanged])"
+    invariants: [plan.executes.only.pinned]
+    placement: unit
+    coverage: {cluster: [], unit: [TestMidRunEditIsInertWithDrift, TestASequentialPlanWithNoBodiesReadsAnEditedBodyAsDriftUntilTheReread, TestAGroupBudgetEditKeepsTheRunAndAProgressionChangeIsDrift], kind: [], replay: [repin-consumed-before-failed-flush, plan-reread-with-a-stale-digest-is-refused, held-plan-settles-when-the-revert-completes, held-plan-settles-when-the-rollback-finds-no-stable]}
+    status: decided
+  - state: Open
+    event: spec.planEdit
+    variants: [pacing]
+    outcome: ignore
+    note: "the run keeps its revisions and the plan it recorded, and RolloutPlanDrift stays InSync: the ratio rule and a rolling group's budgets are read from the spec by the coordination gates, so the attempts open at the edit finish and the next start is planned under the new tolerance or budget (12 prefill beside 8 decode at 10 percent, held at tolerance 5, raised to 20: the prefill side's third start opens batch 2 of the plan 2, 2, 2, 2, 1, 2, 1 and is admitted; the group's maxUnavailable lowered to 5 percent at the first new pod: the steps read 1 and 1 from the next start on); with the rule removed each side keeps its own step, under the operator's default tolerance when one is configured"
+    invariants: [plan.executes.only.pinned]
+    placement: unit
+    coverage: {cluster: [], unit: [TestARatioRuleEditKeepsTheRunAndReadsInSync, TestAGroupBudgetEditKeepsTheRunAndAProgressionChangeIsDrift, TestEvaluateUpdateGate_ARaisedToleranceReachesTheNextStart, TestEvaluateUpdateGate_ARemovedRatioRuleLeavesEachSideOnItsOwnStep, TestEvaluateUpdateGate_ALoweredGroupBudgetSizesTheNextBatchWhileTheOpenAttemptsFinish, "TestPDPacing_ARuleEditMidRollPlansTheNextBatchFromTheSpec/the_tolerance_raised_to_20", TestPDPacing_ARuleEditMidRollPlansTheNextBatchFromTheSpec/the_rule_removed, TestPDPacing_ARuleEditMidRollPlansTheNextBatchFromTheSpec/the_group_budget_lowered_to_1], kind: [], replay: [prefill-decode-recreate-ratio-tolerance-raised-mid-roll, prefill-decode-recreate-group-budget-lowered-mid-roll]}
+    status: decided
+  - state: Open
+    event: spec.planEdit
+    variants: [groupShape]
+    outcome: ignore
+    note: "the run keeps its revisions under RolloutPlanDrift SpecNewerThanRun; a rolling or blue-green group that shares no member with any spec group any more stops pacing at once (its coordination entry is pruned and its members roll on their own budgets, the groups after it keeping their names, and the pairing gates keep reading it from the recorded plan so a pairing-protocol change in flight keeps its pairable minimum until the run closes); a group that still shares a member with a spec group continues as recorded (spec.planEdit[membersChanged]); a canary group that left the spec keeps its recorded steps and gets a RolloutGroupRemovedMidRun warning, since deleting a group never aborts a pinned run"
+    invariants: [plan.executes.only.pinned]
+    placement: unit
+    coverage: {cluster: [], unit: ["TestAPinnedRunContinuesOnItsPin/Open/spec.planEdit[groupShape]", "TestEvaluateUpdateGate_ARemovedGroupLetsBothSidesRollOnTheirOwnBudgets/the_pair's_group_is_removed_beside_a_router_group", TestEffectiveCoordinationReadsTheRuleAndTheGroupFromTheSpec], kind: []}
+    status: decided
+  - state: Open
+    event: spec.planEdit
+    variants: [allGroupsRemoved]
+    outcome: ignore
+    note: "the run keeps its revisions under RolloutPlanDrift SpecNewerThanRun with a RolloutGroupRemovedMidRun warning and a ten-second requeue; a rolling or blue-green group stops pacing at once (its coordination entry is pruned and its members roll on their own budgets) while the pairing gates keep reading it from the recorded plan, so a pairing-protocol change in flight keeps its pairable minimum until the run closes (6 prefill beside 2 decode, the last old decode pod kept for four prefill Instances still on the old protocol: the group removed leaves the pod kept until every prefill serves the new protocol), a canary keeps its recorded steps; the run is judged by the members it recorded, so it still closes once: Completed when its unit finishes or, with no unit armed, when every recorded member rests on the recorded revision; RolledBack when its unit's revert settles; Superseded when a recorded member retargets, after which no run opens since nothing is declared; the rollback verb ends it sooner and a repin to the empty plan closes it at once"
+    invariants: [plan.executes.only.pinned]
+    placement: unit
+    coverage: {cluster: [], unit: ["TestAPinnedRunContinuesOnItsPin/Open/spec.planEdit[allGroupsRemoved]", TestARunWhoseGroupsLeftTheSpecStillCloses/Open/canary.completed, "TestARunWhoseGroupsLeftTheSpecStillCloses/Open/canary.rolledBack[settled]", "TestARunWhoseGroupsLeftTheSpecStillCloses/Open/spec.revision[new]", TestARunWhoseGroupsLeftTheSpecClosesOnceItsRecordedMembersConverge, TestARunWhoseRollingGroupLeftTheSpecClosesOnceBothSidesConverge, TestEvaluateUpdateGate_ARemovedGroupLetsBothSidesRollOnTheirOwnBudgets, TestPDPacing_ARuleEditMidRollPlansTheNextBatchFromTheSpec/the_group_removed, TestEvaluatePairingDrain_AGroupEditMidRunKeepsThePairableMinimumOfAProtocolChange, TestCheckPairing_AGroupEditMidRunKeepsTheStartTimePairableMinimumOfAProtocolChange, TestPrefillDecodePairingGroupEditGateProbe], kind: [], replay: [rollout-block-removed-mid-run-closes-when-the-canary-finishes, rollout-block-removed-mid-run-closes-on-a-repin, prefill-decode-recreate-ratio-group-removed-mid-roll, prefill-decode-surge-protocol-change-group-edited-keeps-the-kept-decode]}
+    status: decided
+  - state: Open
+    event: spec.planEdit
+    variants: [membersChanged]
+    outcome: ignore
+    note: "the recorded plan continues with the members it names; RolloutPlanDrift reads True with reason SpecNewerThanRun naming the members before and after, since the digests cover the progression bodies alone; the coordination gates keep pacing the recorded members (6 prefill beside 2 decode under a protocol change, the last old decode pod kept for four prefill Instances still on the old protocol: the router added to the group leaves the pod kept), and a plan reread replaces the plan with the members the spec names now, after which a member the new plan does not name is no longer read"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAMemberSwapUnderAnUnchangedBodyIsDriftAndAPlanRereadTakesIt, TestEvaluateUpdateGate_AMemberEditMidRunKeepsTheRecordedMembers, "TestEvaluatePairingDrain_AGroupEditMidRunKeepsThePairableMinimumOfAProtocolChange", TestCheckPairing_AGroupEditMidRunKeepsTheStartTimePairableMinimumOfAProtocolChange, TestEffectiveCoordinationReadsTheRuleAndTheGroupFromTheSpec, TestPrefillDecodePairingGroupEditGateProbe], kind: [], replay: [group-edited-mid-roll-is-drift-and-applies-at-rest, prefill-decode-surge-protocol-change-group-edited-keeps-the-kept-decode]}
+    status: decided
+  - state: Open
+    event: spec.modeSwitch
+    variants: [lastMember]
+    windows: [before]
+    outcome: transition
+    to: Closed
+    guard: "every recorded member left the OMENative mode"
+    note: "nothing of a member that left the mode can retarget or converge again: admission took it out of every rollout group in the same write and the cleanup deletes its replica; so the run closes as replaced on the pass that reads the switch, before any replica is read, and the groups the spec names now open their own run on a later pass; the cleanup clears the member's OMENative status, its canary record included"
+    invariants: [one.active.run]
+    placement: unit
+    coverage: {cluster: [], unit: [TestARunClosesOnceItsOnlyMemberLeftTheMode/Open], kind: [], replay: [engine-left-the-mode-closes-the-run-for-the-decoder-group]}
+    status: decided
+  - state: Open
+    event: spec.modeSwitch
+    variants: [lastMember]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the close consumed the departure; Closed is what the next pass reads"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARunClosesOnceItsOnlyMemberLeftTheMode/Open], kind: []}
+    status: decided
+  - state: Open
+    event: spec.modeSwitch
+    variants: [otherMembersRemain]
+    outcome: ignore
+    note: "the member that left is no longer read for the close and its replica is not read, so one still being deleted holds no pass; the run closes Completed once the members that remain converge, or as replaced once one of them retargets, and the group edit that came with the switch reads as drift until then"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARunIsDecidedOnTheMembersThatStayedInTheMode], kind: []}
+    status: decided
+  - state: Open
+    event: policy.changed
+    outcome: ignore
+    note: "the pinned body keeps executing; RolloutPlanDrift reads True with reason PolicyNewerThanRun and the next open composes the new body from a live read"
+    invariants: [plan.executes.only.pinned]
+    placement: unit
+    coverage: {cluster: [], unit: [TestAnOpenRunKeepsItsRecordedPlanWhenThePolicyBodyChanges], kind: [rolloutpolicy_run_kind_test.go]}
+    status: decided
+  - state: Open
+    event: policy.unresolved
+    outcome: ignore
+    note: "a reference that stops resolving mid-run does not park a pinned run: the live digest reads unresolvable, RolloutPlanDrift reads True, and the pin keeps executing"
+    invariants: [plan.executes.only.pinned]
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPinnedRunReportsPolicyDriftAndKeepsExecuting/Open], kind: [], replay: [plan-reread-while-the-policy-is-gone-is-refused]}
+    status: decided
+  - state: Open
+    event: policy.resolved
+    outcome: ignore
+    note: "RolloutPlanDrift returns to InSync when the live digest equals the pinned one again"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPinnedRunReportsPolicyDriftAndKeepsExecuting/Open], kind: []}
+    status: decided
+  - state: Open
+    event: ir.stale
+    outcome: defer
+    note: "no retarget or close is judged on a replica whose status trails its spec or whose projection trails the service's generation; the pass requeues in ten seconds"
+    invariants: [decision.reads.live.replicas]
+    placement: unit
+    coverage: {cluster: [], unit: [TestRevertAtTheLastInstanceWaitsForTheProjectionBeforeJudgingTheRun], kind: [], replay: [replica-publishes-behind-its-generation-at-each-phase, prefill-decode-second-push-waits-for-the-decoder-to-record-it]}
+    status: decided
+  - state: Open
+    event: ir.missing
+    outcome: defer
+    note: "a member with no replica reads as an empty pair: never retargeted, never converged; the run stays open until the replica reappears, since the projector recreates the replica of a member still in the OMENative mode; a member that left the mode is spec.modeSwitch"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Open/ir.missing, TestAMissingReplicaOfAMemberStillInTheModeKeepsTheRunOpen], kind: [], replay: [plan-reread-written-as-each-replica-fact-lands, replica-removed-at-each-phase-reads-idle-until-it-publishes-again]}
+    status: decided
+  - state: Open
+    event: ir.converged
+    windows: [before]
+    outcome: transition
+    to: Closed
+    guard: "every pinned member's current and target revisions equal its pinned revision with no Instance trailing, and every canary unit is done and reads Stable"
+    note: "the close keeps a bounded record with the targets and per-group provenance; a member that converged while another still rolls keeps the run open"
+    placement: unit
+    coverage: {cluster: [], unit: [TestCompletedCloseKeepsBoundedRecord, TestCreationRunClosesWithoutCanaryState, TestOneMemberChangeOpensARunThatPinsTheOtherAtItsOwnRevision, TestASecondMemberChangeMidRollKeepsTheFirstMembersTarget, TestACompletedCanaryWaitsForTheMemberToPromoteItsCurrentRevision], kind: [rolloutpolicy_run_kind_test.go, group_one_member_kind_test.go], replay: [open-and-close, prefill-decode-rolling-engine-only-change, policy-returns-and-the-held-push-opens, completed-run-adopts-the-next-canary-when-its-run-is-lost, completed-run-reopens-for-a-straggler, another-groups-straggler-opens-a-run-beside-a-hold, second-push-while-the-plan-is-held-waits-for-the-policy, second-policy-lost-while-the-plan-is-held-writes-nothing, four-engines-rolling-in-place-one-rolled-back-at-the-last-instance, four-engines-rolling-recreate-one-rolled-back-at-the-last-instance, four-engines-rolling-surge-one-rolled-back-at-the-first-old-pod-draining, four-engines-rolling-surge-one-rolled-back-at-the-last-instance, four-engines-rolling-surge-two-rolled-back-at-the-first-old-pod-draining, four-engines-rolling-surge-two-rolled-back-at-the-last-instance, prefill-decode-four-four-rolling-in-place-one-rolled-back-at-the-last-instance, prefill-decode-four-four-rolling-recreate-one-rolled-back-at-the-last-instance, prefill-decode-four-four-rolling-surge-one-rolled-back-at-the-first-old-pod-draining, prefill-decode-four-four-rolling-surge-one-rolled-back-at-the-last-instance, prefill-decode-bluegreen-decoder-only-change-router-in-the-group, prefill-decode-bluegreen-engine-only-change, prefill-decode-bluegreen-router-in-the-group-changed-alone, prefill-decode-ratio-decoder-only-change, prefill-decode-ratio-engine-only-change-router-in-the-group, prefill-decode-ratio-router-in-the-group-changed-alone, prefill-decode-rolling-decoder-changed-while-the-engine-rolls, prefill-decode-rolling-decoder-only-change-routers-outside, prefill-decode-rolling-engine-only-change-beside-a-decoder-scale-up, prefill-decode-rolling-engine-only-change-router-in-the-group, prefill-decode-rolling-engine-then-decoder-changed-in-turn, sequential-chain-first-member-changed-alone, sequential-chain-last-member-router-changed-alone, sequential-chain-later-member-changed-alone]}
+    status: decided
+  - state: Open
+    event: ir.converged
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the close consumed the convergence; a converged member is what Closed reads"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAClosedRunStaysClosedOnTheNextPass/ir.converged], kind: []}
+    status: decided
+  - state: Open
+    event: ir.straggling
+    outcome: defer
+    note: "the close waits for every Instance to reach the pinned revision; the canary's done sentinel can lead the replica counters by a pass and closing early would reopen at once through the straggler trigger"
+    placement: unit
+    coverage: {cluster: [], unit: [TestCanaryRunClosesOnceTheUnitReadsStable], kind: [], replay: [plan-reread-written-as-each-replica-fact-lands, partitioned-roll-rests-staged]}
+    status: decided
+  - state: Open
+    event: canary.progress
+    outcome: ignore
+    note: "the step counter is read only at the close; a step short of the ladder's end keeps the run pinned"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Open/canary.progress], kind: [], replay: [completed-run-adopts-the-next-canary-when-its-run-is-lost]}
+    status: decided
+  - state: Open
+    event: canary.completed
+    windows: [before]
+    outcome: transition
+    to: Closed
+    guard: "the step counter is at the ladder's end, the primary reads Stable, every member of the group has its current revision on the pin with no Instance trailing, and every other pinned member converged"
+    note: "a unit still Promoting at the done sentinel keeps its run pinned, because a plan resolved only through the pin must still drive the unit to report Stable; a member whose replica has not yet promoted its current revision keeps it pinned too, because the replica promotes only once every Instance is Ready on the pin and a close before that would reopen a run toward the same revision on the next pass"
+    placement: unit
+    coverage: {cluster: [], unit: [TestCanaryRunClosesOnceTheUnitReadsStable, TestACompletedCanaryWaitsForTheMemberToPromoteItsCurrentRevision], kind: [rolloutpolicy_run_kind_test.go], replay: [canary-completes-before-the-replica-promotes, prefill-decode-canary-completes-before-the-decoder-promotes, prefill-decode-canary-drain-window-retargeted, prefill-decode-canary-final-step-forced-while-short, prefill-decode-canary-forced-past-its-first-step-while-staging, prefill-decode-canary-manual-final-gate-promoted, prefill-decode-canary-pre-step-hold-released-by-a-promote, prefill-decode-canary-pushed-again-after-the-cutover, prefill-decode-canary-settled-rollback-loses-its-stable-revision-then-a-push-lands, prefill-decode-canary-stable-revision-lost-during-the-revert-then-resumed, prefill-decode-canary-stopped-while-staging-then-resumed, prefill-decode-canary-timed-final-gate-elapses-while-the-decoder-pod-is-rebuilt, prefill-decode-canary-timed-final-gate-elapses, prefill-decode-canary-timed-step-retargeted-during-its-pause, completed-run-adopts-the-next-canary-when-its-run-is-lost, prefill-decode-canary-status-written-failed-after-the-cutover, prefill-decode-canary-forced-past-its-first-step-of-three-while-staging, prefill-decode-canary-pre-step-hold-on-the-final-step-released-by-a-promote, prefill-decode-canary-timed-step-elapses-into-a-manual-step, prefill-decode-canary-ungated-steps-advance-as-each-capacity-serves, prefill-decode-canary-protocol-change-keeps-the-old-engine-until-a-new-decoder-serves, prefill-decode-canary-status-written-failed-while-the-released-instances-roll, prefill-decode-canary-thirty-ten-first-step-stages-the-third-decoder-before-its-prefill]}
+    status: decided
+  - state: Open
+    event: canary.completed
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the close consumed the completion; the done sentinel stays on the record"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAClosedRunStaysClosedOnTheNextPass/canary.completed], kind: []}
+    status: decided
+  - state: Open
+    event: canary.rolledBack
+    variants: [inFlight]
+    outcome: defer
+    note: "a revert still draining keeps the run open, whichever revision the run recorded for the unit: a push back to the stable during the revert opens a fresh run that names the stable, and that run waits for the revert too; the plan gate admits the roll back to stable only under a pinned run"
+    placement: unit
+    coverage: {cluster: [], unit: [TestRollingBackRunStaysOpen], replay: [prefill-decode-canary-analysis-step-decoder-pod-lost-past-the-ready-timeout, prefill-decode-canary-analysis-step-rolled-back, prefill-decode-canary-decoder-pod-lost-behind-the-held-gate-past-the-ready-timeout, prefill-decode-canary-drain-short-past-the-ready-timeout-after-its-window, prefill-decode-canary-drain-short-past-the-ready-timeout-inside-its-window, prefill-decode-canary-drain-short-rolled-back-after-its-window, prefill-decode-canary-drain-short-rolled-back-inside-its-window, prefill-decode-canary-drain-window-rolled-back, prefill-decode-canary-final-step-rolled-back-while-staging, prefill-decode-canary-held-final-gate-rolled-back, prefill-decode-canary-pre-step-hold-decoder-pod-lost-past-the-ready-timeout, prefill-decode-canary-pre-step-hold-rolled-back, prefill-decode-canary-settled-rollback-loses-its-stable-revision-then-a-push-lands, prefill-decode-canary-settled-rollback-resumed, prefill-decode-canary-timed-step-rolled-back-during-its-pause, rejected-revision-pushed-again-is-held-with-no-run, prefill-decode-canary-analysis-step-fails-three-samples-and-rolls-back, prefill-decode-canary-analysis-step-reads-no-answer-past-the-ready-timeout, prefill-decode-canary-final-step-fails-three-samples-and-rolls-back, prefill-decode-canary-final-step-reads-no-answer-past-the-ready-timeout, plan-reread-and-rollback-written-in-the-same-pass, push-back-to-the-stable-during-a-canary-revert-reopens-the-run-every-pass], kind: []}
+    status: decided
+  - state: Open
+    event: canary.rolledBack
+    variants: [settled]
+    windows: [before]
+    outcome: transition
+    to: RejectedSticky
+    guard: "the pinned revision of the unit's primary is the rejected hash and the primary reads RolledBack"
+    note: "only a rollback of what this run presented is this run's outcome; a group still holding an older rejection was pinned at its stable revision and its standing rejection is inert here, so another group's rollout is not ended by it"
+    invariants: [rejected.target.is.a.hold]
+    placement: unit
+    coverage: {cluster: [], unit: [TestRolledBackRunStillClosesForTheGroupThatFailed, TestStandingRollbackDoesNotCloseAnotherGroupsRun], kind: [], replay: [pd-router-unit-pushed-again-then-rolled-back, prefill-decode-canary-analysis-step-decoder-pod-lost-past-the-ready-timeout, prefill-decode-canary-analysis-step-rolled-back, prefill-decode-canary-decoder-pod-lost-behind-the-held-gate-past-the-ready-timeout, prefill-decode-canary-drain-short-past-the-ready-timeout-after-its-window, prefill-decode-canary-drain-short-past-the-ready-timeout-inside-its-window, prefill-decode-canary-drain-short-rolled-back-after-its-window, prefill-decode-canary-drain-short-rolled-back-inside-its-window, prefill-decode-canary-drain-window-rolled-back, prefill-decode-canary-final-step-rolled-back-while-staging, prefill-decode-canary-held-final-gate-rolled-back, prefill-decode-canary-pre-step-hold-decoder-pod-lost-past-the-ready-timeout, prefill-decode-canary-pre-step-hold-rolled-back, prefill-decode-canary-settled-rollback-loses-its-stable-revision-then-a-push-lands, prefill-decode-canary-settled-rollback-resumed, prefill-decode-canary-timed-step-rolled-back-during-its-pause, rejected-revision-pushed-again-is-held-with-no-run, another-groups-straggler-opens-a-run-beside-a-hold, prefill-decode-canary-analysis-step-fails-three-samples-and-rolls-back, prefill-decode-canary-analysis-step-reads-no-answer-past-the-ready-timeout, prefill-decode-canary-final-step-fails-three-samples-and-rolls-back, prefill-decode-canary-final-step-reads-no-answer-past-the-ready-timeout, plan-reread-and-rollback-written-in-the-same-pass]}
+    status: decided
+  - state: Open
+    event: canary.rolledBack
+    variants: [settled]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the close consumed the settled revert; the rejected hash stays on the record as the hold"
+    placement: unit
+    coverage: {cluster: [], unit: ["TestAClosedRunStaysClosedOnTheNextPass/canary.rolledBack[settled]"], kind: []}
+    status: decided
+  - state: Open
+    event: canary.failed
+    outcome: defer
+    note: "a unit parked Failed is short of its ladder's end, so the run stays pinned while the stable revision serves; a rollback or resume verb or a new target ends the park, and nothing in the run layer closes on it"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Open/canary.failed], replay: [prefill-decode-canary-decoder-canary-pod-keeps-dying-during-the-timed-pause, prefill-decode-canary-decoder-canary-pod-keeps-dying-while-staging, prefill-decode-canary-engine-canary-pod-keeps-dying-at-the-analysis-step, prefill-decode-canary-engine-canary-pod-keeps-dying-behind-the-held-final-gate, prefill-decode-canary-engine-canary-pod-keeps-dying-in-the-drain-window, prefill-decode-canary-engine-canary-pod-keeps-dying-under-the-pre-step-hold, prefill-decode-canary-engine-canary-pod-keeps-dying-while-the-drain-is-short-after-its-window, prefill-decode-canary-engine-canary-pod-keeps-dying-while-the-drain-is-short-inside-its-window, prefill-decode-canary-engine-canary-pod-keeps-dying-while-the-final-step-stages, prefill-decode-canary-status-written-failed-at-the-analysis-step, prefill-decode-canary-status-written-failed-behind-the-held-final-gate, prefill-decode-canary-status-written-failed-during-the-timed-pause, prefill-decode-canary-status-written-failed-in-the-drain-window, prefill-decode-canary-status-written-failed-under-the-pre-step-hold, prefill-decode-canary-status-written-failed-while-staging, prefill-decode-canary-status-written-failed-while-the-drain-is-short-after-its-window, prefill-decode-canary-status-written-failed-while-the-drain-is-short-inside-its-window, prefill-decode-canary-status-written-failed-while-the-final-step-stages, prefill-decode-canary-status-written-failed-while-the-released-instances-roll, prefill-decode-canary-engine-canary-pod-keeps-dying-at-the-manual-step, prefill-decode-canary-status-written-failed-at-the-manual-step, prefill-decode-canary-analysis-step-decoder-pod-lost-past-the-ready-timeout, prefill-decode-canary-decoder-pod-lost-behind-the-held-gate-past-the-ready-timeout, prefill-decode-canary-drain-short-past-the-ready-timeout-after-its-window, prefill-decode-canary-drain-short-past-the-ready-timeout-inside-its-window, prefill-decode-canary-pre-step-hold-decoder-pod-lost-past-the-ready-timeout, prefill-decode-canary-stopped-while-staging-then-resumed, prefill-decode-canary-push-reverted-after-the-crash-loop-stop, manager-restart-canary-capacity-wait-outlives-the-ready-timeout], kind: []}
+    status: decided
+  - state: Open
+    event: canary.parked
+    outcome: defer
+    note: "a rollback that found no stable revision parks the unit with the rejected hash recorded and nothing draining, and the run layer reads that record as a revert that never settles: the run stays pinned until a retarget or a repin ends it and neither a rolled-back nor a completed close can fire; the park is terminal for the unit, so the run has no closing path of its own"
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [rollback-finds-no-stable-revision, prefill-decode-canary-stable-revision-lost-during-the-revert-then-resumed]}
+    status: decided
+  - state: Open
+    event: canary.resumed
+    outcome: ignore
+    note: "the executor re-arms the unit under the pin; the run continues on the same targets"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Open/canary.resumed], kind: [], replay: [prefill-decode-canary-stopped-while-staging-then-resumed]}
+    status: decided
+  - state: Open
+    event: coord.staged
+    windows: [before]
+    outcome: transition
+    to: Closed
+    guard: "every member that has not converged rests at the shape its partition asks for and belongs to a coordination group whose persisted phase is Staged, and every other pinned member converged"
+    note: "A partition deliberately keeps more than one version running. The service reads the group phase published by the preceding coordination pass. An instance still being created or retrying elsewhere in the group keeps the run open. At completion each partitioned member saves the version most of its instances run. The target wins a tie."
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStagedGroupClosesAPinnedRun/Open, TestAStagedGroupExcusesOnlyTheMemberRestingAtItsPartition, TestAStagedGroupDoesNotExcuseAMemberWhoseRecordKeepsItsCurrentRevisionBehind, TestACloseOnAPartitionRestRecordsTheRevisionMostInstancesRun], kind: [runtime_partition_sequential_kind_test.go], replay: [partitioned-roll-rests-staged]}
+    status: decided
+  - state: Open
+    event: coord.staged
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the close consumed the staged rest; the staged member stays off its target under the partition, and the passes after the close read a member whose rows rest at the shape its partition asks for as no pending work, so no run opens again and the service rests Closed until the spec changes"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStagedGroupClosesAPinnedRun/Open], kind: [], replay: [prefill-decode-recreate-partition-holds-two-prefill]}
+    status: decided
+  - state: Open
+    event: coord.settled
+    outcome: ignore
+    note: "the run layer reads the replica pairs, not the group phase; an Idle group with a converged member is ir.converged"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Open/coord.settled], kind: []}
+    status: decided
+  - state: Open
+    event: verb.repin
+    windows: [before]
+    outcome: transition
+    to: RepinPending
+    note: "the annotation is persisted metadata; the next pass consumes it before it reads freshness, retargets or closes"
+    placement: unit
+    coverage: {cluster: [], unit: [TestRepinCASAndClamp], kind: [rolloutpolicy_run_kind_test.go], replay: [repin-consumed-before-failed-flush, plan-reread-with-a-stale-digest-is-refused, plan-reread-with-nothing-changed-is-cleanup, plan-reread-while-the-policy-is-gone-is-refused, manager-restart-blue-green-plan-reread-pending]}
+    status: decided
+  - state: Open
+    event: verb.repin
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the annotation is already present; a rewrite of its value is what the consuming pass reads"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARepinOnAnAdoptedRunKeepsItsIdentity], kind: []}
+    status: decided
+  - state: Open
+    event: verb.rollback
+    outcome: ignore
+    note: "the rollback verb is the canary executor's: it records the rejection on the unit and drives the revert; the run layer sees the result as canary.rolledBack"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Open/verb.rollback], replay: [prefill-decode-canary-analysis-step-decoder-pod-lost-past-the-ready-timeout, prefill-decode-canary-analysis-step-rolled-back, prefill-decode-canary-decoder-pod-lost-behind-the-held-gate-past-the-ready-timeout, prefill-decode-canary-drain-short-past-the-ready-timeout-after-its-window, prefill-decode-canary-drain-short-past-the-ready-timeout-inside-its-window, prefill-decode-canary-drain-short-rolled-back-after-its-window, prefill-decode-canary-drain-short-rolled-back-inside-its-window, prefill-decode-canary-drain-window-rolled-back, prefill-decode-canary-final-step-rolled-back-while-staging, prefill-decode-canary-held-final-gate-rolled-back, prefill-decode-canary-pre-step-hold-decoder-pod-lost-past-the-ready-timeout, prefill-decode-canary-pre-step-hold-rolled-back, prefill-decode-canary-settled-rollback-loses-its-stable-revision-then-a-push-lands, prefill-decode-canary-settled-rollback-resumed, prefill-decode-canary-stable-revision-lost-during-the-revert-then-resumed, prefill-decode-canary-timed-step-rolled-back-during-its-pause, adopted-revert-settles-as-a-hold, rejected-revision-pushed-again-is-held-with-no-run, held-plan-settles-when-the-revert-completes, prefill-decode-canary-analysis-step-reads-no-answer-past-the-ready-timeout, prefill-decode-canary-final-step-reads-no-answer-past-the-ready-timeout], kind: []}
+    status: decided
+  - state: Open
+    event: ctrl.staleRead
+    variants: [missesOpen]
+    outcome: transition
+    to: Open
+    note: "a pass whose cached copy lacks the pin opens the same roll again under a new RunID and OpenedAt, the newer clock wins at the flush and the canary unit, bound by an unchanged TargetID, is not reset; the open over an identical target set re-mints the run's identity and fires a second RolloutRunOpened for the same roll"
+    invariants: [pin.newer.wins]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [stale-read-misses-open]}
+    status: decided
+  - state: Open
+    event: ctrl.staleRead
+    variants: [missesClose]
+    outcome: transition
+    to: Open
+    note: "a cached copy that still shows the predecessor pinned re-judges it against the live replicas, closes it again and opens a successor; the flush keeps the live close, so the first close of the predecessor stands, but the successor's fresher clock still replaces the live successor, so a stale pass overwrites the newer one"
+    invariants: [first.close.stands, pin.newer.wins]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [stale-read-misses-close]}
+    status: decided
+  - state: Open
+    event: ctrl.staleRead
+    variants: [missesRepin]
+    outcome: ignore
+    note: "a cached copy with the old plan reports RolloutPlanDrift True against the live render for that one pass; the flush keeps the live pin by its newer PinnedAt and the live unit record by its difference from the base, so the pre-step hold the repin armed stays on the per-unit record and the next pass reads the repinned plan again"
+    invariants: [pin.newer.wins]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [stale-read-misses-repin]}
+    status: decided
+  - state: Open
+    event: ctrl.resync
+    outcome: ignore
+    note: "drift is re-evaluated from the cached policies and RolloutPlanReady Pinned is re-stamped only on change; a group declared with no progression body is digested as the open recorded it, the default blueGreen, so a plan nobody edited reads InSync"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPinnedRunContinuesOnItsPin/Open/ctrl.resync, TestASequentialPlanWithNoBodiesReadsInSyncWhileNothingIsEdited], kind: [], replay: [plan-reread-with-a-stale-digest-is-refused, plan-reread-with-nothing-changed-is-cleanup, plan-reread-while-the-policy-is-gone-is-refused, sequential-next-member-starts-when-the-previous-converges]}
+    status: decided
+  - state: Open
+    event: api.flushFailed
+    variants: [afterOpen, afterClose]
+    windows: [before, after]
+    outcome: n/a
+    reason: a boundary flush exists only while a retarget or a close is in memory and not yet persisted
+    status: decided
+  - state: Open
+    event: api.flushFailed
+    variants: [afterOpen, afterClose]
+    windows: [boundary]
+    outcome: defer
+    note: "the pass returns the error with nothing persisted; the next pass recomputes the same boundary from the persisted pin and the live replicas. A retarget re-mints its RunID; a close lands a later ClosedAt"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [flush-fails-at-each-run-boundary]}
+    status: decided
+  - state: Open
+    event: api.conflict
+    outcome: defer
+    note: "the flush is rebased onto the live object; the ActiveRun and LastRun pair with the newer clock is kept, so a rebase from a stale copy never rolls the pin back to a predecessor"
+    invariants: [pin.newer.wins]
+    placement: unit
+    coverage: {cluster: [], unit: [TestPreserveNewerRunKeepsFresherPin], kind: [], replay: [status-conflict-at-each-run-boundary]}
+    status: decided
+  - state: Open
+    event: ir.staged
+    variants: [grouped]
+    outcome: defer
+    note: "the close reads a member's rest through its group's phase, which the coordination pass writes on the same pass and the run layer reads from its cached copy one flush later, so the run closes Completed on the pass after the member rests (coord.staged); until then the pass leaves the run open. The open rule reads the same rest on the rows instead, so nothing reopens once the close lands"
+    invariants: [decision.reads.live.replicas, close.reads.the.spec.shape]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [prefill-decode-recreate-partition-held-while-version-three-lands, partitioned-roll-rests-staged, prefill-decode-recreate-partition-holds-two-prefill]}
+    status: decided
+  - state: Open
+    event: ir.staged
+    variants: [sequential]
+    windows: [before]
+    outcome: transition
+    to: Closed
+    guard: "every member that has not converged rests at the shape its partition asks for and every other member the run recorded converged"
+    note: "a member at its staged shape is at the shape its spec asks for, partition included, so with every other member converged the run has reached its plan and closes Completed; the engine reads a staged member only through its group's Staged phase, which a Sequential chain never computes (its group reads the staged member as done for the next turn and the chain as complete, Idle), so the run stays open for as long as the partition stands, the service reporting an active run beside an Idle group: the golden records that open run on the quiet passes after the last member finishes"
+    invariants: [one.active.run, close.reads.the.spec.shape]
+    placement: sim
+    coverage: {cluster: [], unit: [TestSequentialChains_TheRunStaysOpenWhenTheFirstMemberRestsAtItsPartition, TestSequentialGate_ReferenceChainsUnderEveryMoveAtEveryMoment], kind: [], replay: [sequential-chain-rests-at-a-partition-with-the-run-open]}
+    status: decided
+  - state: Open
+    event: ir.staged
+    variants: [sequential]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the close consumed the rest; a member resting at its staged shape under a closed run is what Closed reads"
+    invariants: [close.reads.the.spec.shape]
+    placement: sim
+    coverage: {cluster: [], unit: [TestSequentialGate_APartitionSetAfterTheChainEndedChangesNothing], kind: [], replay: [sequential-chain-rests-at-a-partition-with-the-run-open]}
+    status: decided
+  - state: Open
+    event: ctrl.crash
+    outcome: ignore
+    note: "the recorded run with its targets and its plan is status; the new manager continues it under the same id and re-checks it against the live replica pairs, and the Lease wait is clock time every recorded deadline keeps running through"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [manager-restart-blue-green-settling, manager-restart-blue-green-rotating, manager-restart-blue-green-draining, manager-restart-blue-green-last-instance, manager-restart-canary-staging-step, manager-restart-canary-timed-pause, manager-restart-canary-manual-pause, manager-restart-canary-final-step, manager-restart-prefill-decode-first-batch-open, manager-restart-prefill-decode-between-batches, manager-restart-canary-capacity-wait-outlives-the-ready-timeout, manager-restart-canary-final-step-forced-while-short]}
+    status: decided

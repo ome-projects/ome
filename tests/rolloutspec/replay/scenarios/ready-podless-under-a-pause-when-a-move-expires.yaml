@@ -1,0 +1,107 @@
+# Three Instances serve under restart policy None. The operator asks the
+# third Instance off its node, so a move surges a replacement at a free index
+# that never comes up; the operator then pauses the Component, which holds the
+# move where it stands and clears the deadlines of its two rows and of its
+# record alike. The first Instance loses its only pod under the pause, and the
+# truth pass writes it Pending with its revision kept. The pause lasts longer
+# than the move's window and the move survives it: the pass that clears the
+# pause gives the record a full window again and drives the move on, which
+# paces every pass, so the Pending row waits behind the move. When that window
+# runs out the expiry closes the move Failed and ends the pass; the released
+# index is retired, and the Create pass rebuilds the first Instance only then.
+scenario: ready-podless-under-a-pause-when-a-move-expires
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-pending-create
+  - T-create-ready
+  - T-migrate-deadline-restore
+cells:
+  - instance/Pending/timer.migrationDeadline/before
+  - instance/Pending/spec.unpause/before
+  - instance/Ready/timer.migrationDeadline/before
+  - instance/Migrate/CreateSurge/spec.pauseTrue/before
+  - instance/Migrate/SurgeTarget/spec.pauseTrue/before
+  - instance/Migrate/CreateSurge/spec.unpause/before
+  - instance/Migrate/SurgeTarget/spec.unpause/before
+initial:
+  spec:
+    replicas: 3
+    strategy: SurgeThenDrain
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: "cold start materializes the three Instances on the starting revision"
+  - tick: 2
+    note: "every pod is bound, becomes Ready and enters rotation"
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, ordinal: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+      - pod.scheduled[source]: {pod: {index: 1, ordinal: 0}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, ordinal: 0}}
+      - pod.scheduled[source]: {pod: {index: 2, ordinal: 0}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 3
+    note: "the operator asks the third Instance off node-2, so the move is admitted and its replacement is surged at a free index"
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 2, fromNode: node-2, reason: NodeDrain}
+  - tick: 4
+    note: "the operator pauses the Component; the move stands where it is, the deadlines of its two rows and of its record are cleared, and its replacement has not come up"
+    events:
+      - clock.advance: 5s
+      - spec.pauseTrue: {}
+  - tick: 5
+    note: "the first Instance's only pod is deleted by hand; the pause holds the Create pass and the policy rebuilds nothing, so the truth pass writes the row Pending with its revision kept"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 6
+    note: "thirty-one minutes pass under the pause; the record's clock was cleared with the pause, so nothing comes due and the move stands"
+    events:
+      - clock.advance: 31m
+  - tick: 7
+    note: "the operator clears the pause: the drive resumes the pair and paces the pass, the move's record and its two rows get a full window measured from this pass, and the Pending row waits behind the move"
+    events:
+      - spec.unpause: {}
+  - tick: 8
+    note: "ten minutes later the move still paces every pass while its replacement does not come up, so the Pending row is not rebuilt"
+    events:
+      - clock.advance: 10m
+  - tick: 9
+    note: "the window measured from the unpause runs out: the expiry closes the move Failed, restores its source, releases the surge index and ends the pass; the Pending row is left as it is"
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 10
+    note: "the released index is an extra, so the scale-down wave retires it and ends the pass; the Pending row still waits"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the wave deletes the leftover replacement pod and ends the pass again"
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "the leftover pod is gone, so the retired row is removed; the pass does nothing else"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 13
+    note: "nothing paces the pass any more, so the Create pass rebuilds the first Instance at the revision it ran"
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "the rebuilt pod reports Ready and enters rotation, so the first Instance promotes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}

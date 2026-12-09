@@ -1,0 +1,85 @@
+# Three Instances under RecreatePod with two allowed down are pushed to
+# version 2. Instances 0 and 1 start together. Instance 0's new pod cannot
+# pull the image past the grace, so its attempt is stopped with the row
+# Failed and a retry record for version 2 waiting one hour. Instance 1's
+# pod then becomes Ready and promotes on version 2, which proves the
+# revision sound: the promote removes the record, and the next pass opens
+# Instance 0's fresh attempt at once instead of after the hour, while
+# Instance 2 takes the slot Instance 1 freed.
+scenario: stopped-attempt-starts-again-when-a-sibling-promotes-on-its-revision
+arrows:
+  - T-ready-recreate
+  - T-drain-stuck
+  - T-drain-ready
+  - T-failedparked-retry
+cells:
+  - instance/Failed/Parked/ctrl.resync/before
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxUnavailable: "2"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start materializes the three Instances on the starting revision
+  - tick: 2
+    note: every pod becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 3
+    note: version 2 is pushed; Instances 0 and 1 start toward it and Instance 2 waits on the budget of two
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the old pods of Instances 0 and 1 leave rotation, so they are deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 5
+    note: the old pods are gone, so both rebuilds create their pod at the next generation
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 6
+    note: two minutes on, both new pods are still booting, longer than the grace
+    events:
+      - clock.advance: 2m
+  - tick: 7
+    note: Instance 0's new pod cannot pull the image; its attempt is stopped with the row Failed and a record for version 2 waiting one hour
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0}, message: "manifest unknown"}
+  - tick: 8
+    note: Instance 1's new pod becomes Ready and enters rotation, so Instance 1 promotes on version 2 and the record for that revision is removed
+    events:
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 9
+    note: a pass with nothing changed finds no record standing behind the stopped attempt and opens Instance 0's fresh attempt at once; Instance 2 takes the slot Instance 1 freed
+  - tick: 10
+    note: the pod of Instance 0's stopped attempt is gone, so the fresh attempt rebuilds it at the next recreation count; Instance 2's old pod leaves rotation, so it is deleted
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 11
+    note: Instance 2's old pod is gone, so its rebuild creates the new pod
+    events:
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 12
+    note: both rebuilt pods become Ready and enter rotation, so Instances 0 and 2 promote and every Instance serves version 2
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}

@@ -1,0 +1,49 @@
+tick=1 note Two Instances of one pod each have served version 1 for two minutes. The spec names no restart policy and no migration mode. Pod 0 runs on worker-a and pod 1 on worker-b. Nothing rolls.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The kubelet of worker-b stops and the node reads unreachable. In this one tick the one pod on it, of Instance 1, leaves Ready and the endpoints. 1 of 2 Instances serves. The row of Instance 1 stays Ready. The force-delete policy holds the pod name until the node has read unreachable for 90 seconds.
+tick=2 apply pod.nodeLost[UnreachableTaint] pod=svc-a-engine-1-default-0 node=worker-b evidence=UnreachableTaint since=t+2m0s now=t+2m0s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+2m0s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=3 note Worker-b has read unreachable for 90 seconds, the threshold of the policy. The engine frees the one pod name the node holds with a delete that waits for no kubelet.
+tick=3 apply timer.forceDelete[nodeUnreachable] to=t+3m31s now=t+3m31s
+tick=3 hold cleared
+tick=3 pod delete name=svc-a-engine-1-default-0 grace=0 uidPrecondition=set
+tick=3 event Warning PodForceDeleted OMENative component=engine instance=1: force-deleted pod svc-a-engine-1-default-0 on node worker-b, which its kubelet stopped reporting (evidence=node-unreachable-taint)
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note The pod is gone. The engine builds Instance 1 again at its index.
+tick=4 apply clock.advance by=5s now=t+3m36s
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write incarnation=1 phase=Creating runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+3m36s lastProgressAt=t+3m36s deadline=t+33m36s} precondition=ok
+tick=4 pod create name=svc-a-engine-1-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=4 pass result=after:5s
+tick=5 note The new pod lands on worker-a, the only node that reports. It turns Ready and enters the endpoints. Both Instances serve while worker-b is still down.
+tick=5 apply clock.advance by=5s now=t+3m41s
+tick=5 apply pod.scheduled[source] pod=svc-a-engine-1-default-0 node=worker-a now=t+3m41s
+tick=5 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+3m41s
+tick=5 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+3m41s
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=5 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+3m41s op=nil precondition=ok
+tick=5 event Normal InstanceReady OMENative component=engine instance=1 is Ready (1 pod(s) serving)
+tick=5 pass result=none
+tick=6 note A pass that writes nothing. Both Instances serve version 1, Instance 1 on a rebuilt pod on worker-a, and worker-b is still down.
+tick=6 apply clock.advance by=5s now=t+3m46s
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note The kubelet of worker-b is started again once both Instances serve and the walk reads on for 90 seconds. The walk has no event for a node that reports again. No pod of the Component is left on worker-b, so the engine reads nothing of the return. Ninety seconds later a pass writes nothing. No pod stands on worker-b, and both Instances still serve version 1 on the pods they had before the wait.
+tick=7 apply clock.advance by=1m30s now=t+5m16s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pass result=none

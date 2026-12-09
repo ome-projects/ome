@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
@@ -20,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/tools/record"
+	"k8s.io/client-go/util/retry"
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -70,6 +72,8 @@ func inPlaceRollWithoutPods(t *testing.T) (*v1beta1.InferenceService, *v1beta1.I
 // in the same pass: the step becomes Drain, the replacement is rendered
 // at the target revision, and the attempt keeps its identity and its
 // deadline, so this is a continuation rather than a new attempt.
+//
+// Cells: instance/Update/InPlace/pod.deleted[source]/before
 func TestUpdateWithPods_InPlaceRollLosingItsOnlyPodReResolvesToRecreate(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir, op := inPlaceRollWithoutPods(t)
@@ -143,6 +147,8 @@ func TestUpdateWithPods_InPlaceRollLosingItsOnlyPodReResolvesToRecreate(t *testi
 // TestUpdateWithPods_InPlaceRollKeepsPatchingWhileItsPodLives pins the
 // negative: the re-resolution is keyed on the pod set being empty, so a
 // roll whose pod is merely not ready yet stays in place.
+//
+// Cells: instance/Update/InPlace/pod.deleted[source]/before
 func TestUpdateWithPods_InPlaceRollKeepsPatchingWhileItsPodLives(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir, _ := inPlaceRollWithoutPods(t)
@@ -175,6 +181,8 @@ func TestUpdateWithPods_InPlaceRollKeepsPatchingWhileItsPodLives(t *testing.T) {
 // deletes have been observed. Before that it can be a read that predates
 // them, and converting the roll on one would bump the Incarnation out
 // from under a pod that does exist.
+//
+// Cells: instance/Update/InPlace/pod.deleted[source]/before
 func TestUpdateWithPods_InPlaceRollWaitsForItsOwnExpectations(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir, op := inPlaceRollWithoutPods(t)
@@ -221,6 +229,8 @@ func TestUpdateWithPods_InPlaceRollWaitsForItsOwnExpectations(t *testing.T) {
 // is a step move inside an attempt that never ended — it must not stamp
 // a new operation id, hand the row a second full deadline window, or
 // announce itself again.
+//
+// Cells: instance/Update/InPlace/pod.deleted[source]/before
 func TestUpdateWithPods_InPlaceRollReResolvedOnceStaysOneAttempt(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir, op := inPlaceRollWithoutPods(t)
@@ -540,6 +550,8 @@ func TestUpdateInPlaceUsesLivePodForOptimisticImagePatch(t *testing.T) {
 // (Operation cleared, Phase=Failed) and the revision is held for retry,
 // instead of the patch being retried on blind backoff until the
 // operation deadline reports a misleading timeout.
+//
+// Cells: instance/Update/InPlace/api.invalid/before
 func TestUpdateInPlace_InvalidPatch_DisposesAndHoldsRevision(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := legacyISVCReadyAtIncarnation("llama-70b", "prod", 1)
@@ -687,6 +699,437 @@ func TestPatchPodTemplateRejectsStaleResourceVersion(t *testing.T) {
 	}
 }
 
+func TestInPlaceUpdateRetriesPodStatusRaces(t *testing.T) {
+	for _, conflicts := range []int{1, 3, retry.DefaultRetry.Steps} {
+		for _, recorded := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%d status writes, transition recorded %t", conflicts, recorded), func(t *testing.T) {
+				testInPlacePodStatusRace(t, conflicts, recorded)
+			})
+		}
+	}
+}
+
+func testInPlacePodStatusRace(t *testing.T, conflicts int, recorded bool) {
+	t.Helper()
+	isvc, ir := fixture.ServiceWithReadyInstance("example-model", "test", 1)
+	pod := fixture.ServingPodWithImage(isvc, 0, 1, "model:v1")
+	pod.UID = "selected"
+	pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "main", Ready: true}}
+	key := constants.InferenceServiceInPlaceImageTransitionAnnotationKey
+	if recorded {
+		pod.Annotations = map[string]string{key: `{"targetImages":{"main":"model:v2"},"restartCounts":{"main":0}}`}
+	}
+	writes := 0
+	race := beforePodPatches(conflicts, func(ctx context.Context, c client.Client, current *corev1.Pod) error {
+		writes++
+		current.Status.Message = fmt.Sprintf("status write %d", writes)
+		if !recorded {
+			current.Status.ContainerStatuses[0].RestartCount++
+		}
+		return c.Status().Update(ctx, current)
+	})
+	c := fixture.FakeClientWithInterceptors(t, race, isvc, ir, pod)
+	fixture.SeedRunningRevision(t, c, isvc, workload.ComponentEngine, 0, fixture.PodSpecWithImage("model:v1"))
+	spec := fixture.PodSpecWithImage("model:v2")
+	target := fixture.EnsureTargetRevision(t, c, isvc, spec)
+	input := fixture.ReconcileInput(isvc, c, workload.ComponentEngine)
+	plan := fixture.SinglePodPlan(workload.UpdateStrategyInPlaceIfPossible, &workload.InPlaceUpdateStrategy{MarkNotReadyDuringLifecycle: ptr.To(false)})
+	run := func() *corev1.Pod {
+		t.Helper()
+		done, err := Update(t.Context(), fixture.Deps(c), input, plan, plan.Instances[0], target, spec)
+		if err != nil || done {
+			t.Fatalf("update after %d concurrent status writes: done=%t err=%v", writes, done, err)
+		}
+		stored := &corev1.Pod{}
+		if err := c.Get(t.Context(), client.ObjectKeyFromObject(pod), stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	stored := run()
+	if writes != conflicts {
+		t.Fatalf("expected %d write conflicts in this pass, got %d", conflicts, writes)
+	}
+	if conflicts == retry.DefaultRetry.Steps {
+		if stored.Annotations[key] != pod.Annotations[key] || !reflect.DeepEqual(stored.Spec, pod.Spec) || !reflect.DeepEqual(stored.Labels, pod.Labels) {
+			t.Fatal("the pod moved during a pass in which every write lost")
+		}
+		stored = run()
+	}
+	if stored.Status.Message != fmt.Sprintf("status write %d", conflicts) {
+		t.Fatalf("got %d concurrent writes and stored status %q", writes, stored.Status.Message)
+	}
+	transition, present, valid := inPlaceImageTransitionFromPod(stored)
+	if !present || !valid || transition.TargetImages["main"] != "model:v2" {
+		t.Fatalf("expected the image transition for model:v2, got %+v", transition)
+	}
+	if got, ok := transition.RestartCounts["main"]; !ok || got != stored.Status.ContainerStatuses[0].RestartCount {
+		t.Fatalf("recorded restart count %d, present=%t, kubelet reported %d", got, ok, stored.Status.ContainerStatuses[0].RestartCount)
+	}
+	if recorded {
+		if stored.Spec.Containers[0].Image != "model:v2" || !query.RevisionFromPod(stored).Same(query.RevisionOf(target)) {
+			t.Fatalf("expected the target image and label together, got %s and %s", stored.Spec.Containers[0].Image, query.RevisionFromPod(stored))
+		}
+	} else if stored.Spec.Containers[0].Image != "model:v1" || query.RevisionFromPod(stored).Same(query.RevisionOf(target)) {
+		t.Fatal("the pass that recorded the transition also moved the pod")
+	}
+}
+
+func beforePodPatches(count int, change func(context.Context, client.Client, *corev1.Pod) error) interceptor.Funcs {
+	return interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			if _, ok := obj.(*corev1.Pod); ok && count > 0 {
+				count--
+				current := &corev1.Pod{}
+				if err := c.Get(ctx, client.ObjectKeyFromObject(obj), current); err != nil {
+					return err
+				}
+				if err := change(ctx, c, current); err != nil {
+					return err
+				}
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}
+}
+
+func TestInPlacePatchWaitsForEndpointPublishedDuringConflict(t *testing.T) {
+	isvc, ir := fixture.ServiceWithReadyInstance("example-model", "test", 1)
+	pod := fixture.ServingPodWithImage(isvc, 0, 1, "model:v1")
+	pod.UID = "selected"
+	for i := range pod.Status.Conditions {
+		if pod.Status.Conditions[i].Type == query.ServingConditionType {
+			pod.Status.Conditions[i].Status = corev1.ConditionFalse
+		}
+	}
+	pod.Annotations = map[string]string{
+		constants.InferenceServiceInPlaceImageTransitionAnnotationKey: `{"targetImages":{"main":"model:v2"},"restartCounts":{"main":0}}`,
+	}
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: query.RoutedServiceForPod(isvc.Name, workload.ComponentEngine, pod), Namespace: isvc.Namespace},
+		Spec: corev1.ServiceSpec{
+			Selector: map[string]string{query.LabelRevisionHash: pod.Labels[query.LabelRevisionHash]},
+			Ports:    []corev1.ServicePort{{Name: "http", Port: 80}},
+		},
+	}
+	slice := fixture.EndpointSliceForPod(isvc.Namespace, "endpoints", svc.Name, pod, false)
+	slice.Endpoints[0].TargetRef.UID = pod.UID
+	pod.Status.PodIP = slice.Endpoints[0].Addresses[0]
+	setEndpointReady := func(c client.Client, ready bool) {
+		t.Helper()
+		live := &discoveryv1.EndpointSlice{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(slice), live))
+		live.Endpoints[0].Conditions.Ready = ptr.To(ready)
+		require.NoError(t, c.Update(t.Context(), live))
+	}
+	writes := 0
+	race := beforePodPatches(1, func(ctx context.Context, c client.Client, current *corev1.Pod) error {
+		writes++
+		setEndpointReady(c, true)
+		current.Status.Message = "status refreshed"
+		return c.Status().Update(ctx, current)
+	})
+	c := fixture.FakeClientWithInterceptors(t, race, isvc, ir, pod, svc, slice)
+	fixture.SeedRunningRevision(t, c, isvc, workload.ComponentEngine, 0, fixture.PodSpecWithImage("model:v1"))
+	spec := fixture.PodSpecWithImage("model:v2")
+	target := fixture.EnsureTargetRevision(t, c, isvc, spec)
+	plan := fixture.SinglePodPlan(workload.UpdateStrategyInPlaceIfPossible, nil)
+	run := func() error {
+		input := fixture.ReconcileInput(isvc, c, workload.ComponentEngine)
+		done, err := Update(t.Context(), fixture.Deps(c), input, plan, plan.Instances[0], target, spec)
+		require.False(t, done)
+		return err
+	}
+	checkPod := func(image, revision string) {
+		t.Helper()
+		stored := &corev1.Pod{}
+		require.NoError(t, c.Get(t.Context(), client.ObjectKeyFromObject(pod), stored))
+		require.Equal(t, image, stored.Spec.Containers[0].Image)
+		require.Equal(t, revision, stored.Labels[query.LabelRevisionHash])
+	}
+	require.NoError(t, run())
+	require.Equal(t, 1, writes)
+	checkPod("model:v1", pod.Labels[query.LabelRevisionHash])
+	require.NoError(t, run())
+	checkPod("model:v1", pod.Labels[query.LabelRevisionHash])
+	setEndpointReady(c, false)
+	require.NoError(t, run())
+	checkPod("model:v2", query.RevisionOf(target).Hash())
+}
+
+func TestInPlaceRelabelRechecksTheSelectedPod(t *testing.T) {
+	for _, name := range []string{"status update", "image changed", "component changed", "revision changed", "replaced", "gone", "deleting", "already deleting", "already failed", "without UID", "lost readiness", "lost container readiness", "serving resumed", "failed while Ready"} {
+		check := func(t *testing.T, conditions ...corev1.PodCondition) {
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "engine", Namespace: "test", UID: "selected", Labels: map[string]string{query.LabelRevisionHash: "v1"}},
+				Spec:       *fixture.PodSpecWithImage("model:v2"),
+				Status:     corev1.PodStatus{Conditions: conditions},
+			}
+			switch name {
+			case "already failed":
+				pod.Status.Phase = corev1.PodFailed
+			case "without UID":
+				pod.UID = ""
+			case "already deleting":
+				now := metav1.Now()
+				pod.DeletionTimestamp = &now
+			}
+			if name == "deleting" || name == "already deleting" {
+				pod.Finalizers = []string{"example.com/keep"}
+			}
+			live := fake.NewClientBuilder().WithObjects(pod).Build()
+			var concurrentPod corev1.Pod
+			race := beforePodPatches(1, func(ctx context.Context, c client.Client, current *corev1.Pod) error {
+				require.NoError(t, changePodBeforeRelabel(ctx, c, current, name))
+				return c.Get(ctx, client.ObjectKeyFromObject(pod), &concurrentPod)
+			})
+			race.Get = func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+				return errors.New("pod read through cache")
+			}
+			if name == "gone" {
+				patch := race.Patch
+				race.Patch = func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+					err := patch(ctx, c, obj, p, opts...)
+					require.True(t, apierrors.IsConflict(err))
+					require.NoError(t, c.Delete(ctx, &concurrentPod))
+					return err
+				}
+			}
+			roll := inPlaceRoll{
+				pods: []*corev1.Pod{pod}, targetRevision: query.RevisionFromHash("v2"),
+				deps:     workload.Deps{Client: interceptor.NewClient(live, race), APIReader: live},
+				template: podTemplateChanges{spec: pod.Spec.DeepCopy(), revisionHash: "v2"},
+			}
+			next, err := roll.relabelPodsOnTargetTemplate(t.Context())
+			require.NoError(t, err)
+			require.False(t, next, "the relabel must end the pass")
+			got := &corev1.Pod{}
+			err = live.Get(t.Context(), client.ObjectKeyFromObject(pod), got)
+			if name == "gone" {
+				require.True(t, apierrors.IsNotFound(err), "read of the deleted pod returned %v", err)
+				return
+			}
+			require.NoError(t, err)
+			if name == "status update" {
+				require.True(t, roll.onTarget(got), "the pod needs its target label")
+				require.Equal(t, concurrentPod.Status.Message, got.Status.Message)
+			} else {
+				require.Equal(t, concurrentPod.ResourceVersion, got.ResourceVersion, "the concurrent write must be the last write")
+			}
+		}
+		t.Run(name, func(t *testing.T) {
+			ready := corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionTrue}
+			containersReady := corev1.PodCondition{Type: corev1.ContainersReady, Status: corev1.ConditionTrue}
+			check(t, ready, containersReady)
+			if name == "lost container readiness" {
+				ready.Status = corev1.ConditionFalse
+				t.Run("pod already unready", func(t *testing.T) { check(t, ready, containersReady) })
+			} else {
+				t.Run("container condition absent", func(t *testing.T) { check(t, ready) })
+			}
+		})
+	}
+}
+
+func changePodBeforeRelabel(ctx context.Context, c client.Client, pod *corev1.Pod, change string) error {
+	switch change {
+	case "status update", "gone", "already deleting", "already failed", "without UID":
+		pod.Status.Message = "kubelet observed the pod"
+	case "lost readiness":
+		pod.Status.Conditions[0].Status = corev1.ConditionFalse
+	case "failed while Ready":
+		pod.Status.Phase = corev1.PodFailed
+	case "image changed":
+		pod.Spec.Containers[0].Image = "model:v3"
+		return c.Update(ctx, pod)
+	case "lost container readiness":
+		pod.Status.Conditions[1].Status = corev1.ConditionFalse
+	case "serving resumed":
+		pod.Status.Conditions = append(pod.Status.Conditions, corev1.PodCondition{Type: query.ServingConditionType, Status: corev1.ConditionTrue})
+	case "revision changed":
+		pod.Labels[query.LabelRevisionHash] = "v3"
+		return c.Update(ctx, pod)
+	case "component changed":
+		pod.Labels[constants.OMEComponentLabel] = "decoder"
+		return c.Update(ctx, pod)
+	case "replaced":
+		if err := c.Delete(ctx, pod); err != nil {
+			return err
+		}
+		pod.UID, pod.ResourceVersion = "replacement", ""
+		return c.Create(ctx, pod)
+	case "deleting":
+		return c.Delete(ctx, pod)
+	default:
+		return fmt.Errorf("unknown pod change %q", change)
+	}
+	return c.Status().Update(ctx, pod)
+}
+
+func TestInPlaceImagePatchRechecksTheTransitionAndDrain(t *testing.T) {
+	for _, name := range []string{"container restarted", "serving resumed", "template annotation changed"} {
+		t.Run(name, func(t *testing.T) {
+			const removed = "example.com/old-setting"
+			const keep = "example.com/other-writer"
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "engine", Namespace: "test", UID: "selected",
+					Labels: map[string]string{query.LabelRevisionHash: "v1"}, Annotations: map[string]string{
+						constants.InferenceServiceInPlaceImageTransitionAnnotationKey: `{"targetImages":{"main":"model:v2"},"restartCounts":{"main":0}}`,
+					}},
+				Spec:   *fixture.PodSpecWithImage("model:v1"),
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{Name: "main", Ready: true}}},
+			}
+			race := beforePodPatches(1, func(ctx context.Context, c client.Client, current *corev1.Pod) error {
+				switch name {
+				case "container restarted":
+					current.Status.ContainerStatuses[0].RestartCount++
+				case "serving resumed":
+					current.Status.Conditions = []corev1.PodCondition{{Type: query.ServingConditionType, Status: corev1.ConditionTrue}}
+				case "template annotation changed":
+					current.Annotations[removed] = "old"
+					current.Annotations[keep] = "keep"
+					return c.Update(ctx, current)
+				}
+				return c.Status().Update(ctx, current)
+			})
+			live := fake.NewClientBuilder().WithObjects(pod).Build()
+			spec := fixture.PodSpecWithImage("model:v2")
+			roll := inPlaceRoll{
+				deps: workload.Deps{Client: interceptor.NewClient(live, race), APIReader: live}, markNotReady: true, targetSpec: spec,
+				template: podTemplateChanges{spec: spec, revisionHash: "v2", previousAnnotations: map[string]string{removed: "old"}},
+			}
+			selected := &corev1.Pod{}
+			require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(pod), selected))
+			issued, next, err := roll.patchPod(t.Context(), selected)
+			moved := name == "template annotation changed"
+			require.NoError(t, err)
+			require.Equal(t, moved, issued, "template patch issued")
+			require.Equal(t, moved, next, "pass may proceed")
+			got := &corev1.Pod{}
+			require.NoError(t, live.Get(t.Context(), client.ObjectKeyFromObject(pod), got))
+			if moved {
+				require.NotContains(t, got.Annotations, removed)
+				require.Equal(t, "keep", got.Annotations[keep])
+				require.Equal(t, "model:v2", got.Spec.Containers[0].Image)
+				require.Equal(t, "v2", got.Labels[query.LabelRevisionHash])
+				return
+			}
+			require.Equal(t, "model:v1", got.Spec.Containers[0].Image)
+			require.Equal(t, "v1", got.Labels[query.LabelRevisionHash])
+			if name == "container restarted" {
+				transition, _, valid := inPlaceImageTransitionFromPod(got)
+				require.True(t, valid)
+				require.Equal(t, int32(1), transition.RestartCounts["main"], "restart count before the image changes")
+			}
+		})
+	}
+}
+
+func TestInPlaceRetryDrainsBeforeAddingAnImageChange(t *testing.T) {
+	isvc, _ := fixture.ServiceWithReadyInstance("example-model", "test", 1)
+	pod := fixture.ServingPodWithImage(isvc, 0, 1, "model:v2")
+	pod.UID = "selected"
+	pod.Annotations = map[string]string{
+		constants.InferenceServiceInPlaceImageTransitionAnnotationKey: `{"targetImages":{"main":"model:v2"},"restartCounts":{"main":0}}`,
+	}
+	race := beforePodPatches(1, func(ctx context.Context, c client.Client, current *corev1.Pod) error {
+		current.Spec.Containers[0].Image = "model:v3"
+		return c.Update(ctx, current)
+	})
+	c := fixture.FakeClientWithInterceptors(t, race, pod)
+	roll := inPlaceRoll{
+		deps: fixture.Deps(c), markNotReady: true, targetSpec: &pod.Spec,
+		template: podTemplateChanges{spec: &pod.Spec, revisionHash: pod.Labels[query.LabelRevisionHash],
+			targetAnnotations: map[string]string{"example.com/setting": "enabled"}},
+	}
+	current := &corev1.Pod{}
+	key := client.ObjectKeyFromObject(pod)
+	require.NoError(t, c.Get(t.Context(), key, current))
+	issued, next, err := roll.patchPod(t.Context(), current)
+	require.NoError(t, err)
+	require.False(t, issued)
+	require.False(t, next)
+	require.NoError(t, c.Get(t.Context(), key, current))
+	require.True(t, podreadiness.IsServing(current))
+	require.Equal(t, "model:v3", current.Spec.Containers[0].Image)
+	require.NotContains(t, current.Annotations, "example.com/setting")
+}
+
+func TestInPlaceUpdateWaitsForTheListedPodLabels(t *testing.T) {
+	for _, label := range []string{
+		constants.InferenceServicePodLabelKey, constants.OMEComponentLabel, query.LabelManagedBy,
+		query.LabelInstanceIdx, query.LabelInstanceIncarnation, query.LabelRunner, query.LabelPodOrdinal,
+	} {
+		t.Run(label, func(t *testing.T) {
+			isvc, ir := fixture.ServiceWithReadyInstance("example-model", "test", 1)
+			listed := fixture.ServingPodWithImage(isvc, 0, 1, "model:v1")
+			listed.UID = "selected"
+			current := listed.DeepCopy()
+			delete(current.Labels, label)
+			c := fixture.FakeClient(t, isvc, ir, current)
+			fixture.SeedRunningRevision(t, c, isvc, workload.ComponentEngine, 0, &listed.Spec)
+			spec := fixture.PodSpecWithImage("model:v2")
+			target := fixture.EnsureTargetRevision(t, c, isvc, spec)
+			input := fixture.ReconcileInput(isvc, c, workload.ComponentEngine)
+			strategy := &workload.InPlaceUpdateStrategy{MarkNotReadyDuringLifecycle: ptr.To(false)}
+			plan := fixture.SinglePodPlan(workload.UpdateStrategyInPlaceIfPossible, strategy)
+			key := client.ObjectKeyFromObject(listed)
+			require.NoError(t, c.Get(t.Context(), key, current))
+			version := current.ResourceVersion
+			done, err := UpdateWithPods(t.Context(), fixture.Deps(c), input, plan, plan.Instances[0], target, spec, []*corev1.Pod{listed})
+			require.NoError(t, err)
+			require.False(t, done)
+			require.NoError(t, c.Get(t.Context(), key, current))
+			require.Equal(t, version, current.ResourceVersion, "the pod changed since the controller selected it")
+		})
+	}
+}
+
+func TestInPlaceRetryChecksImagesBeforeFinishingThePatch(t *testing.T) {
+	for _, image := range []string{"model:v2", "model:v3"} {
+		t.Run(image, func(t *testing.T) {
+			const setting = "example.com/setting"
+			spec := fixture.PodSpecWithImage("model:v2")
+			pod := &corev1.Pod{
+				ObjectMeta: metav1.ObjectMeta{Name: "engine", Namespace: "test", UID: "selected",
+					Labels: map[string]string{query.LabelRevisionHash: "v2"}},
+				Spec: *spec.DeepCopy(),
+				Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{
+					{Name: "main", Ready: true, RestartCount: 2},
+				}},
+			}
+			race := beforePodPatches(1, func(ctx context.Context, c client.Client, current *corev1.Pod) error {
+				current.Annotations = map[string]string{setting: "enabled"}
+				current.Spec.Containers[0].Image = image
+				return c.Update(ctx, current)
+			})
+			live := fake.NewClientBuilder().WithObjects(pod).Build()
+			roll := inPlaceRoll{
+				deps: workload.Deps{Client: interceptor.NewClient(live, race), APIReader: live}, targetSpec: spec,
+				template: podTemplateChanges{spec: spec, revisionHash: "v2", targetAnnotations: map[string]string{setting: "enabled"}},
+			}
+			selected := &corev1.Pod{}
+			key := client.ObjectKeyFromObject(pod)
+			require.NoError(t, live.Get(t.Context(), key, selected))
+			issued, next, err := roll.patchPod(t.Context(), selected)
+			require.NoError(t, err)
+			require.False(t, issued)
+			require.False(t, next, "confirm images on a pass that has seen the other writer's edit")
+			stored := &corev1.Pod{}
+			require.NoError(t, live.Get(t.Context(), key, stored))
+			require.Equal(t, image, stored.Spec.Containers[0].Image)
+			transition, present, valid := inPlaceImageTransitionFromPod(stored)
+			if image == "model:v3" {
+				require.True(t, valid)
+				require.Equal(t, "model:v2", transition.TargetImages["main"])
+				require.Equal(t, int32(2), transition.RestartCounts["main"])
+			} else {
+				require.False(t, present)
+			}
+		})
+	}
+}
+
 // Tests for the minReadySeconds pacing gate: each strategy holds its
 // budget-releasing step until the new pods have been Ready for the window.
 
@@ -766,6 +1209,8 @@ func (f convergedInPlaceFixture) podServing(t *testing.T) bool {
 // been Ready for the window. The waiting passes must not drain the pod
 // again — an EndpointSlice that still lists it as ready would then park the
 // rollout at the drain check forever — so the pod stays serving throughout.
+//
+// Cells: instance/Update/InPlace/timer.minReady/before, instance/Update/InPlace/pod.ready[source]/before
 func TestInPlaceUpdate_PromotionWaitsForMinReadySeconds(t *testing.T) {
 	f := newConvergedInPlaceFixture(t)
 	f.plan.MinReadySeconds = 20
@@ -822,6 +1267,8 @@ func TestInPlaceUpdate_ZeroWindowPromotionRetryDoesNotRedrain(t *testing.T) {
 // whose image the roll changed must report the target image at runtime. A pod
 // that is PodReady with no window left still waits while its runtime reports
 // the image it was rolled off.
+//
+// Cells: instance/Update/InPlace/pod.containersReady[source]/before, instance/Update/InPlace/pod.containersReady[source]/boundary@T-inplace-ready
 func TestInPlaceUpdate_PromotionKeepsTheRuntimeImageCheck(t *testing.T) {
 	f := newConvergedInPlaceFixture(t)
 	clk := clocktesting.NewFakeClock(minReadyWindowStart)
@@ -861,6 +1308,8 @@ func TestInPlaceUpdate_PromotionKeepsTheRuntimeImageCheck(t *testing.T) {
 // step, so a pause taken while it runs does not interrupt it — the
 // images reach the target rather than the Instance being left with a
 // half-applied revision.
+//
+// Cells: instance/Update/InPlace/spec.pauseTrue/before
 func TestUpdate_InPlacePausedCompletesThePatch(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := legacyISVCReadyAtIncarnation("llama-70b", "prod", 1)
@@ -912,6 +1361,8 @@ func TestUpdate_InPlacePausedCompletesThePatch(t *testing.T) {
 // patch taking effect or is a wait: none of them ends the attempt, bumps
 // the Incarnation, or moves the step off the patch. The roll is bounded by
 // its operation deadline, not by any of these readings.
+//
+// Cells: instance/Update/InPlace/pod.containerRestart/before, instance/Update/InPlace/pod.stuckTerminating/before, instance/Update/InPlace/pod.nodeLost[NodeGone]/before
 func TestUpdateInPlace_PodObservationsThatDecideNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -976,6 +1427,8 @@ func TestUpdateInPlace_PodObservationsThatDecideNothing(t *testing.T) {
 // the migration admission, the end-of-pass prune, the wake-up cadence. A
 // patch already converging reads none of them, so editing any of them
 // leaves the row and its pod exactly as the unedited pass does.
+//
+// Cells: instance/Update/InPlace/config.changed[updateRetry]/before, instance/Update/InPlace/config.changed[forceDelete]/before, instance/Update/InPlace/config.changed[scaleDownInterval]/before, instance/Update/InPlace/config.changed[requeue]/before, instance/Update/InPlace/config.changed[gangScheduleTimeout]/before, instance/Update/InPlace/config.changed[retryBlockHistoryLimit]/before, instance/Update/InPlace/config.changed[audit]/before
 func TestUpdateInPlace_OperatorConfigChangesDoNotChangeThePatch(t *testing.T) {
 	baseline := inPlaceInFlightFixture(t)
 	want := baseline.run(t, []*corev1.Pod{baseline.pod}, nil)
@@ -997,6 +1450,8 @@ func TestUpdateInPlace_OperatorConfigChangesDoNotChangeThePatch(t *testing.T) {
 // further. The second pass lands on the recreate, which owns the empty
 // set from there and rebuilds under the same name at the same
 // Incarnation.
+//
+// Cells: instance/Update/InPlace/pod.deleted[source]/boundary@T-inplace-podlost-recreate, instance/Update/InPlace/pod.deleted[source]/after@T-inplace-podlost-recreate
 func TestUpdateWithPods_InPlaceRollLosingItsPodTwiceReDerivesTheSameRecreate(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir, op := inPlaceRollWithoutPods(t)
@@ -1057,6 +1512,8 @@ func TestUpdateWithPods_InPlaceRollLosingItsPodTwiceReDerivesTheSameRecreate(t *
 // what finishes the roll — the readiness of a pod the patch was aimed at
 // cannot commit it, and a further revision move is decided by the
 // recreate's own stamp rather than by the patch's.
+//
+// Cells: instance/Update/InPlace/pod.containersReady[source]/boundary@T-inplace-podlost-recreate, instance/Update/InPlace/pod.containersReady[source]/after@T-inplace-podlost-recreate, instance/Update/InPlace/spec.revision/boundary@T-inplace-podlost-recreate, instance/Update/InPlace/spec.revision/after@T-inplace-podlost-recreate
 func TestUpdateWithPods_InPlaceReadinessAndRetargetAfterThePodLoss(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir, _ := inPlaceRollWithoutPods(t)
@@ -1275,6 +1732,8 @@ func drainRecorder(rec *record.FakeRecorder) []string {
 // resolves the start to a recreate: the row opens on the Drain step at a
 // bumped Incarnation, the dark pod is deleted for a replacement at the
 // target, and the fallback is announced once.
+//
+// Cells: instance/Ready/pod.runningNotReady[source]/boundary@T-ready-recreate, instance/Ready/spec.revision/boundary@T-ready-recreate
 func TestUpdateWithPods_InPlaceStartOverADarkPodRecreatesWhenItReplacesNoContainer(t *testing.T) {
 	spec := legacyTargetSpecImage("example.com/app:v1")
 	isvc, pod, c, target := darkInPlaceFixture(t, spec, 2*time.Minute)
@@ -1320,6 +1779,8 @@ func TestUpdateWithPods_InPlaceStartOverADarkPodRecreatesWhenItReplacesNoContain
 // for can arrive: the attempt moves to the Drain step on the same
 // operation, keeping its identity and deadline, with the Incarnation
 // bumped and the mechanism pinned, exactly as a pod loss moves it.
+//
+// Cells: instance/Update/InPlace/timer.stuckPodGrace/before, instance/Update/InPlace/pod.containersNotReady[source]/before
 func TestUpdateWithPods_InPlacePatchOverAPodDarkPastTheGraceMovesToRecreate(t *testing.T) {
 	spec := legacyTargetSpecImage("example.com/app:v1")
 	isvc, pod, c, target := darkInPlaceFixture(t, spec, 2*time.Minute)
@@ -1407,6 +1868,8 @@ func TestUpdateWithPods_InPlacePatchOverAPodDarkPastTheGraceMovesToRecreate(t *t
 // on; a pod unready for less than the grace keeps it, because its wait may
 // still resolve; no grace configured never reads a pod dark; and
 // InPlaceOnly keeps the patch under its promise never to rebuild.
+//
+// Cells: instance/Update/InPlace/pod.containersNotReady[source]/before, instance/Ready/spec.revision/boundary@T-ready-inplace
 func TestUpdateWithPods_InPlaceStepOverAnUnreadyPodKeepsPatching(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -1451,6 +1914,8 @@ func TestUpdateWithPods_InPlaceStepOverAnUnreadyPodKeepsPatching(t *testing.T) {
 // its TTL the cache reads as satisfied, the next pass reads the pod set
 // afresh, and a set that is empty re-resolves the roll to recreate on the
 // same operation and renders the replacement.
+//
+// Cells: instance/Update/InPlace/timer.expectationsTTL/before
 func TestUpdateInPlace_ExpiredExpectationsReleaseThePass(t *testing.T) {
 	seed := func(t *testing.T) (*nonSurgeFixture, *workload.Expectations, *clocktesting.FakeClock) {
 		t.Helper()
@@ -1598,6 +2063,8 @@ func podLabelMatchesTemplate(pod *corev1.Pod, templates map[string]revisionTempl
 // TestUpdateInPlace_TemplatePatchCarriesTheRevisionLabel: the write that
 // moves a pod onto the target template moves its revision label with it, so
 // a manager stopped right after that write leaves no mislabelled pod behind.
+//
+// Cells: instance/Update/InPlace/ctrl.crash/before, instance/Update/InPlace/pod.containersReady[source]/boundary@T-inplace-ready
 func TestUpdateInPlace_TemplatePatchCarriesTheRevisionLabel(t *testing.T) {
 	cases := []struct {
 		name                      string
@@ -1705,6 +2172,8 @@ func annotationsOf(meta *metav1.ObjectMeta) map[string]string {
 // TestUpdateInPlace_HalfPatchedPodIsRelabelledBeforeAnythingElse: a pod
 // running the target template under the previous revision's label is
 // relabelled by the first write of the next pass, ahead of any drain.
+//
+// Cells: instance/Update/InPlace/ctrl.crash/before, instance/Update/InPlace/pod.servingOn[source]/before
 func TestUpdateInPlace_HalfPatchedPodIsRelabelledBeforeAnythingElse(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := legacyISVCReadyAtIncarnation("llama-70b", "prod", 1)
@@ -1823,6 +2292,8 @@ func TestRunInPlacePhases_StopsAtTheFirstPhaseThatEndsThePass(t *testing.T) {
 // revision label are back on version 1 it carries none of version 2's
 // template annotations: a runtime that reads its configuration from pod
 // annotations would otherwise run version 2's under version 1's name.
+//
+// Cells: instance/Update/InPlace/spec.rollbackTarget[set]/before, instance/Update/InPlace/spec.revision/before
 func TestUpdateInPlace_RevertBeforeTheForwardPatchIsRecordedRemovesItsAnnotation(t *testing.T) {
 	legacyResetExpectations(t)
 	const (
@@ -1945,6 +2416,8 @@ func pairingRevision(t *testing.T, c client.Client, isvc *v1beta1.InferenceServi
 // serves). The same holds for a change taken back to the
 // first protocol. A retarget that keeps the protocol, and one over a pod
 // out of rotation, follow the target as every retarget does.
+//
+// Cells: instance/Update/InPlace/spec.revision/before, instance/Update/InPlace/spec.revision/boundary@T-inplace-ready
 func TestUpdateWithPods_InPlaceRetargetAcrossPairingProtocolsFinishesOnTheAdmittedRevision(t *testing.T) {
 	const running, admitted = "llama-70b-engine-v1hash", "llama-70b-engine-v2hash"
 	spec := legacyTargetSpecImage("test:v1")
@@ -2967,4 +3440,39 @@ func TestInPlaceUpdateKeepsTheOnlyServingReplacement(t *testing.T) {
 	if got.DeletionTimestamp != nil || !podreadiness.ReadyAndServing(got) {
 		t.Errorf("the only Ready replacement %s left service during an update configured to keep serving", extra.Name)
 	}
+}
+
+func TestInPlaceRelabelEndsWhenThePodIsDeletedDuringTheRetry(t *testing.T) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "engine", Namespace: "test", UID: "selected",
+			Labels: map[string]string{query.LabelRevisionHash: "v1"}},
+		Spec: *fixture.PodSpecWithImage("model:v2"),
+	}
+	live := fake.NewClientBuilder().WithObjects(pod).Build()
+	writes := 0
+	race := interceptor.Funcs{
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+			writes++
+			current := &corev1.Pod{}
+			require.NoError(t, c.Get(ctx, client.ObjectKeyFromObject(obj), current))
+			switch writes {
+			case 1:
+				current.Status.Message = "kubelet refreshed status"
+				require.NoError(t, c.Status().Update(ctx, current))
+			case 2:
+				require.NoError(t, c.Delete(ctx, current))
+			}
+			return c.Patch(ctx, obj, patch, opts...)
+		},
+	}
+	roll := inPlaceRoll{
+		pods: []*corev1.Pod{pod}, targetRevision: query.RevisionFromHash("v2"),
+		deps:     workload.Deps{Client: interceptor.NewClient(live, race), APIReader: live},
+		template: podTemplateChanges{spec: pod.Spec.DeepCopy(), revisionHash: "v2"},
+	}
+	next, err := roll.relabelPodsOnTargetTemplate(t.Context())
+	require.Equal(t, 2, writes)
+	require.True(t, apierrors.IsNotFound(live.Get(t.Context(), client.ObjectKeyFromObject(pod), &corev1.Pod{})))
+	require.NoError(t, err)
+	require.False(t, next)
 }

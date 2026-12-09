@@ -1020,7 +1020,7 @@ func runMirrorCase(t *testing.T, index int, row mirrorCase) {
 			row.between(s)
 		}
 		s.handed = handed.DeepCopy()
-		if err = aggregateOneComponent(context.Background(), cache, store, s.handed, component); err != nil {
+		if err = aggregateOneComponent(context.Background(), cache, store, s.handed, component, nil); err != nil {
 			break
 		}
 	}
@@ -1316,7 +1316,7 @@ func TestUnchangedEngineUpdatesReadyForAnOlderDecoder(t *testing.T) {
 	store := fakeclient.New(t, fakeclient.WithObjects(service, engine),
 		fakeclient.WithStatusSubresource(service, engine))
 	ctx := context.Background()
-	g.Expect(aggregateOneComponent(ctx, store, store, service.DeepCopy(), v1beta1.EngineComponent)).To(gomega.Succeed())
+	g.Expect(aggregateOneComponent(ctx, store, store, service.DeepCopy(), v1beta1.EngineComponent, nil)).To(gomega.Succeed())
 	g.Expect(store.Get(ctx, client.ObjectKeyFromObject(service), service)).To(gomega.Succeed())
 	g.Expect(service.Status.GetCondition(v1beta1.DecoderReady).Severity).To(gomega.Equal(knapis.ConditionSeverityError))
 	ready := service.Status.GetCondition(knapis.ConditionReady)
@@ -1373,7 +1373,7 @@ func TestAggregateOneComponentAnUnchangedComponentKeepsTheReadyMessage(t *testin
 				fakeclient.WithObjects(stored, ir),
 				writes,
 			)
-			g.Expect(aggregateOneComponent(context.Background(), store, store, handed, v1beta1.RouterComponent)).To(gomega.Succeed())
+			g.Expect(aggregateOneComponent(context.Background(), store, store, handed, v1beta1.RouterComponent, nil)).To(gomega.Succeed())
 			g.Expect(writes.Count()).To(gomega.Equal(0), "an unchanged router writes nothing")
 			live := &v1beta1.InferenceService{}
 			g.Expect(store.Get(context.Background(), client.ObjectKey{Namespace: namespace, Name: name}, live)).To(gomega.Succeed())
@@ -1436,7 +1436,7 @@ func checkDecoderReadyUpdate(t *testing.T, serving int32, edit func(*knapis.Cond
 	}
 	writes := fakeclient.CountingVerb(fakeclient.StatusUpdate).OnKind(service)
 	store := fakeclient.New(t, fakeclient.WithStatusSubresource(service, ir), fakeclient.WithObjects(service, ir), writes)
-	g.Expect(aggregateOneComponent(ctx, store, store, service.DeepCopy(), v1beta1.DecoderComponent)).To(gomega.Succeed())
+	g.Expect(aggregateOneComponent(ctx, store, store, service.DeepCopy(), v1beta1.DecoderComponent, nil)).To(gomega.Succeed())
 	g.Expect(writes.Count()).To(gomega.Equal(1))
 	g.Expect(store.Get(ctx, client.ObjectKeyFromObject(service), service)).To(gomega.Succeed())
 	decoder := service.Status.GetCondition(v1beta1.DecoderReady)
@@ -1475,7 +1475,7 @@ func TestAggregateOneComponentPublishesTheLiveServiceGeneration(t *testing.T) {
 	working := service.DeepCopy()
 	working.Generation = 6
 	store := fakeclient.New(t, fakeclient.WithStatusSubresource(service, ir), fakeclient.WithObjects(service, ir))
-	g.Expect(aggregateOneComponent(ctx, store, store, working, v1beta1.EngineComponent)).To(gomega.Succeed())
+	g.Expect(aggregateOneComponent(ctx, store, store, working, v1beta1.EngineComponent, nil)).To(gomega.Succeed())
 	g.Expect(store.Get(ctx, client.ObjectKeyFromObject(service), service)).To(gomega.Succeed())
 	g.Expect(service.Status.Components[v1beta1.EngineComponent].Lifecycle.ObservedGeneration).To(gomega.Equal(int64(7)))
 	g.Expect(working.Status.Components[v1beta1.EngineComponent].Lifecycle.ObservedGeneration).To(gomega.Equal(int64(7)))
@@ -1522,7 +1522,7 @@ func TestHealthyEngineReportsTheCurrentPeerFailure(t *testing.T) {
 			}
 			working := service.DeepCopy()
 			store := fakeclient.New(t, fakeclient.WithObjects(service, engine), fakeclient.WithStatusSubresource(service, engine))
-			g.Expect(aggregateOneComponent(ctx, store, store, working, v1beta1.EngineComponent)).To(gomega.Succeed())
+			g.Expect(aggregateOneComponent(ctx, store, store, working, v1beta1.EngineComponent, nil)).To(gomega.Succeed())
 			g.Expect(store.Get(ctx, client.ObjectKeyFromObject(service), service)).To(gomega.Succeed())
 			for _, result := range []*v1beta1.InferenceService{service, working} {
 				ready := result.Status.GetCondition(knapis.ConditionReady)

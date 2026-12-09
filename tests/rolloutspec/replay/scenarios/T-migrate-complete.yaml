@@ -1,0 +1,64 @@
+# An operator asks a serving Instance off its node and the move runs to its
+# end. The surge comes up on another node, serves and enters rotation; the
+# status publication after that pass counts it available, and the pass
+# after reads the count, advances the record and takes the source out of
+# the serving gate. The source leaves rotation and is deleted; once it is
+# gone the surge is promoted Ready at its own index on the source's
+# revision, the source row is removed and the record closes Completed.
+scenario: T-migrate-complete
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migratetarget-promote
+  - T-migrate-complete
+cells:
+  - instance/Migrate/CreateSurge/endpoint.rotationIn[target]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationIn[target]/before
+  - instance/Migrate/CreateSurge/endpoint.rotationOut[source]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationOut[source]/before
+  - instance/Migrate/CreateSurge/pod.deleted[source]/boundary@T-migrate-complete
+  - instance/Migrate/SurgeTarget/pod.deleted[source]/boundary@T-migratetarget-promote
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the surge binds off node-0, reports Ready and enters rotation, so the drive writes its serving gate and waits on its published availability, which the publication after this pass is the first to count
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.ready[target]: {pod: {index: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1}}
+  - tick: 5
+    note: the pass reads the surge available, so the record advances to SurgeReady and Draining and the source leaves the serving gate; the drain waits on the source leaving rotation
+  - tick: 6
+    note: the source leaves rotation, so the drain has converged and its pod is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the source pod is gone, so the surge is promoted Ready on the source's revision at its own index, the source row is removed and the record closes Completed
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 8
+    note: the Instance serves at its new index and nothing is left to drive

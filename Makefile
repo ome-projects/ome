@@ -64,6 +64,12 @@ ENVTEST_K8S_VERSION ?= $(strip $(shell cat $(CURDIR)/.envtest-k8s-version))
 ifeq ($(ENVTEST_K8S_VERSION),)
 $(error cannot read .envtest-k8s-version)
 endif
+# .kueue-crd-version names the Kueue version that `make kueue-install` renders
+# for the KIND suites that run Kueue in the cluster.
+KUEUE_CRD_VERSION ?= $(strip $(shell cat $(CURDIR)/.kueue-crd-version))
+ifeq ($(KUEUE_CRD_VERSION),)
+$(error cannot read .kueue-crd-version)
+endif
 
 # Image configuration for success and error scenarios
 SUCCESS_200_ISVC_IMG ?= success-200-isvc
@@ -278,6 +284,72 @@ vet: ## 🔍 Run go vet against code
 	@echo "🔍 Checking code with go vet..."
 	@$(GO_CMD) vet -structtag=false -unsafeptr=false ./...
 	@echo "✅ Vet checks passed"
+
+ROLLOUTSPEC_DIR := hack/rolloutspec
+ROLLOUTSPEC_OUT := $(ROLLOUTSPEC_DIR)/out
+ROLLOUTSPEC_HISTORY_DIR := $(ROLLOUTSPEC_DIR)/history
+MACHINE ?= instance
+ROLLOUTSPEC_HISTORY_ARGS = $(foreach f,$(wildcard $(ROLLOUTSPEC_HISTORY_DIR)/$(MACHINE).yaml $(ROLLOUTSPEC_HISTORY_DIR)/$(MACHINE)-*.yaml),--history $(f))
+
+.PHONY: rolloutspec-render
+rolloutspec-render: ## 🗺️ Render a rollout state machine (MACHINE=instance) to grid JSON, Mermaid, markdown, and an HTML heatmap
+	@echo "🗺️  Rendering rollout state machine $(MACHINE)..."
+	@mkdir -p $(ROLLOUTSPEC_OUT)
+	@$(GO_CMD) run ./$(ROLLOUTSPEC_DIR)/cmd/rolloutspec-grid --machine $(MACHINE) --format json \
+		$(ROLLOUTSPEC_HISTORY_ARGS) \
+		--out $(ROLLOUTSPEC_OUT)/$(MACHINE).grid.json
+	@$(GO_CMD) run ./$(ROLLOUTSPEC_DIR)/cmd/rolloutspec-grid --machine $(MACHINE) --format mermaid --out $(ROLLOUTSPEC_OUT)/$(MACHINE).mmd
+	@$(GO_CMD) run ./$(ROLLOUTSPEC_DIR)/cmd/rolloutspec-grid --machine $(MACHINE) --format markdown --out $(ROLLOUTSPEC_OUT)/$(MACHINE).md
+	@python3 $(ROLLOUTSPEC_DIR)/heatmap.py --grid $(ROLLOUTSPEC_OUT)/$(MACHINE).grid.json --out $(ROLLOUTSPEC_OUT)/$(MACHINE).html
+	@echo "✅ Wrote $(ROLLOUTSPEC_OUT)/$(MACHINE).grid.json, .mmd, .md, .html"
+
+.PHONY: rolloutspec-check
+rolloutspec-check: rolloutspec-render ## 🔎 Check a rollout state machine (MACHINE=instance) against its history sidecars and its tests
+	@echo "🔎 Checking rollout state machine $(MACHINE)..."
+	@python3 $(ROLLOUTSPEC_DIR)/check_history.py --grid $(ROLLOUTSPEC_OUT)/$(MACHINE).grid.json $(ROLLOUTSPEC_HISTORY_ARGS)
+	@python3 $(ROLLOUTSPEC_DIR)/check_coverage.py --grid $(ROLLOUTSPEC_OUT)/$(MACHINE).grid.json --repo .
+	@python3 $(ROLLOUTSPEC_DIR)/check_test_layout.py --repo .
+
+# The packages whose tests are the rollout engine's behavior lock: the
+# machine tables and their well-formedness, the replay goldens of the
+# instance machine and of the InferenceService pass with their
+# determinism and citation checks, the two drivers, the engine packages
+# the decided-cell tests live in, and the adapter package holding the
+# adapter-lane arrow tests. Fake-client only; no envtest or xet.
+ROLLOUT_LOCK_PACKAGES := ./tests/rolloutspec/... ./pkg/controller/v1beta1/workload/... ./pkg/controller/v1beta1/inferencereplica/... ./pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/replay/...
+
+# The scenario corpora: each replays thousands of scenario files and runs for
+# an hour or more. In CI they run as shards.
+ROLLOUT_LOCK_SCENARIO_PACKAGES := ./tests/rolloutspec/isvcreplay ./tests/rolloutspec/replay
+
+.PHONY: rollout-behavior-lock
+rollout-behavior-lock: rolloutspec-check ## 🔒 Rollout engine behavior lock: spec checker, replay goldens, decided-cell tests
+	@echo "🔒 Running the rollout engine behavior lock..."
+	@$(GO_CMD) test -count=1 -timeout $(GO_TEST_TIMEOUT) $(ROLLOUT_LOCK_PACKAGES)
+	@echo "✅ Behavior lock holds: tables checked, goldens identical, decided cells covered"
+
+# One go test call of the lock, as a CI shard runs it, so that no test binary
+# nears GO_TEST_TIMEOUT. ROLLOUT_LOCK_SHARD_PACKAGES names the packages (every
+# lock package when empty) less ROLLOUT_LOCK_SHARD_WITHOUT; ROLLOUT_LOCK_SHARD_RUN
+# and ROLLOUT_LOCK_SHARD_SKIP are |-joined top-level test names to run or to
+# leave out. A job may also set ROLLOUT_LOCK_SCENARIO_SHARD=k/n, which the
+# tests that replay every scenario read to replay the k-th of n parts.
+# .github/workflows/rollout-lock.yml holds the shards.
+ROLLOUT_LOCK_SHARD_PACKAGES ?=
+ROLLOUT_LOCK_SHARD_WITHOUT ?=
+ROLLOUT_LOCK_SHARD_RUN ?=
+ROLLOUT_LOCK_SHARD_SKIP ?=
+rollout_lock_shard_packages = $(filter-out \
+	$(if $(ROLLOUT_LOCK_SHARD_WITHOUT),$(shell $(GO_CMD) list $(ROLLOUT_LOCK_SHARD_WITHOUT))), \
+	$(shell $(GO_CMD) list $(or $(ROLLOUT_LOCK_SHARD_PACKAGES),$(ROLLOUT_LOCK_PACKAGES))))
+rollout_lock_shard_filters = $(if $(ROLLOUT_LOCK_SHARD_RUN),-run '^($(ROLLOUT_LOCK_SHARD_RUN))$$') \
+	$(if $(ROLLOUT_LOCK_SHARD_SKIP),-skip '^($(ROLLOUT_LOCK_SHARD_SKIP))$$')
+
+.PHONY: rollout-behavior-lock-shard
+rollout-behavior-lock-shard: ## 🔒 One shard of the behavior lock, as a CI job runs it (ROLLOUT_LOCK_SHARD_* select it)
+	@echo "🔒 Running a shard of the rollout engine behavior lock: $(rollout_lock_shard_packages) $(rollout_lock_shard_filters)"
+	@$(GO_CMD) test -count=1 -timeout $(GO_TEST_TIMEOUT) $(rollout_lock_shard_filters) $(rollout_lock_shard_packages)
+	@echo "✅ Behavior lock shard holds"
 
 .PHONY: tidy
 tidy: ## 📦 Run go mod tidy
@@ -682,8 +754,10 @@ COVER_MIN        ?= 50
 # Define test packages. The suites under tests/integration need the CRDs that
 # `make dep-crds` vendors, so `make integration-test` runs them and the shards of
 # `make test-packages` leave them out. The scheduler rollout package is a plain
-# go test package that integration-test skips, so the shards keep it.
-TEST_PACKAGES     := $(shell go list ./... | grep -v -E '(pkg/apis|pkg/testing|pkg/openapi|pkg/client)|/tests/integration/') \
+# go test package that integration-test skips, so the shards keep it. The rollout
+# behavior lock under tests/rolloutspec runs through `make rollout-behavior-lock`
+# and its own workflow, so the shards leave it out too.
+TEST_PACKAGES     := $(shell go list ./... | grep -v -E '(pkg/apis|pkg/testing|pkg/openapi|pkg/client)|/tests/integration/|/tests/rolloutspec($$|/)') \
 	$(shell go list ./tests/integration/singlecluster/controller/scheduler_rollout)
 CMD_PACKAGES      := $(shell go list ./cmd/...)
 CMD_PACKAGES_NO_XET := $(shell go list ./cmd/... | grep -v './cmd/ome-agent')
@@ -750,15 +824,20 @@ test: fmt vet manifests envtest xet-build ## 🧪 Run all tests with coverage
 
 # One shard of the test suite, for a CI machine that cannot hold the whole
 # suite in one job: TEST_PACKAGES names the packages (default: everything
-# `make test` runs), TEST_EXCLUDE drops the ones matching a regular
-# expression, and TEST_SHARD names the profile, coverage-$(TEST_SHARD).out.
+# `make test` runs), TEST_EXCLUDE drops the ones whose whole import path
+# matches a regular expression, TEST_RUN keeps only the tests whose whole name
+# matches one of its |-separated patterns, TEST_SKIP drops them, and
+# TEST_SHARD names the profile, coverage-$(TEST_SHARD).out.
 TEST_PACKAGES ?= $(CMD_PACKAGES) $(PKG_PACKAGES) $(INTERNAL_PACKAGES)
 TEST_EXCLUDE  ?=
+TEST_RUN      ?=
+TEST_SKIP     ?=
 TEST_SHARD    ?= shard
-TEST_SHARD_PACKAGES = $(if $(TEST_EXCLUDE),$(shell printf '%s\n' $(TEST_PACKAGES) | grep -v -E '$(TEST_EXCLUDE)'),$(TEST_PACKAGES))
+TEST_SHARD_PACKAGES = $(if $(TEST_EXCLUDE),$(shell printf '%s\n' $(TEST_PACKAGES) | grep -v -x -E '$(TEST_EXCLUDE)'),$(TEST_PACKAGES))
+test_shard_filters = $(if $(TEST_RUN),-run '^($(TEST_RUN))$$') $(if $(TEST_SKIP),-skip '^($(TEST_SKIP))$$')
 .PHONY: test-packages
 test-packages: manifests envtest xet-build ## 🧪 Run one shard of the test suite
-	$(call run_go_test,$(TEST_SHARD_PACKAGES),$(TEST_SHARD))
+	$(call run_go_test,$(test_shard_filters) $(TEST_SHARD_PACKAGES),$(TEST_SHARD))
 
 .PHONY: test-no-xet
 test-no-xet: fmt vet manifests envtest ## 🧪 Run tests excluding ome-agent
@@ -831,8 +910,44 @@ kueue-crds: ## Vendor sigs.k8s.io/kueue CRDs (kueue.x-k8s.io — ResourceFlavor,
 	cp -f "$$KUEUE_DIR/config/components/crd/bases/"*.yaml $(DEP_CRDS_DIR)/kueue/ ; \
 	echo "✅ Vendored Kueue CRDs to $(DEP_CRDS_DIR)/kueue/"
 
+KUEUE_IMAGE_REPO ?= registry.k8s.io/kueue/kueue
+# Namespaces carrying this label are the ONLY ones Kueue manages for pod-based
+# integrations. Every OME-derived pod carries a queue-name label, so without
+# this opt-in an installed Kueue would gate every pod in every suite. Mirrored
+# by kueueManagedLabel in the multi-cluster KIND suite, which fails fast if the
+# rendered manifest and the Go constant ever drift.
+KUEUE_MANAGED_LABEL ?= ome.io/kueue-managed
+
+# Shell snippet printing the extracted module source for KUEUE_CRD_VERSION.
+# `go list` reports a path only for a module already extracted, so the download
+# is what makes this work on a clean checkout; GOTOOLCHAIN=auto because a
+# version ahead of the go.mod pin can declare a newer go directive.
+KUEUE_MOD_DIR = GOTOOLCHAIN=auto go mod download sigs.k8s.io/kueue@$(KUEUE_CRD_VERSION) >/dev/null || true ; \
+	go list -m -mod=mod -f "{{.Dir}}" sigs.k8s.io/kueue@$(KUEUE_CRD_VERSION) 2>/dev/null
+
+.PHONY: kueue-install
+kueue-install: kustomize ## Render the Kueue install manifest for the KIND suites (deployment + webhooks, not just CRDs)
+	@# The KIND suites need Kueue RUNNING, not just its CRDs: pods are gated by
+	@# its mutating webhook, so an in-cluster deployment is the only way to
+	@# observe admission. Rendered here rather than in the test, so a suite
+	@# reads a static file.
+	@mkdir -p $(DEP_CRDS_DIR)/kueue-install
+	@KUEUE_DIR=$$($(KUEUE_MOD_DIR)) ; \
+	if [ -z "$$KUEUE_DIR" ]; then echo "cannot fetch sigs.k8s.io/kueue@$(KUEUE_CRD_VERSION); skipping kueue-install" >&2; exit 0; fi ; \
+	$(KUSTOMIZE) build "$$KUEUE_DIR/config/default" \
+		| sed -E "s#image: .*/kueue/kueue:.*#image: $(KUEUE_IMAGE_REPO):$(KUEUE_CRD_VERSION)#" \
+		| sed -E "s#imagePullPolicy: Always#imagePullPolicy: IfNotPresent#" \
+		| sed -E "s#^(    kind: Configuration)\$$#\\1\\n    managedJobsNamespaceSelector:\\n      matchLabels:\\n        $(KUEUE_MANAGED_LABEL): \"true\"#" \
+		> $(DEP_CRDS_DIR)/kueue-install/kueue.yaml ; \
+	echo "✅ Rendered Kueue $(KUEUE_CRD_VERSION) install manifest to $(DEP_CRDS_DIR)/kueue-install/"
+
+.PHONY: test-kindutil-unit
+test-kindutil-unit: ## 🧪 Run KIND framework tests that do not require Docker
+	@GOTOOLCHAIN=$(GOTOOLCHAIN) $(GO_CMD) test ./tests/integration/kindutil \
+		-run '^Test(DeployOME|ShouldApplyCRDs|ManagerOptions)' -count=1
+
 .PHONY: integration-test
-integration-test: fmt vet manifests envtest dep-crds xet-build ## 🧪 Run integration tests
+integration-test: fmt vet manifests envtest dep-crds xet-build test-kindutil-unit ## 🧪 Run integration tests
 	@echo "🧪 Running integration tests..."
 	@# xet-build is a prerequisite because the tests/ root suite builds
 	@# cmd/ome-agent, which links the xet staticlib via cgo
@@ -851,6 +966,10 @@ integration-test: fmt vet manifests envtest dep-crds xet-build ## 🧪 Run integ
 	@#   - any package whose directory name ends in _kind: such a suite needs
 	@#     a real kubelet in a container runtime. The `_kind$$` filter below
 	@#     drops it automatically instead of hanging the envtest run.
+	@#   - tests/integration/kindutil: most of its tests need Docker. The ones
+	@#     that do not run through test-kindutil-unit.
+	@#   - tests/rolloutspec: the rollout behavior lock runs through its own
+	@#     targets (rollout-behavior-lock, rollout-behavior-lock-shard).
 	@#
 	@# Verbosity policy: -ginkgo.v is OFF by default. With it on, Ginkgo
 	@# flushes the per-spec GinkgoWriter for every passing spec, which
@@ -864,7 +983,7 @@ integration-test: fmt vet manifests envtest dep-crds xet-build ## 🧪 Run integ
 	@# Timeout: go test defaults to 10m PER PACKAGE. 20m gives headroom
 	@# without masking a genuine deadlock — any real loop bug would
 	@# still hang past 20m.
-	@PKGS=$$(go list ./tests/... | grep -v -E '_kind$$|/tests/perf/|/integration/multicluster$$|/controller/scheduler_rollout$$') ; \
+	@PKGS=$$(go list ./tests/... | grep -v -E '/kindutil($$|/)|_kind$$|/tests/perf/|/tests/rolloutspec($$|/)|/integration/multicluster$$|/controller/scheduler_rollout$$') ; \
 		$(TEST_ENV) go test -v -p $(INTEGRATION_TEST_PARALLELISM) -timeout=20m $$PKGS $(if $(GINKGO_VERBOSE),-ginkgo.v) -ginkgo.trace
 	@# The multicluster suite owns three envtest control planes. Run it after the
 	@# package-parallel suites so periodic cross-apiserver assertions get a
@@ -874,6 +993,113 @@ integration-test: fmt vet manifests envtest dep-crds xet-build ## 🧪 Run integ
 	@$(TEST_ENV) go test -v -p $(INTEGRATION_TEST_PARALLELISM) -timeout=20m ./tests/integration/multicluster \
 		$(if $(GINKGO_VERBOSE),-ginkgo.v) -ginkgo.trace
 	@echo "✅ Integration tests passed"
+
+.PHONY: test-kind
+test-kind: xet-build dep-crds ## 🧪 Run KIND-backed integration tests (real kubelet — needs docker + kind locally)
+	@echo "🧪 Running KIND-backed integration tests..."
+	@PATH="$(LOCALBIN):$$PATH" command -v kind >/dev/null 2>&1 || { \
+		echo "❌ kind is not installed. Install with: make kind (pins the version from hack/internal/tools/go.mod)"; \
+		exit 1; \
+	}
+	@docker info >/dev/null 2>&1 || { \
+		echo "❌ docker is not reachable. KIND tests need a running Docker daemon."; \
+		exit 1; \
+	}
+	@# KIND_KEEP_CLUSTER=true keeps the cluster between runs for fast
+	@# iteration. Set KIND_RECREATE=true to force a fresh cluster.
+	@# GINKGO_FOCUS='regex' narrows to specific specs (e.g. 'PD per-Component').
+	@# 90m timeout: 94 specs in the suite with per-spec timeouts up to
+	@# kindLongTimeout=5m. Headroom for the long tail without masking a
+	@# genuine deadlock.
+	@PATH="$(LOCALBIN):$$PATH" \
+		LD_LIBRARY_PATH="$(XET_LIB_PATH):$$LD_LIBRARY_PATH" \
+		DYLD_LIBRARY_PATH="$(XET_LIB_PATH):$$DYLD_LIBRARY_PATH" \
+		KIND_KEEP_CLUSTER=$${KIND_KEEP_CLUSTER:-true} \
+		go test ./tests/integration/singlecluster/controller/omenative_coordination_kind/... \
+		-v -timeout 90m $(if $(GINKGO_FOCUS),-ginkgo.focus '$(GINKGO_FOCUS)') -ginkgo.v
+	@echo "✅ KIND integration tests passed"
+
+.PHONY: test-kind-irmanaged
+test-kind-irmanaged: xet-build dep-crds ## 🧪 Run KIND-backed IR-managed OMENative tests (real kubelet — needs docker + kind locally)
+	@echo "🧪 Running KIND IR-managed OMENative tests..."
+	@PATH="$(LOCALBIN):$$PATH" command -v kind >/dev/null 2>&1 || { \
+		echo "❌ kind is not installed. Install with: make kind (pins the version from hack/internal/tools/go.mod)"; \
+		exit 1; \
+	}
+	@docker info >/dev/null 2>&1 || { \
+		echo "❌ docker is not reachable. KIND tests need a running Docker daemon."; \
+		exit 1; \
+	}
+	@# Exercises the IR-managed path (the production default),
+	@# which test-kind's omenative_coordination_kind suite deliberately disables. Uses
+	@# its OWN cluster (ome-irmanaged-kind) with the inferencereplica
+	@# controller registered + IR-managed enabled. On a resource-constrained
+	@# host (e.g. an 8GB Colima VM) run `make test-kind-clean` first so this
+	@# cluster doesn't contend with the coordination cluster.
+	@PATH="$(LOCALBIN):$$PATH" \
+		LD_LIBRARY_PATH="$(XET_LIB_PATH):$$LD_LIBRARY_PATH" \
+		DYLD_LIBRARY_PATH="$(XET_LIB_PATH):$$DYLD_LIBRARY_PATH" \
+		KIND_KEEP_CLUSTER=$${KIND_KEEP_CLUSTER:-true} \
+		go test ./tests/integration/singlecluster/controller/irmanaged_kind/... \
+		-v -timeout 30m $(if $(GINKGO_FOCUS),-ginkgo.focus '$(GINKGO_FOCUS)') -ginkgo.v
+	@echo "✅ KIND IR-managed tests passed"
+
+.PHONY: test-kind-raw
+test-kind-raw: xet-build dep-crds ## 🧪 Run KIND-backed RawDeployment tests (real kubelet — needs docker + kind locally)
+	@echo "🧪 Running KIND RawDeployment tests..."
+	@PATH="$(LOCALBIN):$$PATH" command -v kind >/dev/null 2>&1 || { \
+		echo "❌ kind is not installed. Install with: make kind (pins the version from hack/internal/tools/go.mod)"; \
+		exit 1; \
+	}
+	@docker info >/dev/null 2>&1 || { \
+		echo "❌ docker is not reachable. KIND tests need a running Docker daemon."; \
+		exit 1; \
+	}
+	@# RawDeployment end-to-end on a real kubelet (its own cluster ome-raw-kind):
+	@# the Deployment must actually schedule pods that report Ready, which the
+	@# envtest controller/inferenceservice suite cannot observe.
+	@PATH="$(LOCALBIN):$$PATH" \
+		LD_LIBRARY_PATH="$(XET_LIB_PATH):$$LD_LIBRARY_PATH" \
+		DYLD_LIBRARY_PATH="$(XET_LIB_PATH):$$DYLD_LIBRARY_PATH" \
+		KIND_KEEP_CLUSTER=$${KIND_KEEP_CLUSTER:-true} \
+		go test ./tests/integration/singlecluster/controller/rawdeployment_kind/... \
+		-v -timeout 20m $(if $(GINKGO_FOCUS),-ginkgo.focus '$(GINKGO_FOCUS)') -ginkgo.v
+	@echo "✅ KIND RawDeployment tests passed"
+
+.PHONY: test-kind-scheduler-failover
+test-kind-scheduler-failover: xet-build dep-crds ## 🧪 Run the gang scheduler KIND suite: leader failover and gang preemption (real kubelet — needs docker, kind and helm locally)
+	@echo "🧪 Running the scheduler KIND suite (leader failover, gang preemption)..."
+	@PATH="$(LOCALBIN):$$PATH" command -v kind >/dev/null 2>&1 || { \
+		echo "❌ kind is not installed. Install with: make kind (pins the version from hack/internal/tools/go.mod)"; \
+		exit 1; \
+	}
+	@PATH="$(LOCALBIN):$$PATH" command -v helm >/dev/null 2>&1 || { \
+		echo "❌ helm is not installed. Install with: make helm (the suite installs charts/ome-scheduler)"; \
+		exit 1; \
+	}
+	@docker info >/dev/null 2>&1 || { \
+		echo "❌ docker is not reachable. KIND tests need a running Docker daemon."; \
+		exit 1; \
+	}
+	@# Installs charts/ome-scheduler with two replicas and gang preemption into
+	@# its OWN cluster (ome-scheduler-failover-kind, four workers), kills the
+	@# leader's node, and frees a domain for a higher-priority gang.
+	@# The suite skips without OME_TEST_SCHEDULER, so it defaults to the chart's name.
+	@PATH="$(LOCALBIN):$$PATH" \
+		LD_LIBRARY_PATH="$(XET_LIB_PATH):$$LD_LIBRARY_PATH" \
+		DYLD_LIBRARY_PATH="$(XET_LIB_PATH):$$DYLD_LIBRARY_PATH" \
+		KIND_KEEP_CLUSTER=$${KIND_KEEP_CLUSTER:-true} \
+		OME_TEST_SCHEDULER=$${OME_TEST_SCHEDULER:-ome-scheduler} \
+		go test ./tests/integration/singlecluster/controller/scheduler_failover_kind/... \
+		-v -timeout 30m $(if $(GINKGO_FOCUS),-ginkgo.focus '$(GINKGO_FOCUS)') -ginkgo.v
+	@echo "✅ scheduler KIND suite passed"
+
+.PHONY: test-kind-clean
+test-kind-clean: ## 🧹 Delete leftover KIND clusters from prior test-kind runs
+	@PATH="$(LOCALBIN):$$PATH" kind get clusters 2>/dev/null | while read -r c; do \
+		echo "🧹 Deleting kind cluster: $$c"; \
+		PATH="$(LOCALBIN):$$PATH" kind delete cluster --name "$$c"; \
+	done
 
 # Alfred's E2E harness runs a nested KWOK control-plane in an isolated host
 # namespace and points a real Alfred pod at that simulated API server.

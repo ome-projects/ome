@@ -1,0 +1,62 @@
+# One Instance serves version 1 under restart policy None. Its pod falls
+# into a crash loop past the start grace, so the repair opens, takes the pod
+# out of the serving gate and deletes it once it has left rotation. The
+# manager restarts while that pod is still Terminating. The new manager's
+# first pass reads the repair back from the row and the deletion off the
+# pod: it issues no second delete, counts no second failure, and rebuilds
+# the pod once it is gone.
+scenario: manager-restart-crash-loop-repair-open
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-crashloop-restart
+  - T-restart-ready
+cells:
+  - instance/Restart/Drain/ctrl.crash/before
+intentional: >-
+  the delete the stopped manager issued is visible on the pod itself, so the
+  new manager, whose record of pending deletes is empty, re-issues nothing
+  and the repair continues from the step the row names
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+timeline:
+  - tick: 1
+    note: "cold start opens the attempt on the Component's current revision"
+  - tick: 2
+    note: "the pod becomes Ready and enters rotation, so the Instance promotes"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: "two minutes later the pod falls into a crash loop and stops serving; it is older than the grace, so the repair opens and takes it out of the serving gate"
+    events:
+      - clock.advance: 2m
+      - pod.servingOff[source]: {pod: {index: 0}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0}, message: "back-off restarting failed container"}
+  - tick: 4
+    note: "the crashing pod leaves rotation, so the repair deletes it"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the manager restarts while the deleted pod is still Terminating; the new manager waits 60s for the leader Lease, then finds the deletion already issued and waits for the pod to go"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 6
+    note: "the pod is gone, so the repair rebuilds it at the next generation"
+    events:
+      - pod.causeRemoved: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "the rebuilt pod becomes Ready and enters rotation, so the Instance promotes again on version 1"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

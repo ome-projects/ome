@@ -1,0 +1,129 @@
+# The operator files the move after the last version 2 pod has been created.
+# Its placement is already set, so the move needs its own replacement.
+scenario: two-gangs-in-place-one-at-a-time-move-requested-after-the-last-gang-is-created
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migratetarget-promote
+  - T-migrate-complete
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Update/Drain/spec.migrateRequest/before
+  - instance/Migrate/CreateSurge/endpoint.rotationIn[target]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationIn[target]/before
+  - instance/Migrate/CreateSurge/endpoint.rotationOut[source]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationOut[source]/before
+  - instance/Migrate/CreateSurge/pod.deleted[source]/boundary@T-migrate-complete
+  - instance/Migrate/SurgeTarget/pod.deleted[source]/boundary@T-migratetarget-promote
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/boundary@T-drain-ready
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: InPlaceIfPossible
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, node: node-0, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, node: node-1, ready: true, serving: true, routed: true}
+    - {index: 1, runner: leader, node: node-2, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, node: node-3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: two gangs serve version 1
+  - tick: 2
+    note: the operator pushes version 2
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-1}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: worker}}
+  - tick: 6
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 8
+    note: OME creates the last replacement on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 9
+    note: the operator asks instance 1 to leave node-2 after OME created its pod
+    events:
+      - spec.migrateRequest: {instance: 1, fromNode: node-2, reason: NodeDrain}
+  - tick: 10
+    note: the new pod can still bind to the requested node
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-2}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-3}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: worker}}
+  - tick: 11
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 2, runner: leader}, message: node-4}
+      - pod.scheduled[target]: {pod: {index: 2, runner: worker}, message: node-5}
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: worker}}
+  - tick: 14
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 16
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 17
+    note: every instance serves version 2 and the move is complete
+    events:
+      - clock.advance: 5s

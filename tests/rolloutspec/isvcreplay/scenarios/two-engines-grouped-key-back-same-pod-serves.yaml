@@ -1,0 +1,46 @@
+scenario: two-engines-grouped-key-back-same-pod-serves
+cells:
+  - run/NoRun/ctrl.resync/before
+  - coordination/Idle/member.capacityLost[oldRevision]/before
+intentional: >-
+  Two engines serve version 1. One rollout group covers the engine. The service
+  has just settled. The ConfigMap key the runner of engine Instance 1 reads is
+  removed and the runner restarted, so the pod waits in
+  CreateContainerConfigError and stops serving. The key is put back twenty
+  seconds later and the same pod serves again. Nothing is rebuilt. A repair is
+  no roll: no run opens and no new revision appears. The group stays Idle and
+  starts nothing. The other engines keep their pods, and the engine never goes
+  above its count.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "Two engines serve version 1 and have just settled. One rollout group covers the engine."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The ConfigMap key the runner of engine Instance 1 reads is removed and the runner is restarted. The pod waits in CreateContainerConfigError and stops serving. Nothing rebuilds it. The trace shows the row as Restarting from this tick, because the service lane writes that phase for a row that has served and whose pods do not all serve. No run opens and the other engines keep their pods."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1}
+  - tick: 3
+    note: "Twenty seconds on, the key is put back. A resync finds the same picture."
+    events:
+      - clock.advance: 20s
+      - ctrl.resync
+  - tick: 4
+    note: "Fifteen seconds on, the kubelet has started the runner on the same pod and engine Instance 1 serves again."
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 5
+    note: "A resync changes nothing. Every Instance serves version 1 and no run ever opened."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

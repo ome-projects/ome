@@ -1,0 +1,105 @@
+scenario: revert-with-no-run-replaces-a-collected-record
+cells:
+  - revision/Settled/replica.currentPromoted[roll]/before
+  - revision/Behind/cr.collected/before
+  - revision/Pinned/Stable/write.canaryReady/before
+  - revision/Pinned/Stable/read.rollbackStable[activeRun]/before
+  - revision/Pinned/Stable/read.stableCR[retained]/before
+  - revision/Behind/read.rollbackStable[canaryRecord]/before
+  - revision/Behind/read.stableCR[retained]/before
+  - revision/Behind/read.rollbackCR[retained]/before
+  - revision/Behind/write.canaryRolledBack/before
+  - revision/Ahead/replica.targetBumped[spec]/before
+  - revision/Ahead/run.open[stableFromCurrentOffPin]/before
+intentional: >-
+  two engines in a canary group roll to version 2 with no run, their
+  record left on version 1 while every version 2 pod was out of
+  readiness, and the sweep removes version 1's ControllerRevision. Version
+  3 is pushed in the pass the pods are Ready again, before the settled
+  write could record version 2: the run opens toward version 3 with
+  version 2, the replica's current revision, as the stable, and the bind
+  writes that stable over the record, which named a revision no Instance
+  runs, keeping the collected version 1 as previous. One engine serves
+  version 3 at the first step
+  when the inline body is edited to sample a metric through a provider
+  the cluster does not bind; the operator rolls back and the revert starts
+  draining under the run; then the run's record is lost. The run layer
+  cannot plan the edited body, so it holds, and the dispatch resolves the
+  engine's stable through the unit's own record and keeps the revert
+  going with no run: when the rejected pod is gone the revert's write
+  finds the record on version 2 already and brings latestReady back level
+  with it
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands; the projection catches up one pass behind it
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replica has promoted version 2 before the run layer reads the pair fresh and every version 2 pod has dropped out of readiness; no run opens and the settled write has no Ready pod to record, so the record keeps naming version 1
+    events:
+      - ir.converged: {component: engine}
+      - member.capacityLost: {component: engine}
+  - tick: 4
+    note: version 1's ControllerRevision has no live name left and the sweep removes it; the record still names it
+    events:
+      - clock.advance: 1m
+      - cr.collected: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 5
+    note: the pods are Ready again and version 3 is pushed in the same pass; the replica's pair diverges before the settled write can record version 2, so the record keeps naming the collected version 1
+    events:
+      - clock.advance: 1m
+      - member.readyOnTarget: {component: engine}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: the run opens toward version 3 with version 2, the replica's current revision, as the stable; the unit starts at step 0 and the bind writes version 2 over the record, which named the collected version 1, now kept as previous
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the staged engine is Ready on version 3; the split serves at 10 percent under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the inline body is edited to sample a metric through a provider the cluster does not bind; the recorded plan continues, and the drift shows from the next pass
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                prometheus: {providerRef: {name: unbound}}
+                steps:
+                  - {capacity: "50%", traffic: 10, pause: {}, analysis: {interval: 1m, failureLimit: 3, metrics: [{name: err, query: q, operator: LTE, threshold: "0.05"}]}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 9
+    note: the operator rolls back; the executor records the rejection, the revert starts draining under the run, and the replica is pointed at version 2's ControllerRevision
+    events:
+      - clock.advance: 1m
+      - verb.rollback
+  - tick: 10
+    note: the run's record is lost while the revert drains; the run layer finds the revert in flight but cannot plan the edited body, so it holds with RolloutPlanReady False ProviderUnbound, and the dispatch resolves the engine's stable through the unit's own record and keeps the revert going with no run
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 11
+    note: the rejected pod is gone and the rows stand on version 2; the revert is complete, its write finds the record on version 2 already and brings latestReady back level with it, and the unit reads RolledBack
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 12
+    note: the engine's target on the rejected revision is a hold and not work, so the hold on the plan ends with no run on file; RolloutPlanReady reads True NoActiveRun and the record stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

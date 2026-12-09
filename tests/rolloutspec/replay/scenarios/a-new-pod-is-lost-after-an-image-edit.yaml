@@ -1,0 +1,29 @@
+scenario: a-new-pod-is-lost-after-an-image-edit
+arrows:
+  - T-failedparked-corrective-create
+cells:
+  - instance/Failed/Parked/pod.deleted[source]/after@T-failedparked-corrective-create
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v2
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+  currentRevision: registry.example.com/runtime:v1
+  rows:
+    - {index: 0, incarnation: 2, phase: Failed, targetRevision: current, operation: {type: Update, step: Parked, strategy: RecreatePod, waiting: RetryBlock}}
+  retryBlocks:
+    - {revision: current, state: Backoff, attemptsStarted: 1, nextRetryAt: 1h30m, reason: DeadlineExceeded}
+timeline:
+  - tick: 1
+    note: The operator requests version 3. OME creates the missing pod on that version.
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 2
+    note: The new pod disappears. The create operation continues on the same version.
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}

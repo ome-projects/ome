@@ -1,0 +1,38 @@
+# A ResourceQuota refuses the attempt's pod. The workload is correct and
+# waiting on capacity someone else controls, so the refusal stops the
+# operation's deadline instead of spending it: the clock runs well past the
+# readiness ceiling and the row stays in flight.
+scenario: quota-hold-parks-deadline
+intentional: >-
+  the token is one pass behind the refusal and the pause is not. A quota
+  refusal is the apiserver's answer to a call the create pass made, so it
+  is recorded on the operation and reported as a token by the hold pass
+  that opens the next reconcile; the deadline clock pauses on either carrier,
+  so the clock pauses on the pass admission said no and stays paused
+  while the row still reports the wait. That is what the trace shows:
+  the deadline clock is paused in tick 1, the token appears in tick 2, and in
+  tick 3 the pod is created and the record retired while the token, one
+  pass behind, still holds the pause; it restarts on the pass the hold
+  pass releases the token.
+cells:
+  - instance/Create/CreatePods/api.quotaDenied/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 2m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: every pod create of this pass is refused for lack of quota
+    events:
+      - api.quotaDenied: {verb: create, resource: pods, count: 2}
+  - tick: 2
+    note: the hold still stands after the readiness ceiling would have elapsed
+    events:
+      - clock.advance: 5m
+  - tick: 3
+    note: quota frees up and the same attempt materializes its pod

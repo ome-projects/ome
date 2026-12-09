@@ -1,0 +1,53 @@
+# A surge whose replacement served, then stopped serving while the source was
+# still draining; two minutes later the kubelet reports the crash loop. The
+# readiness grace runs from the moment the replacement's containers stopped
+# being ready, so the back-off lands on a pod that has been down longer than
+# the grace and the escalation ends the attempt on the pass that first
+# reads the reason.
+scenario: surgedrain-replacement-down-past-grace-when-the-crash-loop-is-reported
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-stuck
+cells:
+  - instance/Update/SurgeDrain/pod.waiting[CrashLoopBackOff]/before
+  - instance/Update/SurgeDrain/pod.containersNotReady[target]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the source becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: the pod template changes, so the rollout surges a replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement is serving and in rotation, so the step advances and the source leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: the replacement's containers stop being ready while the source still drains; the readiness grace starts here and the drain goes on
+    events:
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 6
+    note: two minutes pass with the replacement down, longer than the grace, which proves nothing on its own
+    events:
+      - clock.advance: 2m
+  - tick: 7
+    note: the kubelet reports the crash loop on a replacement that has been down longer than the grace, so the escalation ends the attempt on the pass that first reads the reason
+    events:
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off 5m0s restarting failed container"}

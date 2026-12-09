@@ -1,0 +1,93 @@
+scenario: prefill-decode-surge-failed-first-surges-retry-until-held
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgeFailed/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+intentional: >-
+  The first of three instances on each side cannot pull version 2.
+  Either side can retry instance zero while its partner retries.
+  A fresh instance waits for the failed partner to reach version 2.
+  The scenario stages these attempts and records the answer of the engine's
+  own gate.
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 3, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; three prefill pods and three decode pods serve version 1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and pins the plan; no replacement starts before the pin
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the first batch starts, one prefill surge and one decode surge; neither new pod can pull its image, and every old pod keeps serving
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: both new pods are still pulling; each side's next surge would open batch 2, which waits for the other side's batch 1 while its attempt is open
+    events:
+      - clock.advance: 30s
+  - tick: 6
+    note: Both first starts fail. Each side can retry its own instance.
+    events:
+      - clock.advance: 30s
+      - member.surgeFailed: {component: engine, index: 0}
+      - member.surgeFailed: {component: decoder, index: 0}
+  - tick: 7
+    note: Prefill retries instance zero. Decode can retry its own instance while prefill is still trying.
+    events:
+      - clock.advance: 60s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 8
+    note: The second prefill attempt fails. Both retries are eligible again.
+    events:
+      - clock.advance: 60s
+      - member.surgeFailed: {component: engine, index: 0}
+  - tick: 9
+    note: Decode retries instance zero. Prefill can retry its own instance on the same pass.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 10
+    note: The second decode attempt fails. Both sides can retry their first instance.
+    events:
+      - clock.advance: 60s
+      - member.surgeFailed: {component: decoder, index: 0}
+  - tick: 11
+    note: the third prefill attempt opens
+    events:
+      - clock.advance: 60s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 12
+    note: The third prefill attempt fails. Its retry schedule controls further attempts.
+    events:
+      - clock.advance: 60s
+      - member.surgeFailed: {component: engine, index: 0}
+  - tick: 13
+    note: the third decode attempt opens
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 14
+    note: The third decode attempt fails. The walk leaves both replacements failed.
+    events:
+      - clock.advance: 60s
+      - member.surgeFailed: {component: decoder, index: 0}
+  - tick: 15
+    note: a quiet pass; the six old pods keep serving beside the two failed replacements and nothing moves
+    events:
+      - clock.advance: 60s

@@ -1,0 +1,83 @@
+scenario: prefill-decode-canary-completes-before-the-decoder-promotes
+cells:
+  - run/Open/canary.completed/before
+  - run/Closed/ir.converged/before
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/capacity.reached[secondary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+intentional: >-
+  a prefill/decode unit whose decoder alone is pushed: the decoder's replica
+  promotes its current revision in the publication after every decode
+  Instance is Ready on the new revision, the same pass in which the engine,
+  the unit's primary, reads Stable; the run layer closes the run Completed
+  on the next pass, and the passes after it, the decoder's converged reading
+  among them, open nothing
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; the unit reads Stable with no run
+  - tick: 2
+    note: the decoder template alone changes
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with the engine pinned at its own revision and the decoder at the new one; the unit arms at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged decode Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the operator promotes; the record advances to the final step and waits on its capacity
+    events:
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: the final step's capacity already stands, so 100% shifts onto it; the held stable decode Instance drains through the window
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the window elapsed with the capacity Ready; the sentinel is set and partition 0 projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 8
+    note: the released decode Instance rolled; every decode Instance stands on the new revision while the decoder replica still names the old one as current
+    events:
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 9
+    note: the decoder replica promotes its current revision; every member serves on its target alone, the promoted revisions are recorded and the engine reads Stable
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the run layer reads the Stable unit with the decoder's current revision on the target and closes the run Completed
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: a further pass after the close opens no second run
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the converged reading on the closed run changes nothing
+    events:
+      - member.converged: {component: decoder}
+  - tick: 13
+    note: a resync after the close opens nothing; the service reads Closed
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

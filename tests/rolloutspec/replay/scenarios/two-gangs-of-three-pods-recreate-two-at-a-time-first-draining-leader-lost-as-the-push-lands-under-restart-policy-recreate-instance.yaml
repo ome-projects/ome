@@ -1,0 +1,78 @@
+# Two gangs of a leader and two workers under restart policy RecreateInstanceOnPodRestart roll by recreate two gangs at a time; the leader of gang 0, the first gang to be rebuilt, is deleted by hand as the push lands.
+# The controller replaces what the deletion took and every gang ends on version 2.
+scenario: two-gangs-of-three-pods-recreate-two-at-a-time-first-draining-leader-lost-as-the-push-lands-under-restart-policy-recreate-instance
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+initial:
+  spec:
+    replicas: 2
+    workers: 2
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "2"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ordinal: 0, ready: true, serving: true, node: node-0-1}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-0-2}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ordinal: 0, ready: true, serving: true, node: node-1-1}
+    - {index: 1, runner: worker, ordinal: 1, ready: true, serving: true, node: node-1-2}
+timeline:
+  - tick: 1
+    note: "both gangs serve version 1; nothing rolls"
+    events:
+      - clock.advance: 5s
+  - tick: 2
+    note: "version 2 is pushed; the budget admits gang 0 and gang 1, whose leaders leave the serving gate ahead of the gang's rebuild"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the leader of gang 0 is deleted by hand before it has left rotation, so gang 0's workers are deleted at once; the leader of gang 1 leaves rotation on its own"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 4
+    note: "the old pods are gone, so gang 0 and gang 1 are rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+  - tick: 5
+    note: "every rebuilt member of gang 0 and gang 1 is bound and reports Ready, and the leaders enter rotation, so gang 0 and gang 1 promote onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 0}}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker, ordinal: 0}}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: "a quiet pass; every gang serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

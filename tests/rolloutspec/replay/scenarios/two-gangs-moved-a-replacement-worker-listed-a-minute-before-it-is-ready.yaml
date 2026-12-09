@@ -1,0 +1,107 @@
+# Two gangs of two, gang 0 asked off its node under migration mode Auto. The
+# replacement gang's containers pass their probes and the move writes the
+# serving gate on both members. The leader turns Ready and enters rotation;
+# the worker's Ready follows a minute later. All that minute the Component's
+# headless Service lists the worker, because it publishes every pod with an
+# address.
+scenario: two-gangs-moved-a-replacement-worker-listed-a-minute-before-it-is-ready
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migratetarget-promote
+  - T-migrate-complete
+cells:
+  - instance/Ready/spec.migrateRequest/before
+  - instance/Migrate/CreateSurge/endpoint.rotationIn[target]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationIn[target]/before
+  - instance/Migrate/CreateSurge/pod.deleted[source]/boundary@T-migrate-complete
+  - instance/Migrate/SurgeTarget/pod.deleted[source]/boundary@T-migratetarget-promote
+intentional: >-
+  a pod counts as Available only while it is Ready, so the replacement gang
+  is short of available while its worker is listed and not Ready: the move
+  waits with the source gang serving, and drains the source only on the pass
+  after the published count reads both members available
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    migrationMode: Auto
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1}
+timeline:
+  - tick: 1
+    note: both gangs serve version 1, each on its own node; nothing moves
+  - tick: 2
+    note: the operator asks gang 0 off node-0; the migrate pass admits the request and claims index 2 for the replacement gang
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 3
+    note: the members of the replacement gang are created on the pass after the request
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: both members bind to node-2 and their containers pass their probes, so the move writes the serving gate on both
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 2, runner: leader}, message: node-2}
+      - pod.scheduled[target]: {pod: {index: 2, runner: worker}, message: node-2}
+      - pod.containersReady[target]: {pod: {index: 2, runner: leader}}
+      - pod.containersReady[target]: {pod: {index: 2, runner: worker}}
+  - tick: 5
+    note: the leader turns Ready and enters rotation; the worker's Ready does not follow yet, and the headless Service lists the worker with its address all the same
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: worker}}
+  - tick: 6
+    note: the published count reads one member of the replacement gang available, the leader, so the move waits and gang 0 keeps serving
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: a minute on, the worker is still listed and still not Ready; the move still waits
+    events:
+      - clock.advance: 1m
+  - tick: 8
+    note: the worker turns Ready; the count the move reads was published a pass earlier and still reads one, so this pass waits too
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+  - tick: 9
+    note: the published count reads both members available, so the record advances to SurgeReady and then Draining and gang 0 leaves the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: the leader of gang 0 leaves rotation, so the drain has converged and every source member is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: the source pods of gang 0 are gone, so the replacement gang is promoted Ready at index 2, the source row is removed and the record closes Completed
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 12
+    note: a quiet pass; two gangs serve, the moved one at index 2 off node-0
+    events:
+      - clock.advance: 5s

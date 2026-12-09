@@ -1,0 +1,57 @@
+scenario: runtime-edit-under-a-pause-rolls-at-the-unpause
+cells:
+  - revision/Settled/replica.targetBumped[runtime]/before
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Paused/member.targetChanged[first]/before
+  - coordination/Paused/spec.unpause/before
+  - run/Open/ir.converged/before
+intentional: >-
+  two engines rendering the runtime the service names, paused by the
+  operator while nothing rolls. The runtime's image changes under the
+  pause: the projection carries the new template at the service's
+  unchanged generation, the replica records it, the run opens and the
+  group reads Paused, so no pod moves. Once the pause is removed the group
+  reads Surging, the engines surge and converge, and the run closes
+  Completed
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1}
+    components:
+      engine: {replicas: 2}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+    annotations: {ome.io/rollout-paused: "true"}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service under the operator's pause records no run and a Paused group
+  - tick: 2
+    note: the runtime's image changes under the pause; the projection carries the new template at the service's unchanged generation
+    events:
+      - replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replica records the projected template as its update revision; the run opens and the group stays Paused, so no pod moves
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: a resync under the pause changes nothing
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: the pause is removed; the group reads Surging and the roll may start
+    events:
+      - spec.unpause
+  - tick: 6
+    note: the new-revision pods exist but are not Ready
+    events:
+      - member.surgePodCreated: {component: engine}
+  - tick: 7
+    note: every Instance stands Ready on the target and the old pods are gone
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 8
+    note: the replica promotes its current revision; the group reads Idle and the run closes Completed
+    events:
+      - member.converged: {component: engine}

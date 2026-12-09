@@ -1,0 +1,84 @@
+scenario: held-plan-settles-when-the-rollback-finds-no-stable
+cells:
+  - run/Open/spec.planEdit[inlineBody]/before
+  - run/NoRun/ctrl.runLost/before
+  - run/Parked/verb.rollback/before
+  - run/Parked/canary.parked/before
+  - run/RejectedSticky/ctrl.resync/before
+intentional: >-
+  two engines under an inline canary, one serving version 2 at the first
+  step, when version 1's ControllerRevision passes to another controller.
+  The inline body is edited to sample a metric through a provider the
+  cluster does not bind, which the run reports as drift, and then the
+  run's record is lost: the canary is mid-way with no run and its body
+  cannot be planned, so the pass holds with RolloutPlanReady False
+  ProviderUnbound. The operator rolls back. An inline body still executes
+  without a run, so the executor takes the request, finds no retained
+  revision it controls for version 1 and stops the unit Failed with the
+  reason StableRevisionMissing and version 2 recorded as rejected. The
+  next pass reads the engine's target on that revision as a hold and not
+  work: the hold on the plan ends with no run on file and the unit's stop
+  stands
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: version 1's ControllerRevision passes to another controller while the held Instance still runs it
+    events:
+      - clock.advance: 1m
+      - stable.crMissing: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 6
+    note: the inline body is edited to sample a metric through a provider the cluster does not bind; the recorded plan continues and drift is reported
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                prometheus: {providerRef: {name: unbound}}
+                steps:
+                  - {capacity: "50%", traffic: 10, pause: {}, analysis: {interval: 1m, failureLimit: 3, metrics: [{name: err, query: q, operator: LTE, threshold: "0.05"}]}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 7
+    note: the run's record is lost; the canary is mid-way with no run and its body cannot be planned, so the pass holds with RolloutPlanReady False ProviderUnbound
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 8
+    note: the operator rolls back under the hold; the executor takes the request, finds no retained revision it controls for version 1 and stops the unit Failed with version 2 recorded as rejected
+    events:
+      - clock.advance: 1m
+      - verb.rollback
+  - tick: 9
+    note: the engine's target on the rejected revision is a hold and not work, so the hold on the plan ends with no run on file; RolloutPlanReady reads True NoActiveRun and the unit's stop stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: a later pass re-reads the hold and opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

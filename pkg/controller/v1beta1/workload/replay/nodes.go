@@ -14,11 +14,29 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// Each node in the starting cluster has a distinct name and valid taints.
+// Placement checks start once the driver has created every node in the starting cluster.
 func (d *driver) seedNodes(ctx context.Context, specs []NodeSpec) error {
 	if len(specs) == 0 {
 		return nil
 	}
+	if err := validateInitialNodes(specs); err != nil {
+		return err
+	}
+	for _, spec := range specs {
+		node := &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{Name: spec.Name, Labels: maps.Clone(spec.Labels)},
+			Spec:       corev1.NodeSpec{Taints: slices.Clone(spec.Taints)},
+		}
+		if err := d.staging(func() error { return d.cli.Create(ctx, node) }); err != nil {
+			return fmt.Errorf("replay: seed node %s: %w", spec.Name, err)
+		}
+	}
+	d.nodesSeeded = true
+	return nil
+}
+
+// Each node needs a distinct name and valid taints before the driver can create the first node.
+func validateInitialNodes(specs []NodeSpec) error {
 	seen := map[string]bool{}
 	for i, spec := range specs {
 		if spec.Name == "" {
@@ -28,31 +46,35 @@ func (d *driver) seedNodes(ctx context.Context, specs []NodeSpec) error {
 			return fmt.Errorf("replay: initial.nodes names node %s twice", spec.Name)
 		}
 		seen[spec.Name] = true
-		for j, taint := range spec.Taints {
-			if taint.Key == "" {
-				return fmt.Errorf("replay: initial.nodes[%s].taints[%d] has no key", spec.Name, j)
-			}
-			switch taint.Effect {
-			case corev1.TaintEffectNoSchedule, corev1.TaintEffectNoExecute, corev1.TaintEffectPreferNoSchedule:
-			default:
-				return fmt.Errorf("replay: initial.nodes[%s].taints[%d] has invalid effect %q", spec.Name, j, taint.Effect)
-			}
+		if err := validateNodeTaints(spec); err != nil {
+			return err
 		}
 	}
-	for _, spec := range specs {
-		node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: spec.Name, Labels: maps.Clone(spec.Labels)}, Spec: corev1.NodeSpec{Taints: slices.Clone(spec.Taints)}}
-		if err := d.staging(func() error { return d.cli.Create(ctx, node) }); err != nil {
-			return fmt.Errorf("replay: seed node %s: %w", spec.Name, err)
+	return nil
+}
+
+// Each taint needs a key and one of the effects Kubernetes recognizes.
+func validateNodeTaints(spec NodeSpec) error {
+	for i, taint := range spec.Taints {
+		if taint.Key == "" {
+			return fmt.Errorf("replay: initial.nodes[%s].taints[%d] has no key", spec.Name, i)
+		}
+		switch taint.Effect {
+		case corev1.TaintEffectNoSchedule, corev1.TaintEffectNoExecute, corev1.TaintEffectPreferNoSchedule:
+		default:
+			return fmt.Errorf("replay: initial.nodes[%s].taints[%d] has invalid effect %q", spec.Name, i, taint.Effect)
 		}
 	}
-	d.nodesSeeded = true
 	return nil
 }
 
 // The scheduler can refuse a new pod once admission lets it seek a node.
-func (d *driver) markUnschedulable(ctx context.Context, obj client.Object) (string, error) {
-	pod, isPod := obj.(*corev1.Pod)
-	if !isPod || d.quiet || !d.nodesSeeded || pod.Spec.NodeName != "" || len(pod.Spec.SchedulingGates) > 0 || findCondition(pod, corev1.PodScheduled) != nil {
+func (d *driver) markUnschedulable(ctx context.Context, object client.Object) (string, error) {
+	pod, isPod := object.(*corev1.Pod)
+	if !isPod || d.quiet || !d.nodesSeeded {
+		return "", nil
+	}
+	if !canTakeNewPlacement(pod) || findCondition(pod, corev1.PodScheduled) != nil {
 		return "", nil
 	}
 	problem, err := d.nodePlacementProblem(ctx, pod, "")
@@ -70,7 +92,12 @@ func (d *driver) markUnschedulable(ctx context.Context, obj client.Object) (stri
 	return problem, nil
 }
 
-// The node objects in the fake cluster also reflect changes made during the walk.
+// An unbound pod can take a node assignment once its scheduling gates clear.
+func canTakeNewPlacement(pod *corev1.Pod) bool {
+	return pod.Spec.NodeName == "" && len(pod.Spec.SchedulingGates) == 0
+}
+
+// A named placement checks just that node. Other placements can use any eligible node in the current list.
 func (d *driver) nodePlacementProblem(ctx context.Context, pod *corev1.Pod, target string) (string, error) {
 	nodes := &corev1.NodeList{}
 	if err := d.cli.List(ctx, nodes); err != nil {
@@ -87,15 +114,20 @@ func (d *driver) nodePlacementProblem(ctx context.Context, pod *corev1.Pod, targ
 		}
 		blocking = append(blocking, taint.ToString())
 	}
-	count := len(blocking)
-	if count == 0 {
-		if target != "" {
-			return fmt.Sprintf("node %s is absent", target), nil
-		}
-		return "the cluster has no nodes", nil
+	return placementRefusal(target, blocking), nil
+}
+
+// Each blocked node counts once, even when several nodes share the same taint.
+func placementRefusal(target string, blocking []string) string {
+	if count := len(blocking); count > 0 {
+		slices.Sort(blocking)
+		taints := strings.Join(slices.Compact(blocking), ", ")
+		return fmt.Sprintf("0/%d nodes are available because the pod does not tolerate %s. Use a node without those taints or add matching tolerations", count, taints)
 	}
-	slices.Sort(blocking)
-	return fmt.Sprintf("0/%d nodes are available because the pod does not tolerate %s. Use a node without those taints or add matching tolerations", count, strings.Join(slices.Compact(blocking), ", ")), nil
+	if target != "" {
+		return fmt.Sprintf("node %s is absent", target)
+	}
+	return "the cluster has no nodes"
 }
 
 func hardTaint(taint *corev1.Taint) bool {
@@ -104,34 +136,48 @@ func hardTaint(taint *corev1.Taint) bool {
 
 // A pod already running on a node can keep serving through a NoSchedule taint.
 // A new placement, including one implied by readiness, needs an eligible node.
-func (d *driver) checkPlacementEvent(ctx context.Context, ev TimelineEvent) error {
-	if !d.nodesSeeded || ev.Args.Pod == nil {
+func (d *driver) checkPlacementEvent(ctx context.Context, event TimelineEvent) error {
+	if !d.nodesSeeded || event.Args.Pod == nil {
 		return nil
 	}
-	var target string
-	switch ev.ID {
-	case "pod.scheduled":
-		target = eventNode(ev)
-	case "pod.ready", "pod.containersReady", "pod.servingOn", "pod.containerRestart", "endpoint.rotationIn":
-	default:
+	target, checksPlacement := placementEventTarget(event)
+	if !checksPlacement {
 		return nil
 	}
-	pod, err := d.getPod(ctx, d.podName(*ev.Args.Pod))
+	pod, err := d.getPod(ctx, d.podName(*event.Args.Pod))
 	if err != nil {
 		return err
 	}
-	if pod.Spec.NodeName != "" && (target == "" || target == pod.Spec.NodeName) {
+	if usesAssignedNode(pod.Spec.NodeName, target) {
 		return nil
 	}
-	if pod.Spec.NodeName != "" || len(pod.Spec.SchedulingGates) > 0 {
-		return fmt.Errorf("replay: %s: pod %s cannot take a new placement", ev.Key(), pod.Name)
+	if !canTakeNewPlacement(pod) {
+		return fmt.Errorf("replay: %s: pod %s cannot take a new placement", event.Key(), pod.Name)
 	}
 	problem, err := d.nodePlacementProblem(ctx, pod, target)
 	if err != nil {
 		return err
 	}
 	if problem != "" {
-		return fmt.Errorf("replay: %s: pod %s cannot be placed: %s", ev.Key(), pod.Name, problem)
+		return fmt.Errorf("replay: %s: pod %s cannot be placed: %s", event.Key(), pod.Name, problem)
 	}
 	return nil
+}
+
+// A scheduling event names a node. Reports that imply placement can use any eligible node.
+func placementEventTarget(event TimelineEvent) (string, bool) {
+	switch event.ID {
+	case "pod.scheduled":
+		return eventNode(event), true
+	case "pod.ready", "pod.containersReady", "pod.servingOn", "pod.containerRestart", "endpoint.rotationIn":
+		return "", true
+	default:
+		return "", false
+	}
+}
+
+// An empty target accepts the pod's current node.
+// A scheduling event always has a target, even when the pod index supplies it.
+func usesAssignedNode(assigned, target string) bool {
+	return assigned != "" && (target == "" || target == assigned)
 }

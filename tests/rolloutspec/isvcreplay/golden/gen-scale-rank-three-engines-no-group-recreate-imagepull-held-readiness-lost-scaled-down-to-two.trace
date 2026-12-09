@@ -1,0 +1,190 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=3 ready=3 serving=3 updated=3 updatedReady=3 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=1 note Three engine pods serve version 1.
+tick=1 pass cache=live generation=1
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note The operator requests version 2.
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 projection=after-projection generation=2 now=t+5s
+tick=2 pass cache=live generation=2
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note The replica reads the new image.
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=3 serving=3 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 flush which=final result=written statusWrites=1 run=same groups=none
+tick=3 pass result=none
+tick=4 note Engine 0 starts its update and leaves rotation.
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply member.recreateStarted component=engine index=0 revision=registry.example.com/runtime:v2 now=t+15s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=3 serving=2 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=4 pass cache=live generation=2
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note The old pod leaves. Its replacement cannot pull version 2.
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 apply member.capacityLost[oldRevision] component=engine instance=0 revision=registry.example.com/runtime:v1 pods=1 gone now=t+20s
+tick=5 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+20s
+tick=5 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=5 pass cache=live generation=2
+tick=5 service create name=svc-a-engine-rev-46e64ada stage=coordination
+tick=5 service create name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none
+tick=6 note The replacement still cannot pull its image after one minute.
+tick=6 apply clock.advance by=1m5s now=t+1m25s
+tick=6 apply member.failed component=engine index=0 phase=Failed reason=ImagePullBackOff now=t+1m25s
+tick=6 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=6 pass cache=live generation=2
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none
+tick=7 note The retry delay expires. The replica admits another attempt.
+tick=7 apply clock.advance by=1m5s now=t+2m30s
+tick=7 pass cache=live generation=2
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none
+tick=8 note The failed pod leaves and engine 0 starts its next attempt.
+tick=8 apply clock.advance by=1s now=t+2m31s
+tick=8 apply member.capacityLost[newRevision] component=engine instance=0 revision=registry.example.com/runtime:v2 pods=1 gone now=t+2m31s
+tick=8 apply member.recreateStarted component=engine index=0 revision=registry.example.com/runtime:v2 now=t+2m31s
+tick=8 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=8 pass cache=live generation=2
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=8 flush which=final result=short-circuit
+tick=8 pass result=none
+tick=9 note A new pod waits for the same image.
+tick=9 apply clock.advance by=5s now=t+2m36s
+tick=9 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+2m36s
+tick=9 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=9 pass cache=live generation=2
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=9 flush which=final result=short-circuit
+tick=9 pass result=none
+tick=10 note The second replacement also fails to pull version 2.
+tick=10 apply clock.advance by=1m5s now=t+3m41s
+tick=10 apply member.failed component=engine index=0 phase=Failed reason=ImagePullBackOff now=t+3m41s
+tick=10 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=10 pass cache=live generation=2
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=10 flush which=final result=short-circuit
+tick=10 pass result=none
+tick=11 note The retry delay expires. The replica admits another attempt.
+tick=11 apply clock.advance by=2m5s now=t+5m46s
+tick=11 pass cache=live generation=2
+tick=11 coordination conditions RolloutCoordinationReady=absent
+tick=11 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=11 flush which=final result=short-circuit
+tick=11 pass result=none
+tick=12 note The failed pod leaves and engine 0 starts its next attempt.
+tick=12 apply clock.advance by=1s now=t+5m47s
+tick=12 apply member.capacityLost[newRevision] component=engine instance=0 revision=registry.example.com/runtime:v2 pods=1 gone now=t+5m47s
+tick=12 apply member.recreateStarted component=engine index=0 revision=registry.example.com/runtime:v2 now=t+5m47s
+tick=12 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=12 pass cache=live generation=2
+tick=12 coordination conditions RolloutCoordinationReady=absent
+tick=12 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=12 flush which=final result=short-circuit
+tick=12 pass result=none
+tick=13 note A new pod waits for the same image.
+tick=13 apply clock.advance by=5s now=t+5m52s
+tick=13 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+5m52s
+tick=13 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=13 pass cache=live generation=2
+tick=13 coordination conditions RolloutCoordinationReady=absent
+tick=13 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=13 flush which=final result=short-circuit
+tick=13 pass result=none
+tick=14 note The third replacement also fails to pull version 2.
+tick=14 apply clock.advance by=1m5s now=t+6m57s
+tick=14 apply member.failed component=engine index=0 phase=Failed reason=ImagePullBackOff now=t+6m57s
+tick=14 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=14 pass cache=live generation=2
+tick=14 coordination conditions RolloutCoordinationReady=absent
+tick=14 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=14 flush which=final result=short-circuit
+tick=14 pass result=none
+tick=15 note Engine 2 loses readiness and keeps its version 1 pod.
+tick=15 apply clock.advance by=5s now=t+7m2s
+tick=15 apply member.capacityLost[oldRevision] component=engine instance=2 revision=registry.example.com/runtime:v1 pods=1 now=t+7m2s
+tick=15 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=1 serving=1 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Restarting@f332566b]
+tick=15 pass cache=live generation=2
+tick=15 coordination conditions RolloutCoordinationReady=absent
+tick=15 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=15 flush which=final result=short-circuit
+tick=15 pass result=none
+tick=16 note The operator reduces the requested engine count to two.
+tick=16 apply clock.advance by=5s now=t+7m7s
+tick=16 apply spec.replicas[down] component=engine to=2 generation=3 now=t+7m7s
+tick=16 pass cache=live generation=3
+tick=16 ir patch name=svc-a-engine stage=project replicas=3→2 parentGen=2→3 generation=2→3
+tick=16 coordination conditions RolloutCoordinationReady=absent
+tick=16 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=16 flush which=final result=short-circuit
+tick=16 pass result=none
+tick=17 note The replica selects the failed engine for deletion.
+tick=17 apply clock.advance by=5s now=t+7m12s
+tick=17 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=3 replicas=3 ready=1 serving=1 updated=0 updatedReady=0 rows=[0:Deleting@f332566b 1:Ready@f332566b 2:Restarting@f332566b]
+tick=17 pass cache=live generation=3
+tick=17 coordination conditions RolloutCoordinationReady=absent
+tick=17 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=17 flush which=final result=short-circuit
+tick=17 pass result=none
+tick=18 note The service reads the replica while the failed pod is deleting.
+tick=18 apply clock.advance by=5s now=t+7m17s
+tick=18 apply ctrl.resync now=t+7m17s
+tick=18 pass cache=live generation=3
+tick=18 coordination conditions RolloutCoordinationReady=absent
+tick=18 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=18 flush which=final result=short-circuit
+tick=18 pass result=none
+tick=19 note The healthy engine keeps serving during the deletion grace period.
+tick=19 apply clock.advance by=5s now=t+7m22s
+tick=19 pass cache=live generation=3
+tick=19 coordination conditions RolloutCoordinationReady=absent
+tick=19 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=19 flush which=final result=short-circuit
+tick=19 pass result=none
+tick=20 note Kubernetes finishes deleting the failed pod.
+tick=20 apply clock.advance by=30s now=t+7m52s
+tick=20 apply member.capacityLost[newRevision] component=engine instance=0 revision=registry.example.com/runtime:v2 pods=1 gone now=t+7m52s
+tick=20 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=3 replicas=2 ready=1 serving=1 updated=0 updatedReady=0 rows=[1:Ready@f332566b 2:Restarting@f332566b]
+tick=20 pass cache=live generation=3
+tick=20 coordination conditions RolloutCoordinationReady=absent
+tick=20 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=20 flush which=final result=short-circuit
+tick=20 pass result=none
+tick=21 note The replica reports the two surviving engines.
+tick=21 apply clock.advance by=1s now=t+7m53s
+tick=21 pass cache=live generation=3
+tick=21 coordination conditions RolloutCoordinationReady=absent
+tick=21 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=21 flush which=final result=short-circuit
+tick=21 pass result=none
+tick=22 note The service still reports the unfinished update.
+tick=22 apply clock.advance by=1s now=t+7m54s
+tick=22 pass cache=live generation=3
+tick=22 coordination conditions RolloutCoordinationReady=absent
+tick=22 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=22 flush which=final result=short-circuit
+tick=22 pass result=none

@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/constants"
@@ -390,23 +391,23 @@ func (r *inPlaceRoll) relabelPodsOnTargetTemplate(ctx context.Context) (bool, er
 		if r.onTarget(pod) || !r.template.carriedBy(pod) {
 			continue
 		}
-		fresh := &corev1.Pod{}
-		if gerr := r.deps.Reader().Get(ctx, client.ObjectKeyFromObject(pod), fresh); gerr != nil {
-			if apierrors.IsNotFound(gerr) {
-				return false, nil
+		fresh, err := r.readSelectedPod(ctx, pod)
+		if err != nil || fresh == nil {
+			return false, err
+		}
+		next, err := r.retryPodPatch(ctx, fresh, nil, func(current *corev1.Pod) (bool, error) {
+			if r.onTarget(current) || !r.template.carriedBy(current) {
+				// After a conflict the drain must see the pod's new template.
+				return current == fresh, nil
 			}
-			return false, fmt.Errorf("re-read pod before relabel (instance=%d, pod=%s): %w", r.inst.Index, pod.Name, gerr)
-		}
-		if r.onTarget(fresh) || !r.template.carriedBy(fresh) {
-			continue
-		}
-		if _, perr := patchPodTemplate(ctx, r.deps.Client, fresh, r.template); perr != nil {
-			if handled, herr := r.recordRefusedPatch(ctx, fresh, perr); handled {
-				return false, herr
+			if _, err := patchPodTemplate(ctx, r.deps.Client, current, r.template); err != nil {
+				return false, fmt.Errorf("relabel pod on the target template (instance=%d, pod=%s): %w", r.inst.Index, current.Name, err)
 			}
-			return false, fmt.Errorf("relabel pod on the target template (instance=%d, pod=%s): %w", r.inst.Index, pod.Name, perr)
+			return false, nil
+		})
+		if err != nil || !next {
+			return false, err
 		}
-		return false, nil
 	}
 	return true, nil
 }
@@ -446,10 +447,14 @@ func (r *inPlaceRoll) takePodsOutOfRotation(ctx context.Context) (bool, error) {
 // the patch never lands on a pod the proxies still route to. Only the
 // strategy that drains before the patch waits.
 func (r *inPlaceRoll) waitForPodsToDrain(ctx context.Context) (bool, error) {
+	return r.waitForDrain(ctx, r.pods)
+}
+
+func (r *inPlaceRoll) waitForDrain(ctx context.Context, pods []*corev1.Pod) (bool, error) {
 	if !r.markNotReady {
 		return true, nil
 	}
-	for _, pod := range r.pods {
+	for _, pod := range pods {
 		serviceName := r.routedServiceToDrain(pod)
 		if serviceName == "" {
 			continue
@@ -557,12 +562,9 @@ func (r *inPlaceRoll) podAwaitingAdmission() string {
 func (r *inPlaceRoll) readLivePods(ctx context.Context) (bool, error) {
 	r.livePods = make([]*corev1.Pod, 0, len(r.pods))
 	for _, pod := range r.pods {
-		fresh := &corev1.Pod{}
-		if gerr := r.deps.Reader().Get(ctx, client.ObjectKeyFromObject(pod), fresh); gerr != nil {
-			if apierrors.IsNotFound(gerr) {
-				return false, nil
-			}
-			return false, fmt.Errorf("re-read pod before in-place update (instance=%d, pod=%s): %w", r.inst.Index, pod.Name, gerr)
+		fresh, err := r.readSelectedPod(ctx, pod)
+		if err != nil || fresh == nil {
+			return false, err
 		}
 		r.livePods = append(r.livePods, fresh)
 	}
@@ -572,6 +574,69 @@ func (r *inPlaceRoll) readLivePods(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("load the revisions the live pods carry (instance=%d): %w", r.inst.Index, err)
 	}
 	return true, nil
+}
+
+// A replacement or a pod that lost readiness needs a new rollout decision.
+func (r *inPlaceRoll) readSelectedPod(ctx context.Context, pod *corev1.Pod) (*corev1.Pod, error) {
+	fresh := &corev1.Pod{}
+	if err := r.deps.Reader().Get(ctx, client.ObjectKeyFromObject(pod), fresh); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("read pod %s/%s before in-place update: %w", pod.Namespace, pod.Name, err)
+	}
+	if fresh.UID != pod.UID || (pod.DeletionTimestamp == nil && fresh.DeletionTimestamp != nil) ||
+		(!query.IsTerminalPod(pod) && query.IsTerminalPod(fresh)) ||
+		(podreadiness.IsPodReady(pod) && !podreadiness.IsPodReady(fresh)) ||
+		(podreadiness.IsContainersReady(pod) && !podreadiness.IsContainersReady(fresh)) {
+		return nil, nil
+	}
+	for _, key := range []string{
+		constants.InferenceServicePodLabelKey, constants.OMEComponentLabel, query.LabelManagedBy,
+		query.LabelInstanceIdx, query.LabelInstanceIncarnation, query.LabelRunner, query.LabelPodOrdinal,
+	} {
+		if fresh.Labels[key] != pod.Labels[key] {
+			return nil, nil
+		}
+	}
+	return fresh, nil
+}
+
+// Each retry locks its patch to a fresh read of the selected pod. A new revision
+// or serving state needs the rollout and drain checks at the start of the pass.
+func (r *inPlaceRoll) retryPodPatch(ctx context.Context, pod *corev1.Pod, podsToDrain []*corev1.Pod, patch func(*corev1.Pod) (bool, error)) (bool, error) {
+	next, err := patch(pod)
+	for attempts := 1; apierrors.IsConflict(err) && attempts < retry.DefaultRetry.Steps; attempts++ {
+		if pod.UID == "" || pod.DeletionTimestamp != nil || query.IsTerminalPod(pod) {
+			return false, nil
+		}
+		fresh, readErr := r.readSelectedPod(ctx, pod)
+		if readErr != nil || fresh == nil {
+			return false, readErr
+		}
+		if fresh.Labels[query.LabelRevisionHash] != pod.Labels[query.LabelRevisionHash] || podreadiness.IsServing(fresh) != podreadiness.IsServing(pod) {
+			return false, nil
+		}
+		// Kubernetes can publish a Ready endpoint while the pod write is retried.
+		if drained, err := r.waitForDrain(ctx, podsToDrain); err != nil || !drained {
+			return false, err
+		}
+		pod = fresh
+		next, err = patch(pod)
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+	}
+	if err == nil {
+		return next, nil
+	}
+	if apierrors.IsConflict(err) {
+		return false, nil
+	}
+	if handled, herr := r.recordRefusedPatch(ctx, pod, err); handled {
+		return false, herr
+	}
+	return false, err
 }
 
 // patchPods moves every live pod onto the target template and ends the
@@ -614,24 +679,29 @@ func (r *inPlaceRoll) patchPod(ctx context.Context, pod *corev1.Pod) (issued, ne
 		}
 		return false, false, nil
 	}
-	transitionRecorded, terr := ensureInPlaceImageTransition(ctx, r.deps.Client, pod, r.targetSpec, imagePatches)
-	if terr != nil {
-		if handled, herr := r.recordRefusedPatch(ctx, pod, terr); handled {
-			return false, false, herr
+	next, err = r.retryPodPatch(ctx, pod, r.livePods, func(current *corev1.Pod) (bool, error) {
+		if current != pod {
+			imagePatches = imagePatchTargets(current, r.targetSpec)
 		}
-		return false, false, fmt.Errorf("record image transition (instance=%d, pod=%s): %w", r.inst.Index, pod.Name, terr)
-	}
-	if !transitionRecorded {
-		return false, false, nil
-	}
-	issued, perr := patchPodTemplate(ctx, r.deps.Client, pod, r.template)
-	if perr != nil {
-		if handled, herr := r.recordRefusedPatch(ctx, pod, perr); handled {
-			return false, false, herr
+		if r.markNotReady && len(imagePatches) > 0 && podreadiness.IsServing(current) {
+			return false, nil
 		}
-		return false, false, fmt.Errorf("patch pod onto the target revision (instance=%d, pod=%s): %w", r.inst.Index, pod.Name, perr)
-	}
-	return issued, true, nil
+		recorded, err := ensureInPlaceImageTransition(ctx, r.deps.Client, current, r.targetSpec, imagePatches)
+		if err != nil {
+			return false, fmt.Errorf("record image transition (instance=%d, pod=%s): %w", r.inst.Index, current.Name, err)
+		}
+		if !recorded {
+			return false, nil
+		}
+		issued, err = patchPodTemplate(ctx, r.deps.Client, current, r.template)
+		if err != nil {
+			return false, fmt.Errorf("patch pod onto the target revision (instance=%d, pod=%s): %w", r.inst.Index, current.Name, err)
+		}
+		// Confirmation reads the pass's pod list. If another writer finished the
+		// patch, a new pass must see that pod before confirming its images.
+		return issued || current == pod, nil
+	})
+	return issued, next, err
 }
 
 // confirmImageTransition ends the pass until the kubelet runs the target

@@ -1,0 +1,129 @@
+scenario: eight-engines-four-step-replanned-at-step-1-then-promoted
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Serving/Timed/plan.drift/before
+  - canary/Serving/Timed/plan.repin[raise]/before
+  - canary/PreHold/pass.resync/before
+  - canary/PreHold/verb.promote[match]/before
+  - canary/PreHold/capacity.reached[primary]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  eight engines under a four-step timed canary (10, 30, 60 and 100 percent,
+  20-second pauses); version 2 is pushed; the operator removes the first step
+  from the step list while step 1 serves and applies the edit; the record's
+  index now names a step with more traffic, so the pre-step hold starts; the
+  operator's promote is recorded and releases the hold once the clamped step's
+  capacity stands, after which the timed steps complete on their own; every
+  Instance of the engine ends on version 2 serving and the run closes
+  Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 7 Instances of the engine on the stable revision and stages the rest at 10 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (1 of the engine on version 2); the split serves at 10 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the pause elapsed; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the next pass projects step 1's partition, which keeps 5 Instances of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: step 1's staged Instances are Ready (3 of the engine on version 2); the split serves at 30 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the operator removes the first step from the inline step list; the kept plan continues and the drift is reported
+    events:
+      - clock.advance: 10s
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                steps:
+                  - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+                  - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 9
+    note: the operator applies the edit; the record's index 1 now names the 60 percent step, more traffic than the split on record, so the pre-step hold starts and the split stays at 30 percent
+    events:
+      - clock.advance: 10s
+      - plan.repin[raise]
+  - tick: 10
+    note: a minute later the hold stands and the unit reads Paused
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: the operator promotes with the canary revision's hash; the promote is recorded and releases the hold once the clamped step's capacity stands, 5 of the engine, more than serve now
+    events:
+      - clock.advance: 10s
+      - verb.promote: {component: engine}
+  - tick: 12
+    note: the next pass projects the clamped step's partition, which keeps 3 Instances of the engine on the stable revision; the staged Instances are coming up under the hold
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the staged Instances are Ready (5 of the engine on version 2); the pass writes the clamped step's split at 60 percent and, the step's pause having elapsed since the step first served, advances the record to step 2
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 14
+    note: the next pass projects step 2's partition, which keeps 1 Instance of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: the last step's capacity stands (7 of the engine on version 2); 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 16
+    note: the done mark is set and partition 0 is projected; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: the released Instances rolled; every Instance of the engine stands on version 2 while the replicas still name the stable revision as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 18
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 19
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 20
+    note: a resync a minute after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

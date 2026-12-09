@@ -1,0 +1,90 @@
+scenario: two-engines-three-step-timed-canary-rolled-back-from-the-pre-step-hold
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Serving/Timed/plan.drift/before
+  - canary/Serving/Timed/plan.repin[raise]/before
+  - canary/PreHold/pass.resync/before
+  - canary/PreHold/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  two engines under a three-step timed canary hold at the pre-step hold,
+  their split at 50 percent, when the operator rolls back: the rejection is
+  recorded, the held split drains back to version 1, the unit reads
+  RolledBack and the run closes RolledBack with version 2 held out
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "25%", traffic: 25, pause: {duration: 20s}}
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds one engine Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready; the split serves at 25 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the pause elapsed; the record advances to the second step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the second step's capacity already stands; the split serves at 50 percent and its wait starts
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the operator drops the first step from the inline list; the recorded plan continues and the drift is reported
+    events:
+      - clock.advance: 5s
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                steps:
+                  - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 8
+    note: "the plan reread clamps the step index onto the shorter list, where it names the final 100 percent step: a raise over the recorded 50, so the pre-step hold is set and the split keeps its weight"
+    events:
+      - clock.advance: 5s
+      - plan.repin[raise]
+  - tick: 9
+    note: a minute later the hold stands and the split keeps its recorded weight
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: the operator rolls back at the hold; the rejection is recorded and the held split drains back to version 1
+    events:
+      - clock.advance: 5s
+      - verb.rollback[stableServes]
+  - tick: 11
+    note: the rejected pods are gone and the rows stand on version 1; the dispatch still reads the revert draining
+    events:
+      - pod.rejectedGone: {component: engine}
+  - tick: 12
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the run closes RolledBack; the rejected revision is held out
+    events:
+      - ctrl.resync

@@ -1,0 +1,146 @@
+scenario: two-gangs-recreate-rebuilt-whole-preempt-readiness-lost-at-first-drain
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/pod.containersNotReady[source]/before
+  - instance/Update/Drain/pod.unschedulable[source]/before
+intentional: >-
+  two gangs of a leader and one worker serve version 1 and roll drain-first,
+  one Instance at a time (maxSurge 0, maxUnavailable 1) under restart policy
+  RecreateInstanceOnPodRestart, which rebuilds an Instance whole when a pod of
+  it restarts or is gone; a higher-priority filler presses on the node of the
+  rebuilt gang's leader as its containers come up, so the scheduler preempts
+  it and the roll waits with reason Unschedulable until the fillers are
+  dropped; a serving pod of another gang on version 1 stops passing readiness
+  as the first old pod leaves and passes again ten seconds later; a pod back
+  in rotation for under a minute still counts as down for the unavailability
+  budget, so the roll takes its Instance next; every gang ends Ready and
+  serving version 2, no row is left mid-operation, nothing is held, each pod
+  slot is created once and the live pods never exceed the ceiling
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "both gangs serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; the roll takes gang 0 by recreate and takes it out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the leader of gang 0 leaves rotation; the engine deletes every member of gang 0"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "the readiness switch is set in the leader of gang 1: it keeps running and stops passing readiness, so it leaves rotation; a running pod is rebuilt by no restart policy"
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 5
+    note: "the switch is taken off once the loss has shown: the leader of gang 1 passes readiness again and re-enters rotation before the roll reaches it"
+    events:
+      - clock.advance: 10s
+      - pod.causeRemoved: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: "every member of gang 0 is gone; the engine creates the members of gang 0 again on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 7
+    note: "the members of the rebuilt gang 0 are placed and their containers come up"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 8
+    note: "a higher-priority filler presses on the node of the leader of the rebuilt gang 0, the lowest gang's leader, as its containers come up: the scheduler preempts it, so it terminates before it ever served, and the fillers take its room"
+    events:
+      - clock.advance: 5s
+      - pod.terminating[source]: {pod: {index: 0, runner: leader}}
+  - tick: 9
+    note: "the leader of the rebuilt gang 0 is gone; the roll's own step creates it again at once beside its worker"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 10
+    note: "the scheduler cannot place the new leader while the fillers hold the room, so the roll waits with reason Unschedulable; no row reads Failed and nothing settled is taken down to make room"
+    events:
+      - clock.advance: 5s
+      - pod.unschedulable[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: "the fillers are dropped once the wait has held for the settle window: the leader is placed, every member of the rebuilt gang 0 reports Ready and its leader enters rotation; gang 0 promotes onto version 2"
+    events:
+      - clock.advance: 1m
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-r0-0}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 12
+    note: "the roll takes gang 1 by recreate; the engine takes gang 1 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: "the leader of gang 1 leaves rotation; the engine deletes every member of gang 1"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 14
+    note: "every member of gang 1 is gone; the engine creates the members of gang 1 again on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 15
+    note: "the members of the rebuilt gang 1 are placed and their containers come up"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+  - tick: 16
+    note: "every member of the rebuilt gang 1 reports Ready and its leader enters rotation; gang 1 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 17
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: "a quiet pass; every Instance serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

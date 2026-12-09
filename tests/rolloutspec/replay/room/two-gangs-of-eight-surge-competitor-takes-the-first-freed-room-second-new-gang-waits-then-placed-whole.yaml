@@ -1,0 +1,14 @@
+scenario: two-gangs-of-eight-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-then-placed-whole
+room:
+  # Every node's spare CPU is filled, so the cluster holds exactly 24
+  # pods: 3 gangs of 8. The competing gang is as wide as one gang of the
+  # service. It waited in the scheduler's queue, and it takes the room the
+  # pods deleted on tick 8 leave. It is removed on tick 13, where the walk
+  # places the waiting gang whole.
+  places: 24
+  gang: whole
+  others:
+    - who: a competing gang of 8 pods
+      takes: 8
+      from: 8
+      until: 13

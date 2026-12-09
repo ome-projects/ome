@@ -1,0 +1,38 @@
+scenario: prefill-decode-two-two-no-group-both-sides-scaled-down-to-one-beside-two-routers
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  two prefill, two decode and two router single-pod Instances serve version 1
+  with no rollout group; the operator lowers both sides' count from 2 to 1
+  with no change of revision while the router keeps its two; no revision
+  changes and no group stands in front of the sides, so no run opens and a
+  resync finds nothing to do; the router never moves
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service; two prefill, two decode and two router single-pod Instances serve version 1; no rollout group stands in front of them"
+  - tick: 2
+    note: "the operator scales the prefill side and the decode side to 1 with no change of revision; the router keeps its two; the replicas publish the new counts"
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 1}
+      - spec.replicas[down]: {component: decoder, to: 1}
+  - tick: 3
+    note: "the next pass reads the new counts; nothing differs from the target revision, so no run opens, and with no group none could"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "a resync a pass later finds the same picture; nothing opens"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 5
+    note: "a quiet pass changes nothing"
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,78 @@
+# Four instances serve a 50 percent canary. A fifth loses its first pod.
+# The replacement must start on the stable version to keep the canary at two.
+scenario: scale-up-under-a-canary-step-first-attempt-lost-is-rebuilt-on-the-stable-side
+arrows:
+  - T-empty-create
+  - T-create-deadline
+  - T-create-ready
+cells:
+  - instance/Ready/spec.replicasUp/before
+  - instance/Ready/spec.partition/before
+  - instance/Create/CreatePods/timer.operationDeadline/before
+  - instance/Failed/timer.retryAt/before
+  - instance/Failed/ctrl.resync/before
+  - instance/Failed/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    canaryPartition: 2
+    image: registry.example.com/runtime:v2
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+  currentRevision: registry.example.com/runtime:v1
+  rows:
+    - {index: 0, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: registry.example.com/runtime:v2, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: registry.example.com/runtime:v2, readySince: 0s}
+  pods:
+    - {index: 0, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true}
+    - {index: 1, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: Two instances serve version 1 and two serve version 2.
+  - tick: 2
+    note: The operator scales to five. The canary keeps three instances on version 1, including the new instance.
+    events:
+      - spec.replicasUp: {to: 5}
+      - spec.partition: {to: 3, canary: true}
+  - tick: 3
+    note: The scheduler binds the new pod. Its container never starts.
+    events:
+      - pod.scheduled[source]: {pod: {index: 4}, message: node-0}
+  - tick: 4
+    note: The first attempt times out. The instance records no running version and the retry enters backoff.
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 5
+    note: The retry is due while the first pod still exists.
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 6
+    note: The instance continues to wait for its pod.
+  - tick: 7
+    note: The pod disappears. OME rebuilds instance 4 on version 1.
+    events:
+      - pod.deleted[source]: {pod: {index: 4}}
+  - tick: 8
+    note: The scheduler binds the replacement for instance 4.
+    events:
+      - pod.scheduled[source]: {pod: {index: 4}, message: node-0}
+  - tick: 9
+    note: Instance 4 reports Ready.
+    events:
+      - pod.ready[source]: {pod: {index: 4}}
+  - tick: 10
+    note: Instance 4 enters rotation.
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+  - tick: 11
+    note: Three of the five instances serve version 1, as the canary step requires.

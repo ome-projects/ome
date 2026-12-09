@@ -1,0 +1,41 @@
+# A paused Component whose target revision has a retry record in backoff.
+# The pause is cleared, a second index is planned and the record comes due
+# in one observation, so one create batch opens both attempts and takes
+# the record into RetryInProgress. The record's due time is read again the
+# tick after: it is nobody's gate while the attempts it admitted are in
+# flight, and both creates are left as they are.
+scenario: empty-create-and-unpause-then-the-record-is-read-again
+arrows:
+  - T-empty-create
+  - T-empty-create-retry
+  - T-empty-unpause
+cells:
+  - instance/Empty/timer.retryAt/after@T-empty-create
+  - instance/Empty/timer.retryAt/after@T-empty-unpause
+  - instance/Empty/timer.retryAt/after@T-empty-create-retry
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+    paused: true
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+  retryBlocks:
+    - {revision: current, state: Backoff, attemptsStarted: 1, nextRetryAt: 2m, reason: ImagePullBackOff}
+timeline:
+  - tick: 1
+    note: the index is planned but pause holds the Create pass, so no row is written
+  - tick: 2
+    note: the pause clears, a second index is planned and the target's record comes due, so one create batch opens both attempts and takes the record into RetryInProgress
+    events:
+      - spec.unpause: {}
+      - spec.replicasUp: {to: 2}
+      - timer.retryAt: {slack: 1s}
+  - tick: 3
+    note: the record's due time is read again on an attempt already admitted; no start asks the record anything, and both creates in flight are left as they are
+    events:
+      - timer.retryAt: {slack: 1s}

@@ -1,0 +1,67 @@
+scenario: manager-restart-blue-green-last-instance
+cells:
+  - run/Open/ctrl.crash/before
+  - coordination/Waiting/ctrl.resync/before
+intentional: >-
+  three engines under blueGreen; the manager restarts while the last
+  Instance's new pod is not yet Ready; the new manager finishes the roll
+  from status
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service of three engines on version 1; no run is on file and the group reads Idle"
+  - tick: 2
+    note: "version 2 is pushed; the projection catches up one pass later"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens on the live replica pair and records the plan; the group reads Surging"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "Instance 0 is rebuilt on version 2: its old pod is gone and its new pod is not yet Ready; the group reads Waiting"
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 5
+    note: "the new pod of Instance 0 is Ready while Instances 1 and 2 still serve version 1; the group reads Shifting"
+    events:
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 6
+    note: "Instance 1 is rebuilt on version 2 with its new pod not yet Ready; the group reads Waiting"
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 7
+    note: "the new pod of Instance 1 is Ready while Instance 2 still serves version 1; the group reads Shifting"
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 8
+    note: "the last Instance is rebuilt on version 2 with its new pod not yet Ready; the group reads Waiting"
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 9
+    note: "the manager restarts while the last Instance's new pod is not yet Ready; the new manager waits 60s for the leader Lease, then finishes the roll from status"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 10
+    note: "the last new pod is Ready and no old pod remains; the group reads ScalingDown"
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 11
+    note: "the replica promotes its current revision; the run closes Completed and the group reads Idle"
+    events:
+      - member.converged: {component: engine}
+  - tick: 12
+    note: "a later pass finds nothing to do"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

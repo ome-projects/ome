@@ -1,0 +1,90 @@
+scenario: prefill-decode-protocol-change-two-prefill-six-decode-taken-back-as-the-first-new-decode-serves
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/pairing.drainHeld[noPartner]/before
+  - coordination/Surging/member.targetChanged[later]/before
+  - coordination/ScalingDown/member.converged/before
+intentional: >-
+  the whole-service view of a pairing-protocol change taken back the moment
+  its first replacements serve, on 2 prefill beside 6 decode in one blueGreen
+  group under settings the walk names for itself, since the chart names no
+  first side (the ratio rule at a tolerance of 5, the decoder named as the
+  side that moves first inside every batch); the prefill side rebuilds its
+  Instances one at a time (RecreatePod, maxUnavailable 1) and the decode side
+  surges two at a time under the group's default quarter with no decoder
+  allowed out of pairing (SurgeThenDrain, maxSurge 3, maxUnavailable 0); the
+  operator changes the protocol from pair-v1 to pair-v2, the decode side moves
+  first, and the operator changes it back to pair-v1 one second after the
+  first two replacements are Ready, before any prefill has moved; the stand-in
+  does not run the pairing gates, so the scenario stages what they answer and
+  the gate probe records it: while the replacements serve pair-v2 and no
+  prefill does, both old decode pods stay in rotation, so all 6 decoders keep
+  a partner through the change and back; once the protocol is pair-v1 again
+  the prefill side has nothing to roll, the two replacements pair with nothing
+  and the roll retires them, which the drain gate allows because the old pods
+  keep every pair, and the two old pods, which were never drained, stay as the
+  Instances' serving pods; nothing of the protocol the operator took back ever
+  carried a request without a partner
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 6, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+    pairingProtocol: pair-v1
+    revisionProtocols:
+      "registry.example.com/runtime:v1": pair-v1
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: a settled service; two prefill pods and six decode pods serve version 1 on pairing protocol pair-v1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates with the pairing protocol changed to pair-v2; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2, protocol: pair-v2}
+  - tick: 3
+    note: the run opens and records the plan; no replacement starts before that
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The decoder starts a replacement for Instance 0."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "The decoder starts a replacement for Instance 1."
+    events:
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 6
+    note: 18 seconds later both new decode pods are Ready on pair-v2 while no prefill speaks pair-v2; both old pods stay in rotation because the replacements have no partner, and the prefill's first rebuild is admitted beside them
+    events:
+      - clock.advance: 18s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 7
+    note: one second later, before the prefill's rebuild has started, the operator changes the protocol back to pair-v1 on both templates; the prefill side is on its target again, the two replacements pair with nothing and the roll may retire them, and the old pods still may not leave
+    events:
+      - clock.advance: 1s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v1, protocol: pair-v1}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v1, protocol: pair-v1}
+  - tick: 8
+    note: the two replacements are removed; decoders 0 and 1 serve pair-v1 on the pods they never stopped serving on, and every Instance of both sides is on its target
+    events:
+      - clock.advance: 2s
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 9
+    note: both sides read converged and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 10
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

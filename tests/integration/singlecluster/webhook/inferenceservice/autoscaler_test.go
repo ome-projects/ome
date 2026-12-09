@@ -20,9 +20,9 @@ import (
 // rule, plus the annotation/block conflict rule; reach the apiserver
 // over the validating webhook (no direct unit-test bypass).
 //
-// The status-field-twin treatment of `none` and `external` and
-// the absence of a KEDA-installed probe are reflected in the absence of negative
-// specs for those classes.
+// The classes `none` and `external` are treated alike: both only report
+// status. That, and the absence of a KEDA-installed probe, is why those
+// classes have no negative specs.
 var _ = ginkgo.Describe("InferenceService webhook Autoscaler validation", func() {
 	ginkgo.BeforeEach(ensureNamespace)
 
@@ -140,7 +140,7 @@ var _ = ginkgo.Describe("InferenceService webhook Autoscaler validation", func()
 	// makes it past the autoscaler webhook rules (the spec is otherwise
 	// malformed because the model doesn't exist; that's expected and
 	// proves the autoscaler rule is not what's rejecting these).
-	ginkgo.It("accepts class=external (status-field twin of none)", func() {
+	ginkgo.It("accepts class=external (treated like none)", func() {
 		isvc := withAutoscaler("ok-external", &v1beta1.ComponentAutoscaler{
 			Class: v1beta1.AutoscalerExternal,
 		})

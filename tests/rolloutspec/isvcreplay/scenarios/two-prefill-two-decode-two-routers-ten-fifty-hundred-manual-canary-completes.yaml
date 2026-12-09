@@ -1,0 +1,93 @@
+scenario: two-prefill-two-decode-two-routers-ten-fifty-hundred-manual-canary-completes
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+  - canary/Serving/Manual/verb.promote[match]/before
+intentional: >-
+  two prefill, two decode and two routers under a three-step canary of 10, 50
+  and 100 percent where each of the first two steps waits for the operator's
+  promote: 10 percent of two Instances rounds up to one, so the first step
+  stages one Instance of each member on version 2 and holds the other on
+  version 1; 50 percent rounds up to the same one Instance, so the second step
+  adds no capacity and only moves the split to 50 percent; the final step
+  stages the last Instance, 100 percent shifts onto version 2 and the held
+  Instance rolls; every member ends on version 2 with nothing left on version
+  1 and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {}}
+            - {capacity: "50%", traffic: 50, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: "a settled service of two prefill, two decode and two routers; the unit reads Stable with no run"
+  - tick: 2
+    note: "version 2 is pushed on every member of the group"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+  - tick: 3
+    note: "the run opens toward version 2 and the unit starts at step 0: 10 percent of two rounds up to one, so one Instance of each member is staged on version 2 and one is held on version 1"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "the staged Instance of each member is Ready; the split serves at 10 percent and the step waits for a promote"
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 5
+    note: "the operator promotes at the first gate; the record advances to step 1: 50 percent of two rounds up to the same one Instance, so the step adds no capacity and moves the split to 50 percent"
+    events:
+      - clock.advance: 5s
+      - verb.promote: {component: router}
+  - tick: 6
+    note: "the step's capacity already stands; the split serves at 50 percent and the step waits for a promote"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 7
+    note: "the operator promotes at the second gate; the record advances to the final step, which stages the last Instance of each member"
+    events:
+      - clock.advance: 5s
+      - verb.promote: {component: router}
+  - tick: 8
+    note: "the final step's capacity stands on every member; 100 percent shifts onto version 2 and the held Instances drain with no window"
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 9
+    note: "the last stable Instance rolled; every Instance stands on version 2 while the replicas still name version 1 as current"
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+      - pod.lastStableRolled: {component: router}
+  - tick: 10
+    note: "every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable"
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: "the replicas promote their current revision; the run closes Completed"
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+      - member.converged: {component: router}
+  - tick: 12
+    note: "a resync after the close opens nothing"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -915,6 +915,8 @@ func TestReconcile_WritesGroupStatus(t *testing.T) {
 // reference rewritten to the new counts by the next pass, and the status
 // shows them: 8 prefill and 4 decode recorded, the specs now asking for 7
 // and 3.
+//
+// Cells: coordination/Idle/spec.replicas[up]/before, coordination/Idle/spec.replicas[down]/before, coordination/Surging/spec.replicas[up]/before, coordination/Surging/spec.replicas[down]/before
 func TestReconcile_RatioReferenceFollowsAScaleMidRoll(t *testing.T) {
 	t.Parallel()
 	isvc := testOMENativeISVC()
@@ -2469,6 +2471,8 @@ func groupPhaseOf(isvc *v1beta1.InferenceService) v1beta1.CoordinationPhase {
 // A member whose InferenceReplica is gone reads as a zero observation, not
 // rolling and not failed, on the pass that first misses it; the pass before
 // wrote the phase its own read computed.
+//
+// Cells: coordination/Surging/ir.missing/before, coordination/Surging/ir.missing/boundary@T-surging-gone, coordination/Surging/ir.missing/after@T-surging-gone
 func TestReconcile_MissingReplicaReadsIdleOnTheNextPass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2501,6 +2505,8 @@ func TestReconcile_MissingReplicaReadsIdleOnTheNextPass(t *testing.T) {
 // The counters the phase is computed from are the replica's published ones;
 // the pod list only feeds the total. A replica whose counters trail the pods
 // the pass lists reads the phase the counters say for that pass.
+//
+// Cells: coordination/Surging/ir.stale/before, coordination/Waiting/ir.stale/before, coordination/Shifting/ir.stale/before, coordination/ScalingDown/ir.stale/before, coordination/Staged/ir.stale/before, coordination/Failed/ir.stale/before, coordination/Idle/ir.stale/before, coordination/SeqAwaiting/ir.stale/before
 func TestBuildComponentObservation_CountersTrailingThePodsReadTheCounters(t *testing.T) {
 	t.Parallel()
 	const prior, target = "svc-engine-aaaa", "svc-engine-bbbb"
@@ -2534,6 +2540,8 @@ func TestBuildComponentObservation_CountersTrailingThePodsReadTheCounters(t *tes
 
 // A copy of the service with no anchor snapshots one from the desired counts
 // the pass sees, whatever anchor the live object carries.
+//
+// Cells: coordination/Idle/ctrl.staleRead[anchorMissing]/before, coordination/Surging/ctrl.staleRead[anchorMissing]/before, coordination/Waiting/ctrl.staleRead[anchorMissing]/before, coordination/Shifting/ctrl.staleRead[anchorMissing]/before, coordination/ScalingDown/ctrl.staleRead[anchorMissing]/before, coordination/Staged/ctrl.staleRead[anchorMissing]/before, coordination/Failed/ctrl.staleRead[anchorMissing]/before, coordination/Paused/ctrl.staleRead[anchorMissing]/before
 func TestBuildRatioState_CopyWithoutAnchorSnapshotsTodaysReplicas(t *testing.T) {
 	t.Parallel()
 	g := ResolvedGroup{
@@ -2586,6 +2594,8 @@ func seededGroupEntry(isvc *v1beta1.InferenceService, then time.Time) {
 // A per-revision Service write that fails before the group is evaluated
 // fails the pass and leaves the group entry as the previous pass wrote it,
 // whatever phase the members would compute.
+//
+// Cells: coordination/Idle/api.serviceWriteFailed[ensure]/before, coordination/SeqAwaiting/api.serviceWriteFailed[ensure]/before, coordination/Surging/api.serviceWriteFailed[ensure]/before, coordination/Waiting/api.serviceWriteFailed[ensure]/before, coordination/Shifting/api.serviceWriteFailed[ensure]/before, coordination/ScalingDown/api.serviceWriteFailed[ensure]/before, coordination/Staged/api.serviceWriteFailed[ensure]/before, coordination/Failed/api.serviceWriteFailed[ensure]/before, coordination/Paused/api.serviceWriteFailed[ensure]/before
 func TestReconcile_ServiceWriteFailureLeavesTheGroupEntry(t *testing.T) {
 	t.Parallel()
 	isvc := testOMENativeISVC()
@@ -2609,6 +2619,8 @@ func TestReconcile_ServiceWriteFailureLeavesTheGroupEntry(t *testing.T) {
 // A per-revision Service create the apiserver refuses because the namespace
 // is terminating ends the pass cleanly without evaluating the group: the
 // entry stays as the previous pass wrote it and no error is returned.
+//
+// Cells: coordination/Idle/api.serviceWriteFailed[namespaceTerminating]/before, coordination/SeqAwaiting/api.serviceWriteFailed[namespaceTerminating]/before, coordination/Surging/api.serviceWriteFailed[namespaceTerminating]/before, coordination/Waiting/api.serviceWriteFailed[namespaceTerminating]/before, coordination/Shifting/api.serviceWriteFailed[namespaceTerminating]/before, coordination/ScalingDown/api.serviceWriteFailed[namespaceTerminating]/before, coordination/Staged/api.serviceWriteFailed[namespaceTerminating]/before, coordination/Failed/api.serviceWriteFailed[namespaceTerminating]/before, coordination/Paused/api.serviceWriteFailed[namespaceTerminating]/before
 func TestReconcile_NamespaceTerminatingStopsBeforeTheGroup(t *testing.T) {
 	t.Parallel()
 	isvc := testOMENativeISVC()
@@ -2632,6 +2644,8 @@ func TestReconcile_NamespaceTerminatingStopsBeforeTheGroup(t *testing.T) {
 
 // Both accepted values of the pause annotation read as the global pause, so
 // a change between them is invisible to the group.
+//
+// Cells: coordination/Paused/spec.pause/before
 func TestBuildGroupObservation_EitherPauseValueReadsPaused(t *testing.T) {
 	t.Parallel()
 	g := ResolvedGroup{Name: "0", Components: []v1beta1.ComponentType{v1beta1.EngineComponent}, Policy: v1beta1.CoordinationPolicyBlueGreen}
@@ -2657,6 +2671,8 @@ func TestBuildGroupObservation_EitherPauseValueReadsPaused(t *testing.T) {
 // which recomputes from it. The walk below changes the cluster between
 // passes only, and every phase written is the one the facts before the pass
 // compute.
+//
+// Cells: coordination/Idle/member.targetChanged[first]/after@T-idle-surging, coordination/Surging/member.surgePodCreated/after@T-surging-waiting, coordination/Waiting/member.readyOnTarget/after@T-waiting-shifting, coordination/Shifting/member.oldPodsGone/after@T-shifting-scalingdown, coordination/ScalingDown/member.converged/after@T-sd-idle, coordination/Idle/member.failed/after@T-idle-failed, coordination/Failed/member.recovered/after@T-failed-recover-idle, coordination/Idle/spec.pause/after@T-idle-paused, coordination/Paused/spec.unpause/after@T-paused-unpause-idle
 func TestReconcile_EachPassWritesThePhaseItsOwnReadComputed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2997,6 +3013,8 @@ func TestReconcile_TrafficStaysOnTheOnlyRevisionWhileItsGangIsDark(t *testing.T)
 // apiserver refuses fail the pass for a retry; a create refused because the
 // namespace is terminating ends it cleanly. Each case seeds the entry at
 // one phase and reads the entry back after the pass.
+//
+// Cells: coordination/Idle/ir.readError/before, coordination/SeqAwaiting/ir.readError/before, coordination/Surging/ir.readError/before, coordination/Waiting/ir.readError/before, coordination/Shifting/ir.readError/before, coordination/ScalingDown/ir.readError/before, coordination/Staged/ir.readError/before, coordination/Failed/ir.readError/before, coordination/Paused/ir.readError/before
 func TestReconcile_ARefusalBeforeTheGroupLeavesItsEntryInEveryPhase(t *testing.T) {
 	t.Parallel()
 	then := metav1.NewTime(time.Now().Add(-time.Hour))
@@ -3074,6 +3092,8 @@ func TestReconcile_ARefusalBeforeTheGroupLeavesItsEntryInEveryPhase(t *testing.T
 // left the whole block goes and RolloutCoordinationReady reads True. Each
 // case seeds the entry at one phase, switches the spec to a canary-only
 // group, and reads the status back.
+//
+// Cells: coordination/Idle/spec.groupEdited[groupRemoved]/before, coordination/SeqAwaiting/spec.groupEdited[groupRemoved]/before, coordination/Surging/spec.groupEdited[groupRemoved]/before, coordination/Waiting/spec.groupEdited[groupRemoved]/before, coordination/Shifting/spec.groupEdited[groupRemoved]/before, coordination/ScalingDown/spec.groupEdited[groupRemoved]/before, coordination/Staged/spec.groupEdited[groupRemoved]/before, coordination/Failed/spec.groupEdited[groupRemoved]/before, coordination/Paused/spec.groupEdited[groupRemoved]/before
 func TestReconcile_ARemovedGroupIsPrunedFromEveryPhase(t *testing.T) {
 	t.Parallel()
 	then := metav1.NewTime(time.Now().Add(-time.Hour))
@@ -3137,6 +3157,8 @@ func TestReconcile_ARemovedGroupIsPrunedFromEveryPhase(t *testing.T) {
 // at t+0; every decoder pod leaves rotation at t+2m45s and is Ready again at
 // t+3m; the group keeps Awaiting the engine until t+5m and reads the engine's
 // own phase from then on.
+//
+// Cells: coordination/SeqAwaiting/member.dark/before, coordination/SeqAwaiting/member.capacityLost[oldRevision]/before, coordination/SeqAwaiting/member.capacityLost[newRevision]/before, coordination/SeqAwaiting/timer.soak/before
 func TestReconcile_TheWaitAfterAMemberRunsFromItsFinishThroughAReadinessLoss(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -3166,6 +3188,8 @@ func TestReconcile_TheWaitAfterAMemberRunsFromItsFinishThroughAReadinessLoss(t *
 // elapsed meanwhile: every decoder pod leaves rotation at t+2m45s and comes
 // back at t+6m; at t+5m1s the group still awaits the engine, naming the
 // decoder's readiness, and at t+6m the engine's own phase shows at once.
+//
+// Cells: coordination/SeqAwaiting/member.dark/before, coordination/SeqAwaiting/timer.soak/before
 func TestReconcile_TheNextMemberStartsOnRecoveryWhenTheWaitElapsedDuringTheLoss(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -3189,6 +3213,8 @@ func TestReconcile_TheNextMemberStartsOnRecoveryWhenTheWaitElapsedDuringTheLoss(
 // object is deleted and created again: the fresh object publishes nothing
 // for a pass and then a Ready condition that turned True on the new object,
 // and neither releases the engine early nor delays it past t+5m.
+//
+// Cells: coordination/SeqAwaiting/ir.missing/before, coordination/SeqAwaiting/timer.soak/before
 func TestReconcile_TheWaitAfterAMemberRunsOnWhenItsReplicaIsRecreated(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -5321,6 +5347,8 @@ func TestServingPodsByRevision_AgreesWithTheRuleOnRandomLists(t *testing.T) {
 // every Instance on the revision it runs, so no replica will ask the ratio
 // gate about a start of it. The pass writes the group Surging with
 // surgeHeldByRatio off and records no RatioSkewRejected.
+//
+// Cells: coordination/Surging/ratio.met/before
 func TestReconcile_AMemberThatKeepsItsTemplateIsNeverHeldByTheRatio(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent

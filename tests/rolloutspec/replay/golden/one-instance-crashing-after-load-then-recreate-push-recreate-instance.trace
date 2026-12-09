@@ -1,0 +1,76 @@
+tick=1 note the only Instance has served version 1 for twenty seconds; nothing rolls
+tick=1 apply clock.advance by=20s now=t+20s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the pod of Instance 0 is broken at rest: the runner dies after Ready and the kubelet starts it again; the pod leaves rotation serving nothing; the restart after Ready opens the policy's rebuild of Instance 0 at once
+tick=2 apply clock.advance by=5s now=t+25s
+tick=2 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+25s
+tick=2 apply pod.servingOff[source] pod=svc-a-engine-0-default-0 now=t+25s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+25s
+tick=2 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-0-default-0 container ome-container restarted after Ready: Error (exit 1) started=t+25s lastProgressAt=t+25s deadline=t+30m25s} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod svc-a-engine-0-default-0 container ome-container restarted after Ready: Error (exit 1) (incarnation=2)
+tick=2 pod delete name=svc-a-engine-0-default-0 grace=default uidPrecondition=set
+tick=2 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-8aa14b8b not serving
+tick=2 pass result=after:5s
+tick=3 note the broken pod is gone; the policy's rebuild creates Instance 0 again on version 1
+tick=3 apply clock.advance by=5s now=t+30s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+30s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod create name=svc-a-engine-0-default-0 revision=8aa14b8b incarnation=2 ordinal=0
+tick=3 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-8aa14b8b not serving
+tick=3 pass result=after:5s
+tick=4 note the rebuilt pod reports Ready and enters rotation on version 1; the rebuild completes
+tick=4 apply clock.advance by=5s now=t+35s
+tick=4 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+35s
+tick=4 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+35s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=4 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+35s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=4 event Normal RestartCompleted OMENative component=engine instance=0 restart complete (incarnation=2)
+tick=4 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-8aa14b8b not serving
+tick=4 row=0 write no-op precondition=no-change
+tick=4 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=4 pass result=after:1m0s
+tick=5 note twenty seconds after the break showed, the operator pushes the fix; the roll takes Instance 0 by recreate; the engine takes Instance 0 out of the serving gate
+tick=5 apply clock.advance by=20s now=t+55s
+tick=5 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+55s
+tick=5 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+35s op=op#2{type=Update step=Drain target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc strategy=RecreatePod started=t+55s lastProgressAt=t+55s deadline=t+30m55s} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=5 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc, incarnation=3)
+tick=5 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the pod of Instance 0 leaves rotation; the engine deletes it
+tick=6 apply clock.advance by=5s now=t+1m0s
+tick=6 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+1m0s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the old pod of Instance 0 is gone; the engine rebuilds Instance 0 on version 2
+tick=7 apply clock.advance by=5s now=t+1m5s
+tick=7 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+1m5s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 pod create name=svc-a-engine-0-default-0 revision=c500c9bc incarnation=3 ordinal=0
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the rebuilt pod of Instance 0 reports Ready and enters rotation; Instance 0 promotes onto version 2
+tick=8 apply clock.advance by=5s now=t+1m10s
+tick=8 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+1m10s
+tick=8 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+1m10s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=8 row=0 write incarnation=3 phase=Ready runningRevision=svc-a-engine-c500c9bc readySince=t+1m10s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=8 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-c500c9bc complete
+tick=8 hold cleared
+tick=8 pass result=requeue
+tick=9 note a pass that writes nothing
+tick=9 apply clock.advance by=5s now=t+1m15s
+tick=9 hold cleared
+tick=9 row=0 write no-op precondition=no-change
+tick=9 pass result=none
+tick=10 note a quiet pass; the Instance serves version 2 and nothing is held
+tick=10 apply clock.advance by=5s now=t+1m20s
+tick=10 hold cleared
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pass result=none

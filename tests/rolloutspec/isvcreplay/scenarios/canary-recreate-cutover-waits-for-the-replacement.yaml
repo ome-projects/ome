@@ -1,0 +1,78 @@
+scenario: canary-recreate-cutover-waits-for-the-replacement
+cells:
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[short]/before
+  - canary/Done/Rolling/pass.resync/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  the release of the held version 1 Instance under RecreatePod deletes its
+  old pod before the replacement exists: no pod serves version 1 any more,
+  the target is one Instance short of its whole count, and the unit stays
+  Promoting at partition 0 until the replacement serves, which is the pass
+  that completes the cutover and records the promoted revisions; the run
+  closes Completed once the replica promotes its current revision
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of four engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit arms at step 0, which holds two Instances on version 1
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the two staged Instances are Ready; the split serves at 10 percent under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes; the final step stages a third Instance and keeps the last one on version 1
+    events:
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: the final step's partition is projected and the third Instance starts rolling; the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the third Instance is Ready on version 2; 100 percent shifts onto the three and the held Instance drains through the window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the window elapsed with the capacity standing; the held Instance is released and partition 0 projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 9
+    note: the recreate deletes the released Instance's version 1 pod before its replacement exists; nothing serves version 1 and the target is one Instance short, so the unit stays Promoting
+    events:
+      - pod.lastStableRolled[short]: {component: engine}
+  - tick: 10
+    note: a pass later the replacement is still coming up; the cutover waits at partition 0
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the replacement serves version 2; every Instance stands on the target and the unit completes, recording the promoted revisions
+    events:
+      - pod.lastStableRolled[full]: {component: engine}
+  - tick: 12
+    note: the replica promotes its current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 13
+    note: a resync after the close opens nothing
+    events:
+      - ctrl.resync

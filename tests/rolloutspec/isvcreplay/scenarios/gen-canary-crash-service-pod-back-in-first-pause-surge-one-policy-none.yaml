@@ -1,0 +1,142 @@
+scenario: gen-canary-crash-service-pod-back-in-first-pause-surge-one-policy-none
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Serving/Timed/pod.stableGone[some]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  Eight engines roll by surge, with room for one extra pod. The runner of
+  Instance 0 exits after serving. During the first pause it leaves
+  version 1's Service. Its replacement serves on version 1 before the
+  second step gets capacity. The last step moves all traffic before
+  Instance 0 rolls.
+initial:
+  service:
+    containerName: ome-container
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1, restartPolicy: None, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: "All eight engines serve version 1."
+  - tick: 2
+    events:
+      - clock.advance: 2m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "Instance 7 serves version 2. The first 20-second pause begins."
+    events:
+      - clock.advance: 18s
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: "Instance 0 leaves the stable Service while the first step serves."
+    events:
+      - clock.advance: 3s
+      - pod.stableGone: {component: engine, index: 0}
+  - tick: 6
+    note: "The rebuilt pod serves on version 1 before the first pause ends."
+    events:
+      - clock.advance: 16s
+      - pod.stableBack: {component: engine, index: 0}
+  - tick: 7
+    note: "The first pause ends with all eight engines serving."
+    events:
+      - clock.advance: 2s
+      - ctrl.resync
+  - tick: 8
+    note: "The second step releases Instances 5 and 6."
+    events:
+      - ctrl.resync
+  - tick: 9
+    events:
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 10
+    events:
+      - clock.advance: 18s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 11
+    events:
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 12
+    events:
+      - clock.advance: 18s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 13
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 14
+    events:
+      - ctrl.resync
+  - tick: 15
+    events:
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 16
+    events:
+      - clock.advance: 18s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 17
+    events:
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 18
+    events:
+      - clock.advance: 18s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 19
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 20
+    events:
+      - ctrl.resync
+  - tick: 21
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 22
+    events:
+      - clock.advance: 18s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 23
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 24
+    events:
+      - clock.advance: 18s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 25
+    note: "Only Instance 0 still serves version 1. All traffic now uses version 2."
+    events:
+      - ctrl.resync
+  - tick: 26
+    events:
+      - ctrl.resync
+  - tick: 27
+    events:
+      - clock.advance: 18s
+      - pod.lastStableRolled: {component: engine}
+  - tick: 28
+    events:
+      - ctrl.resync
+  - tick: 29
+    events:
+      - member.converged: {component: engine}

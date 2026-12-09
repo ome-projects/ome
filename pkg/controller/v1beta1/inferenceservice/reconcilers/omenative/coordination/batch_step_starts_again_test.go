@@ -11,6 +11,8 @@ import (
 
 // A failed placement leaves its batch waiting for that instance. The hold
 // names the placement problem while the scheduler can still place the pod.
+//
+// Cells: coordination/Surging/ratio.batchWait[previousBatch]/before, coordination/Surging/ratio.batchWait[firstSide]/before, coordination/Failed/ratio.batchWait[previousBatch]/before, coordination/Failed/ratio.batchWait[firstSide]/before, coordination/Failed/member.surgeFailed/before
 func TestEvaluateUpdateGate_AnAttemptStartedAgainAtOnceIsStillWaitedOn(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent

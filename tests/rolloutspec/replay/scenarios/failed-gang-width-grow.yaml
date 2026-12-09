@@ -1,0 +1,50 @@
+# A Failed gang with no operation and no held revision loses its PodGroup,
+# which is re-announced, and is then widened twice. Each widening is a new
+# revision: the first rolls the Failed row by a surge, the second replaces
+# that surge while the source stands, so it is abandoned and the row surges
+# again at the newest revision.
+scenario: failed-gang-width-grow
+arrows:
+  - T-failed-corrective-surge
+  - T-empty-gang-surge-target
+  - T-surge-abandon-superseded
+cells:
+  - instance/Failed/gang.podGroup[Deleted]/before
+  - instance/Failed/spec.gangWidth[grow]/before
+  - instance/Failed/spec.gangWidth[grow]/after@T-failed-corrective
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    restartPolicy: None
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Failed, runningRevision: current}
+  pods:
+    - {index: 0, runner: leader, node: node-0}
+    - {index: 0, runner: worker, node: node-0}
+timeline:
+  - tick: 1
+    note: the gang is parked at Failed with both members present, and its PodGroup is announced
+  - tick: 2
+    note: the PodGroup is deleted out from under the gang, and the ensure pass re-creates it from the plan with the row untouched
+    events:
+      - gang.podGroup[Deleted]: {instance: 0}
+  - tick: 3
+    note: the gang is widened by one worker, which mints a new revision; the Failed row re-triggers toward it and claims a replacement gang at index 1
+    events:
+      - spec.gangWidth[grow]: {to: 2}
+  - tick: 4
+    note: the gang is widened again a pass later, which mints a further revision; the pinned surge is superseded while the source stands, so it is abandoned before any member exists and the row is reset
+    events:
+      - spec.gangWidth[grow]: {to: 3}
+  - tick: 5
+    note: the row is off the newest target, so it claims a replacement gang of the newest width

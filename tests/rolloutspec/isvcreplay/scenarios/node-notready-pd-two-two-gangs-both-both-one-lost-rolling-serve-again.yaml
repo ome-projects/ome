@@ -1,0 +1,64 @@
+scenario: node-notready-pd-two-two-gangs-both-both-one-lost-rolling-serve-again
+cells:
+  - coordination/Idle/member.capacityLost[oldRevision]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  Two prefill and two decode Instances serve version 1 behind two routers. The
+  prefill and decode sides share one rollingUpdate group. The kubelet of one
+  node stops and, in one tick, the pods of prefill Instances 0 and 1, decode
+  Instances 0 and 1 and router 1 stop serving. 0 of 2 prefill Instances, 0 of 2
+  decode Instances and 1 of 2 routers serve. Two minutes later the kubelet is
+  started again and the same pods serve again. No run opens, the group reads
+  Idle throughout and the service settles with every Instance ready on version
+  1. A repair is not a roll, so the rollout layer paces nothing here. The
+  stand-in is one pod per Instance. Each Instance stands for a gang of a leader
+  and one worker.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      router: {replicas: 2, image: registry.example.com/router:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    decoder:
+      nodeName: node-b
+      podNodes:
+        svc-a-decoder-0-default-0: [node-a]
+        svc-a-decoder-1-default-0: [node-a]
+    engine:
+      nodeName: node-b
+      podNodes:
+        svc-a-engine-0-default-0: [node-a]
+        svc-a-engine-1-default-0: [node-a]
+    router:
+      nodeName: node-b
+      podNodes:
+        svc-a-router-1-default-0: [node-a]
+timeline:
+  - tick: 1
+    note: A settled service. Two prefill and two decode Instances serve version 1 behind two routers. The prefill and decode sides share one rollingUpdate group. The group is first observed Idle.
+  - tick: 2
+    note: "The kubelet of one node stops. In this one tick the pods of prefill Instances 0 and 1, decode Instances 0 and 1 and router 1 stop serving: every pod of the service on that node. 0 of 2 prefill Instances, 0 of 2 decode Instances and 1 of 2 routers serve. No revision changes, so no run opens and the group stays Idle. The engine keeps the row Ready until the kubelet returns or the policy frees the pod, as the Instance walks of this loss show. Each stand-in Instance is one pod. It stands for a gang of a leader and one worker, and this walk stages a node that holds one member of each gang."
+    events:
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: router, index: 1, kubeletStopped: true}
+  - tick: 3
+    note: Two minutes pass with the node down. A resync changes nothing. No run is open and the group stays Idle and the same counts serve.
+    events:
+      - clock.advance: 2m
+      - ctrl.resync
+  - tick: 4
+    note: The kubelet is started again and the same pods serve again. Every Instance is ready on version 1 and the group reads Idle.
+    events:
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.readyOnTarget: {component: router, index: 1}

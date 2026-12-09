@@ -1,0 +1,81 @@
+scenario: two-engines-two-routers-ungrouped-record-set-back-as-the-first-old-pod-goes
+cells:
+  - revision/Ahead/write.coordRolledOut/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  2 engines behind 2 routers with no rollout group, every Component under
+  SurgeThenDrain with maxSurge 1 and maxUnavailable 0. The engine rolled once to
+  version 2 before the story, so the status names version 2 and version 1 before
+  it. An outside write then puts the engine's record back on version 1, as a
+  restored status or a hand patch would. The write lands as the first old pod of
+  a push to version 3 goes, and one pass reads both. Intent: the roll completes
+  as if the record were right, and no pod is sent to version 1. OME records a
+  version only when it alone has Ready pods, so the record keeps naming version
+  1 until the roll ends. Then it names version 3, with version 1 as the version
+  before it. The pods ran version 2 before. After someone writes the rolled-out
+  record of a service back during a roll, the record names the written-back
+  version as the one before. The walk moves its own clock five seconds a tick.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      router: {replicas: 2, image: registry.example.com/router:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service on version 1: 2 engines behind 2 routers, no rollout group and no run."
+  - tick: 2
+    note: "Before the story the engine rolls once to version 2, staged here in one tick. The status now names version 2 and version 1 before it."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 3
+    note: "A quiet pass. Every engine pod serves version 2 and the record names version 2."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Version 3 is pushed on the engine. The pass carries it to the replica."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 5
+    note: "A quiet pass. The replica has version 3 and no pod has moved yet."
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: "The engine surges a pod on version 3 for Instance 0 beside the old pod, which keeps serving."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 7
+    note: "Engine Instance 0 serves version 3 and its old pod is gone. In the same moment an outside write puts the record back on version 1. Pods of versions 2 and 3 are Ready, so the pass records nothing: the record keeps naming version 1 and no pod is sent there."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - record.setBack: {component: engine}
+  - tick: 8
+    note: "The engine surges a pod on version 3 for Instance 1 beside the old pod, which keeps serving."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 9
+    note: "Engine Instance 1 serves version 3 and its old pod is gone."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 10
+    note: "The engine has every Instance on version 3 and promotes it. The record names version 3 again, with version 1 as the version before it."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 11
+    note: "A resync changes nothing: the record names the version every engine pod runs, and no pod ever ran version 1 again."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

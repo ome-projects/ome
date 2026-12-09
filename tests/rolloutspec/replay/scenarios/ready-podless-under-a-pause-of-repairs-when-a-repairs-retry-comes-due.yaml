@@ -1,0 +1,98 @@
+# Three Instances serve under RecreateInstanceOnPodRestart and the chart's
+# retry schedule. The first Instance's runner restarts after a minute of
+# serving; the operator has shortened the ready timeout to five minutes, so
+# the repair opens with that deadline, rebuilds the pod, and stops when the
+# rebuilt pod has not come up in time, waiting for its next retry. The
+# operator then pauses the Component and its repairs, and the third Instance loses its only
+# pod: the pause holds the repair the policy owes it too, so the truth pass
+# writes the row Pending with its revision kept. The pause clears in the pass
+# the stopped repair's retry comes due: the restart pass starts the first
+# Instance's repair again and takes the third Instance's rebuild as well,
+# since the row records the revision it ran and that revision is the target.
+scenario: ready-podless-under-a-pause-of-repairs-when-a-repairs-retry-comes-due
+arrows:
+  - T-ready-restart-crash
+  - T-restart-deadline
+  - T-pending-restart
+  - T-restart-ready
+cells:
+  - instance/Pending/timer.repairRetry/boundary@T-pending-restart
+  - instance/Pending/spec.unpause/boundary@T-pending-restart
+  - instance/Failed/Repair/timer.repairRetry/before
+  - instance/Failed/Repair/spec.unpause/before
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2.0}
+timeline:
+  - tick: 1
+    note: "cold start materializes the three Instances on the starting revision"
+  - tick: 2
+    note: "every pod is bound, becomes Ready and enters rotation"
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 3
+    note: "a minute later the first Instance's runner restarts and leaves rotation; the operator has shortened the ready timeout to five minutes, so the restart policy opens a repair with that deadline and takes the crashed pod out"
+    events:
+      - clock.advance: 1m
+      - spec.policyTuning[instanceReadyTimeout]: {value: 5m}
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "the crashed pod is gone, so the repair rebuilds the set on the revision it ran"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the rebuilt pod has not come up when the repair's deadline elapses, so the repair stops with its operation kept and waits for its next retry"
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 6
+    note: "the operator pauses the Component and its repairs"
+    events:
+      - clock.advance: 5s
+      - spec.pauseFreeze: {}
+  - tick: 7
+    note: "the third Instance's only pod is deleted by hand; the pause holds the repair the policy owes it too, so the truth pass writes the row Pending with its revision kept"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 8
+    note: "a further paused pass writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "the operator clears the pause in the pass the stopped repair's retry comes due: the restart pass starts the first Instance's repair again, and rebuilds the third Instance at the revision it ran, which is the target"
+    events:
+      - timer.repairRetry: {slack: 1s}
+      - spec.unpause: {}
+  - tick: 10
+    note: "the first Instance's crashed pod is gone, so the repair rebuilds the set once more"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 11
+    note: "both rebuilt pods report Ready and enter rotation, so both repairs complete"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}

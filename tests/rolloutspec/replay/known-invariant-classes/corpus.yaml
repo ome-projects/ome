@@ -1,0 +1,2855 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I3/overdue-unexplained"
+    means: "an operation past its deadline names no wait: the escalation exempts an attempt whose Instance still serves, and a move's expiry is not reached while another Instance's repair is in flight"
+  - reading: "I4/failed-row-serving"
+    means: "Failed records a spent attempt, not the pods still serving; no pass drives a Failed row on from those pods' reports"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+  - reading: "I4/ready-row-dark"
+    means: "a Ready row keeps its phase until the restart policy or the terminating-pod grace moves it off Ready"
+  - reading: "I5/identity-writes"
+    means: "a pass writes first and the apiserver answers in the same pass, or one owner takes two steps in one pass"
+  - reading: "I5/two-owners"
+    means: "one actor writes an Instance's row and a record of another verb in one status write or one pass; each class is the engine's designed replacement of one record by the next, not a second owner taking a row, and a new class here is one to read before it is listed"
+  - reading: "ceiling/live-pods-over"
+    means: "the live pods exceed replicas plus the allowance while the desired shape has just shrunk under pods already built (the scale-down deletes retired Instances one wave at a time, so their pods stand for a pass or two after replicas drops, and a gang narrowed under a surge or a move keeps the member built above the new width until the Instance is rebuilt), or while a move's replacement stands beside its source under a plan whose maxSurge is zero; driver pacing accounts for none of it"
+classes:
+  - class: "I1/below-floor[Create/CreatePods,Delete/Drain,Restart/Drain]"
+    means: "the replacement a move's expiry released being retired as the extra, beside an Instance rebuilt after losing its pod and a scale-up still coming up; the loss took the set below the serving minimum"
+    scenarios:
+      - move-deadline-due-beside-a-repair-and-a-scale-up
+  - class: "I1/below-floor[Create/CreatePods,Failed,Restart/Drain]"
+    means: "an Instance whose repair stopped, another rebuilt after losing its pod, and a scale-up still coming up; the crash and the loss took the set below the serving minimum"
+    scenarios:
+      - repair-retry-due-beside-a-scale-up-and-a-lost-pod
+  - class: "I1/below-floor[Create/CreatePods,Failed]"
+    means: "an Instance whose repair stopped beside a scale-up still coming up; the crash took the set below the serving minimum and the new Instance adds nothing until its pod serves"
+    scenarios:
+      - ready-only-pod-lost-under-a-held-roll-refilled-on-its-revision
+      - ready-podless-under-a-pause-while-the-push-is-in-backoff
+      - repair-retry-due-beside-a-retirement
+  - class: "I1/below-floor[Create/CreatePods,Migrate/CreateSurge]"
+    means: "a scale-up still coming up beside a move whose source has drained and waits on a kubelet that is gone: the new Instances add nothing until their pods serve, and the move's replacement already serves for the source"
+    scenarios:
+      - move-waiting-on-a-lost-kubelet-yields-to-a-push-and-a-scale-up
+  - class: "I1/below-floor[Create/CreatePods,Migrate/SurgeTarget,Restart/Drain]"
+    means: "a move's replacement still coming up beside an Instance rebuilt after losing its pod and a scale-up still coming up; the loss took the set below the serving minimum"
+    scenarios:
+      - move-deadline-due-beside-a-repair-and-a-scale-up
+  - class: "I1/below-floor[Create/CreatePods,Ready]"
+    means: "an Instance whose pod set a break put out of rotation while its row stays Ready, beside a scale-up still coming up; the break took the set below the serving minimum and the new Instance adds nothing until its pod serves"
+    scenarios:
+      - four-instances-one-broken-by-config-key-missing-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-crash-after-ready-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-crash-at-start-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-image-cannot-be-pulled-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-readiness-lost-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-readiness-lost-policy-none-scaled-up-to-five
+      - two-gangs-one-broken-by-config-key-missing-cause-removed-after-the-scale-up-to-three
+      - two-gangs-one-broken-by-crash-after-ready-cause-removed-after-the-scale-up-to-three
+      - two-gangs-one-broken-by-crash-at-start-cause-removed-after-the-scale-up-to-three
+      - two-gangs-one-broken-by-image-cannot-be-pulled-cause-removed-after-the-scale-up-to-three
+      - two-gangs-one-broken-by-readiness-lost-cause-removed-after-the-scale-up-to-three
+      - two-gangs-one-broken-by-readiness-lost-policy-none-scaled-up-to-three
+  - class: "I1/below-floor[Create/CreatePods,Restart/Drain,Unknown]"
+    means: "the replacement a move's expiry released, still coming up, beside an Instance rebuilt after losing its pod and a scale-up still coming up; the loss took the set below the serving minimum"
+    scenarios:
+      - move-deadline-due-beside-a-repair-and-a-scale-up
+  - class: "I1/below-floor[Create/CreatePods,Restart/Drain]"
+    means: "an Instance rebuilt after losing its pod beside a scale-up still coming up; the loss took the set below the serving minimum"
+    scenarios:
+      - four-instances-one-broken-by-config-key-missing-scaled-up-to-five-new-instance-waits-on-the-key
+      - four-instances-one-broken-by-crash-after-ready-policy-none-scaled-up-to-five
+      - four-instances-one-broken-by-crash-after-ready-recreate-on-restart-scaled-up-to-five
+      - four-instances-one-broken-by-crash-at-start-policy-none-scaled-up-to-five
+      - four-instances-one-broken-by-crash-at-start-recreate-on-restart-scaled-up-to-five
+      - four-instances-one-broken-by-image-cannot-be-pulled-policy-none-scaled-up-to-five
+      - four-instances-one-broken-by-image-cannot-be-pulled-recreate-on-restart-scaled-up-to-five
+      - move-deadline-due-beside-a-repair-and-a-scale-up
+      - repair-retry-due-beside-a-scale-up-and-a-lost-pod
+      - two-gangs-one-broken-by-config-key-missing-scaled-up-to-three-new-instance-waits-on-the-key
+      - two-gangs-one-broken-by-crash-after-ready-policy-none-scaled-up-to-three
+      - two-gangs-one-broken-by-crash-after-ready-recreate-on-restart-scaled-up-to-three
+      - two-gangs-one-broken-by-crash-at-start-policy-none-scaled-up-to-three
+      - two-gangs-one-broken-by-crash-at-start-recreate-on-restart-scaled-up-to-three
+      - two-gangs-one-broken-by-image-cannot-be-pulled-policy-none-scaled-up-to-three
+      - two-gangs-one-broken-by-image-cannot-be-pulled-recreate-on-restart-scaled-up-to-three
+  - class: "I1/below-floor[Create/CreatePods,Update/Drain]"
+    means: "a recreate's one allowed drain beside an Instance the Create pass rebuilds from nothing after it lost its only pod; the loss, not the drain, took the set below the serving minimum, and the rebuilt Instance adds nothing until its pod serves; or a never-served scale-up Instance rebuilt beside the roll's drain of a peer: the rebuild takes no outage slot, so the drain is allowed and the set serves the starting count less the allowance until the new Instance serves"
+    scenarios:
+      - ready-podless-under-a-push-that-never-serves-is-rebuilt-at-the-fix
+      - ready-podless-under-a-push-that-never-serves-is-rebuilt-at-the-fix-under-none
+      - ready-podless-while-another-instance-is-rebuilt-by-the-roll
+      - ready-scale-up-starting-spends-no-budget
+      - scale-up-under-a-roll-first-attempt-lost-is-rebuilt-under-the-roll
+      - scale-up-under-a-roll-first-attempt-lost-waits-on-the-held-record
+      - scale-up-under-a-roll-stopped-rebuild-lost-is-rebuilt-under-the-roll
+  - class: "I1/below-floor[Create/CreatePods,Update/GangSurgeTarget]"
+    means: "a promoted gang's leader deleted beside an open gang surge, or one pass before another gang's surge opens: the deletion, not the roll, took the set below the serving minimum; the Create pass re-creates the leader on the same pass and the gang serves again once it is Ready"
+    scenarios:
+      - promoted-gang-leader-lost-under-none-refilled-while-the-roll-is-open
+  - class: "I1/below-floor[Create/CreatePods,Update/InPlace]"
+    means: "an in-place step's one allowed pod out of rotation beside an Instance the Create pass rebuilds at the target after the kubelet refused its only pod; the refusal, not the roll, took the set below the serving minimum, and the rebuild runs under the slot that outage already holds"
+    scenarios:
+      - ready-pod-refused-before-its-turn-rebuilt-at-the-target
+  - class: "I1/below-floor[Create/CreatePods]"
+    means: "Instances created for the first time, or rebuilt from nothing after a loss, serve nothing until their pods come up"
+    scenarios:
+      - backoff-crashloop-corrective-inplace
+      - eight-gangs-of-four-scaled-up-to-sixteen-under-in-place
+      - eight-gangs-of-four-scaled-up-to-sixteen-under-recreate
+      - eight-gangs-of-four-scaled-up-to-sixteen-under-surge
+      - four-instances-scaled-up-to-five-every-status-write-refused-once
+      - four-instances-surge-one-held-then-retired-the-record-is-removed
+      - fresh-start-waits-while-repairs-consume-the-pass
+      - gang-repair-retry-due-beside-a-failed-gang-surge
+      - gang-repair-retry-due-beside-a-gang-surge
+      - gang-surge-failed-strategy-edit-answers-to-the-budget
+      - gang-surge-quota-room-returns-when-a-gang-is-scaled-away
+      - gang-surge-retargeted-then-rolled-back
+      - gang-surgedrain-replacement-lost-rollback-fresh-start
+      - held-crash-policy-flip-fix-after-rebuild
+      - held-crash-policy-flip-fix-before-rebuild
+      - held-crashloop-corrective-inplace
+      - held-crashloop-corrective-inplace-still-parked
+      - held-crashloop-corrective-recreate
+      - held-crashloop-fix-drops-override
+      - idle-creating-inside-the-count-when-a-retry-comes-due
+      - idle-ready-crashloop-healed-in-place
+      - idle-ready-scaledown-after-a-pod-loss
+      - idle-ready-scaledown-pod-lost-while-the-wave-drains
+      - inplace-dark-recreate
+      - ladder-backoff-survives-sibling-restamps
+      - manager-restart-in-place-held
+      - manager-restart-in-place-idle
+      - manager-restart-in-place-last-instance
+      - manager-restart-in-place-partition
+      - manager-restart-in-place-rotating
+      - manager-restart-in-place-settling
+      - manager-restart-recreate-draining
+      - manager-restart-recreate-held
+      - manager-restart-recreate-idle
+      - manager-restart-recreate-last-instance
+      - manager-restart-recreate-partition
+      - manager-restart-recreate-rotating
+      - manager-restart-recreate-settling
+      - manager-restart-surge-draining
+      - manager-restart-surge-held
+      - manager-restart-surge-idle
+      - manager-restart-surge-last-instance
+      - manager-restart-surge-partition
+      - manager-restart-surge-rotating
+      - manager-restart-surge-settling
+      - migrate-held-gang-freed-index-rejected
+      - migrate-held-source-rejected
+      - move-deadline-due-beside-a-failed-gang-surge
+      - move-deadline-due-beside-a-gang-surge
+      - move-deadline-due-beside-a-recreate
+      - move-deadline-due-beside-a-repair-and-a-scale-up
+      - move-deadline-due-beside-a-retired-replacement-gang
+      - move-deadline-due-beside-a-stopped-attempt
+      - move-deadline-due-beside-a-stopped-repair
+      - move-deadline-due-beside-a-surge
+      - move-deadline-due-beside-a-surge-drain
+      - move-deadline-due-beside-an-in-place-patch
+      - move-deadline-due-while-a-push-waits-for-the-move
+      - move-requested-under-its-own-surge-is-complete-when-the-replacement-lands-elsewhere
+      - move-requested-under-its-own-surge-moves-it-when-the-replacement-lands-on-the-same-node
+      - move-waiting-on-a-lost-kubelet-with-a-second-instance-on-the-node-beside-a-push
+      - move-waiting-on-a-lost-kubelet-yields-to-a-push-and-a-scale-up
+      - ready-held-broken-instance-holds-the-split
+      - ready-podless-under-a-pause-of-repairs-when-a-repairs-retry-comes-due
+      - ready-podless-under-a-pause-while-the-push-is-in-backoff
+      - ready-rolled-crash-hold
+      - ready-scale-up-starting-spends-no-budget
+      - recreate-held-at-its-budget-rolled-back-to-the-starting-revision
+      - recreate-roll-narrows-three-worker-gangs-and-widens-them-back
+      - recreate-waits-behind-a-move-past-its-own-deadline
+      - repair-retry-due-beside-a-recreate
+      - repair-retry-due-beside-a-retirement
+      - repair-retry-due-beside-a-scale-up-and-a-lost-pod
+      - repair-retry-due-beside-a-stopped-attempt-serving
+      - repair-retry-due-beside-a-surge
+      - repair-retry-due-beside-a-surge-drain
+      - repair-retry-due-beside-an-in-place-patch
+      - repair-retry-due-beside-the-push-record-in-backoff
+      - scale-up-under-a-canary-step-joins-the-stable-side
+      - scale-up-under-a-canary-step-sizes-the-gang-for-the-stable-side
+      - stopped-attempt-starts-again-when-a-sibling-promotes-on-its-revision
+      - surge-abandon-resumed
+      - surge-beside-repair-drains-under-unavailable-budget
+      - surge-retry-builds-a-fresh-replacement
+      - switch-recreate-surge-ceiling
+      - two-gangs-scaled-up-to-eight
+      - two-gangs-scaled-up-to-four
+      - two-gangs-scaled-up-to-three-every-status-write-refused-once
+      - two-instances-scaled-up-to-four
+  - class: "I1/below-floor[Delete/Drain,Pending]"
+    means: "a scale-down draining its retired Instance beside a kept Instance written Pending for losing its only pod; the loss, not the retirement, took the set below the serving minimum, and the kept Instance is rebuilt once the wave is done"
+    scenarios:
+      - idle-ready-scaledown-pod-lost-while-the-wave-drains
+  - class: "I1/below-floor[Failed,Pending]"
+    means: "a stopped attempt whose pod still runs out of rotation beside an Instance written Pending for losing its only pod; the stop and the loss took the set below the serving minimum"
+    scenarios:
+      - ready-podless-under-a-pause-of-repairs-when-a-repairs-retry-comes-due
+      - ready-podless-under-a-pause-while-the-push-is-in-backoff
+  - class: "I1/below-floor[Failed,Restart/Drain]"
+    means: "an Instance whose repair stopped beside another rebuilt after losing its pod; the crash and the loss took the set below the serving minimum"
+    scenarios:
+      - ready-only-pod-lost-under-a-held-roll-repaired-on-its-revision
+  - class: "I1/below-floor[Failed,Unknown]"
+    means: "One engine failed and its retry is due later. Another engine requested during a move has no active create and has never served."
+    scenarios:
+      - idle-creating-inside-the-count-when-a-retry-comes-due
+  - class: "I1/below-floor[Failed,Update/Drain]"
+    means: "a recreate's one allowed drain beside an Instance whose repair stopped; the crash, not the drain, took the set below the serving minimum"
+    scenarios:
+      - repair-retry-due-beside-a-recreate
+  - class: "I1/below-floor[Failed,Update/GangSurgeTarget]"
+    means: "a gang surge whose replacement leader was lost after the source had drained behind it; the source is written Failed and the replacement is rebuilt"
+    scenarios:
+      - gang-surgedrain-replacement-leader-lost-rebuilt
+      - gang-surgedrain-replacement-leader-lost-twice-rebuilt
+      - gang-surgedrain-replacement-lost-rollback
+      - gang-surgedrain-replacement-lost-rollback-fresh-start
+      - gang-surgedrain-replacement-lost-rollback-pin
+      - migrate-held-gang-freed-index-rejected
+  - class: "I1/below-floor[Failed,Update/InPlace]"
+    means: "an in-place attempt's one allowed pod out of rotation beside an Instance whose repair stopped; the crash, not the patch, took the set below the serving minimum"
+    scenarios:
+      - repair-retry-due-beside-a-stopped-attempt-serving
+      - repair-retry-due-beside-an-in-place-patch
+      - repair-retry-due-beside-the-push-record-in-backoff
+  - class: "I1/below-floor[Failed,Update/Parked]"
+    means: "a stopped in-place attempt whose pod serves out of rotation beside an Instance whose repair stopped; the crash took the set below the serving minimum"
+    scenarios:
+      - repair-retry-due-beside-a-stopped-attempt-serving
+      - repair-retry-due-beside-the-push-record-in-backoff
+  - class: "I1/below-floor[Failed]"
+    means: "an Instance whose promoted pod crashed on a held revision stays Failed until the retry schedule or the operator moves it"
+    scenarios:
+      - failed-gang-before-the-push-is-replaced-with-no-gate-asked
+      - failed-gang-before-the-push-surges-while-the-gate-holds-every-start
+      - four-instances-one-broken-by-config-key-missing-scaled-up-to-five-new-instance-waits-on-the-key
+      - gang-surge-crash-after-ready-rolled-back-builds-nothing-on-the-dropped-revision
+      - gang-surgedrain-replacement-lost-rollback-fresh-start
+      - held-crash-load-move
+      - migrate-held-gang-freed-index-rejected
+      - migrate-held-source-rejected
+      - repair-retry-due-beside-a-stopped-attempt-serving
+      - repair-retry-due-beside-the-push-record-in-backoff
+      - scale-up-under-a-roll-first-attempt-lost-is-rebuilt-under-the-roll
+      - scale-up-under-a-roll-first-attempt-lost-waits-on-the-held-record
+      - scale-up-under-a-roll-stopped-rebuild-lost-is-rebuilt-under-the-roll
+      - two-gangs-one-broken-by-config-key-missing-scaled-up-to-three-new-instance-waits-on-the-key
+  - class: "I1/below-floor[Migrate/CreateSurge,Migrate/SurgeTarget,Update/Drain]"
+    means: "two rollout pods have not passed readiness. Losing the source node leaves nine of twelve pods serving until the source returns or the replacement serves"
+    scenarios:
+      - move-retries-a-destination-that-never-served
+  - class: "I1/below-floor[Migrate/CreateSurge,Ready]"
+    means: "a Ready Instance whose pod left rotation behind the node that lost its kubelet, beside a move whose source waits on that same kubelet: the loss, not the move, took the set below the serving minimum, and the move's replacement already serves for the source"
+    scenarios:
+      - move-waiting-on-a-lost-kubelet-with-a-second-instance-on-the-node-beside-a-push
+  - class: "I1/below-floor[Migrate/CreateSurge,Update/Surge]"
+    means: "that Instance surging its replacement under a push while the move waits: the roll takes the Instance already out of rotation first, so the surge adds nothing until its pod serves and the shortfall predates it"
+    scenarios:
+      - move-waiting-on-a-lost-kubelet-with-a-second-instance-on-the-node-beside-a-push
+  - class: "I1/below-floor[Pending,Update/Drain]"
+    means: "a single-pod Instance whose only pod was deleted while another Instance's recreate is open, written Pending for the loss by the status publication: the loss, not the drain, took the set below the serving minimum; the restart policy leaves the row off the roll target alone, and the Create pass rebuilds that Instance next on the target under the slot its own outage holds"
+    scenarios:
+      - ready-node-deleted-under-roll-replaced-at-once
+      - ready-only-pod-lost-ahead-of-the-roll-replaced-under-group-budget
+      - ready-podless-under-a-push-that-never-serves-is-rebuilt-at-the-fix
+      - ready-podless-under-a-push-that-never-serves-is-rebuilt-at-the-fix-under-none
+      - ready-podless-while-another-instance-is-rebuilt-by-the-roll
+  - class: "I1/below-floor[Pending,Update/InPlace]"
+    means: "a single-pod Instance whose only pod the kubelet refused while another Instance's in-place step is open; the row is written Pending at the end of the pass of the refusal and the Create pass rebuilds it on the next"
+    scenarios:
+      - ready-pod-refused-before-its-turn-rebuilt-at-the-target
+  - class: "I1/below-floor[Pending]"
+    means: "a kept Instance written Pending for losing its only pod is the one Instance short of the serving minimum once the scale-down wave has removed the retired Instance; the Create pass rebuilds it on the next pass"
+    scenarios:
+      - idle-ready-scaledown-pod-lost-while-the-wave-drains
+  - class: "I1/below-floor[Ready,Restart/Drain]"
+    means: "a Ready Instance whose pod left rotation behind a lost node while a repair rebuilds another Instance; the loss is the node's, and the force delete frees the Instance at the threshold"
+    scenarios:
+      - ready-node-lost-freed-while-another-repair-waits
+  - class: "I1/below-floor[Ready,Update/Drain]"
+    means: "a Ready Instance whose pod crashed out of rotation on its own, serving between crashes on a held revision, beside the corrected roll's recreate of an Instance that served nothing; the crashes, not the roll, took the set below the serving minimum; or a Ready Instance whose endpoints land a tick after its pod serves, beside the drain the roll opened beside a never-served rebuild: the rebuild takes no outage slot, so the drain is allowed and the set serves the starting count less the allowance until the endpoints land"
+    scenarios:
+      - held-crashloop-corrected-push-rebuilds-the-unreachable-gang-first
+      - move-retries-a-destination-that-never-served
+      - scale-up-under-a-roll-first-attempt-lost-is-rebuilt-under-the-roll
+      - scale-up-under-a-roll-stopped-rebuild-lost-is-rebuilt-under-the-roll
+  - class: "I1/below-floor[Ready,Update/GangSurgeTarget]"
+    means: "a Ready Instance whose pod crashed out of rotation beside a replacement gang still coming up"
+    scenarios:
+      - migrate-held-gang-freed-index-rejected
+  - class: "I1/below-floor[Ready]"
+    means: "a promoted pod crashed under load and left rotation on its own, and the Instance reads Ready until the restart trigger or the retry schedule acts; or an in-place roll promoted its patched pods on the pass that read them Ready, one tick before the routed rotation lists them again, with the drain budget lowered meanwhile so no open attempt widens the serving minimum"
+    scenarios:
+      - eight-engines-repair-during-an-annotation-rollout
+      - held-crash-load-move
+      - held-crash-policy-flip-fix-after-rebuild
+      - held-crash-policy-flip-fix-before-rebuild
+      - idle-ready-crashloop-healed-in-place
+      - sixteen-in-place-max-unavailable-twenty-five-percent-to-one-as-the-push-lands
+      - sixteen-in-place-max-unavailable-twenty-five-percent-to-one-at-the-last-batch
+      - sixteen-in-place-max-unavailable-two-to-one-as-the-push-lands
+      - surge-corrected-push-abandons-crashed-replacement
+      - surge-corrected-push-over-abandoned-replacement
+  - class: "I1/below-floor[Restart/Drain,Update/Drain]"
+    means: "a recreate's one allowed drain beside an Instance being rebuilt after its runner restarted; the restart, not the drain, took the set below the serving minimum"
+    scenarios:
+      - gang-canary-partition-at-ten-percent-worker-lost-on-a-held-gang
+      - repair-retry-due-beside-a-recreate
+  - class: "I1/below-floor[Restart/Drain,Update/GangSurgeTarget]"
+    means: "a restart drains a pod that had already crashed while a replacement gang is still coming up"
+    scenarios:
+      - migrate-held-gang-freed-index-rejected
+  - class: "I1/below-floor[Restart/Drain,Update/InPlace]"
+    means: "an in-place attempt's one allowed pod out of rotation beside an Instance being rebuilt after its runner restarted; the restart, not the patch, took the set below the serving minimum"
+    scenarios:
+      - repair-retry-due-beside-a-stopped-attempt-serving
+      - repair-retry-due-beside-an-in-place-patch
+      - repair-retry-due-beside-the-push-record-in-backoff
+  - class: "I1/below-floor[Restart/Drain,Update/Parked]"
+    means: "a stopped in-place attempt whose pod serves out of rotation beside an Instance being rebuilt after its runner restarted; the restart took the set below the serving minimum"
+    scenarios:
+      - repair-retry-due-beside-a-stopped-attempt-serving
+      - repair-retry-due-beside-the-push-record-in-backoff
+  - class: "I1/below-floor[Restart/Drain]"
+    means: "a restart drains a pod that had already crashed out of rotation or could not start again, and the shortfall predates the drain; or under RecreateInstanceOnPodRestart the restart rebuilds an Instance whose restarted runner serves again, and that rebuild itself takes the serving pod out of rotation; or the restart rebuilds an Instance that lost a pod to a deletion from outside the engine, and what is left of a gang, its leader included, leaves rotation with the drain; when the deleted pod is the gang's leader, the gang already serves nothing before the drain; or a restart rebuilds an Instance whose pod the force-delete policy freed on a lost node, which on a gang also takes the members that are left, a serving leader among them, out of rotation until the rebuilt gang serves; or a restart rebuilds a gang that a stopped pass left partly created, and that gang served nothing before the drain"
+    scenarios:
+      - eight-engines-repair-during-an-annotation-rollout
+      - failed-gang-before-the-push-is-replaced-with-no-gate-asked
+      - failed-gang-before-the-push-surges-while-the-gate-holds-every-start
+      - held-crash-load-move
+      - held-crash-policy-flip-fix-after-rebuild
+      - held-crash-policy-flip-fix-before-rebuild
+      - ready-node-lost-freed-while-another-repair-waits
+      - ready-podless-twice-under-the-restart-policy
+      - ready-podless-under-a-pause-of-repairs-when-a-repairs-retry-comes-due
+  - class: "I1/below-floor[Unknown,Update/Drain]"
+    means: "Of three requested engines, one serves. An original engine retries while the third engine has never served."
+    scenarios:
+      - idle-creating-inside-the-count-when-a-retry-comes-due
+  - class: "I1/below-floor[Update/Drain]"
+    means: "a new Instance rebuilt after its failed create while the roll's surge keeps every other Instance serving; the rebuild adds nothing until its pod serves; or a drain budget lowered while rebuilds are open: the attempts open at the edit finish as they are, so fewer Instances serve than the new budget allows until they land, and a rebuild held by a pod that never reports Ready keeps it there until the fix push lands; or a rebuild after a failed create standing beside the retry of a drain that timed out: both Updates stay open while the starting Instance adds nothing until its pod serves"
+    scenarios:
+      - scale-up-under-a-roll-stopped-rebuild-lost-is-rebuilt-under-the-roll
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/SurgeDrain]"
+    means: "A replacement leader can be deleted or exit after the old gang drains. A replacement can also be Ready before its leader enters the endpoints. When OME drains the old gang on readiness, that gang serves no routed traffic until the endpoint arrives."
+    scenarios:
+      - failed-gang-before-the-push-surges-while-the-gate-holds-every-start
+      - gang-surge-crash-after-ready-rolled-back-builds-nothing-on-the-dropped-revision
+      - gang-surgedrain-promoted-source-retired-uncharged
+      - gang-surgedrain-replacement-leader-exits-recycled
+      - gang-surgedrain-replacement-leader-lost-rebuilt
+      - gang-surgedrain-replacement-leader-lost-twice-rebuilt
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/Surge]"
+    means: "The old gang lost its leader during a surge, or it lost a worker and its repair took the leader out of service before the push. The missing gang stays unavailable until its replacement serves."
+    scenarios:
+      - failed-gang-before-the-push-is-replaced-with-no-gate-asked
+      - failed-gang-before-the-push-surges-while-the-gate-holds-every-start
+      - gang-surge-at-full-budget-twenty-gangs-with-two-members-lost
+  - class: "I1/below-floor[Update/SurgeDrain]"
+    means: "a surge replacement read Ready with its serving gate set but not yet listed by the routed endpoints, while the source has already left the serving gate: the step moves on the pods' conditions, not on the endpoints, so for that pass the Instance serves nothing routed, under a zero unavailable budget too; the serving minimum would hold if the source kept its gate until the endpoints list the replacement"
+    scenarios:
+      - manager-restart-surge-replacement-ready-not-yet-routed
+      - surgedrain-replacement-keeps-dying-after-taking-over-until-the-revision-holds
+  - class: "I1/below-floor[Update/Surge]"
+    means: "a crashed Instance re-surges toward the fix; its slot served nothing when the surge opened"
+    scenarios:
+      - held-crash-policy-flip-fix-after-rebuild
+      - surge-corrected-push-abandons-crashed-replacement
+      - surge-corrected-push-over-abandoned-replacement
+  - class: "I3/overdue-unexplained[Update/SurgeDrain]"
+    means: "a surge past its deadline whose replacement already serves beside the source: the escalation exempts a serving set and the attempt runs on with no wait token and no deadline set again"
+    scenarios:
+      - move-waits-named-behind-the-rolls-surges-and-starts-with-a-fresh-window
+      - surge-deadline-late-ready
+      - surgedrain-deadline
+  - class: "I3/overdue-unexplained[Update/Surge]"
+    means: "a surge past its deadline whose replacement is deleting while the source alone keeps the set serving: the escalation exempts it and nothing names the wait"
+    scenarios:
+      - surge-replacement-succeeded-holds
+  - class: "I4/failed-row-serving[Create/CreatePods]"
+    means: "a gang under a PodGroup another controller owns: its leader serves on a gate another writer wrote, and no pass adopts or promotes members under a group another controller owns"
+    scenarios:
+      - create-failed-paused-set-observations
+  - class: "I4/failed-row-serving[Restart/Drain]"
+    means: "a stopped repair resumed: the pod reports Ready and the resume writes the serving gate, but waits out the availability window or a status conflict before it promotes"
+    scenarios:
+      - restart-parked-repair-minready-window
+      - restart-parked-repair-promote-conflict
+  - class: "I4/failed-row-serving[Update/Drain]"
+    means: "an attempt ended by the gang ownership decision: its members come up and serve, but no pass re-drives a row the decision ended"
+    scenarios:
+      - recreate-gang-conflict-failed-readiness-observations
+  - class: "I4/failed-row-serving[Update/GangSurgeTarget]"
+    means: "a replacement gang written Failed by the deadline or an ownership decision while its members serve or return to serving; the pair is driven on from the source row and the replacement row stays Failed until the promote"
+    scenarios:
+      - gang-draindeadline-continuation-finishes
+      - gang-draindeadline-groups-deleted-handoff-finishes
+      - gang-draindeadline-pod-observations-ignored
+      - gang-draindeadline-rebuilt-member-admitted
+      - gang-draindeadline-replacement-member-leaving-rebuilt
+      - gang-draindeadline-replacement-member-lost-rebuilt
+      - gang-draindeadline-replacement-signals
+      - gang-draindeadline-rollback-keeps-replacement
+      - gang-draindeadline-source-node-deleted-freed-at-once
+      - gang-draindeadline-source-stuck-terminating
+      - gang-draindeadline-spec-edits-ignored
+      - gang-draindeadline-strategy-edit-keeps-replacement
+      - gang-draindeadline-unmet-create-arms
+      - gang-draindeadline-width-grow-finishes-on-the-pin
+      - gang-surge-crash-after-ready-rolled-back-builds-nothing-on-the-dropped-revision
+      - gang-target-failed-verdict-admission-rejected
+      - gang-target-failed-verdict-api-answers
+      - gang-target-failed-verdict-crash-and-stale-read
+      - gang-target-failed-verdict-member-lost-refilled
+      - gang-target-failed-verdict-member-signals
+      - gang-target-failed-verdict-member-stuck-terminating
+      - gang-target-failed-verdict-member-terminal
+      - gang-target-failed-verdict-migrate-request-waits
+      - gang-target-failed-verdict-promoted
+      - gang-target-failed-verdict-readiness-regressed
+      - gang-target-failed-verdict-source-signals
+  - class: "I4/failed-row-serving[Update/Surge]"
+    means: "a gang surge source written Failed when its replacement missed the deadline, with its own members still serving"
+    scenarios:
+      - failed-gang-surge-reset
+      - gang-cleanup-deadline-member-lost-then-teardown
+      - gang-cleanup-failed-gated-and-refused-members
+      - gang-cleanup-failed-pause-and-crash
+      - gang-cleanup-failed-retired-pod-signals
+      - gang-cleanup-failed-scaledown
+      - gang-cleanup-failed-source-gate-reasserted
+      - gang-cleanup-failed-strategy-edit-reaps-the-marker
+      - gang-cleanup-failed-teardown
+      - gang-cleanup-failed-teardown-deadline
+      - gang-failed-api-refusals
+      - gang-failed-deadline-read-again
+      - gang-failed-force-delete-sweep
+      - gang-failed-invalid-delete-retried
+      - gang-failed-migrate-request-waits
+      - gang-failed-pause-freeze-holds-abandon
+      - gang-failed-podgroup-and-scale-up
+      - gang-failed-replacement-observations-ignored
+      - gang-failed-replacement-terminal-member
+      - gang-failed-scaledown
+      - gang-failed-source-observations-ignored
+      - gang-failed-source-pod-lost
+      - gang-failed-spec-edits-ignored
+      - gang-failed-strategy-edit-recreates-the-source
+      - gang-failed-teardown
+      - gang-failed-teardown-deadline
+      - gang-failed-timers-ignored
+      - gang-failed-width-grow
+      - gang-repair-retry-due-beside-a-failed-gang-surge
+      - gang-target-deadline-with-member-loss
+      - gang-target-deadline-with-source-loss
+      - gang-target-failed-retire-source-loss
+      - gang-target-failed-retire-superseded
+      - gang-target-failed-retire-teardown
+      - gang-target-failed-surge-superseded
+      - gang-target-superseded-at-deadline
+      - gangcleanup-deadline
+      - gangtarget-deadline
+      - idle-ready-retry-due-after-gang-reset
+      - move-deadline-due-beside-a-failed-gang-surge
+  - class: "I4/failed-row-serving[no-operation]"
+    means: "an attempt written Failed with its operation cleared while the source pod keeps serving: a drain patch refused, a replacement that never served, a move request recorded, a surge ended past its drain step with its source returned to rotation"
+    scenarios:
+      - delete-drain-invalid-patch
+      - delete-refused-writes-retry
+      - gang-draindeadline-replacement-member-lost-held
+      - gang-surgedrain-lost-member-keeps-dying-held
+      - held-crash-load-move
+      - held-gang-leader-refused-refill-past-its-deadline-serves-again
+      - manager-restart-surge-held
+      - surge-config-edits-then-replacement-recreate-refused
+      - surge-deadline
+      - surge-deadline-crash
+      - surge-target-relocation-released
+      - surge-target-stuck-relocates
+      - surge-unplaceable-past-grace-retired
+      - surgedrain-deadline-replacement-lost
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    means: "the create pass made or replaced the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - T-create-deadline
+      - T-create-gang-restart
+      - T-create-ready
+      - T-create-recycle-terminal
+      - T-create-stuck
+      - T-create-stuckgrace
+      - T-empty-create-retry
+      - T-empty-gang-surge-target
+      - T-failed-retry
+      - T-inplace-ready
+      - T-migrate-complete
+      - T-migrate-force-delete
+      - T-ready-inplaceonly-reject
+      - T-ready-migrate
+      - T-ready-recreate
+      - T-ready-restart-crash
+      - T-ready-rollback-surge
+      - T-ready-teardown
+      - T-restart-ready
+      - T-surgedrain-promote
+      - a-new-pod-is-lost-after-a-due-retry
+      - a-new-pod-is-lost-after-an-image-edit
+      - a-second-pod-loss-during-a-partition-rebuild
+      - backoff-crashloop-corrective-inplace
+      - create-admission-rejected-reobserved
+      - create-container-restart-ignored
+      - create-containers-ready-and-pod-ready-in-one-report
+      - create-containers-ready-then-ready-promotes
+      - create-deadline-exceeded-waits
+      - create-failed-api-answers-wait
+      - create-failed-corrective-revision
+      - create-failed-corrective-surge
+      - create-failed-corrective-then-a-second-edit
+      - create-failed-dead-set-rolled
+      - create-failed-group-deleted-set-rolled
+      - create-failed-held-revision-rests
+      - create-failed-ladder-gates-roll
+      - create-failed-leader-node-deleted-rebuilt
+      - create-failed-member-lost-rebuilt
+      - create-failed-members-ready-stay-failed
+      - create-failed-migrate-request-waits
+      - create-failed-name-freed
+      - create-failed-pause-freeze-then-unpause
+      - create-failed-pause-repair-runs
+      - create-failed-paused-restart-policy-flip
+      - create-failed-paused-set-observations
+      - create-failed-paused-spec-and-config-edits
+      - create-failed-podless-restamp-loop
+      - create-failed-rests-as-a-siblings-repair-delete-goes-unobserved
+      - create-failed-resync
+      - create-failed-rollback-pin-rolls
+      - create-failed-rollback-target-rolls-then-clears
+      - create-failed-scaledown
+      - create-failed-teardown
+      - create-failed-teardown-deadline
+      - create-failed-terminal-member-rolled
+      - create-failed-unready-set-rolled
+      - create-gang-member-evicted-recycled
+      - create-gate-signals-ignored
+      - create-migrate-request-waits
+      - create-pending-retarget-rendered-from-runtime
+      - create-pod-signals-mid-create
+      - create-rollback-at-promote
+      - create-rollback-retires-pinned-attempt
+      - create-scaledown
+      - create-spec-edits-ignored
+      - create-stuck-terminating-swept
+      - create-superseded
+      - create-teardown
+      - create-teardown-deadline
+      - create-terminating-ready-pod-waits
+      - create-width-grow
+      - delete-force-clock-then-scale-up
+      - delete-force-then-scale-up
+      - drain-deadline
+      - drain-force-clock
+      - drain-retarget
+      - drain-retarget-rendered-from-runtime
+      - drain-stale-cache-source-gone
+      - drain-stuck
+      - drain-stuckgrace
+      - drain-teardown
+      - eight-gangs-of-four-scaled-up-to-sixteen-under-in-place
+      - eight-gangs-of-four-scaled-up-to-sixteen-under-recreate
+      - eight-gangs-of-four-scaled-up-to-sixteen-under-surge
+      - empty-create-and-unpause-then-the-record-is-read-again
+      - empty-unpause
+      - failed-corrective-create
+      - failed-corrective-inplace
+      - failed-corrective-recreate
+      - failed-corrective-surge
+      - failed-crashloop-park-corrective-inplace
+      - failed-create-observations-and-edits
+      - failed-create-scale-up-waits-on-the-block
+      - failed-gang-create-podgroup-signals-and-observations
+      - failed-gang-surge-reset
+      - failed-idle-create-refusals-wait
+      - failed-pod-refused-rebuilds
+      - failed-recycle-rebuild
+      - failed-recycle-resurge
+      - failed-retry-create-raced
+      - failed-retry-in-terminating-namespace
+      - failed-retry-inplace
+      - failed-retry-inplace-after-strategy-switch
+      - failed-retry-quota-denied
+      - failed-retry-recreate
+      - failed-retry-recreate-never-promoted
+      - failed-retry-recycle-meets-not-found
+      - failed-retry-surge
+      - failed-retry-write-conflict
+      - failed-rollback-gang-cleanup
+      - failed-row-rollback-target-materializes
+      - failed-runtime-ready-adopt
+      - failed-surge-replacement-regresses
+      - four-instances-one-broken-by-config-key-missing-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-config-key-missing-scaled-up-to-five-new-instance-waits-on-the-key
+      - four-instances-one-broken-by-crash-after-ready-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-crash-after-ready-policy-none-scaled-up-to-five
+      - four-instances-one-broken-by-crash-after-ready-recreate-on-restart-scaled-up-to-five
+      - four-instances-one-broken-by-crash-at-start-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-crash-at-start-policy-none-scaled-up-to-five
+      - four-instances-one-broken-by-crash-at-start-recreate-on-restart-scaled-up-to-five
+      - four-instances-one-broken-by-image-cannot-be-pulled-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-image-cannot-be-pulled-policy-none-scaled-up-to-five
+      - four-instances-one-broken-by-image-cannot-be-pulled-recreate-on-restart-scaled-up-to-five
+      - four-instances-one-broken-by-readiness-lost-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-readiness-lost-policy-none-scaled-up-to-five
+      - four-instances-one-failed-update-held-by-the-partition
+      - four-instances-push-one-held-then-retired-the-record-is-removed
+      - four-instances-scaled-up-to-five
+      - four-instances-scaled-up-to-five-every-status-write-refused-once
+      - four-instances-scaled-up-to-five-new-pod-unplaceable-to-the-end
+      - four-instances-scaled-up-to-five-new-pod-unplaceable-until-the-taint-is-removed
+      - four-instances-scaled-up-to-five-under-a-full-quota-until-it-is-raised
+      - four-instances-surge-one-held-then-retired-the-record-is-removed
+      - fresh-start-waits-while-repairs-consume-the-pass
+      - gang-advisory-warnings
+      - gang-cleanup-container-signals-ignored
+      - gang-cleanup-deadline-member-lost-then-teardown
+      - gang-cleanup-done-teardown-race
+      - gang-cleanup-failed-gated-and-refused-members
+      - gang-cleanup-failed-pause-and-crash
+      - gang-cleanup-failed-retired-pod-signals
+      - gang-cleanup-failed-scaledown
+      - gang-cleanup-failed-source-gate-reasserted
+      - gang-cleanup-failed-strategy-edit-reaps-the-marker
+      - gang-cleanup-failed-teardown
+      - gang-cleanup-failed-teardown-deadline
+      - gang-cleanup-foreign-podgroup-ignored
+      - gang-cleanup-frozen-then-resumed
+      - gang-cleanup-grace-then-teardown
+      - gang-cleanup-grace-with-member-loss
+      - gang-cleanup-invalid-delete
+      - gang-cleanup-live-api-answers
+      - gang-cleanup-live-node-lost-member
+      - gang-cleanup-live-retired-member-signals
+      - gang-cleanup-member-already-terminating
+      - gang-cleanup-paused-then-resumed
+      - gang-cleanup-podgroup-deleted-not-recreated
+      - gang-cleanup-podgroup-failed-reading-skipped
+      - gang-cleanup-replacement-signals-ignored
+      - gang-cleanup-rollback-to-retired-revision
+      - gang-cleanup-scale-up-around-marker
+      - gang-cleanup-serving-member-unrouted-first
+      - gang-cleanup-source-member-lost-before-the-retired-members-go
+      - gang-cleanup-source-placement-reports-ignored
+      - gang-cleanup-source-pod-lost
+      - gang-cleanup-source-signals-ignored
+      - gang-cleanup-spec-edits-ignored
+      - gang-cleanup-teardown-deadline-late-signals
+      - gang-cleanup-teardown-with-member-loss
+      - gang-cleanup-unplaced-member-holds-a-pass
+      - gang-cleanup-wedge-member-lost
+      - gang-cleanup-wedge-then-teardown
+      - gang-cleanup-width-grow-ignored
+      - gang-draindeadline-continuation-finishes
+      - gang-draindeadline-groups-deleted-handoff-finishes
+      - gang-draindeadline-held-rebuild-member-refused
+      - gang-draindeadline-pod-observations-ignored
+      - gang-draindeadline-rebuilt-member-admitted
+      - gang-draindeadline-rebuilt-member-refused
+      - gang-draindeadline-replacement-member-leaving-rebuilt
+      - gang-draindeadline-replacement-member-lost-held
+      - gang-draindeadline-replacement-member-lost-rebuilt
+      - gang-draindeadline-replacement-signals
+      - gang-draindeadline-rollback-keeps-replacement
+      - gang-draindeadline-scaledown
+      - gang-draindeadline-source-node-deleted-freed-at-once
+      - gang-draindeadline-source-podgroup-phase-failed
+      - gang-draindeadline-source-stuck-terminating
+      - gang-draindeadline-spec-edits-ignored
+      - gang-draindeadline-strategy-edit-keeps-replacement
+      - gang-draindeadline-teardown
+      - gang-draindeadline-teardown-deadline
+      - gang-draindeadline-unmet-create-arms
+      - gang-draindeadline-width-grow-finishes-on-the-pin
+      - gang-failed-api-refusals
+      - gang-failed-deadline-read-again
+      - gang-failed-force-delete-sweep
+      - gang-failed-invalid-delete-retried
+      - gang-failed-migrate-request-waits
+      - gang-failed-pair-source-placement-reports-ignored
+      - gang-failed-pause-freeze-holds-abandon
+      - gang-failed-podgroup-and-scale-up
+      - gang-failed-replacement-observations-ignored
+      - gang-failed-replacement-terminal-member
+      - gang-failed-scaledown
+      - gang-failed-source-observations-ignored
+      - gang-failed-source-pod-lost
+      - gang-failed-spec-edits-ignored
+      - gang-failed-strategy-edit-recreates-the-source
+      - gang-failed-teardown
+      - gang-failed-teardown-deadline
+      - gang-failed-timers-ignored
+      - gang-failed-width-grow
+      - gang-member-left-pending-is-asked-again
+      - gang-member-ruled-out-is-asked-again
+      - gang-podgroup-ownership-conflict
+      - gang-recreate-pushed-back-at-drain-unplaceable-past-grace-rebuilt
+      - gang-repair-retry-due-beside-a-failed-gang-surge
+      - gang-repair-retry-due-beside-a-gang-surge
+      - gang-surge-failed-strategy-edit-answers-to-the-budget
+      - gang-surge-podgroup-times-out-at-the-grace
+      - gang-surge-quota-room-returns-when-a-gang-is-scaled-away
+      - gang-surge-quota-short-of-the-gang-creates-nothing
+      - gang-surge-retargeted-then-rolled-back
+      - gang-surge-source-placement-reports-ignored
+      - gang-surge-unplaceable-past-grace-retired
+      - gang-surgedrain-lost-member-keeps-dying-held
+      - gang-surgedrain-lost-member-rebuilt-at-once
+      - gang-surgedrain-replacement-lost-rebuilt
+      - gang-surgedrain-replacement-lost-rollback-fresh-start
+      - gang-surgedrain-replacement-lost-twice-held
+      - gang-surgedrain-replacement-rebuild-throttled
+      - gang-target-admission-rejected-twice
+      - gang-target-container-signals-ignored
+      - gang-target-deadline-teardown-race
+      - gang-target-deadline-with-member-loss
+      - gang-target-deadline-with-source-loss
+      - gang-target-failed-retire-source-loss
+      - gang-target-failed-retire-superseded
+      - gang-target-failed-retire-teardown
+      - gang-target-failed-surge-superseded
+      - gang-target-failed-verdict-admission-rejected
+      - gang-target-failed-verdict-api-answers
+      - gang-target-failed-verdict-crash-and-stale-read
+      - gang-target-failed-verdict-invalid-refill
+      - gang-target-failed-verdict-member-lost-refilled
+      - gang-target-failed-verdict-member-signals
+      - gang-target-failed-verdict-member-stuck-terminating
+      - gang-target-failed-verdict-member-terminal
+      - gang-target-failed-verdict-member-wedges
+      - gang-target-failed-verdict-migrate-request-waits
+      - gang-target-failed-verdict-promoted
+      - gang-target-failed-verdict-readiness-regressed
+      - gang-target-failed-verdict-rollback-retires
+      - gang-target-failed-verdict-source-signals
+      - gang-target-failed-verdict-superseded-twice
+      - gang-target-failed-verdict-width-grow-retires-the-replacement
+      - gang-target-frozen-then-resumed
+      - gang-target-grace-member-lost
+      - gang-target-grace-surge-superseded
+      - gang-target-grace-then-teardown
+      - gang-target-grace-with-source-loss
+      - gang-target-live-admission-signals
+      - gang-target-live-edits-ignored
+      - gang-target-live-source-delete-not-found
+      - gang-target-member-terminal
+      - gang-target-minready-window
+      - gang-target-minready-window-elapses
+      - gang-target-paused-then-resumed
+      - gang-target-promote-deadline-race
+      - gang-target-promote-teardown-race
+      - gang-target-promote-under-new-revision
+      - gang-target-replacement-signals-ignored
+      - gang-target-restart-policy-flip-ignored
+      - gang-target-rollback-retires-replacement
+      - gang-target-scale-up-around-marker
+      - gang-target-source-signals-ignored
+      - gang-target-source-terminating-holds-promote
+      - gang-target-superseded-at-deadline
+      - gang-target-superseded-then-teardown
+      - gang-target-superseded-with-member-loss
+      - gang-target-superseded-with-source-loss
+      - gang-target-teardown-deadline-late-signals
+      - gang-target-teardown-outranks-deadline-and-revision
+      - gang-target-teardown-with-member-loss
+      - gang-target-terminating-member-holds-handoff
+      - gang-target-wedge-then-teardown
+      - gang-target-wedge-with-source-loss
+      - gang-target-wedged-member-lost
+      - gang-target-wedged-surge-superseded
+      - gang-target-width-grow
+      - gang-target-width-shrink
+      - gangcleanup-deadline
+      - gangcleanup-stuck
+      - gangcleanup-stuckgrace
+      - gangcleanup-teardown
+      - gangtarget-abandon-superseded
+      - gangtarget-deadline
+      - gangtarget-stuck
+      - gangtarget-stuckgrace
+      - gangtarget-teardown
+      - held-attempt-serving-under-a-partition-loses-its-pod-rebuilt-on-its-revision
+      - held-attempt-under-a-partition-loses-its-pod-rebuilt-on-its-revision
+      - held-crash-policy-flip-fix-after-rebuild
+      - held-crash-policy-flip-fix-before-rebuild
+      - held-crashloop-corrective-inplace
+      - held-crashloop-corrective-inplace-still-parked
+      - held-crashloop-corrective-recreate
+      - held-crashloop-fix-drops-override
+      - held-gang-leader-refused-refill-past-its-deadline-serves-again
+      - held-instance-rebuild-past-its-deadline-serves-again-once-its-record-is-due
+      - held-instance-rebuild-unplaceable-past-the-grace-serves-again-when-placed
+      - held-instance-released-before-its-rebuild-is-placed-goes-to-the-roll
+      - held-instance-under-the-users-partition-rebuild-unplaceable-past-the-grace-serves-again
+      - hold-gang-then-unschedulable
+      - hold-nodeunknown-then-unschedulable
+      - hold-nodeunknown-with-unschedulable
+      - hold-unschedulable-grace-spans-node-sweep
+      - hold-unschedulable-then-gang
+      - hold-unschedulable-then-nodeunknown
+      - idle-creating-answers-armed
+      - idle-creating-frozen-reap
+      - idle-creating-gang-podgroup-deleted
+      - idle-creating-gang-podgroup-terminating
+      - idle-creating-inside-the-count-when-a-retry-comes-due
+      - idle-creating-left-pod-dies
+      - idle-creating-left-pod-evicted
+      - idle-creating-left-pod-gone
+      - idle-creating-left-pod-leaving
+      - idle-creating-left-pod-refused
+      - idle-creating-left-pod-regresses
+      - idle-creating-left-pod-running-observations
+      - idle-creating-left-pod-swept
+      - idle-creating-left-pod-unbound-observations
+      - idle-creating-left-pod-unknown
+      - idle-creating-left-pod-wedged
+      - idle-creating-migrate-request
+      - idle-creating-paused-reap
+      - idle-creating-reaped-as-the-leftover-pod-is-swept
+      - idle-creating-reaped-as-the-leftover-pod-runs-unready
+      - idle-creating-reaped-on-resync
+      - idle-creating-reaped-with-the-window-open
+      - idle-creating-replicas-down
+      - idle-creating-scaled-into-the-plan
+      - idle-creating-scaled-into-the-plan-with-a-serving-pod
+      - idle-creating-spec-edits
+      - idle-creating-teardown
+      - idle-creating-teardown-deadline
+      - idle-creating-teardown-deadline-observed-again
+      - idle-creating-template-moves
+      - idle-creating-window-and-controller
+      - idle-empty-create-quota-denied
+      - idle-empty-create-shed
+      - idle-empty-create-stamp-conflict
+      - idle-empty-create-with-revision
+      - idle-empty-not-found-armed
+      - idle-empty-paused-edits
+      - idle-empty-planned-with-edits
+      - idle-empty-retry-due-with-moved-template
+      - idle-empty-retry-with-migrate-request
+      - idle-empty-retry-with-new-index
+      - idle-empty-unpause-with-due-block
+      - idle-empty-unpause-with-migrate-request
+      - idle-pending-evicted-recycled-at-unpause
+      - idle-pending-evicted-recycled-with-due-block
+      - idle-pending-gang-edits
+      - idle-pending-pod-evicted-recycled
+      - idle-pending-recovery-quota-denied
+      - idle-pending-recovery-stamp-conflict
+      - idle-pending-recycle-meets-not-found
+      - idle-pending-retry-due-at-unpause
+      - idle-pending-stuck-pod-swept
+      - idle-ready-crashloop-healed-in-place
+      - idle-ready-inplaceonly-reject-with-loss
+      - idle-ready-pod-refused-recycled
+      - idle-ready-retry-due-after-gang-reset
+      - idle-ready-scaledown-after-a-pod-loss
+      - idle-ready-scaledown-pod-lost-while-the-wave-drains
+      - inplace-attempt-edits-requests-and-config
+      - inplace-dark-recreate
+      - inplace-deadline
+      - inplace-deadline-exceeded-reason-waits
+      - inplace-deadline-ready-report
+      - inplace-deadline-while-ready-reported
+      - inplace-fallback
+      - inplace-fallback-while-ready-reported
+      - inplace-force-clock
+      - inplace-force-clock-while-ready-reported
+      - inplace-force-clock-with-edits
+      - inplace-patch-carries-its-label
+      - inplace-patch-edits-and-readiness-regression
+      - inplace-patch-meets-not-found
+      - inplace-patch-observations
+      - inplace-patch-shed-then-refused-pod
+      - inplace-patched-container-down-past-grace-when-the-pull-fails
+      - inplace-patched-pod-admission-rejected
+      - inplace-patched-pod-evicted
+      - inplace-patched-pod-never-ready-at-deadline
+      - inplace-patched-pod-node-unhealthy-then-recovers
+      - inplace-patched-pod-running-not-ready
+      - inplace-patched-pod-terminal
+      - inplace-patched-pod-terminating
+      - inplace-patched-pod-uid-rotated
+      - inplace-podlost-recreate
+      - inplace-queue-label-edit
+      - inplace-retarget
+      - inplace-retarget-while-ready-reported
+      - inplace-rollback-retargets
+      - inplace-stuck
+      - inplace-stuck-corrective-revision
+      - inplace-stuck-while-ready-reported
+      - inplace-stuckgrace
+      - inplace-stuckgrace-corrective-revision
+      - inplace-stuckgrace-while-ready-reported
+      - inplace-teardown
+      - inplace-teardown-outruns-deadline
+      - inplace-teardown-with-edits
+      - inplace-window-raised
+      - ladder-backoff-survives-sibling-restamps
+      - manager-restart-crash-loop-inside-the-grace
+      - manager-restart-crash-loop-repair-open
+      - manager-restart-create-cannot-pull-then-fixed
+      - manager-restart-held-move-deadline-elapses-during-the-lease-wait
+      - manager-restart-in-place-held
+      - manager-restart-in-place-idle
+      - manager-restart-in-place-last-instance
+      - manager-restart-in-place-partition
+      - manager-restart-in-place-rotating
+      - manager-restart-in-place-settling
+      - manager-restart-move-requested-while-the-instance-is-created
+      - manager-restart-push-cannot-pull-held-then-fixed
+      - manager-restart-recreate-draining
+      - manager-restart-recreate-held
+      - manager-restart-recreate-idle
+      - manager-restart-recreate-last-instance
+      - manager-restart-recreate-partition
+      - manager-restart-recreate-rotating
+      - manager-restart-recreate-settling
+      - manager-restart-scale-up-instance-cannot-be-placed
+      - manager-restart-surge-draining
+      - manager-restart-surge-held
+      - manager-restart-surge-idle
+      - manager-restart-surge-last-instance
+      - manager-restart-surge-partition
+      - manager-restart-surge-rotating
+      - manager-restart-surge-settling
+      - migrate-deadline-expired
+      - migrate-deadline-restore
+      - migrate-deadline-source-lost-at-expiry
+      - migrate-deadline-unhealthy-source-pod-lost
+      - migrate-gang-surge-pending-width-grow
+      - migrate-gang-surge-pending-width-shrink
+      - migrate-gang-target-grace-failed-podgroup-and-width
+      - migrate-held-gang-freed-index-rejected
+      - migrate-held-source-rejected
+      - migrate-surge-create-collides
+      - migrate-surge-pending-admission-rejected
+      - migrate-surge-pending-gang-podgroup-deleted
+      - migrate-surge-pending-gate-and-admission
+      - migrate-surge-pending-identity-and-nodes
+      - migrate-surge-pending-mode-never
+      - migrate-surge-pending-observations
+      - migrate-surge-pending-observations-and-refusals
+      - migrate-surge-pending-pause-resume
+      - migrate-surge-pending-plan-edits
+      - migrate-surge-pending-readiness-regressions
+      - migrate-surge-pending-retarget-rendered-from-runtime
+      - migrate-surge-pending-rollback-waits
+      - migrate-surge-pending-source-pod-lost
+      - migrate-surge-pending-source-podgroup-deleted
+      - migrate-surge-pending-spec-edits-wait
+      - migrate-surge-pending-stuck-surge-left
+      - migrate-surge-pending-stuck-surge-swept
+      - migrate-surge-pending-surge-evicted
+      - migrate-surge-pending-surge-pod-churn
+      - migrate-surge-pending-teardown-outruns-deadline
+      - migrate-surge-pending-vanished-pod
+      - migrate-surge-pending-width-grow
+      - migrate-surge-pending-width-shrink
+      - migrate-surge-wedged
+      - migrate-target-grace-failed-deadline-observed-twice
+      - migrate-target-grace-failed-edits-and-refusals
+      - migrate-target-grace-failed-force-delete
+      - migrate-target-grace-failed-lifecycle-observations
+      - migrate-target-grace-failed-mode-never
+      - migrate-target-grace-failed-operation-deadline
+      - migrate-target-grace-failed-pause-expiry
+      - migrate-target-grace-failed-pod-observations
+      - migrate-target-grace-failed-rollback-pin
+      - migrate-target-grace-failed-second-request-waits
+      - migrate-target-grace-failed-source-pod-lost
+      - migrate-target-grace-failed-source-unknown-status-conflict
+      - migrate-target-grace-failed-spec-edits-wait
+      - migrate-target-grace-failed-surge-placed-after-all-completes
+      - migrate-target-grace-failed-surge-placed-and-ready-in-one-observation
+      - migrate-target-grace-failed-surge-pod-cannot-pull-after-placement
+      - migrate-target-grace-failed-surge-pod-evicted-as-it-lands
+      - migrate-target-grace-failed-surge-pod-refused-as-it-lands
+      - migrate-target-grace-failed-teardown
+      - migrate-target-grace-failed-teardown-outruns-deadline
+      - migrate-target-grace-failed-terminal-own-pod
+      - migrate-target-grace-failed-then-teardown-and-the-deadline
+      - migrate-target-grace-failed-unplaced-pod-churn
+      - migrate-teardown
+      - migrate-teardown-outruns-deadline
+      - move-deadline-due-beside-a-failed-gang-surge
+      - move-deadline-due-beside-a-gang-surge
+      - move-deadline-due-beside-a-recreate
+      - move-deadline-due-beside-a-repair-and-a-scale-up
+      - move-deadline-due-beside-a-retired-replacement-gang
+      - move-deadline-due-beside-a-stopped-attempt
+      - move-deadline-due-beside-a-stopped-repair
+      - move-deadline-due-beside-a-surge
+      - move-deadline-due-beside-a-surge-drain
+      - move-deadline-due-beside-an-in-place-patch
+      - move-deadline-due-while-a-push-waits-for-the-move
+      - move-requested-under-its-own-surge-is-complete-when-the-replacement-lands-elsewhere
+      - move-requested-under-its-own-surge-moves-it-when-the-replacement-lands-on-the-same-node
+      - move-waiting-on-a-lost-kubelet-with-a-second-instance-on-the-node-beside-a-push
+      - move-waiting-on-a-lost-kubelet-yields-to-a-push-and-a-scale-up
+      - nodeunknown-force-delete
+      - pairing-hold-on-replacement-at-superseded-surge
+      - parked-corrective-recreate
+      - parked-down-corrective-inplace
+      - parked-down-force-delete
+      - parked-down-gang-shrink-and-podgroup
+      - parked-down-gang-width-grow
+      - parked-down-held-by-partition-set-exits-recycles
+      - parked-down-member-lost-rearms
+      - parked-down-retry-inplace
+      - parked-down-set-observations
+      - parked-gang-podgroup-events
+      - parked-gang-set-ready-not-promoted
+      - parked-gang-width-edits
+      - parked-gang-width-grow
+      - parked-leader-terminal
+      - parked-leader-terminating-fails-the-set
+      - parked-never-promoted-set-gone-retry-rebuilds
+      - parked-retry-recreate
+      - parked-scaledown
+      - parked-serving-corrective-inplace
+      - parked-serving-pod-deleted-then-corrective-rebuilds
+      - parked-serving-retry-inplace
+      - parked-serving-worker-lost-rearms
+      - parked-set-observations-ignored
+      - parked-spec-edits-ignored
+      - parked-teardown
+      - parked-worker-force-deleted
+      - parked-worker-lost-then-leader-backoff
+      - parked-wreckage-invalid
+      - pause-failed-recreate-parks
+      - pending-recovery-create-shed
+      - promoted-gang-leader-lost-under-none-refilled-while-the-roll-is-open
+      - quota-hold-parks-deadline
+      - ready-container-restart-retarget
+      - ready-crashloop-restart
+      - ready-crashloop-retarget-inplace
+      - ready-crashloop-retarget-recreate
+      - ready-crashloop-retarget-surge
+      - ready-demote-then-create
+      - ready-gang-member-lost-retarget
+      - ready-held-broken-instance-holds-the-split
+      - ready-move-waiting-on-a-lost-kubelet-beside-a-rebuild-holds-the-roll
+      - ready-node-deleted-under-roll-replaced-at-once
+      - ready-node-lost-under-a-pause-freed-rebuilt-at-unpause
+      - ready-only-pod-lost-ahead-of-the-roll-replaced-under-group-budget
+      - ready-only-pod-lost-under-a-held-roll-refilled-on-its-revision
+      - ready-pod-refused-before-its-turn-rebuilt-at-the-target
+      - ready-podless-a-pass-before-the-roll-is-refilled-first
+      - ready-podless-under-a-pause-of-repairs-rebuilt-beside-the-rolls-next-start
+      - ready-podless-under-a-pause-of-repairs-rebuilt-when-the-roll-resumes
+      - ready-podless-under-a-pause-of-repairs-when-a-repairs-retry-comes-due
+      - ready-podless-under-a-pause-rebuilt-when-the-roll-resumes
+      - ready-podless-under-a-pause-when-a-move-expires
+      - ready-podless-under-a-pause-while-the-push-is-in-backoff
+      - ready-podless-under-a-push-that-never-serves-is-rebuilt-at-the-fix
+      - ready-podless-under-a-push-that-never-serves-is-rebuilt-at-the-fix-under-none
+      - ready-podless-while-another-instance-is-rebuilt-by-the-roll
+      - ready-restart-exit-then-wait-rebuilt-set-counts
+      - ready-restart-no-window-rebuilt-set-deaths-count
+      - ready-restart-unpublished-exit-rebuilt-set-counts
+      - ready-retarget-rendered-from-runtime-patches-in-place
+      - ready-retarget-rendered-from-runtime-surges
+      - ready-rollback-inplace
+      - ready-rollback-recreate
+      - ready-rolled-crash-hold
+      - ready-rolled-pod-refused-rebuilt-under-the-budget
+      - ready-scale-up-starting-spends-no-budget
+      - ready-stuck-failed
+      - ready-stuck-pod-lost-at-the-stamp
+      - ready-stuckgrace
+      - ready-stuckgrace-pod-lost-at-the-stamp
+      - recreate-deadline-while-source-reports-ready
+      - recreate-force-clock-while-source-reports-ready
+      - recreate-gang-conflict-failed-controller-observations
+      - recreate-gang-conflict-failed-corrective-revision
+      - recreate-gang-conflict-failed-corrective-then-a-second-edit
+      - recreate-gang-conflict-failed-drain-pod-not-found
+      - recreate-gang-conflict-failed-gate-and-admission
+      - recreate-gang-conflict-failed-member-lost-absorbed
+      - recreate-gang-conflict-failed-migrate-request-waits
+      - recreate-gang-conflict-failed-quota-record-stays
+      - recreate-gang-conflict-failed-readiness-observations
+      - recreate-gang-conflict-failed-resync
+      - recreate-gang-conflict-failed-rollback-pin-redrives
+      - recreate-gang-conflict-failed-runner-observations
+      - recreate-gang-conflict-failed-spec-edits
+      - recreate-gang-conflict-failed-strategy-edit
+      - recreate-gang-conflict-failed-teardown
+      - recreate-gang-conflict-failed-teardown-outruns-deadline
+      - recreate-gang-conflict-failed-terminal-pods
+      - recreate-gang-conflict-failed-terminating-and-unknown
+      - recreate-gang-conflict-failed-timers
+      - recreate-gang-conflict-failed-wedged-evicted-lost
+      - recreate-gang-conflict-failed-width-and-group-recreated
+      - recreate-gang-conflict-failed-window-grace-and-quota
+      - recreate-gang-podgroup-deleted-and-widened
+      - recreate-gang-rebuild-width-shrink
+      - recreate-gang-sibling-grace-while-leader-ready
+      - recreate-gang-sibling-wedged-while-leader-ready
+      - recreate-gang-width-grow-sizes-the-group-for-the-rebuilt-set
+      - recreate-gang-width-shrink-sizes-the-group-for-the-rebuilt-set
+      - recreate-held-at-its-budget-rolled-back-to-the-starting-revision
+      - recreate-migrate-request-waits
+      - recreate-rebuild-apiserver-answers
+      - recreate-rebuild-eviction-and-uid-rotation
+      - recreate-rebuild-gate-and-edits
+      - recreate-rebuild-observations
+      - recreate-rebuild-refused-as-invalid
+      - recreate-rebuilt-pod-deadline-exceeded-reason
+      - recreate-rebuilt-pod-never-ready-at-deadline
+      - recreate-rebuilt-pod-regression-and-window
+      - recreate-rebuilt-pod-terminal
+      - recreate-rebuilt-pod-unplaceable-and-edits
+      - recreate-retarget-while-source-reports-ready
+      - recreate-roll-narrows-three-worker-gangs-and-widens-them-back
+      - recreate-rollback-restarts-drain
+      - recreate-teardown-outruns-deadline
+      - recreate-teardown-while-source-reports-ready
+      - recreate-waits-behind-a-move-past-its-own-deadline
+      - repair-retry-due-beside-a-recreate
+      - repair-retry-due-beside-a-retirement
+      - repair-retry-due-beside-a-scale-up-and-a-lost-pod
+      - repair-retry-due-beside-a-stopped-attempt-serving
+      - repair-retry-due-beside-a-surge
+      - repair-retry-due-beside-a-surge-drain
+      - repair-retry-due-beside-an-in-place-patch
+      - repair-retry-due-beside-the-push-record-in-backoff
+      - restart-followed-push-rollback-names-no-revision
+      - restart-gang-member-dies-during-rebuild
+      - restart-gang-member-never-ran-on-a-lost-node-readiness-waits
+      - restart-gang-rebuild-podgroup-signals-and-waits
+      - restart-gang-rebuild-refused-as-invalid
+      - restart-gang-width-grow
+      - restart-old-pod-stuck-terminating
+      - restart-parked-repair-admission-rejected-closes
+      - restart-parked-repair-close-on-loss
+      - restart-parked-repair-observations
+      - restart-parked-repair-pod-evicted-closes
+      - restart-parked-repair-terminal-closes
+      - restart-policy-flip-mid-repair-ignored
+      - restart-promoted-then-another-index-scaled-down
+      - restart-retarget-rollback-member-lost
+      - restart-rollback-waits-for-promote
+      - restart-unschedulable-grace-spans-node-sweep
+      - revert-at-surge-ready-replacement
+      - revert-midsurge-ready-replacement
+      - scale-up-under-a-canary-step-first-attempt-lost-is-rebuilt-on-the-stable-side
+      - scale-up-under-a-canary-step-first-attempt-lost-waits-on-the-held-stable-record
+      - scale-up-under-a-canary-step-joins-the-stable-side
+      - scale-up-under-a-canary-step-sizes-the-gang-for-the-stable-side
+      - scale-up-under-a-roll-first-attempt-lost-is-rebuilt-under-the-roll
+      - scale-up-under-a-roll-first-attempt-lost-waits-on-the-held-record
+      - scale-up-under-a-roll-stopped-rebuild-lost-is-rebuilt-under-the-roll
+      - stopped-attempt-down-gang-podgroup-deleted-then-terminating
+      - stopped-attempt-serving-while-a-retired-siblings-delete-goes-unobserved
+      - stopped-attempt-starts-again-when-a-sibling-promotes-on-its-revision
+      - strategy-edit-midsurge
+      - surge-abandon-replacement-gone-at-delete
+      - surge-abandon-resumed
+      - surge-abandon-superseded
+      - surge-abandon-then-resume
+      - surge-abandon-unserved-grace
+      - surge-beside-repair-drains-under-unavailable-budget
+      - surge-config-edits-then-replacement-recreate-refused
+      - surge-crashloop-bound
+      - surge-deadline
+      - surge-deadline-crash
+      - surge-deadline-late-ready
+      - surge-force-clock
+      - surge-force-clock-crash
+      - surge-force-clock-superseded
+      - surge-gang-source-podgroup-deleted
+      - surge-gang-source-width-shrink
+      - surge-partition-edit-midflight
+      - surge-replacement-create-raced
+      - surge-replacement-deadline-exceeded-reason-waits
+      - surge-replacement-succeeded-holds
+      - surge-replacement-terminal
+      - surge-replacement-terminating-then-lost
+      - surge-retry-builds-a-fresh-replacement
+      - surge-rollback-abandons-unready-replacement
+      - surge-source-and-knob-signals
+      - surge-source-lost-promote
+      - surge-source-lost-promote-superseded
+      - surge-source-observations-ignored
+      - surge-source-terminating-holds-step
+      - surge-source-terminating-then-lost
+      - surge-stale-cache-replacement-ready
+      - surge-stuck
+      - surge-stuck-crash
+      - surge-stuck-grace-shortened
+      - surge-stuck-late-ready
+      - surge-stuckgrace
+      - surge-stuckgrace-corrective
+      - surge-stuckgrace-crash
+      - surge-target-admission-rejected
+      - surge-target-evicted
+      - surge-target-gate-flaps-before-window
+      - surge-target-node-unreachable
+      - surge-target-queued
+      - surge-target-readiness-regressed
+      - surge-target-ready-crash
+      - surge-target-stuck-unserved
+      - surge-target-unknown-held
+      - surge-target-unknown-swept
+      - surge-teardown
+      - surge-teardown-crash
+      - surge-teardown-deadline
+      - surge-teardown-deadline-late-signals
+      - surge-unplaceable-past-grace-retired
+      - surgedrain-corrective-then-replacement-lost
+      - surgedrain-deadline
+      - surgedrain-deadline-replacement-lost
+      - surgedrain-edits-and-terminating-replacement
+      - surgedrain-edits-requests-and-config
+      - surgedrain-force-clock
+      - surgedrain-force-clock-replacement-lost
+      - surgedrain-gang-complete
+      - surgedrain-gang-source-width-grow
+      - surgedrain-gang-source-width-shrink
+      - surgedrain-pod-observations-ignored
+      - surgedrain-promote-then-replacement-lost
+      - surgedrain-recreated-replacement-signals
+      - surgedrain-replacement-crashloop-escalates
+      - surgedrain-replacement-deadline-exceeded-reason-waits
+      - surgedrain-replacement-down-past-grace-when-the-crash-loop-is-reported
+      - surgedrain-replacement-lost-recreated
+      - surgedrain-replacement-lost-rollback
+      - surgedrain-replacement-lost-rollback-fresh-start
+      - surgedrain-replacement-succeeded
+      - surgedrain-rollback-finishes-cycle
+      - surgedrain-rollback-pin-then-replacement-lost
+      - surgedrain-rollback-then-replacement-lost
+      - surgedrain-source-gone-at-delete
+      - surgedrain-source-kept-until-the-replacement-is-listed-again
+      - surgedrain-source-uid-rotated
+      - surgedrain-spec-ignored-source-kept-until-the-replacement-is-listed
+      - surgedrain-stale-cache-source-drained
+      - surgedrain-stuck
+      - surgedrain-stuck-replacement-lost
+      - surgedrain-stuckgrace
+      - surgedrain-stuckgrace-replacement-lost
+      - surgedrain-teardown
+      - surgedrain-teardown-deadline-late-signals
+      - surgedrain-teardown-deadline-then-replacement-lost
+      - surgedrain-terminating-replacement-holds-promote
+      - switch-recreate-surge-ceiling
+      - three-gangs-push-one-held-then-retired-the-record-is-removed
+      - two-engines-surge-the-second-source-serves-until-its-replacement-is-listed
+      - two-gangs-one-broken-by-config-key-missing-cause-removed-after-the-scale-up-to-three
+      - two-gangs-one-broken-by-config-key-missing-scaled-up-to-three-new-instance-waits-on-the-key
+      - two-gangs-one-broken-by-crash-after-ready-cause-removed-after-the-scale-up-to-three
+      - two-gangs-one-broken-by-crash-after-ready-policy-none-scaled-up-to-three
+      - two-gangs-one-broken-by-crash-after-ready-recreate-on-restart-scaled-up-to-three
+      - two-gangs-one-broken-by-crash-at-start-cause-removed-after-the-scale-up-to-three
+      - two-gangs-one-broken-by-crash-at-start-policy-none-scaled-up-to-three
+      - two-gangs-one-broken-by-crash-at-start-recreate-on-restart-scaled-up-to-three
+      - two-gangs-one-broken-by-image-cannot-be-pulled-cause-removed-after-the-scale-up-to-three
+      - two-gangs-one-broken-by-image-cannot-be-pulled-policy-none-scaled-up-to-three
+      - two-gangs-one-broken-by-image-cannot-be-pulled-recreate-on-restart-scaled-up-to-three
+      - two-gangs-one-broken-by-readiness-lost-cause-removed-after-the-scale-up-to-three
+      - two-gangs-one-broken-by-readiness-lost-policy-none-scaled-up-to-three
+      - two-gangs-scaled-up-to-eight
+      - two-gangs-scaled-up-to-four
+      - two-gangs-scaled-up-to-three
+      - two-gangs-scaled-up-to-three-every-status-write-refused-once
+      - two-gangs-scaled-up-to-three-new-pod-unplaceable-to-the-end
+      - two-gangs-scaled-up-to-three-new-pod-unplaceable-until-the-taint-is-removed
+      - two-gangs-scaled-up-to-three-under-a-full-quota-until-it-is-raised
+      - two-instances-scaled-up-to-four
+  - class: "I4/podcount-differs[Delete/Drain]"
+    means: "the delete pass removed the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - delete-force-clock-gang-worker-while-the-leader-drains
+      - delete-force-clock-migrate-request
+      - delete-force-clock-then-scale-up
+      - delete-force-clock-then-teardown-deadline
+      - delete-force-gang-worker-overdue-when-its-kubelet-vanishes
+      - delete-force-migrate-request
+      - delete-force-then-scale-up
+      - delete-force-then-teardown-deadline
+      - idle-creating-answers-armed
+      - idle-creating-reaped-as-the-leftover-pod-is-swept
+  - class: "I4/podcount-differs[Failed]"
+    means: "a member was rebuilt or a leftover pod removed from a Failed row this pass; the published count trails by one pass"
+    scenarios:
+      - failed-create-observations-and-edits
+      - gang-draindeadline-held-rebuild-member-refused
+      - gang-draindeadline-rebuilt-member-admitted
+      - gang-draindeadline-rebuilt-member-refused
+      - gang-draindeadline-replacement-member-leaving-rebuilt
+      - gang-draindeadline-replacement-member-lost-rebuilt
+      - gang-draindeadline-source-node-deleted-freed-at-once
+      - gang-draindeadline-source-stuck-terminating
+      - gang-failed-api-refusals
+      - gang-target-deadline-with-member-loss
+      - gang-target-failed-verdict-admission-rejected
+      - gang-target-failed-verdict-api-answers
+      - gang-target-failed-verdict-member-lost-refilled
+      - gang-target-failed-verdict-member-terminal
+      - parked-down-force-delete
+      - recreate-gang-conflict-failed-timers
+      - surgedrain-deadline-replacement-lost
+      - surgedrain-replacement-lost-at-the-deadline
+      - surgedrain-stuck-replacement-lost
+      - surgedrain-stuckgrace-replacement-lost
+  - class: "I4/podcount-differs[Migrate/SurgeTarget]"
+    means: "the migration created its surge pod this pass; the published count trails by one pass"
+    scenarios:
+      - T-migrate-complete
+      - T-migrate-force-delete
+      - T-ready-migrate
+      - create-migrate-request-waits
+      - eight-gangs-move-one-off-its-node
+      - eight-gangs-move-one-off-its-node-under-mode-surge
+      - eight-instances-move-one-off-its-node
+      - eight-instances-move-one-off-its-node-under-mode-surge
+      - eight-instances-move-one-whose-old-pod-leaves-two-seconds-later
+      - eight-instances-move-one-whose-old-pod-outstays-one-requeue
+      - eight-instances-move-the-third-off-its-node
+      - eight-instances-two-moves-requested-at-once
+      - four-instances-in-place-one-at-a-time-move-requested-as-the-push-lands
+      - four-instances-in-place-one-at-a-time-move-requested-at-the-first-new-pod
+      - four-instances-in-place-one-at-a-time-move-requested-at-the-last-old-instance
+      - four-instances-in-place-one-at-a-time-pushed-as-the-move-drains-its-source
+      - four-instances-in-place-one-at-a-time-pushed-as-the-move-is-accepted
+      - four-instances-in-place-one-at-a-time-pushed-as-the-move-replacement-starts
+      - four-instances-one-moved-off-its-node-every-status-write-refused-once
+      - four-instances-recreate-one-at-a-time-move-requested-after-the-last-pod-is-created
+      - four-instances-recreate-one-at-a-time-move-requested-as-the-push-lands
+      - four-instances-recreate-one-at-a-time-move-requested-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-pushed-as-the-move-drains-its-source
+      - four-instances-recreate-one-at-a-time-pushed-as-the-move-is-accepted
+      - four-instances-recreate-one-at-a-time-pushed-as-the-move-replacement-starts
+      - four-instances-surge-one-at-a-time-move-requested-as-the-push-lands
+      - four-instances-surge-one-at-a-time-move-requested-at-the-first-new-pod
+      - four-instances-surge-one-at-a-time-move-requested-at-the-last-old-instance
+      - four-instances-surge-one-at-a-time-pushed-as-the-move-drains-its-source
+      - four-instances-surge-one-at-a-time-pushed-as-the-move-is-accepted
+      - four-instances-surge-one-at-a-time-pushed-as-the-move-replacement-starts
+      - four-instances-surge-two-at-a-time-move-requested-as-the-push-lands
+      - four-instances-surge-two-at-a-time-move-requested-at-the-first-new-pod
+      - four-instances-surge-two-at-a-time-pushed-as-the-move-drains-its-source
+      - four-instances-surge-two-at-a-time-pushed-as-the-move-is-accepted
+      - four-instances-surge-two-at-a-time-pushed-as-the-move-replacement-starts
+      - gang-move-leader-gone-after-10s-no-warning-on-the-first-move
+      - gang-move-leader-gone-second-move-waits-for-the-workers
+      - gang-move-leader-gone-three-moves-allowed-second-move-still-waits
+      - idle-creating-answers-armed
+      - idle-creating-frozen-reap
+      - idle-creating-gang-podgroup-deleted
+      - idle-creating-gang-podgroup-terminating
+      - idle-creating-inside-the-count-when-a-retry-comes-due
+      - idle-creating-left-pod-dies
+      - idle-creating-left-pod-evicted
+      - idle-creating-left-pod-gone
+      - idle-creating-left-pod-leaving
+      - idle-creating-left-pod-refused
+      - idle-creating-left-pod-regresses
+      - idle-creating-left-pod-running-observations
+      - idle-creating-left-pod-swept
+      - idle-creating-left-pod-unbound-observations
+      - idle-creating-left-pod-unknown
+      - idle-creating-left-pod-wedged
+      - idle-creating-migrate-request
+      - idle-creating-paused-reap
+      - idle-creating-reaped-as-the-leftover-pod-is-swept
+      - idle-creating-reaped-as-the-leftover-pod-runs-unready
+      - idle-creating-reaped-on-resync
+      - idle-creating-reaped-with-the-window-open
+      - idle-creating-replicas-down
+      - idle-creating-scaled-into-the-plan
+      - idle-creating-scaled-into-the-plan-with-a-serving-pod
+      - idle-creating-spec-edits
+      - idle-creating-teardown
+      - idle-creating-teardown-deadline
+      - idle-creating-teardown-deadline-observed-again
+      - idle-creating-template-moves
+      - idle-creating-window-and-controller
+      - idle-empty-migrate-target-after
+      - idle-empty-migrate-target-with-due-block
+      - inplace-attempt-edits-requests-and-config
+      - manager-restart-held-move-deadline-elapses-during-the-lease-wait
+      - manager-restart-move-in-flight
+      - manager-restart-move-requested-while-the-instance-is-created
+      - migrate-deadline-expired
+      - migrate-deadline-restore
+      - migrate-deadline-source-lost-at-expiry
+      - migrate-deadline-unhealthy-source-pod-lost
+      - migrate-gang-surge-pending-width-grow
+      - migrate-gang-surge-pending-width-shrink
+      - migrate-gang-target-grace-failed-podgroup-and-width
+      - migrate-surge-create-collides
+      - migrate-surge-pending-admission-rejected
+      - migrate-surge-pending-gang-podgroup-deleted
+      - migrate-surge-pending-gate-and-admission
+      - migrate-surge-pending-identity-and-nodes
+      - migrate-surge-pending-mode-never
+      - migrate-surge-pending-observations
+      - migrate-surge-pending-observations-and-refusals
+      - migrate-surge-pending-pause-resume
+      - migrate-surge-pending-plan-edits
+      - migrate-surge-pending-readiness-regressions
+      - migrate-surge-pending-retarget-rendered-from-runtime
+      - migrate-surge-pending-rollback-waits
+      - migrate-surge-pending-source-pod-lost
+      - migrate-surge-pending-source-podgroup-deleted
+      - migrate-surge-pending-spec-edits-wait
+      - migrate-surge-pending-stuck-surge-left
+      - migrate-surge-pending-stuck-surge-swept
+      - migrate-surge-pending-surge-evicted
+      - migrate-surge-pending-surge-pod-churn
+      - migrate-surge-pending-teardown-outruns-deadline
+      - migrate-surge-pending-vanished-pod
+      - migrate-surge-pending-width-grow
+      - migrate-surge-pending-width-shrink
+      - migrate-surge-wedged
+      - migrate-target-grace-failed-deadline-observed-twice
+      - migrate-target-grace-failed-edits-and-refusals
+      - migrate-target-grace-failed-force-delete
+      - migrate-target-grace-failed-gang-one-member-bound-the-other-unplaced
+      - migrate-target-grace-failed-gang-serving-member-while-the-rebuilt-worker-waits
+      - migrate-target-grace-failed-gang-surge-placed-member-by-member
+      - migrate-target-grace-failed-lifecycle-observations
+      - migrate-target-grace-failed-mode-never
+      - migrate-target-grace-failed-operation-deadline
+      - migrate-target-grace-failed-pause-expiry
+      - migrate-target-grace-failed-pod-observations
+      - migrate-target-grace-failed-rollback-pin
+      - migrate-target-grace-failed-scale-down
+      - migrate-target-grace-failed-second-request-waits
+      - migrate-target-grace-failed-source-pod-lost
+      - migrate-target-grace-failed-source-unknown-status-conflict
+      - migrate-target-grace-failed-spec-edits-wait
+      - migrate-target-grace-failed-surge-placed-after-all-completes
+      - migrate-target-grace-failed-surge-placed-and-ready-in-one-observation
+      - migrate-target-grace-failed-surge-pod-cannot-pull-after-placement
+      - migrate-target-grace-failed-surge-pod-evicted-as-it-lands
+      - migrate-target-grace-failed-surge-pod-refused-as-it-lands
+      - migrate-target-grace-failed-teardown
+      - migrate-target-grace-failed-teardown-outruns-deadline
+      - migrate-target-grace-failed-terminal-own-pod
+      - migrate-target-grace-failed-then-teardown-and-the-deadline
+      - migrate-target-grace-failed-unplaced-pod-churn
+      - migrate-teardown
+      - migrate-teardown-outruns-deadline
+      - move-deadline-due-beside-a-recreate
+      - move-deadline-due-beside-a-repair-and-a-scale-up
+      - move-deadline-due-beside-a-stopped-attempt
+      - move-deadline-due-beside-a-stopped-repair
+      - move-deadline-due-beside-a-surge
+      - move-deadline-due-beside-a-surge-drain
+      - move-deadline-due-beside-an-in-place-patch
+      - move-deadline-due-while-a-push-waits-for-the-move
+      - move-during-a-roll-follows-the-roll-target
+      - move-of-a-held-instance-hands-its-hold-to-the-next-instance
+      - move-requested-under-its-own-surge-moves-it-when-the-replacement-lands-on-the-same-node
+      - move-retries-a-destination-that-never-served
+      - move-waiting-on-a-lost-kubelet-with-a-second-instance-on-the-node-beside-a-push
+      - move-waiting-on-a-lost-kubelet-yields-to-a-push-and-a-scale-up
+      - move-waiting-on-its-source-teardown-keeps-its-replacement-row-creating
+      - move-waits-named-behind-the-rolls-surges-and-starts-with-a-fresh-window
+      - ready-move-source-lost-beside-its-replacement-holds-the-roll
+      - ready-move-waiting-on-a-lost-kubelet-beside-a-rebuild-holds-the-roll
+      - ready-podless-under-a-pause-when-a-move-expires
+      - recreate-waits-behind-a-move-past-its-own-deadline
+      - restart-migrate-request-waits
+      - two-gangs-in-place-one-at-a-time-move-requested-after-the-last-gang-is-created
+      - two-gangs-in-place-one-at-a-time-move-requested-as-the-push-lands
+      - two-gangs-in-place-one-at-a-time-move-requested-at-the-first-new-pod
+      - two-gangs-in-place-one-at-a-time-pushed-as-the-move-drains-its-source
+      - two-gangs-in-place-one-at-a-time-pushed-as-the-move-is-accepted
+      - two-gangs-in-place-one-at-a-time-pushed-as-the-move-replacement-starts
+      - two-gangs-moved-a-replacement-worker-listed-a-minute-before-it-is-ready
+      - two-gangs-moved-the-node-under-a-replacement-worker-stops-before-the-worker-is-ready
+      - two-gangs-moved-under-a-thirty-second-window-a-replacement-worker-listed-a-minute-before-it-is-ready
+      - two-gangs-one-moved-off-its-node-every-status-write-refused-once
+      - two-gangs-recreate-one-at-a-time-move-requested-after-the-last-gang-is-created
+      - two-gangs-recreate-one-at-a-time-move-requested-as-the-push-lands
+      - two-gangs-recreate-one-at-a-time-move-requested-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-pushed-as-the-move-drains-its-source
+      - two-gangs-recreate-one-at-a-time-pushed-as-the-move-is-accepted
+      - two-gangs-recreate-one-at-a-time-pushed-as-the-move-replacement-starts
+      - two-gangs-surge-one-at-a-time-move-requested-as-the-push-lands
+      - two-gangs-surge-one-at-a-time-move-requested-at-the-first-new-pod
+      - two-gangs-surge-one-at-a-time-move-requested-at-the-last-old-gang
+      - two-gangs-surge-one-at-a-time-pushed-as-the-move-drains-its-source
+      - two-gangs-surge-one-at-a-time-pushed-as-the-move-is-accepted
+      - two-gangs-surge-one-at-a-time-pushed-as-the-move-replacement-starts
+  - class: "I4/podcount-differs[Pending]"
+    means: "the sweep removed a leftover pod of a row moved off Ready this pass; the published count trails by one pass"
+    scenarios:
+      - idle-pending-stuck-pod-swept
+  - class: "I4/podcount-differs[Ready]"
+    means: "the create pass force-deleted a Ready row's pod on a lost node this pass; the published count trails by one pass"
+    scenarios:
+      - ready-node-lost-freed-while-another-repair-waits
+      - ready-node-lost-under-a-pause-freed-rebuilt-at-unpause
+  - class: "I4/podcount-differs[Restart/Drain]"
+    means: "the restart deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - T-restart-ready
+      - create-failed-rests-as-a-siblings-repair-delete-goes-unobserved
+      - eight-engines-repair-during-an-annotation-rollout
+      - failed-gang-before-the-push-is-replaced-with-no-gate-asked
+      - failed-gang-before-the-push-surges-while-the-gate-holds-every-start
+      - failed-repair-rearm
+      - failed-repair-resume
+      - failed-repair-retry-owed-forty-five-seconds-before-the-pass-runs
+      - failed-repair-waits-on-workload
+      - four-instances-one-broken-by-config-key-missing-scaled-down-to-three
+      - four-instances-one-broken-by-config-key-missing-scaled-up-to-five-new-instance-waits-on-the-key
+      - four-instances-one-broken-by-crash-after-ready-policy-none-scaled-up-to-five
+      - four-instances-one-broken-by-crash-after-ready-recreate-on-restart-scaled-up-to-five
+      - four-instances-one-broken-by-crash-at-start-policy-none-scaled-up-to-five
+      - four-instances-one-broken-by-crash-at-start-recreate-on-restart-scaled-up-to-five
+      - four-instances-one-broken-by-image-cannot-be-pulled-policy-none-scaled-up-to-five
+      - four-instances-one-broken-by-image-cannot-be-pulled-recreate-on-restart-scaled-up-to-five
+      - fresh-start-waits-while-repairs-consume-the-pass
+      - gang-canary-partition-at-ten-percent-worker-lost-on-a-held-gang
+      - gang-cleanup-source-placement-reports-ignored
+      - gang-failed-pair-source-placement-reports-ignored
+      - gang-leader-exit-and-refused-worker-seen-together-keep-the-exit
+      - gang-rebuilt-after-its-leader-exits-keeps-the-exit-when-a-worker-is-refused
+      - gang-repair-retry-due-beside-a-failed-gang-surge
+      - gang-repair-retry-due-beside-a-gang-surge
+      - gang-restart-leader-gone-both-graces-set-no-second-delete
+      - gang-restart-leader-gone-workers-on-the-leader-gone-grace
+      - gang-restart-leader-gone-workers-on-the-restart-grace
+      - gang-surge-failed-sibling-serves-target
+      - gang-surge-source-placement-reports-ignored
+      - gang-surge-wedged-after-repair
+      - gang-wide-no-budget-worker-lost-at-rest-then-a-push-takes-all-three
+      - held-crash-load-move
+      - held-crash-policy-flip-fix-after-rebuild
+      - held-crash-policy-flip-fix-before-rebuild
+      - held-crashloop-corrected-push-rebuilds-the-unreachable-gang-first
+      - held-gang-crash-at-start-repaired-then-rolled
+      - held-instance-repair-unplaceable-past-the-grace-resumes-under-recreate-on-restart
+      - idle-pending-pod-refused
+      - idle-ready-node-lost-at-loss
+      - idle-ready-pod-refused-rebuilds
+      - idle-ready-quota-waits-for-repair
+      - inplace-from-failed-repair-pod-bound-late
+      - manager-restart-crash-loop-inside-the-grace
+      - manager-restart-crash-loop-repair-open
+      - manager-restart-crash-loop-repair-waits-for-its-retry
+      - manager-restart-under-a-pause-while-a-repair-waits-for-its-retry
+      - migrate-held-gang-freed-index-rejected
+      - move-deadline-due-beside-a-repair-and-a-scale-up
+      - move-deadline-due-beside-a-stopped-repair
+      - parked-down-member-lost-rearms
+      - parked-serving-worker-lost-rearms
+      - pending-gang-member-dies-before-ready-rebuilt
+      - pending-gang-short-of-a-member-while-the-block-runs
+      - pending-leftover-pod-lost-rebuilt-at-its-revision
+      - pending-row-under-a-pause-of-repairs-rebuilt-at-the-unpause-while-the-block-runs
+      - ready-freeze-demote-then-restart
+      - ready-node-deleted-freed-and-rebuilt-at-once
+      - ready-node-lost-freed-while-another-repair-waits
+      - ready-once-recreated-with-no-revision-holds-the-roll
+      - ready-only-pod-lost-under-a-held-roll-repaired-on-its-revision
+      - ready-pod-deleted-restart
+      - ready-podless-twice-under-the-restart-policy
+      - ready-podless-under-a-pause-of-repairs-when-a-repairs-retry-comes-due
+      - ready-restart-attempt-set-dies-after-a-sibling-count
+      - ready-restart-exit-then-wait-rebuilt-set-counts
+      - ready-restart-no-window-rebuilt-set-deaths-count
+      - ready-restart-policy-rebuild-dies-under-the-open-attempt
+      - ready-restart-unpublished-exit-rebuilt-set-counts
+      - ready-stuck-pod-lost-at-the-stamp
+      - ready-stuckgrace-pod-lost-at-the-stamp
+      - repair-retry-due-beside-a-recreate
+      - repair-retry-due-beside-a-retirement
+      - repair-retry-due-beside-a-scale-up-and-a-lost-pod
+      - repair-retry-due-beside-a-stopped-attempt-serving
+      - repair-retry-due-beside-a-surge
+      - repair-retry-due-beside-a-surge-drain
+      - repair-retry-due-beside-an-in-place-patch
+      - repair-retry-due-beside-the-push-record-in-backoff
+      - restart-config-key-missing-short-deadlines
+      - restart-deadline
+      - restart-deadline-repeats-nothing
+      - restart-drain-waits-on-old-pod
+      - restart-failed-repair-corrective-rendered-from-runtime
+      - restart-followed-push-rollback-names-no-revision
+      - restart-gang-member-dies-during-rebuild
+      - restart-gang-member-never-ran-on-a-lost-node-readiness-waits
+      - restart-gang-rebuild-podgroup-signals-and-waits
+      - restart-gang-rebuild-refused-as-invalid
+      - restart-gang-shrink-after-rebuild
+      - restart-gang-width-grow
+      - restart-held-after-its-first-create-finishes-the-gang
+      - restart-held-before-its-first-create-canary-step-then-corrected-push
+      - restart-held-before-its-first-create-gang
+      - restart-held-repair-edits-and-requests
+      - restart-held-repair-gang-width-grow-under-recreate
+      - restart-held-repair-retried-then-the-drained-pod-dies
+      - restart-migrate-request-waits
+      - restart-parked-repair-admission-rejected-closes
+      - restart-parked-repair-close-on-loss
+      - restart-parked-repair-corrective-inplace
+      - restart-parked-repair-corrective-roll
+      - restart-parked-repair-corrective-surge
+      - restart-parked-repair-gang-member-lost
+      - restart-parked-repair-gang-shrink
+      - restart-parked-repair-gang-width-grow
+      - restart-parked-repair-member-evicted-rearms
+      - restart-parked-repair-minready-window
+      - restart-parked-repair-observations
+      - restart-parked-repair-pause-and-unpause
+      - restart-parked-repair-pod-evicted-closes
+      - restart-parked-repair-promote-conflict
+      - restart-parked-repair-rearm-meets-answers
+      - restart-parked-repair-rearm-meets-quota
+      - restart-parked-repair-resume-steps
+      - restart-parked-repair-rollback-roll
+      - restart-parked-repair-scaledown
+      - restart-parked-repair-stuck-pod-swept-rebuilds
+      - restart-parked-repair-teardown
+      - restart-parked-repair-teardown-deadline
+      - restart-parked-repair-terminal-closes
+      - restart-policy-flip-mid-repair-ignored
+      - restart-promote-deadline-race
+      - restart-promoted-row-ignores-late-signals
+      - restart-promoted-then-another-index-scaled-down
+      - restart-promoted-then-scaled-down
+      - restart-rebuild-create-raced
+      - restart-rebuild-ignores-edits
+      - restart-rebuilt-on-a-dropped-revision-is-rebuilt-at-the-fix
+      - restart-rebuilt-pod-admission-rejected
+      - restart-rebuilt-pod-never-ran-on-a-lost-node-rebuilt-elsewhere
+      - restart-rebuilt-pod-never-ready
+      - restart-rebuilt-pod-readiness-regresses
+      - restart-rebuilt-pod-ready-at-deadline
+      - restart-rebuilt-pod-running-not-ready
+      - restart-rebuilt-pod-signals-ignored
+      - restart-recycle-terminal
+      - restart-repeats-after-promote
+      - restart-resumed-from-status
+      - restart-retarget
+      - restart-retarget-rendered-from-runtime
+      - restart-retarget-rollback-member-lost
+      - restart-rollback-waits-for-promote
+      - restart-running-not-ready-to-deadline
+      - restart-scaledown
+      - restart-scaledown-then-teardown
+      - restart-strategy-edit-ignored
+      - restart-stuck
+      - restart-stuck-grace-shortened
+      - restart-stuckgrace
+      - restart-teardown
+      - restart-teardown-deadline
+      - restart-teardown-with-readiness
+      - restart-unschedulable-grace-spans-node-sweep
+      - restart-wedge-stamp-repeats-nothing
+      - surge-beside-repair-drains-under-unavailable-budget
+      - two-gangs-one-broken-by-config-key-missing-scaled-down-to-one
+      - two-gangs-one-broken-by-config-key-missing-scaled-up-to-three-new-instance-waits-on-the-key
+      - two-gangs-one-broken-by-crash-after-ready-policy-none-scaled-up-to-three
+      - two-gangs-one-broken-by-crash-after-ready-recreate-on-restart-scaled-up-to-three
+      - two-gangs-one-broken-by-crash-at-start-policy-none-scaled-up-to-three
+      - two-gangs-one-broken-by-crash-at-start-recreate-on-restart-scaled-up-to-three
+      - two-gangs-one-broken-by-image-cannot-be-pulled-policy-none-scaled-up-to-three
+      - two-gangs-one-broken-by-image-cannot-be-pulled-recreate-on-restart-scaled-up-to-three
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - T-ready-recreate
+      - create-failed-corrective-then-a-second-edit
+      - create-failed-name-freed
+      - create-failed-rollback-target-rolls-then-clears
+      - create-rollback-at-promote
+      - create-rollback-retires-pinned-attempt
+      - decode-side-recreate-gang-scaled-to-one-keeps-the-last-serving-gang
+      - decode-side-recreate-one-at-a-time-fast-replacement
+      - drain-force-clock
+      - drain-stale-cache-source-gone
+      - drain-stuck
+      - drain-stuckgrace
+      - eight-gangs-of-three-plain-push-recreate-two-at-a-time
+      - eight-gangs-partition-two-push-recreate-one-at-a-time
+      - eight-gangs-plain-push-in-place-only-rebuilds-each-gang
+      - eight-instances-env-edit-under-in-place-rebuilds-three-at-a-time
+      - eight-instances-partition-two-push-recreate-one-at-a-time
+      - eight-instances-plain-push-recreate-a-quarter-at-a-time
+      - eight-instances-plain-push-recreate-all-at-once
+      - eight-instances-plain-push-recreate-half-at-a-time
+      - eight-instances-plain-push-recreate-one-at-a-time
+      - eight-instances-plain-push-recreate-three-at-a-time
+      - eight-instances-plain-push-recreate-two-at-a-time
+      - failed-corrective-recreate
+      - failed-idle-parked-replacement
+      - failed-retry-recreate
+      - failed-retry-recreate-never-promoted
+      - failed-rollback-gang-cleanup
+      - four-gangs-plain-push-in-place-rebuilds-each-gang
+      - four-gangs-plain-push-recreate-one-at-a-time
+      - four-instances-cpu-request-edit-recreate-one-at-a-time
+      - four-instances-cpu-request-edit-under-in-place-rebuilds-one-at-a-time
+      - four-instances-memory-request-edit-under-in-place-rebuilds-one-at-a-time
+      - four-instances-one-failed-update-held-by-the-partition
+      - four-instances-plain-push-recreate-one-at-a-time
+      - four-instances-push-one-held-then-retired-the-record-is-removed
+      - four-instances-recreate-one-at-a-time-move-requested-after-the-last-pod-is-created
+      - four-instances-recreate-one-at-a-time-move-requested-as-the-push-lands
+      - four-instances-recreate-one-at-a-time-move-requested-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-move-requested-at-the-last-old-instance
+      - four-instances-recreate-one-at-a-time-pushed-as-the-move-drains-its-source
+      - four-instances-recreate-one-at-a-time-pushed-as-the-move-is-accepted
+      - four-instances-recreate-one-at-a-time-pushed-as-the-move-replacement-starts
+      - four-instances-surge-push-switched-to-recreate-every-write-refused-once
+      - fresh-start-waits-while-repairs-consume-the-pass
+      - gang-canary-partition-at-ten-percent-worker-lost-on-a-held-gang
+      - gang-failed-strategy-edit-recreates-the-source
+      - gang-inplace-eleven-gangs-max-unavailable-thirty-four-percent
+      - gang-inplace-eleven-gangs-max-unavailable-twenty-five-percent
+      - gang-inplace-five-gangs-max-unavailable-fifty-percent
+      - gang-inplace-five-gangs-max-unavailable-ten-percent
+      - gang-inplace-seven-gangs-max-unavailable-fifty-percent
+      - gang-inplace-seven-gangs-max-unavailable-ten-percent
+      - gang-inplace-seven-gangs-max-unavailable-thirty-four-percent
+      - gang-inplace-seven-gangs-max-unavailable-twenty-five-percent
+      - gang-inplace-thirteen-gangs-max-unavailable-fifty-percent
+      - gang-inplace-thirteen-gangs-max-unavailable-ten-percent
+      - gang-inplace-three-gangs-max-unavailable-thirty-four-percent
+      - gang-recreate-at-full-budget-twenty-five-gangs-with-a-rebuilt-leader-lost
+      - gang-recreate-eleven-gangs-max-unavailable-fifty-percent
+      - gang-recreate-five-gangs-max-unavailable-thirty-four-percent
+      - gang-recreate-nine-gangs-max-unavailable-ten-percent
+      - gang-recreate-nine-gangs-max-unavailable-twenty-five-percent
+      - gang-recreate-push-leader-gone-after-60s-workers-get-about-2s
+      - gang-recreate-push-leader-gone-workers-keep-their-grace
+      - gang-recreate-push-leader-gone-workers-on-the-leader-gone-grace
+      - gang-recreate-pushed-back-at-drain-unplaceable-past-grace-rebuilt
+      - gang-recreate-seven-gangs-max-unavailable-fifty-percent
+      - gang-recreate-seven-gangs-max-unavailable-ten-percent
+      - gang-recreate-thirteen-gangs-max-unavailable-thirty-four-percent
+      - gang-recreate-three-gangs-max-unavailable-twenty-five-percent
+      - gang-surge-failed-strategy-edit-answers-to-the-budget
+      - gang-wide-no-budget-worker-lost-at-rest-then-a-push-takes-all-three
+      - grouped-sixteen-recreate-max-unavailable-one-to-twenty-five-percent-at-the-first-new-pod
+      - grouped-sixteen-recreate-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands
+      - grouped-twenty-four-recreate-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands
+      - held-attempt-down-then-still-running-unready
+      - held-attempt-edits-and-requests
+      - held-attempt-serving-under-a-partition-loses-its-pod-rebuilt-on-its-revision
+      - held-attempt-under-a-partition-loses-its-pod-rebuilt-on-its-revision
+      - held-crashloop-corrected-push-rebuilds-the-unreachable-gang-first
+      - held-crashloop-corrective-recreate
+      - held-instance-released-before-its-rebuild-is-placed-goes-to-the-roll
+      - idle-creating-inside-the-count-when-a-retry-comes-due
+      - idle-ready-gang-width-grow-recreates
+      - idle-ready-gang-width-shrink-recreates
+      - idle-ready-rollback-inplace-with-loss
+      - idle-ready-rollback-recreate-with-loss
+      - idle-ready-rollback-recreate-with-revision
+      - inplace-dark-recreate
+      - inplace-force-clock
+      - inplace-force-clock-while-ready-reported
+      - inplace-force-clock-with-edits
+      - inplace-patch-meets-not-found
+      - inplace-patched-pod-admission-rejected
+      - inplace-patched-pod-evicted
+      - inplace-patched-pod-terminal
+      - inplace-patched-pod-terminating
+      - inplace-podlost-recreate
+      - manager-restart-create-cannot-pull-then-fixed
+      - manager-restart-recreate-draining
+      - manager-restart-recreate-held
+      - manager-restart-recreate-idle
+      - manager-restart-recreate-last-instance
+      - manager-restart-recreate-partition
+      - manager-restart-recreate-rotating
+      - manager-restart-recreate-settling
+      - manager-restart-scale-up-instance-cannot-be-placed
+      - move-deadline-due-beside-a-recreate
+      - move-deadline-due-beside-a-stopped-attempt
+      - move-during-a-roll-follows-the-roll-target
+      - move-of-a-held-instance-hands-its-hold-to-the-next-instance
+      - move-of-an-instance-the-roll-rebuilt-elsewhere-is-complete
+      - move-retries-a-destination-that-never-served
+      - one-engine-recreate-a-larger-memory-request
+      - one-gang-plain-push-in-place-rebuilds-the-gang
+      - one-gang-plain-push-recreate
+      - parked-corrective-recreate
+      - parked-create-refusals-wait
+      - parked-down-corrective-recreate
+      - parked-down-force-delete
+      - parked-down-gang-shrink-and-podgroup
+      - parked-down-gang-width-grow
+      - parked-down-held-by-partition-set-exits-recycles
+      - parked-down-member-lost-rearms
+      - parked-down-pod-churn-ignored
+      - parked-down-pod-leaving
+      - parked-down-retry-recreate
+      - parked-down-scaledown
+      - parked-down-serves-again
+      - parked-down-set-exits-under-held-ladder-stands
+      - parked-down-set-exits-waits-for-the-ladder
+      - parked-down-set-observations
+      - parked-down-set-refused-waits-for-the-ladder
+      - parked-down-spec-edits
+      - parked-down-teardown
+      - parked-down-teardown-deadline
+      - parked-down-write-conflict
+      - parked-gang-podgroup-events
+      - parked-gang-set-ready-not-promoted
+      - parked-gang-width-edits
+      - parked-gang-width-grow
+      - parked-leader-terminal
+      - parked-leader-terminating-fails-the-set
+      - parked-never-promoted-set-gone-retry-rebuilds
+      - parked-retry-recreate
+      - parked-scaledown
+      - parked-serving-create-refusals-wait
+      - parked-serving-pod-churn-ignored
+      - parked-serving-pod-deleted-fails-the-set
+      - parked-serving-pod-deleted-then-corrective-rebuilds
+      - parked-serving-pod-evicted-fails-the-set
+      - parked-serving-pod-exits-fails-the-set
+      - parked-serving-pod-refused-fails-the-set
+      - parked-serving-running-not-ready
+      - parked-serving-spec-and-config-edits
+      - parked-serving-teardown-deadline
+      - parked-serving-worker-lost-rearms
+      - parked-serving-write-conflict
+      - parked-set-observations-ignored
+      - parked-single-set-ready-not-promoted
+      - parked-spec-edits-ignored
+      - parked-teardown
+      - parked-worker-force-deleted
+      - parked-worker-lost-then-leader-backoff
+      - parked-wreckage-invalid
+      - pause-failed-recreate-parks
+      - prefill-side-recreate-gang-scaled-to-three-keeps-the-rebuild
+      - prefill-side-recreate-three-at-a-time-slow-replacement
+      - ready-crashloop-group-budget-of-two-admits-a-second-start
+      - ready-crashloop-holds-the-group-budget
+      - ready-crashloop-retarget-recreate
+      - ready-gang-short-of-member-rebuilt-beside-an-open-recreate-with-no-gate-asked
+      - ready-gang-short-of-member-rolls-under-group-budget
+      - ready-held-broken-instance-holds-the-split
+      - ready-move-source-lost-beside-its-replacement-holds-the-roll
+      - ready-no-anchor-crashloop-holds-the-roll
+      - ready-node-deleted-under-roll-replaced-at-once
+      - ready-once-recreated-with-no-revision-holds-the-roll
+      - ready-only-pod-lost-ahead-of-the-roll-replaced-under-group-budget
+      - ready-only-pod-lost-under-a-held-roll-refilled-on-its-revision
+      - ready-only-pod-lost-under-a-held-roll-repaired-on-its-revision
+      - ready-podless-a-pass-before-the-roll-is-refilled-first
+      - ready-podless-under-a-pause-of-repairs-rebuilt-beside-the-rolls-next-start
+      - ready-podless-under-a-pause-of-repairs-rebuilt-when-the-roll-resumes
+      - ready-podless-under-a-pause-rebuilt-when-the-roll-resumes
+      - ready-podless-under-a-pause-while-the-push-is-in-backoff
+      - ready-podless-under-a-push-that-never-serves-is-rebuilt-at-the-fix
+      - ready-podless-under-a-push-that-never-serves-is-rebuilt-at-the-fix-under-none
+      - ready-podless-when-the-roll-lands-under-a-budget-of-one
+      - ready-podless-when-the-roll-lands-under-the-restart-policy
+      - ready-podless-while-another-instance-is-rebuilt-by-the-roll
+      - ready-rollback-recreate
+      - ready-rolled-crash-hold
+      - ready-rolled-pod-refused-rebuilt-under-the-budget
+      - ready-scale-up-starting-spends-no-budget
+      - recreate-eleven-instances-max-unavailable-fifty-percent
+      - recreate-eleven-instances-max-unavailable-ten-percent
+      - recreate-eleven-instances-max-unavailable-thirty-four-percent
+      - recreate-eleven-instances-max-unavailable-twenty-five-percent
+      - recreate-five-instances-max-unavailable-fifty-percent
+      - recreate-five-instances-max-unavailable-ten-percent
+      - recreate-five-instances-max-unavailable-thirty-four-percent
+      - recreate-five-instances-max-unavailable-twenty-five-percent
+      - recreate-force-clock-while-source-reports-ready
+      - recreate-gang-conflict-failed-controller-observations
+      - recreate-gang-conflict-failed-corrective-revision
+      - recreate-gang-conflict-failed-corrective-then-a-second-edit
+      - recreate-gang-conflict-failed-drain-pod-not-found
+      - recreate-gang-conflict-failed-gate-and-admission
+      - recreate-gang-conflict-failed-member-lost-absorbed
+      - recreate-gang-conflict-failed-migrate-request-waits
+      - recreate-gang-conflict-failed-readiness-observations
+      - recreate-gang-conflict-failed-resync
+      - recreate-gang-conflict-failed-rollback-pin-redrives
+      - recreate-gang-conflict-failed-runner-observations
+      - recreate-gang-conflict-failed-spec-edits
+      - recreate-gang-conflict-failed-strategy-edit
+      - recreate-gang-conflict-failed-teardown
+      - recreate-gang-conflict-failed-teardown-outruns-deadline
+      - recreate-gang-conflict-failed-terminal-pods
+      - recreate-gang-conflict-failed-terminating-and-unknown
+      - recreate-gang-conflict-failed-timers
+      - recreate-gang-conflict-failed-wedged-evicted-lost
+      - recreate-gang-conflict-failed-width-and-group-recreated
+      - recreate-gang-conflict-failed-window-grace-and-quota
+      - recreate-gang-podgroup-deleted-and-widened
+      - recreate-gang-rebuild-width-shrink
+      - recreate-gang-sibling-grace-while-leader-ready
+      - recreate-gang-sibling-wedged-while-leader-ready
+      - recreate-gang-width-grow-sizes-the-group-for-the-rebuilt-set
+      - recreate-gang-width-shrink-sizes-the-group-for-the-rebuilt-set
+      - recreate-held-at-its-budget-rolled-back-to-the-starting-revision
+      - recreate-migrate-request-waits
+      - recreate-nine-instances-max-unavailable-fifty-percent
+      - recreate-nine-instances-max-unavailable-ten-percent
+      - recreate-nine-instances-max-unavailable-thirty-four-percent
+      - recreate-nine-instances-max-unavailable-twenty-five-percent
+      - recreate-rebuild-apiserver-answers
+      - recreate-rebuild-eviction-and-uid-rotation
+      - recreate-rebuild-gate-and-edits
+      - recreate-rebuild-observations
+      - recreate-rebuild-refused-as-invalid
+      - recreate-rebuilt-pod-deadline-exceeded-reason
+      - recreate-rebuilt-pod-never-ready-at-deadline
+      - recreate-rebuilt-pod-regression-and-window
+      - recreate-rebuilt-pod-terminal
+      - recreate-rebuilt-pod-unplaceable-and-edits
+      - recreate-resumed-from-status
+      - recreate-roll-narrows-three-worker-gangs-and-widens-them-back
+      - recreate-second-push-takes-the-oldest-revision-first
+      - recreate-seven-instances-max-unavailable-fifty-percent
+      - recreate-seven-instances-max-unavailable-ten-percent
+      - recreate-seven-instances-max-unavailable-thirty-four-percent
+      - recreate-seven-instances-max-unavailable-twenty-five-percent
+      - recreate-teardown-outruns-deadline
+      - recreate-thirteen-instances-max-unavailable-fifty-percent
+      - recreate-thirteen-instances-max-unavailable-ten-percent
+      - recreate-thirteen-instances-max-unavailable-thirty-four-percent
+      - recreate-thirteen-instances-max-unavailable-twenty-five-percent
+      - recreate-three-instances-max-unavailable-fifty-percent
+      - recreate-three-instances-max-unavailable-ten-percent
+      - recreate-three-instances-max-unavailable-thirty-four-percent
+      - recreate-three-instances-max-unavailable-twenty-five-percent
+      - recreate-waits-behind-a-move-past-its-own-deadline
+      - repair-retry-due-beside-a-recreate
+      - restart-failed-repair-corrective-rendered-from-runtime
+      - restart-followed-push-rollback-names-no-revision
+      - restart-held-before-its-first-create-canary-step-then-corrected-push
+      - restart-held-repair-gang-width-grow-under-recreate
+      - restart-parked-repair-corrective-roll
+      - restart-parked-repair-retry-roll
+      - restart-parked-repair-rollback-roll
+      - restart-retarget-rollback-member-lost
+      - restart-rollback-waits-for-promote
+      - retry-wait-serving-node-lost
+      - scale-up-under-a-canary-step-joins-the-stable-side
+      - scale-up-under-a-canary-step-sizes-the-gang-for-the-stable-side
+      - scale-up-under-a-roll-first-attempt-lost-is-rebuilt-under-the-roll
+      - scale-up-under-a-roll-stopped-rebuild-lost-is-rebuilt-under-the-roll
+      - six-instances-memory-request-edit-recreate-one-at-a-time
+      - six-instances-plain-push-recreate-one-at-a-time
+      - sixteen-recreate-max-unavailable-one-to-twenty-five-percent-as-the-push-lands
+      - sixteen-recreate-max-unavailable-one-to-twenty-five-percent-at-the-first-drain
+      - sixteen-recreate-max-unavailable-one-to-twenty-five-percent-at-the-first-new-pod
+      - sixteen-recreate-max-unavailable-one-to-twenty-five-percent-at-the-last-batch
+      - sixteen-recreate-max-unavailable-one-to-twenty-five-percent-while-the-first-canary-step-comes-up
+      - sixteen-recreate-max-unavailable-one-to-twenty-five-percent-while-the-revision-is-held
+      - sixteen-recreate-max-unavailable-one-to-twenty-five-percent-while-the-second-canary-step-serves
+      - sixteen-recreate-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands
+      - sixteen-recreate-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-drain
+      - sixteen-recreate-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-new-pod
+      - sixteen-recreate-max-unavailable-ten-percent-to-thirty-four-percent-while-the-first-canary-step-comes-up
+      - sixteen-recreate-max-unavailable-twenty-five-percent-to-one-as-the-push-lands
+      - sixteen-recreate-max-unavailable-twenty-five-percent-to-one-at-the-first-drain
+      - sixteen-recreate-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod
+      - sixteen-recreate-max-unavailable-twenty-five-percent-to-one-at-the-last-batch
+      - sixteen-recreate-max-unavailable-twenty-five-percent-to-one-while-the-first-canary-step-comes-up
+      - sixteen-recreate-max-unavailable-twenty-five-percent-to-one-while-the-revision-is-held
+      - sixteen-recreate-max-unavailable-twenty-five-percent-to-one-while-the-second-canary-step-serves
+      - sixteen-recreate-max-unavailable-two-to-one-as-the-push-lands
+      - sixteen-recreate-max-unavailable-two-to-one-at-the-first-drain
+      - sixteen-recreate-max-unavailable-two-to-one-at-the-first-new-pod
+      - sixteen-recreate-max-unavailable-two-to-one-while-the-second-canary-step-serves
+      - stopped-attempt-down-gang-podgroup-deleted-then-terminating
+      - stopped-attempt-serving-while-a-retired-siblings-delete-goes-unobserved
+      - stopped-attempt-starts-again-when-a-sibling-promotes-on-its-revision
+      - switch-recreate-surge-ceiling
+      - three-gangs-plain-push-in-place-rebuilds-each-gang
+      - three-gangs-plain-push-recreate-one-at-a-time
+      - three-gangs-push-one-held-then-retired-the-record-is-removed
+      - twenty-four-recreate-max-unavailable-one-to-twenty-five-percent-as-the-push-lands
+      - twenty-four-recreate-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands
+      - twenty-four-recreate-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod
+      - two-gangs-in-place-one-at-a-time-move-requested-after-the-last-gang-is-created
+      - two-gangs-in-place-one-at-a-time-move-requested-as-the-push-lands
+      - two-gangs-in-place-one-at-a-time-move-requested-at-the-first-new-pod
+      - two-gangs-in-place-one-at-a-time-move-requested-at-the-last-old-gang
+      - two-gangs-in-place-one-at-a-time-pushed-as-the-move-drains-its-source
+      - two-gangs-in-place-one-at-a-time-pushed-as-the-move-is-accepted
+      - two-gangs-in-place-one-at-a-time-pushed-as-the-move-replacement-starts
+      - two-gangs-of-four-plain-push-recreate-one-at-a-time
+      - two-gangs-of-three-plain-push-recreate-one-at-a-time
+      - two-gangs-plain-push-in-place-only-rebuilds-each-gang
+      - two-gangs-plain-push-in-place-rebuilds-each-gang
+      - two-gangs-plain-push-recreate-one-at-a-time
+      - two-gangs-recreate-one-at-a-time-move-requested-after-the-last-gang-is-created
+      - two-gangs-recreate-one-at-a-time-move-requested-as-the-push-lands
+      - two-gangs-recreate-one-at-a-time-move-requested-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-move-requested-at-the-last-old-gang
+      - two-gangs-recreate-one-at-a-time-pushed-as-the-move-drains-its-source
+      - two-gangs-recreate-one-at-a-time-pushed-as-the-move-is-accepted
+      - two-gangs-recreate-one-at-a-time-pushed-as-the-move-replacement-starts
+      - two-gangs-surge-push-switched-to-recreate-every-write-refused-once
+      - two-instances-memory-request-edit-recreate-one-at-a-time
+      - two-instances-plain-push-recreate-one-at-a-time
+  - class: "I4/podcount-differs[Update/GangSurgeTargetCleanup]"
+    means: "the cleanup retired a replacement member this pass; the published count trails by one pass"
+    scenarios:
+      - gang-cleanup-live-api-answers
+      - gang-cleanup-live-node-lost-member
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - eight-gangs-partition-two-push-surge-one-at-a-time
+      - eight-gangs-plain-push-surge-half-at-a-time
+      - eight-gangs-plain-push-surge-one-at-a-time
+      - eight-gangs-plain-push-surge-three-at-a-time
+      - eight-gangs-plain-push-surge-two-at-a-time
+      - eight-gangs-second-push-while-the-replacement-gang-starts
+      - failed-gang-before-the-push-is-replaced-with-no-gate-asked
+      - failed-gang-before-the-push-surges-while-the-gate-holds-every-start
+      - failed-gang-surge-reset
+      - failed-held-gang-shrink
+      - four-gangs-plain-push-surge-one-at-a-time
+      - fresh-start-waits-while-repairs-consume-the-pass
+      - gang-cleanup-container-signals-ignored
+      - gang-cleanup-deadline-member-lost-then-teardown
+      - gang-cleanup-done-teardown-race
+      - gang-cleanup-failed-gated-and-refused-members
+      - gang-cleanup-failed-pause-and-crash
+      - gang-cleanup-failed-retired-pod-signals
+      - gang-cleanup-failed-scaledown
+      - gang-cleanup-failed-source-gate-reasserted
+      - gang-cleanup-failed-strategy-edit-reaps-the-marker
+      - gang-cleanup-failed-teardown
+      - gang-cleanup-failed-teardown-deadline
+      - gang-cleanup-foreign-podgroup-ignored
+      - gang-cleanup-frozen-then-resumed
+      - gang-cleanup-grace-then-teardown
+      - gang-cleanup-grace-with-member-loss
+      - gang-cleanup-invalid-delete
+      - gang-cleanup-live-api-answers
+      - gang-cleanup-live-node-lost-member
+      - gang-cleanup-live-retired-member-signals
+      - gang-cleanup-member-already-terminating
+      - gang-cleanup-paused-then-resumed
+      - gang-cleanup-podgroup-deleted-not-recreated
+      - gang-cleanup-podgroup-failed-reading-skipped
+      - gang-cleanup-replacement-signals-ignored
+      - gang-cleanup-rollback-to-retired-revision
+      - gang-cleanup-scale-up-around-marker
+      - gang-cleanup-serving-member-unrouted-first
+      - gang-cleanup-source-member-lost-before-the-retired-members-go
+      - gang-cleanup-source-placement-reports-ignored
+      - gang-cleanup-source-pod-lost
+      - gang-cleanup-source-signals-ignored
+      - gang-cleanup-spec-edits-ignored
+      - gang-cleanup-teardown-deadline-late-signals
+      - gang-cleanup-teardown-with-member-loss
+      - gang-cleanup-unplaced-member-holds-a-pass
+      - gang-cleanup-wedge-member-lost
+      - gang-cleanup-wedge-then-teardown
+      - gang-cleanup-width-grow-ignored
+      - gang-draindeadline-continuation-finishes
+      - gang-draindeadline-groups-deleted-handoff-finishes
+      - gang-draindeadline-held-rebuild-member-refused
+      - gang-draindeadline-pod-observations-ignored
+      - gang-draindeadline-rebuilt-member-admitted
+      - gang-draindeadline-rebuilt-member-refused
+      - gang-draindeadline-replacement-member-leaving-rebuilt
+      - gang-draindeadline-replacement-member-lost-held
+      - gang-draindeadline-replacement-member-lost-rebuilt
+      - gang-draindeadline-replacement-signals
+      - gang-draindeadline-rollback-keeps-replacement
+      - gang-draindeadline-scaledown
+      - gang-draindeadline-source-node-deleted-freed-at-once
+      - gang-draindeadline-source-podgroup-phase-failed
+      - gang-draindeadline-source-stuck-terminating
+      - gang-draindeadline-spec-edits-ignored
+      - gang-draindeadline-strategy-edit-keeps-replacement
+      - gang-draindeadline-teardown
+      - gang-draindeadline-teardown-deadline
+      - gang-draindeadline-unmet-create-arms
+      - gang-draindeadline-width-grow-finishes-on-the-pin
+      - gang-failed-api-refusals
+      - gang-failed-deadline-read-again
+      - gang-failed-force-delete-sweep
+      - gang-failed-invalid-delete-retried
+      - gang-failed-migrate-request-waits
+      - gang-failed-pair-source-placement-reports-ignored
+      - gang-failed-pause-freeze-holds-abandon
+      - gang-failed-podgroup-and-scale-up
+      - gang-failed-replacement-observations-ignored
+      - gang-failed-replacement-terminal-member
+      - gang-failed-scaledown
+      - gang-failed-source-observations-ignored
+      - gang-failed-source-pod-lost
+      - gang-failed-spec-edits-ignored
+      - gang-failed-strategy-edit-recreates-the-source
+      - gang-failed-teardown
+      - gang-failed-teardown-deadline
+      - gang-failed-timers-ignored
+      - gang-failed-width-grow
+      - gang-repair-retry-due-beside-a-failed-gang-surge
+      - gang-repair-retry-due-beside-a-gang-surge
+      - gang-surge-at-full-budget-twenty-gangs-with-two-members-lost
+      - gang-surge-crash-after-ready-rolled-back-builds-nothing-on-the-dropped-revision
+      - gang-surge-eleven-gangs-max-surge-fifty-percent
+      - gang-surge-eleven-gangs-max-surge-ten-percent
+      - gang-surge-eleven-gangs-max-surge-thirty-four-percent
+      - gang-surge-eleven-gangs-max-surge-twenty-five-percent
+      - gang-surge-failed-sibling-serves-target
+      - gang-surge-failed-strategy-edit-answers-to-the-budget
+      - gang-surge-five-gangs-max-surge-and-max-unavailable-twenty-five-percent
+      - gang-surge-five-gangs-max-surge-ten-percent
+      - gang-surge-five-gangs-max-surge-thirty-four-max-unavailable-ten-percent
+      - gang-surge-five-gangs-max-surge-twenty-five-percent
+      - gang-surge-nine-gangs-max-surge-and-max-unavailable-twenty-five-percent
+      - gang-surge-podgroup-times-out-at-the-grace
+      - gang-surge-push-leader-gone-workers-keep-their-grace
+      - gang-surge-push-leader-gone-workers-on-the-leader-gone-grace
+      - gang-surge-quota-room-returns-when-a-gang-is-scaled-away
+      - gang-surge-retargeted-then-rolled-back
+      - gang-surge-seven-gangs-max-surge-fifty-percent
+      - gang-surge-source-placement-reports-ignored
+      - gang-surge-thirteen-gangs-max-surge-thirty-four-max-unavailable-ten-percent
+      - gang-surge-three-gangs-max-surge-thirty-four-percent
+      - gang-surge-unplaceable-past-grace-retired
+      - gang-surge-unschedulable-grace-spans-node-sweep
+      - gang-surge-wedged-after-repair
+      - gang-surgedrain-grace-ended-beside-held-leader-writes-nothing
+      - gang-surgedrain-lost-member-keeps-dying-held
+      - gang-surgedrain-lost-member-rebuilt-at-once
+      - gang-surgedrain-promoted-source-retired-uncharged
+      - gang-surgedrain-rebuild-after-write-conflict-runs-own-grace
+      - gang-surgedrain-replacement-leader-exits-recycled
+      - gang-surgedrain-replacement-leader-lost-rebuilt
+      - gang-surgedrain-replacement-leader-lost-twice-rebuilt
+      - gang-surgedrain-replacement-lost-rebuilt
+      - gang-surgedrain-replacement-lost-rollback
+      - gang-surgedrain-replacement-lost-rollback-fresh-start
+      - gang-surgedrain-replacement-lost-rollback-pin
+      - gang-surgedrain-replacement-lost-twice-held
+      - gang-surgedrain-replacement-rebuild-throttled
+      - gang-surgedrain-replacement-worker-exits-recycled
+      - gang-surgedrain-replacement-worker-lost-rebuilt
+      - gang-surgedrain-rollback-then-replacement-lost
+      - gang-surgedrain-swept-member-rebuilt-runs-own-grace
+      - gang-surgedrain-unplaceable-member-retired
+      - gang-target-admission-rejected-twice
+      - gang-target-container-signals-ignored
+      - gang-target-deadline-teardown-race
+      - gang-target-deadline-with-member-loss
+      - gang-target-deadline-with-source-loss
+      - gang-target-failed-retire-source-loss
+      - gang-target-failed-retire-superseded
+      - gang-target-failed-retire-teardown
+      - gang-target-failed-surge-superseded
+      - gang-target-failed-verdict-admission-rejected
+      - gang-target-failed-verdict-api-answers
+      - gang-target-failed-verdict-crash-and-stale-read
+      - gang-target-failed-verdict-invalid-refill
+      - gang-target-failed-verdict-member-lost-refilled
+      - gang-target-failed-verdict-member-signals
+      - gang-target-failed-verdict-member-stuck-terminating
+      - gang-target-failed-verdict-member-terminal
+      - gang-target-failed-verdict-member-wedges
+      - gang-target-failed-verdict-migrate-request-waits
+      - gang-target-failed-verdict-promoted
+      - gang-target-failed-verdict-readiness-regressed
+      - gang-target-failed-verdict-rollback-retires
+      - gang-target-failed-verdict-source-signals
+      - gang-target-failed-verdict-superseded-twice
+      - gang-target-failed-verdict-width-grow-retires-the-replacement
+      - gang-target-frozen-then-resumed
+      - gang-target-grace-member-lost
+      - gang-target-grace-surge-superseded
+      - gang-target-grace-then-teardown
+      - gang-target-grace-with-source-loss
+      - gang-target-live-admission-signals
+      - gang-target-live-edits-ignored
+      - gang-target-live-source-delete-not-found
+      - gang-target-member-terminal
+      - gang-target-minready-window
+      - gang-target-minready-window-elapses
+      - gang-target-paused-then-resumed
+      - gang-target-promote-deadline-race
+      - gang-target-promote-teardown-race
+      - gang-target-promote-under-new-revision
+      - gang-target-replacement-signals-ignored
+      - gang-target-restart-policy-flip-ignored
+      - gang-target-rollback-retires-replacement
+      - gang-target-scale-up-around-marker
+      - gang-target-source-running-not-ready
+      - gang-target-source-signals-ignored
+      - gang-target-source-terminating-holds-promote
+      - gang-target-superseded-at-deadline
+      - gang-target-superseded-then-teardown
+      - gang-target-superseded-with-member-loss
+      - gang-target-superseded-with-source-loss
+      - gang-target-teardown-deadline-late-signals
+      - gang-target-teardown-outranks-deadline-and-revision
+      - gang-target-teardown-with-member-loss
+      - gang-target-terminating-member-holds-handoff
+      - gang-target-wedge-then-teardown
+      - gang-target-wedge-with-source-loss
+      - gang-target-wedged-member-lost
+      - gang-target-wedged-surge-superseded
+      - gang-target-width-grow
+      - gang-target-width-shrink
+      - gangcleanup-deadline
+      - gangcleanup-stuck
+      - gangcleanup-stuckgrace
+      - gangcleanup-teardown
+      - gangtarget-abandon-superseded
+      - gangtarget-deadline
+      - gangtarget-stuck
+      - gangtarget-stuckgrace
+      - gangtarget-teardown
+      - held-gang-crash-at-start-repaired-then-rolled
+      - idle-empty-gang-surge-target-with-due-block
+      - idle-ready-gang-revision-without-width-is-adopted
+      - idle-ready-gang-width-grow-surges
+      - idle-ready-gang-width-grow-under-pause
+      - idle-ready-gang-width-shrink-surges
+      - idle-ready-gang-width-with-loss-surges
+      - idle-ready-gang-width-with-loss-yields-to-the-roll
+      - idle-ready-gang-width-with-revision-rolls
+      - idle-ready-retry-due-after-gang-reset
+      - migrate-held-gang-freed-index-rejected
+      - move-deadline-due-beside-a-failed-gang-surge
+      - move-deadline-due-beside-a-gang-surge
+      - move-deadline-due-beside-a-retired-replacement-gang
+      - one-gang-plain-push-surge
+      - promoted-gang-leader-lost-under-none-refilled-while-the-roll-is-open
+      - ready-gang-member-lost-retarget
+      - ready-gang-short-of-member-surges-while-the-gate-holds-every-start
+      - restart-parked-repair-gang-shrink
+      - restart-parked-repair-gang-width-grow
+      - surge-gang-source-podgroup-deleted
+      - surge-gang-source-width-shrink
+      - surgedrain-gang-complete
+      - surgedrain-gang-source-width-grow
+      - surgedrain-gang-source-width-shrink
+      - surgedrain-stuck-replacement-lost
+      - surgedrain-stuckgrace-replacement-lost
+      - three-gangs-of-three-plain-push-surge-one-at-a-time
+      - three-gangs-plain-push-surge-one-at-a-time
+      - twelve-gangs-of-three-plain-push-surge-two-at-a-time
+      - two-gangs-of-four-plain-push-surge-one-at-a-time
+      - two-gangs-of-three-plain-push-surge-one-at-a-time
+      - two-gangs-plain-annotation-push-surge-one-at-a-time
+      - two-gangs-plain-push-surge-one-at-a-time
+      - two-gangs-push-reverted-at-the-first-new-pod-every-write-refused-once
+      - two-gangs-second-push-while-the-replacement-gang-starts
+      - two-gangs-surge-one-at-a-time-move-requested-as-the-push-lands
+      - two-gangs-surge-one-at-a-time-move-requested-at-the-first-new-pod
+      - two-gangs-surge-one-at-a-time-move-requested-at-the-last-old-gang
+      - two-gangs-surge-one-at-a-time-pushed-as-the-move-drains-its-source
+      - two-gangs-surge-one-at-a-time-pushed-as-the-move-is-accepted
+      - two-gangs-surge-one-at-a-time-pushed-as-the-move-replacement-starts
+      - two-gangs-surge-push-every-status-write-refused-once
+      - two-gangs-surge-push-status-write-refused-once-at-the-start
+      - two-gangs-surge-push-switched-to-recreate-every-write-refused-once
+  - class: "I4/podcount-differs[Update/InPlace]"
+    means: "the in-place update replaced a terminal pod this pass; the published count trails by one pass"
+    scenarios:
+      - inplace-force-clock
+      - inplace-force-clock-while-ready-reported
+      - inplace-force-clock-with-edits
+      - inplace-patch-meets-not-found
+  - class: "I4/podcount-differs[Update/Parked]"
+    means: "a pod of a stopped attempt was force-deleted this pass; the published count trails by one pass"
+    scenarios:
+      - parked-worker-force-deleted
+  - class: "I4/podcount-differs[Update/SurgeDrain]"
+    means: "the drain deleted the source pods this pass; the published count trails by one pass"
+    scenarios:
+      - gang-target-failed-verdict-api-answers
+      - gang-target-live-source-delete-not-found
+      - surgedrain-edits-and-terminating-replacement
+      - surgedrain-force-clock
+      - surgedrain-recreated-replacement-signals
+      - surgedrain-replacement-lost-recreated
+      - surgedrain-replacement-succeeded
+      - surgedrain-source-gone-at-delete
+      - surgedrain-terminating-replacement-holds-promote
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - T-ready-rollback-surge
+      - T-surgedrain-promote
+      - cordoned-surge-source-is-kept-and-the-highest-steady-instance-leaves
+      - eight-engines-repair-during-an-annotation-rollout
+      - eight-instances-partition-four-push-surge-one-at-a-time
+      - eight-instances-partition-four-push-surge-under-no-budget
+      - eight-instances-partition-one-push-surge-one-at-a-time
+      - eight-instances-partition-six-push-surge-one-at-a-time
+      - eight-instances-partition-three-push-surge-one-at-a-time
+      - eight-instances-partition-two-push-surge-one-at-a-time
+      - eight-instances-plain-push-surge-a-quarter-at-a-time
+      - eight-instances-plain-push-surge-a-quarter-with-a-quarter-unavailable
+      - eight-instances-plain-push-surge-all-at-once
+      - eight-instances-plain-push-surge-all-with-one-unavailable
+      - eight-instances-plain-push-surge-half-at-a-time
+      - eight-instances-plain-push-surge-half-with-a-quarter-unavailable
+      - eight-instances-plain-push-surge-half-with-half-unavailable
+      - eight-instances-plain-push-surge-one-at-a-time
+      - eight-instances-plain-push-surge-one-with-one-unavailable
+      - eight-instances-plain-push-surge-three-at-a-time
+      - eight-instances-plain-push-surge-two-at-a-time
+      - eight-instances-plain-push-surge-two-with-one-unavailable
+      - eight-instances-plain-push-surge-two-with-two-unavailable
+      - eight-instances-second-push-while-the-first-replacement-starts
+      - failed-corrective-surge
+      - failed-corrective-then-pin
+      - failed-corrective-then-reedit
+      - failed-held-surge-source-alone
+      - failed-idle-surge-observations
+      - failed-recycle-resurge
+      - failed-retry-inplace-after-strategy-switch
+      - failed-retry-surge
+      - failed-row-rollback-target-materializes
+      - failed-surge-replacement-regresses
+      - four-instances-memory-request-edit-surge-one-at-a-time
+      - four-instances-plain-annotation-push-surge-one-at-a-time
+      - four-instances-plain-push-surge-one-at-a-time
+      - four-instances-plain-push-surge-twenty-five-percent
+      - four-instances-plain-push-surge-two-at-a-time
+      - four-instances-push-reverted-at-the-first-new-pod-every-write-refused-once
+      - four-instances-surge-one-at-a-time-move-requested-as-the-push-lands
+      - four-instances-surge-one-at-a-time-move-requested-at-the-first-new-pod
+      - four-instances-surge-one-at-a-time-move-requested-at-the-last-old-instance
+      - four-instances-surge-one-at-a-time-pushed-as-the-move-drains-its-source
+      - four-instances-surge-one-at-a-time-pushed-as-the-move-is-accepted
+      - four-instances-surge-one-at-a-time-pushed-as-the-move-replacement-starts
+      - four-instances-surge-one-held-then-retired-the-record-is-removed
+      - four-instances-surge-push-every-status-write-refused-once
+      - four-instances-surge-push-first-replacement-ready-write-refused-once
+      - four-instances-surge-push-first-source-gone-write-refused-once
+      - four-instances-surge-push-status-write-refused-once-at-the-start
+      - four-instances-surge-push-switched-to-recreate-every-write-refused-once
+      - four-instances-surge-two-at-a-time-move-requested-as-the-push-lands
+      - four-instances-surge-two-at-a-time-move-requested-at-the-first-new-pod
+      - four-instances-surge-two-at-a-time-pushed-as-the-move-drains-its-source
+      - four-instances-surge-two-at-a-time-pushed-as-the-move-is-accepted
+      - four-instances-surge-two-at-a-time-pushed-as-the-move-replacement-starts
+      - held-crash-load-move
+      - held-crash-policy-flip-fix-after-rebuild
+      - held-crash-policy-flip-fix-before-rebuild
+      - held-instance-failed-replacement-of-a-left-revision-is-removed
+      - hold-pause-then-quota
+      - hold-pause-then-unrouted
+      - hold-pause-then-unschedulable
+      - hold-quota-then-pause
+      - hold-unrouted-then-pause
+      - hold-unrouted-with-unschedulable
+      - hold-unschedulable-then-pause
+      - idle-creating-template-moves
+      - idle-empty-create-with-revision
+      - idle-pending-leftover-pod-push-lands
+      - idle-ready-retry-due-rolls
+      - idle-ready-rollback-surge-with-loss
+      - idle-ready-rollback-surge-with-revision
+      - idle-ready-scaledown-with-losses
+      - ladder-backoff-survives-sibling-restamps
+      - manager-restart-push-cannot-pull-held-then-fixed
+      - manager-restart-surge-draining
+      - manager-restart-surge-held
+      - manager-restart-surge-idle
+      - manager-restart-surge-last-instance
+      - manager-restart-surge-partition
+      - manager-restart-surge-replacement-ready-not-yet-routed
+      - manager-restart-surge-rotating
+      - manager-restart-surge-settling
+      - migrate-held-source-rejected
+      - migrate-surge-pending-retarget-rendered-from-runtime
+      - migrate-surge-pending-rollback-waits
+      - migrate-target-grace-failed-rollback-pin
+      - move-deadline-due-beside-a-surge
+      - move-deadline-due-beside-a-surge-drain
+      - move-deadline-due-while-a-push-waits-for-the-move
+      - move-requested-under-its-own-surge-is-complete-when-the-replacement-lands-elsewhere
+      - move-requested-under-its-own-surge-moves-it-when-the-replacement-lands-on-the-same-node
+      - move-waiting-on-a-lost-kubelet-with-a-second-instance-on-the-node-beside-a-push
+      - move-waiting-on-a-lost-kubelet-yields-to-a-push-and-a-scale-up
+      - move-waits-named-behind-the-rolls-surges-and-starts-with-a-fresh-window
+      - one-instance-plain-push-surge
+      - pairing-hold-on-replacement-at-superseded-surge
+      - partition-holds-a-retarget-rendered-from-runtime
+      - ready-container-restart-retarget
+      - ready-crashloop-retarget-surge
+      - ready-retarget-rendered-from-runtime-surges
+      - ready-retarget-rendered-from-runtime-under-pause
+      - ready-roll-stamp-conflict
+      - ready-stuck-failed
+      - ready-stuck-pod-lost-at-the-stamp
+      - ready-stuckgrace
+      - ready-stuckgrace-pod-lost-at-the-stamp
+      - repair-retry-due-beside-a-surge
+      - repair-retry-due-beside-a-surge-drain
+      - restart-parked-repair-corrective-surge
+      - restart-parked-repair-retry-surge
+      - revert-at-surge-ready-replacement
+      - revert-midsurge-ready-replacement
+      - six-instances-cpu-request-edit-surge-one-at-a-time
+      - six-instances-plain-push-surge-one-at-a-time
+      - sixteen-surge-max-surge-one-to-twenty-five-percent-as-the-push-lands
+      - sixteen-surge-max-surge-one-to-twenty-five-percent-at-the-first-drain
+      - sixteen-surge-max-surge-one-to-twenty-five-percent-at-the-first-new-pod
+      - sixteen-surge-max-surge-one-to-twenty-five-percent-at-the-last-batch
+      - sixteen-surge-max-surge-one-to-twenty-five-percent-while-the-first-canary-step-comes-up
+      - sixteen-surge-max-surge-one-to-twenty-five-percent-while-the-revision-is-held
+      - sixteen-surge-max-surge-one-to-twenty-five-percent-while-the-second-canary-step-serves
+      - sixteen-surge-max-surge-ten-percent-to-thirty-four-percent-as-the-push-lands
+      - sixteen-surge-max-surge-ten-percent-to-thirty-four-percent-at-the-first-drain
+      - sixteen-surge-max-surge-ten-percent-to-thirty-four-percent-at-the-first-new-pod
+      - sixteen-surge-max-surge-ten-percent-to-thirty-four-percent-while-the-first-canary-step-comes-up
+      - sixteen-surge-max-surge-twenty-five-percent-to-one-as-the-push-lands
+      - sixteen-surge-max-surge-twenty-five-percent-to-one-at-the-first-drain
+      - sixteen-surge-max-surge-twenty-five-percent-to-one-at-the-first-new-pod
+      - sixteen-surge-max-surge-twenty-five-percent-to-one-at-the-last-batch
+      - sixteen-surge-max-surge-twenty-five-percent-to-one-while-the-first-canary-step-comes-up
+      - sixteen-surge-max-surge-twenty-five-percent-to-one-while-the-revision-is-held
+      - sixteen-surge-max-surge-twenty-five-percent-to-one-while-the-second-canary-step-serves
+      - sixteen-surge-max-surge-two-to-one-as-the-push-lands
+      - sixteen-surge-max-surge-two-to-one-at-the-first-drain
+      - sixteen-surge-max-surge-two-to-one-at-the-first-new-pod
+      - sixteen-surge-max-surge-two-to-one-while-the-second-canary-step-serves
+      - sixteen-surge-max-unavailable-one-to-twenty-five-percent-as-the-push-lands
+      - sixteen-surge-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod
+      - source-unrouted-midsurge
+      - strategy-edit-midsurge
+      - surge-abandon-replacement-gone-at-delete
+      - surge-abandon-resumed
+      - surge-abandon-superseded
+      - surge-abandon-then-resume
+      - surge-abandon-unserved-grace
+      - surge-backoff-late-ready-replacement
+      - surge-beside-repair-drains-under-unavailable-budget
+      - surge-config-edits-then-replacement-recreate-refused
+      - surge-corrected-push-abandons-crashed-replacement
+      - surge-corrected-push-over-abandoned-replacement
+      - surge-crashloop-bound
+      - surge-deadline
+      - surge-deadline-crash
+      - surge-deadline-late-ready
+      - surge-eleven-instances-max-surge-and-max-unavailable-twenty-five-percent
+      - surge-eleven-instances-max-surge-fifty-percent
+      - surge-eleven-instances-max-surge-ten-percent
+      - surge-eleven-instances-max-surge-thirty-four-max-unavailable-ten-percent
+      - surge-eleven-instances-max-surge-thirty-four-percent
+      - surge-eleven-instances-max-surge-twenty-five-percent
+      - surge-five-instances-max-surge-and-max-unavailable-twenty-five-percent
+      - surge-five-instances-max-surge-fifty-percent
+      - surge-five-instances-max-surge-ten-percent
+      - surge-five-instances-max-surge-thirty-four-max-unavailable-ten-percent
+      - surge-five-instances-max-surge-thirty-four-percent
+      - surge-five-instances-max-surge-twenty-five-percent
+      - surge-force-clock
+      - surge-force-clock-crash
+      - surge-force-clock-superseded
+      - surge-held-late-ready-replacement
+      - surge-minready-window-elapses
+      - surge-minready-window-source-serves-while-the-replacement-crashes
+      - surge-nine-instances-max-surge-and-max-unavailable-twenty-five-percent
+      - surge-nine-instances-max-surge-fifty-percent
+      - surge-nine-instances-max-surge-ten-percent
+      - surge-nine-instances-max-surge-thirty-four-max-unavailable-ten-percent
+      - surge-nine-instances-max-surge-thirty-four-percent
+      - surge-nine-instances-max-surge-twenty-five-percent
+      - surge-partition-edit-midflight
+      - surge-replacement-create-raced
+      - surge-replacement-deadline-exceeded-reason-waits
+      - surge-replacement-succeeded-holds
+      - surge-replacement-terminal
+      - surge-replacement-terminating-then-lost
+      - surge-retry-builds-a-fresh-replacement
+      - surge-rollback-abandons-unready-replacement
+      - surge-scaledown
+      - surge-scaledown-crash
+      - surge-scaledown-keeps-the-source-whose-replacement-is-coming-up
+      - surge-scaledown-superseded
+      - surge-seven-instances-max-surge-and-max-unavailable-twenty-five-percent
+      - surge-seven-instances-max-surge-fifty-percent
+      - surge-seven-instances-max-surge-ten-percent
+      - surge-seven-instances-max-surge-thirty-four-max-unavailable-ten-percent
+      - surge-seven-instances-max-surge-thirty-four-percent
+      - surge-seven-instances-max-surge-twenty-five-percent
+      - surge-source-and-knob-signals
+      - surge-source-lost-promote
+      - surge-source-lost-promote-superseded
+      - surge-source-observations-ignored
+      - surge-source-terminating-holds-step
+      - surge-source-terminating-then-lost
+      - surge-stale-cache-replacement-ready
+      - surge-stuck
+      - surge-stuck-crash
+      - surge-stuck-grace-shortened
+      - surge-stuck-late-ready
+      - surge-stuckgrace
+      - surge-stuckgrace-corrective
+      - surge-stuckgrace-crash
+      - surge-target-admission-rejected
+      - surge-target-crashloop-served-takes-the-ladder
+      - surge-target-evicted
+      - surge-target-gate-flaps-before-window
+      - surge-target-node-unreachable
+      - surge-target-queued
+      - surge-target-readiness-regressed
+      - surge-target-ready-crash
+      - surge-target-relocation-released
+      - surge-target-stuck-relocates
+      - surge-target-stuck-unserved
+      - surge-target-unknown-held
+      - surge-target-unknown-swept
+      - surge-teardown
+      - surge-teardown-crash
+      - surge-teardown-deadline
+      - surge-teardown-deadline-late-signals
+      - surge-thirteen-instances-max-surge-and-max-unavailable-twenty-five-percent
+      - surge-thirteen-instances-max-surge-fifty-percent
+      - surge-thirteen-instances-max-surge-ten-percent
+      - surge-thirteen-instances-max-surge-thirty-four-max-unavailable-ten-percent
+      - surge-thirteen-instances-max-surge-thirty-four-percent
+      - surge-thirteen-instances-max-surge-twenty-five-percent
+      - surge-three-instances-max-surge-and-max-unavailable-twenty-five-percent
+      - surge-three-instances-max-surge-fifty-percent
+      - surge-three-instances-max-surge-ten-percent
+      - surge-three-instances-max-surge-thirty-four-max-unavailable-ten-percent
+      - surge-three-instances-max-surge-thirty-four-percent
+      - surge-three-instances-max-surge-twenty-five-percent
+      - surge-unplaceable-past-grace-retired
+      - surgedrain-corrective-then-replacement-lost
+      - surgedrain-deadline
+      - surgedrain-deadline-replacement-lost
+      - surgedrain-edits-and-terminating-replacement
+      - surgedrain-edits-requests-and-config
+      - surgedrain-force-clock
+      - surgedrain-force-clock-replacement-lost
+      - surgedrain-pod-observations-ignored
+      - surgedrain-promote-then-replacement-lost
+      - surgedrain-recreated-replacement-signals
+      - surgedrain-replacement-crashloop-escalates
+      - surgedrain-replacement-deadline-exceeded-reason-waits
+      - surgedrain-replacement-down-past-grace-when-the-crash-loop-is-reported
+      - surgedrain-replacement-keeps-dying-after-taking-over-until-the-revision-holds
+      - surgedrain-replacement-lost-recreated
+      - surgedrain-replacement-lost-rollback
+      - surgedrain-replacement-lost-rollback-fresh-start
+      - surgedrain-replacement-succeeded
+      - surgedrain-rollback-finishes-cycle
+      - surgedrain-rollback-pin-then-replacement-lost
+      - surgedrain-rollback-then-replacement-lost
+      - surgedrain-scaledown
+      - surgedrain-scaledown-replacements-lost
+      - surgedrain-source-gone-at-delete
+      - surgedrain-source-kept-until-the-replacement-is-listed-again
+      - surgedrain-source-uid-rotated
+      - surgedrain-spec-ignored-source-kept-until-the-replacement-is-listed
+      - surgedrain-stale-cache-source-drained
+      - surgedrain-stuck
+      - surgedrain-stuckgrace
+      - surgedrain-teardown
+      - surgedrain-teardown-deadline-late-signals
+      - surgedrain-teardown-deadline-then-replacement-lost
+      - surgedrain-teardown-replacements-lost
+      - surgedrain-terminating-replacement-holds-promote
+      - switch-recreate-surge-ceiling
+      - three-instances-plain-push-surge-one-at-a-time
+      - three-instances-surge-carrying-a-crash-at-every-start-held-after-three-failed-attempts-starts-nothing-more
+      - twenty-four-surge-max-surge-ten-percent-to-thirty-four-percent-as-the-push-lands
+      - twenty-four-surge-max-surge-twenty-five-percent-to-one-at-the-first-new-pod
+      - two-engines-surge-the-second-source-serves-until-its-replacement-is-listed
+      - two-instances-cpu-request-edit-surge-one-at-a-time
+      - two-instances-memory-request-edit-surge-one-at-a-time
+      - two-instances-plain-push-surge-both-at-once
+      - two-instances-plain-push-surge-half-at-a-time
+      - two-instances-plain-push-surge-one-at-a-time
+  - class: "I4/ready-row-dark[no-pods]"
+    means: "a Ready row whose pods are all gone within one pass: the update was refused and the pass ended on the error, or a surge given up returned the row to Ready after its source was force-deleted, a pass before the fresh surge"
+    scenarios:
+      - ready-node-lost-freed-while-another-repair-waits
+      - ready-node-lost-under-a-pause-freed-rebuilt-at-unpause
+  - class: "I4/ready-row-dark[pod-ready-pending]"
+    means: "the engine promotes on ContainersReady plus its own serving mark; the kubelet folds the gate into PodReady a pass later"
+    scenarios:
+      - failed-runtime-ready-adopt
+      - gang-target-source-running-not-ready
+      - move-of-an-instance-the-roll-rebuilt-elsewhere-is-complete
+      - move-retries-a-destination-that-never-served
+      - move-waiting-on-a-lost-kubelet-with-a-second-instance-on-the-node-beside-a-push
+      - ready-node-lost-freed-while-another-repair-waits
+      - ready-node-lost-under-a-pause-freed-rebuilt-at-unpause
+  - class: "I4/ready-row-dark[pods-not-serving]"
+    means: "a Ready row whose pod lost readiness, went Unknown, came back under a new UID or left rotation; a Ready row leaves Ready only when the restart policy or the terminating-pod grace says so"
+    scenarios:
+      - failed-crashloop-park-corrective-inplace
+      - failed-gang-width-grow
+      - four-instances-one-broken-by-config-key-missing-cause-removed-after-the-scale-down-to-three
+      - four-instances-one-broken-by-config-key-missing-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-crash-after-ready-cause-removed-after-the-scale-down-to-three
+      - four-instances-one-broken-by-crash-after-ready-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-crash-at-start-cause-removed-after-the-scale-down-to-three
+      - four-instances-one-broken-by-crash-at-start-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-image-cannot-be-pulled-cause-removed-after-the-scale-down-to-three
+      - four-instances-one-broken-by-image-cannot-be-pulled-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-readiness-lost-cause-removed-after-the-scale-down-to-three
+      - four-instances-one-broken-by-readiness-lost-cause-removed-after-the-scale-up-to-five
+      - four-instances-one-broken-by-readiness-lost-policy-none-scaled-down-to-one
+      - four-instances-one-broken-by-readiness-lost-policy-none-scaled-down-to-three
+      - four-instances-one-broken-by-readiness-lost-policy-none-scaled-down-to-two
+      - four-instances-one-broken-by-readiness-lost-policy-none-scaled-up-to-five
+      - gang-cleanup-source-placement-reports-ignored
+      - gang-failed-pair-source-placement-reports-ignored
+      - gang-failed-source-observations-ignored
+      - gang-surge-failed-sibling-serves-target
+      - held-crash-load-move
+      - idle-ready-crashloop-healed-in-place
+      - idle-ready-pod-observations
+      - idle-ready-uid-rotated
+      - inplace-dark-recreate
+      - ladder-backoff-survives-sibling-restamps
+      - manager-restart-crash-loop-inside-the-grace
+      - migrate-held-source-rejected
+      - ready-crashloop-group-budget-of-two-admits-a-second-start
+      - ready-crashloop-holds-the-group-budget
+      - ready-held-broken-instance-holds-the-split
+      - ready-inplace-rolled-runner-ended-twice-under-none
+      - ready-no-anchor-crashloop-holds-the-roll
+      - ready-stuck-failed
+      - ready-stuck-pod-lost-at-the-stamp
+      - ready-stuckgrace
+      - ready-stuckgrace-pod-lost-at-the-stamp
+      - surge-corrected-push-abandons-crashed-replacement
+      - surge-corrected-push-over-abandoned-replacement
+      - three-instances-runner-term-in-startup-wait-exits-clean-policy-none
+  - class: "I5/identity-writes[Empty>Create/CreatePods>Failed]"
+    means: "the create pass writes the attempt and the apiserver refuses the pod create in the same pass, so the deadline decision records Failed behind that write"
+    scenarios:
+      - idle-empty-create-in-terminating-namespace
+      - idle-empty-create-invalid
+  - class: "I5/identity-writes[Failed>Create/CreatePods>Failed]"
+    means: "a retried create writes the attempt and the apiserver refuses the pod create in the same pass, so the deadline decision records Failed behind that write"
+    scenarios:
+      - failed-retry-in-terminating-namespace
+      - ready-repair-in-terminating-namespace
+  - class: "I5/identity-writes[Failed>Failed>removed]"
+    means: "a replacement row failed beside its source by the attempt's deadline takes the cleanup claim once the roll target moved off its revision and, with its members already gone, is removed in the same pass"
+    scenarios:
+      - gang-surge-crash-after-ready-rolled-back-builds-nothing-on-the-dropped-revision
+  - class: "I5/identity-writes[Failed>Update/Surge>Update/SurgeDrain]"
+    means: "a surge re-opened from Failed finds its replacement already runtime-ready and advances to the drain step in the same pass"
+    scenarios:
+      - surge-backoff-late-ready-replacement
+  - class: "I5/identity-writes[Pending>Create/CreatePods>Failed]"
+    means: "a recovery writes the attempt and the apiserver refuses the pod create in the same pass, so the deadline decision records Failed behind that write"
+    scenarios:
+      - idle-pending-recovery-in-terminating-namespace
+      - idle-pending-recovery-invalid
+  - class: "I5/identity-writes[Ready>Restart/Drain>Failed]"
+    means: "a repair opens and the apiserver refuses its pod create in the same pass, so the deadline decision records Failed behind that write"
+    scenarios:
+      - ready-repair-in-terminating-namespace
+  - class: "I5/identity-writes[Update/GangSurgeTarget>Update/GangSurgeTargetCleanup>Failed]"
+    means: "a replacement record is claimed as a cleanup and its first delete is refused, or its deadline lands, in the same pass, so it is written Failed behind the claim"
+    scenarios:
+      - gang-cleanup-invalid-delete
+      - gang-target-superseded-at-deadline
+  - class: "I5/identity-writes[Update/GangSurgeTarget>Update/GangSurgeTargetCleanup>removed]"
+    means: "a gang surge given up claims its record as a cleanup and, with nothing left to retire, removes it in the same pass"
+    scenarios:
+      - failed-gang-width-grow
+      - gang-surgedrain-replacement-lost-rollback
+      - gang-surgedrain-replacement-lost-rollback-fresh-start
+      - gang-surgedrain-replacement-lost-rollback-pin
+      - gang-surgedrain-replacement-lost-twice-held
+      - gang-surgedrain-rollback-then-replacement-lost
+  - class: "I5/identity-writes[Update/Surge>Ready>Pending]"
+    means: "the force-delete sweep ends the surge a newer target replaced and returns the source Ready, then the status publication writes it Pending in the same tick because no pod is left to back it"
+    scenarios:
+      - surge-force-clock-superseded
+  - class: "I5/identity-writes[Update/SurgeDrain>Failed>Failed]"
+    means: "the retry schedule's decision writes the source Failed with the attempt kept, then the pair is given up and the attempt cleared in the same pass"
+    scenarios:
+      - gang-surgedrain-replacement-lost-twice-held
+  - class: "I5/two-owners[Create,Update][Failed>Create/CreatePods]"
+    means: "a stopped Update attempt whose row kept no running revision is rebuilt by a fresh Create attempt on the recorded target, and the revision's retry record moves to in-progress in the same write; by design, not a defect"
+    scenarios:
+      - a-new-pod-is-lost-after-a-due-retry
+      - parked-never-promoted-set-gone-retry-rebuilds
+  - class: "I5/two-owners[Delete,Update][Failed>Delete/Drain]"
+    means: "the scale-down or the teardown retires a Failed Update attempt and records its failure on the revision's retry record in the same write; by design, not a defect"
+    scenarios:
+      - gang-cleanup-grace-then-teardown
+      - gang-cleanup-wedge-then-teardown
+      - gang-target-failed-retire-teardown
+      - gang-target-grace-then-teardown
+      - gang-target-wedge-then-teardown
+  - class: "I5/two-owners[Migrate,Update][Failed>Failed]"
+    means: "a move requested while the roll's surge replacements are in flight has its wait written on its record in the tick the roll writes the row it names; the record holds no surge and claims no row; by design, not a defect"
+    scenarios:
+      - migrate-held-gang-freed-index-rejected
+  - class: "I5/two-owners[Migrate,Update][Failed>Ready]"
+    means: "a migration request that waited on an Instance mid-roll follows the Instance to the replacement index in the pass that promotes it; by design, not a defect"
+    scenarios:
+      - gang-target-failed-verdict-migrate-request-waits
+  - class: "I5/two-owners[Migrate,Update][Ready>Update/Surge]"
+    means: "the pass after the roll's surge is released starts the waiting record's deadline again, and the roll takes the same source for a fresh surge in that pass; the record holds no surge and claims no row; by design, not a defect"
+    scenarios:
+      - gang-failed-migrate-request-waits
+  - class: "I5/two-owners[Migrate,Update][Update/GangSurgeTarget>Ready]"
+    means: "the same pass seen from a healthy replacement gang: the surge promotes it Ready as the waiting migration record is re-pointed to its index; by design, not a defect"
+    scenarios:
+      - two-gangs-surge-one-at-a-time-move-requested-at-the-first-new-pod
+      - two-gangs-surge-one-at-a-time-move-requested-at-the-last-old-gang
+  - class: "I5/two-owners[Migrate,Update][Update/Surge>Failed]"
+    means: "the deadline decision ends a surge attempt that cannot finish and files its move request as a migration record in the same pass; one actor, two records; by design, not a defect"
+    scenarios:
+      - surge-target-relocation-released
+      - surge-target-stuck-relocates
+  - class: "I5/two-owners[Migrate,Update][Update/SurgeDrain>removed]"
+    means: "the same replacement seen from the source row: it is removed in the pass that re-points the waiting migration record; by design, not a defect"
+    scenarios:
+      - gang-target-failed-verdict-migrate-request-waits
+      - two-gangs-surge-one-at-a-time-move-requested-at-the-first-new-pod
+      - two-gangs-surge-one-at-a-time-move-requested-at-the-last-old-gang
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain,Ready]"
+    means: "replicas dropped under pods already built: from twelve to ten with the scale-down wave bounded to one pod, where the wave writes Deleting on one retired Instance per pass and the other extra keeps serving until its own wave, so the live pods stand over the new count for the length of the split; or from four to one or two while one Instance was broken, where the wave writes Deleting on the retired Instances this pass and their pods go on the next; a scale-down transient the operator asked for, not a defect"
+    scenarios:
+      - cordoned-node-scaledown-split-wave-empties-the-node-first
+      - four-instances-one-broken-by-crash-after-ready-policy-none-scaled-down-to-one
+      - four-instances-one-broken-by-crash-after-ready-recreate-on-restart-scaled-down-to-one
+      - four-instances-one-broken-by-crash-after-ready-recreate-on-restart-scaled-down-to-two
+      - four-instances-one-broken-by-crash-at-start-policy-none-scaled-down-to-one
+      - four-instances-one-broken-by-crash-at-start-recreate-on-restart-scaled-down-to-one
+      - four-instances-one-broken-by-image-cannot-be-pulled-policy-none-scaled-down-to-one
+      - four-instances-one-broken-by-image-cannot-be-pulled-recreate-on-restart-scaled-down-to-one
+      - four-instances-one-broken-by-readiness-lost-policy-none-scaled-down-to-one
+      - four-instances-one-broken-by-readiness-lost-policy-none-scaled-down-to-two
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain,Update/SurgeDrain]"
+    means: "replicas dropped from three to one while every Instance had a replacement; the wave writes Deleting on the retired Instances this pass and their pods go on the next; a scale-down transient, not a defect"
+    scenarios:
+      - surgedrain-scaledown-replacements-lost
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain,Update/Surge]"
+    means: "replicas dropped from eight to six or to seven while one Instance's replacement was coming up; the wave writes Deleting on the retired Instances this pass and their pods go on a later one, beside the surge pod; a scale-down transient, not a defect"
+    scenarios:
+      - cordoned-surge-source-is-kept-and-the-highest-steady-instance-leaves
+      - surge-scaledown-keeps-the-source-whose-replacement-is-coming-up
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain]"
+    means: "replicas dropped while a gang was being rebuilt; the serving gang the scale retires is admitted to delete only once the rebuilt gang serves, so its pods stand beside the kept gangs' for the length of its drain; or a plain scale-down whose retired Instances drain beyond the new count plus maxSurge; a scale-down transient, not a defect"
+    scenarios:
+      - decode-side-recreate-gang-scaled-to-one-keeps-the-last-serving-gang
+      - eight-gangs-of-four-scaled-down-to-four-under-in-place
+      - eight-gangs-of-four-scaled-down-to-four-under-recreate
+      - eight-gangs-of-four-scaled-down-to-four-under-surge
+      - eight-gangs-scaled-down-to-two
+      - eight-instances-scaled-down-to-two
+      - four-gangs-scaled-down-to-one
+      - four-gangs-scaled-down-to-two
+      - four-instances-scaled-down-to-one
+      - four-instances-scaled-down-to-two
+      - gang-scaled-down-leader-gone-workers-keep-their-grace
+      - gang-scaled-down-leader-gone-workers-on-the-leader-gone-grace
+      - prefill-side-recreate-gang-scaled-to-three-keeps-the-rebuild
+  - class: "ceiling/live-pods-over[maxSurge][Migrate/SurgeTarget]"
+    means: "The rollout allows zero extra engines. A move with its own migration capacity starts one copy while the source still serves."
+    scenarios:
+      - move-of-a-held-instance-hands-its-hold-to-the-next-instance
+      - move-retries-a-destination-that-never-served
+      - move-waiting-on-its-source-teardown-keeps-its-replacement-row-creating
+  - class: "ceiling/live-pods-over[maxSurge][Ready]"
+    means: "replicas dropped from two gangs to one, or four to three, while one gang was being rebuilt; the rebuilt gang's fresh members stand beside the serving gang the scale retires, which the wave keeps in rotation until the rebuilt gang serves; a scale-down transient, not a defect; or twelve dropped to ten with the scale-down wave bounded to one pod, so the extra not yet admitted keeps serving over the new count until its own wave"
+    scenarios:
+      - cordoned-node-scaledown-split-wave-empties-the-node-first
+      - decode-side-recreate-gang-scaled-to-one-keeps-the-last-serving-gang
+      - four-instances-push-one-held-then-retired-the-record-is-removed
+      - prefill-side-recreate-gang-scaled-to-three-keeps-the-rebuild
+      - three-gangs-push-one-held-then-retired-the-record-is-removed
+  - class: "ceiling/live-pods-over[unbudgeted][Delete/Drain,Failed]"
+    means: "replicas halved beside a migration pair whose surge is Failed with its pod still Pending; the retired Instance drains over the following passes; a scale-down transient, not a defect"
+    scenarios:
+      - migrate-target-grace-failed-scale-down
+  - class: "ceiling/live-pods-over[unbudgeted][Delete/Drain,Ready]"
+    means: "replicas dropped to zero; the wave takes the leftover surge index first and the Ready Instance on a later wave; a scale-down transient, not a defect"
+    scenarios:
+      - idle-creating-replicas-down
+      - migrate-gang-surge-pending-width-shrink
+  - class: "ceiling/live-pods-over[unbudgeted][Delete/Drain,Update/SurgeDrain]"
+    means: "replicas dropped while every Instance had a replacement in its drain step; the retired Instances drain over the following passes; a scale-down transient, not a defect"
+    scenarios:
+      - surgedrain-scaledown
+  - class: "ceiling/live-pods-over[unbudgeted][Delete/Drain,Update/Surge]"
+    means: "replicas dropped while every Instance had a replacement coming up; the retired Instances drain over the following passes; a scale-down transient, not a defect"
+    scenarios:
+      - surge-scaledown
+      - surge-scaledown-crash
+      - surge-scaledown-superseded
+  - class: "ceiling/live-pods-over[unbudgeted][Delete/Drain]"
+    means: "replicas dropped from two gangs to one while a replacement gang stood; the retired gang drains over the following passes; a scale-down transient, not a defect"
+    scenarios:
+      - gang-draindeadline-scaledown
+      - gang-failed-scaledown
+      - manager-restart-scale-down-wave-between-the-drain-and-the-delete
+  - class: "ceiling/live-pods-over[unbudgeted][Migrate/CreateSurge,Migrate/SurgeTarget]"
+    means: "a gang narrowed by a worker while its migration surge was pending; the member built above the new width stays on both sides until the record's deadline; the engine's behaviour, documented in the scenario, not a driver artefact"
+    scenarios:
+      - migrate-gang-surge-pending-width-shrink
+      - migrate-surge-pending-width-shrink
+  - class: "ceiling/live-pods-over[unbudgeted][Ready,Unknown]"
+    means: "the same narrowed migration pair after its record expired: the source is Ready and the surge row left Creating with no operation, both still at the old width until the scale-down takes the surge index"
+    scenarios:
+      - migrate-gang-surge-pending-width-shrink
+  - class: "ceiling/live-pods-over[unbudgeted][Ready]"
+    means: "replicas dropped to zero with a leftover surge index; the wave reaps the leftover first and the Ready Instance's pod stands until the next wave; a scale-down transient, not a defect"
+    scenarios:
+      - idle-creating-replicas-down
+  - class: "ceiling/live-pods-over[unbudgeted][Update/GangSurgeTarget,Update/SurgeDrain]"
+    means: "a gang narrowed by a worker while its replacement gang was built at the old width; the surplus member stays until the replacement serves; the engine's behaviour, documented in the scenario"
+    scenarios:
+      - gang-target-width-shrink
+      - idle-ready-gang-width-shrink-surges
+      - surge-gang-source-width-shrink
+      - surgedrain-gang-source-width-shrink
+  - class: "ceiling/live-pods-over[unbudgeted][Update/GangSurgeTarget,Update/Surge]"
+    means: "the same narrowed gang surge a step earlier, the replacement still coming up at the old width"
+    scenarios:
+      - failed-held-gang-shrink
+      - gang-target-width-shrink
+      - idle-ready-gang-width-shrink-surges
+      - restart-parked-repair-gang-shrink
+      - surge-gang-source-width-shrink
+  - class: "ceiling/live-pods-over[unbudgeted][Update/Surge]"
+    means: "a gang narrowed by a worker is rolled to the new width as a new revision: the promoted gang still stands at the width its own revision recorded while its narrower replacement is built, so the ceiling, read at the new width, is over by the member the old width carried until the replacement serves; the width rule, documented in the scenario"
+    scenarios:
+      - surgedrain-gang-source-width-shrink

@@ -1,0 +1,67 @@
+scenario: stale-pass-closes-the-first-run-again-then-a-push-reverted-a-second-later
+cells:
+  - coordination/Idle/ctrl.staleRead[phaseRegressed]/before
+  - coordination/Idle/flush.staleOverwrite/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - run/Closed/spec.revision[revert]/before
+  - run/Closed/ctrl.resync/before
+intentional: >-
+  Three engines and one decoder finish their first rollout at two seconds.
+  A pass at four seconds closes the same run again. OME keeps both the first
+  close and the time the group entered Idle. It reports the run close again.
+  The group reports completion once. The operator pushes version 2 and
+  restores version 1 after 1.2 seconds. The group reports Surging for one
+  pass and stays Idle for the 30 seconds after the revert.
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    engine: {current: none}
+    decoder: {current: none}
+timeline:
+  - tick: 1
+    note: a new service; no Instance is Ready yet, so the first run opens toward version 1 with no stable revision
+  - tick: 2
+    note: two seconds later every Instance is Ready on version 1 and both replicas promote; the group reads Idle and the run closes Completed
+    events:
+      - clock.advance: 2s
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 3
+    note: The stale pass reports the run close again. The group stays Idle at its original time of two seconds.
+    events:
+      - clock.advance: 2s
+      - ctrl.staleRead[phaseRegressed]
+  - tick: 4
+    note: the operator pushes version 2 on the engine; the replica records version 2 as its target with no Instance on it, so the group reads Surging, and the run layer waits for the projection
+    events:
+      - clock.advance: 300ms
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: 1.2 s after the push the operator sets version 1 back; the replica names version 1 again as target and current, so the group reads Idle, and the run layer waits for the projection, which writes version 1 back
+    events:
+      - clock.advance: 1200ms
+      - member.rollback: {component: engine}
+  - tick: 6
+    note: half a second later the projection is level with the spec; nothing diverges, so no run opens and the group stays Idle
+    events:
+      - clock.advance: 500ms
+      - ctrl.resync
+  - tick: 7
+    note: ten seconds later the group is still Idle
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 8
+    note: thirty seconds after the revert the group is still Idle, the window a watcher of the revert reads
+    events:
+      - clock.advance: 20s
+      - ctrl.resync

@@ -2,12 +2,15 @@ package replay
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -509,4 +512,484 @@ func TestAPodReadyReportCompletesTheReturningKubeletsProbe(t *testing.T) {
 		checkProbeTime(t, pod, corev1.ContainersReady, v[6].Now)
 	}
 	require.True(t, found)
+}
+
+type readinessPodRead struct {
+	client.Client
+	pod  *corev1.Pod
+	err  error
+	keys []client.ObjectKey
+}
+
+// Get records the pod read even when the API refuses it.
+func (r *readinessPodRead) Get(_ context.Context, key client.ObjectKey, object client.Object, _ ...client.GetOption) error {
+	r.keys = append(r.keys, key)
+	if r.err == nil {
+		r.pod.DeepCopyInto(object.(*corev1.Pod))
+	}
+	return r.err
+}
+
+// Each report reads the same named pod from the API at a known instant.
+func newReadinessDriver() (*driver, *readinessPodRead) {
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "team-a", Name: firstEnginePod, UID: "first"},
+		Spec:       corev1.PodSpec{NodeName: "node-a"},
+	}
+	reader := &readinessPodRead{pod: pod}
+	d := &driver{opts: Options{Namespace: pod.Namespace, ServiceName: "svc-a"}, clock: clocktesting.NewFakeClock(time.Unix(60, 0).UTC()), cluster: &cluster{cli: reader}}
+	return d, reader
+}
+
+func TestContainersReadyChecksThePublishedPodBeforeTheProbe(t *testing.T) {
+	const needsNode = "replay: " + firstEnginePod + " needs a live pod assigned to a node"
+	const passed = "replay: pod " + firstEnginePod + " has already passed its probe or opened its serving gate"
+	const changed = "replay: pod " + firstEnginePod + " changed UID after its probe"
+	const missing = "replay: pod " + firstEnginePod + " has no kubelet readiness report"
+	for _, tc := range []struct {
+		name    string
+		prepare func(*podState, *readinessPodRead)
+		want    string
+	}{
+		{"read failure before publication", func(p *podState, r *readinessPodRead) {
+			p.published = false
+			r.err = errors.New("read refused")
+		}, "read refused"},
+		{"unpublished", func(p *podState, _ *readinessPodRead) { p.published = false }, needsNode},
+		{"no node before a changed UID", func(p *podState, r *readinessPodRead) {
+			r.pod.Spec.NodeName = ""
+			p.probe = &podProbe{uid: "other"}
+		}, needsNode},
+		{"deleting", func(_ *podState, r *readinessPodRead) { r.pod.DeletionTimestamp = &metav1.Time{} }, needsNode},
+		{"failed", func(_ *podState, r *readinessPodRead) { r.pod.Status.Phase = corev1.PodFailed }, needsNode},
+		{"succeeded", func(_ *podState, r *readinessPodRead) { r.pod.Status.Phase = corev1.PodSucceeded }, needsNode},
+		{"new UID before a repeated report", func(p *podState, _ *readinessPodRead) {
+			p.probe = &podProbe{uid: "other"}
+			p.ready = true
+		}, changed},
+		{"repeat before checking the gate or conditions", func(p *podState, _ *readinessPodRead) {
+			p.probe = &podProbe{uid: "first"}
+			p.ready, p.serving = true, true
+		}, ""},
+		{"already ready", func(p *podState, _ *readinessPodRead) { p.ready = true }, passed},
+		{"already serving", func(p *podState, _ *readinessPodRead) { p.serving = true }, passed},
+		{"no PodReady condition", func(_ *podState, r *readinessPodRead) {
+			r.pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.ContainersReady}}
+		}, missing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, reader := newReadinessDriver()
+			p := podState{published: true}
+			tc.prepare(&p, reader)
+			want := p
+			if p.probe != nil {
+				probe := *p.probe
+				want.probe = &probe
+			}
+			err := d.reportContainersReady(t.Context(), reader.pod.Name, &p)
+			require.Equal(t, []client.ObjectKey{client.ObjectKeyFromObject(reader.pod)}, reader.keys)
+			requireReadinessError(t, err, tc.want)
+			if reader.err != nil {
+				require.Same(t, reader.err, err)
+			}
+			require.Equal(t, want, p)
+		})
+	}
+}
+
+// A rejected report keeps the text that the replay returns to the caller.
+func requireReadinessError(t *testing.T, err error, want string) {
+	t.Helper()
+	if want == "" {
+		require.NoError(t, err)
+		return
+	}
+	require.EqualError(t, err, want)
+}
+
+func TestContainersReadyKeepsTheFirstPodCondition(t *testing.T) {
+	for _, priorProbe := range []bool{false, true} {
+		d, reader := newReadinessDriver()
+		now := d.clock.Now()
+		first := podCondition(corev1.PodReady, false, now.Add(-time.Second))
+		first.Message = "waiting for the gate"
+		reader.pod.Status.Conditions = []corev1.PodCondition{{Type: corev1.ContainersReady}, first, podCondition(corev1.PodReady, true, now)}
+		p := podState{published: true, serving: true, kubeletStopped: true}
+		want := podProbe{uid: reader.pod.UID, ready: first}
+		if priorProbe {
+			p.kubeletStopped = false
+			want.ready.Message = "earlier probe"
+			want.gate = podCondition(query.ServingConditionType, true, now)
+			existing := want
+			p.probe = &existing
+		}
+		require.NoError(t, d.reportContainersReady(t.Context(), reader.pod.Name, &p))
+		require.Equal(t, []client.ObjectKey{client.ObjectKeyFromObject(reader.pod)}, reader.keys)
+		require.Equal(t, &want, p.probe)
+		require.True(t, p.ready && p.runner.Ready && p.serving)
+		require.False(t, p.kubeletStopped)
+		require.Equal(t, now, p.readyAt)
+		require.Equal(t, now, p.containersReadyAt)
+		require.Equal(t, now, p.runner.State.Running.StartedAt.Time)
+	}
+}
+
+func TestGangGateObservationWaitsForAProbedPod(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		keep bool
+		pods []podState
+	}{
+		{"replica keeps its status", true, []podState{{probeReady: true}}},
+		{"no pod has passed its probe", false, []podState{{}}},
+		{"probed pod already serving", false, []podState{{probeReady: true, serving: true}}},
+		{"only a terminating pod has passed", false, []podState{{probeReady: true, terminating: true}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, reader := newReadinessDriver()
+			reader.err = errors.New("unexpected API read")
+			m := &member{keepStatus: tc.keep, pods: tc.pods}
+			require.NoError(t, d.observeGangGates(t.Context(), m))
+			require.Empty(t, reader.keys)
+		})
+	}
+}
+
+type gangPodLists struct {
+	client.Client
+	reads    []string
+	passPods func(*corev1.PodList) error
+	livePods func(*corev1.PodList) error
+}
+
+// List separates the pods in the replica's copy from those read back from the live API.
+func (r *gangPodLists) List(ctx context.Context, list client.ObjectList, opts ...client.ListOption) error {
+	if err := r.Client.List(ctx, list, opts...); err != nil {
+		return err
+	}
+	switch items := list.(type) {
+	case *v1beta1.InferenceReplicaList:
+		// A replica awaiting another finalizer leaves the supplied pod conditions intact.
+		for i := range items.Items {
+			items.Items[i].DeletionTimestamp = &metav1.Time{Time: time.Unix(30, 0).UTC()}
+			items.Items[i].Finalizers = []string{"example.com/cleanup"}
+		}
+	case *corev1.PodList:
+		if len(opts) == 0 {
+			r.reads = append(r.reads, "replica")
+			return r.passPods(items)
+		}
+		if len(r.reads) != 0 {
+			r.reads = append(r.reads, "live")
+			return r.livePods(items)
+		}
+	}
+	return nil
+}
+
+func TestGangGateObservationReadsBothPodListsInOrder(t *testing.T) {
+	bothReads := []string{"replica", "live"}
+	keepPods := func(*corev1.PodList) error { return nil }
+	losePod := func(pods *corev1.PodList) error {
+		pods.Items = nil
+		return nil
+	}
+	replacePod := func(pods *corev1.PodList) error {
+		pods.Items[0].UID = "replacement"
+		return nil
+	}
+	for _, tc := range []struct {
+		name                                            string
+		livePods                                        func(*corev1.PodList) error
+		copyError, missing, open, emptyUID, wantServing bool
+		wantError                                       string
+		wantReads                                       []string
+	}{
+		{name: "replica pass fails", copyError: true, livePods: keepPods, wantError: "replica read refused", wantReads: []string{"replica"}},
+		{name: "live list fails", livePods: func(*corev1.PodList) error { return errors.New("live read refused") }, wantError: "replay: list pods of engine: live read refused", wantReads: bothReads},
+		{name: "another pod has the name", open: true, livePods: replacePod, wantReads: bothReads},
+		{name: "pod missing from the replica pass", missing: true, open: true, livePods: keepPods, wantReads: bothReads},
+		{name: "replica kept the gate closed", livePods: keepPods, wantReads: bothReads},
+		{name: "live list lost the pod", open: true, livePods: losePod, wantReads: bothReads},
+		{name: "empty UID matches an absent live entry", emptyUID: true, open: true, livePods: losePod, wantServing: true, wantReads: bothReads},
+		{name: "replica opened the same pod", open: true, livePods: keepPods, wantServing: true, wantReads: bothReads},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			visitDrainTicks(t, podDeletionWalk, func(ctx context.Context, d *driver, _ int) {
+				m := d.members[v1beta1.EngineComponent]
+				p := &m.pods[0]
+				p.probeReady, p.serving = true, false
+				reader := &gangPodLists{Client: d.cluster.cli, livePods: tc.livePods}
+				reader.passPods = func(pods *corev1.PodList) error {
+					if tc.copyError {
+						return errors.New("replica read refused")
+					}
+					require.Len(t, pods.Items, 1)
+					pods.Items[0].Status.Conditions = []corev1.PodCondition{podCondition(query.ServingConditionType, tc.open, d.clock.Now())}
+					if tc.emptyUID {
+						pods.Items[0].UID = ""
+					}
+					if tc.missing {
+						pods.Items = nil
+					}
+					return nil
+				}
+				d.cluster.cli = reader
+				err := d.observeGangGates(ctx, m)
+				requireReadinessError(t, err, tc.wantError)
+				require.Equal(t, tc.wantReads, reader.reads)
+				require.Equal(t, tc.wantServing, p.serving)
+			})
+		})
+	}
+}
+
+func TestGangGateObservationReturnsTheErrorFromTheReplicaPodList(t *testing.T) {
+	visitDrainTicks(t, podDeletionWalk, func(ctx context.Context, d *driver, _ int) {
+		m := d.members[v1beta1.EngineComponent]
+		m.pods[0].probeReady, m.pods[0].serving = true, false
+		reader := &gangPodLists{Client: d.cluster.cli}
+		invalidTime := metav1.Unix(1<<40, 0)
+		wire, err := invalidTime.MarshalJSON()
+		require.NoError(t, err)
+		var decoded metav1.Time
+		decodeError := decoded.UnmarshalJSON(wire)
+		require.Error(t, decodeError)
+		reader.passPods = func(pods *corev1.PodList) error {
+			// The replica reconciles in its own namespace. Only the following list reads the malformed pod.
+			d.opts.Namespace = "other"
+			pod := pods.Items[0].DeepCopy()
+			pod.Namespace, pod.CreationTimestamp = d.opts.Namespace, invalidTime
+			pods.Items = append(pods.Items, *pod)
+			return nil
+		}
+		d.cluster.cli = reader
+		reader.livePods = func(*corev1.PodList) error { return errors.New("unexpected live read") }
+		require.EqualError(t, d.observeGangGates(ctx, m), decodeError.Error())
+		require.Equal(t, []string{"replica"}, reader.reads)
+		require.False(t, m.pods[0].serving)
+	})
+}
+
+func TestGangGateObservationChecksEachProbedPodByName(t *testing.T) {
+	visitDrainTicks(t, gangWalk, func(ctx context.Context, d *driver, _ int) {
+		m := d.members[v1beta1.EngineComponent]
+		for i := range m.pods {
+			m.pods[i].serving = false
+			m.pods[i].probeReady = i != 1
+		}
+		m.pods[2].terminating = true
+		last := len(m.pods) - 1
+		m.pods[last].serving = true
+		closed := d.podName(m.component, m.pods[last])
+		reader := &gangPodLists{Client: d.cluster.cli}
+		reader.passPods = func(pods *corev1.PodList) error {
+			for i := range pods.Items {
+				p := &pods.Items[i]
+				p.Status.Conditions = []corev1.PodCondition{podCondition(query.ServingConditionType, p.Name != closed, d.clock.Now())}
+			}
+			return nil
+		}
+		reader.livePods = func(pods *corev1.PodList) error {
+			for i := range pods.Items {
+				if pods.Items[i].Name == d.podName(m.component, m.pods[0]) {
+					pods.Items[i].UID = "replacement"
+				}
+			}
+			return nil
+		}
+		d.cluster.cli = reader
+		require.NoError(t, d.observeGangGates(ctx, m))
+		for i, p := range m.pods {
+			require.Equal(t, i >= 2, p.serving, "pod %s", d.podName(m.component, p))
+		}
+	})
+}
+
+func TestSyncPodProbeKeepsTheReadinessTimeOfItsWriter(t *testing.T) {
+	d, reader := newReadinessDriver()
+	now := d.clock.Now()
+	before := now.Add(-time.Second)
+	report := podCondition(corev1.PodReady, true, before)
+	report.Message = "earlier report"
+	unknown := corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionUnknown, Reason: "Waiting"}
+	closed := podCondition(corev1.PodReady, false, now)
+	unready := podCondition(corev1.PodReady, false, before)
+	current, next := &memberVersion{image: "first"}, &memberVersion{image: "second"}
+	drain := []rowState{{running: current, draining: next}}
+	for _, tc := range []struct {
+		name        string
+		state       podState
+		imageRoll   bool
+		rows        []rowState
+		input, want corev1.PodCondition
+		read        bool
+	}{
+		{"image update with a stopped kubelet", podState{kubeletStopped: true}, true, nil, report, report, false},
+		{"stopped kubelet outside an image update", podState{kubeletStopped: true}, false, nil, report, unready, false},
+		{"active kubelet during an image update", podState{}, true, nil, report, unready, false},
+		{"unready before draining", podState{draining: true}, false, nil, report, unready, false},
+		{"unknown report stays unknown", podState{}, false, nil, unknown, unknown, false},
+		{"false report keeps its own time", podState{}, false, nil, closed, closed, false},
+		{"draining ready pod", podState{ready: true, draining: true}, false, nil, report, report, false},
+		{"terminating ready pod", podState{ready: true, terminating: true}, false, nil, report, report, false},
+		{"draining source outside service", podState{ready: true, version: current}, false, drain, report, closed, false},
+		{"replacement checks its gate", podState{ready: true, version: next}, false, drain, report, closed, true},
+		{"serving source checks its gate", podState{ready: true, serving: true, version: current}, false, drain, report, closed, true},
+		{"row without a drain", podState{ready: true, version: current}, false, []rowState{{running: current}}, report, closed, true},
+		{"no row and a closed gate", podState{ready: true}, false, nil, unknown, unknown, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader.keys = nil
+			p := tc.state
+			p.probe = &podProbe{uid: reader.pod.UID, ready: tc.input}
+			p.readyAt = before
+			m := &member{component: v1beta1.EngineComponent, imageRoll: tc.imageRoll, rows: tc.rows}
+			require.NoError(t, d.syncPodProbe(t.Context(), m, &p))
+			require.Equal(t, tc.want, p.probe.ready)
+			var keys []client.ObjectKey
+			if tc.read {
+				keys = []client.ObjectKey{client.ObjectKeyFromObject(reader.pod)}
+			}
+			require.Equal(t, keys, reader.keys)
+		})
+	}
+}
+
+func TestSyncPodProbeReturnsTheReadErrorBeforeChangingReady(t *testing.T) {
+	d, reader := newReadinessDriver()
+	reader.err = errors.New("gate read refused")
+	report := podCondition(corev1.PodReady, true, d.clock.Now().Add(-time.Second))
+	p := podState{ready: true, probe: &podProbe{uid: reader.pod.UID, ready: report}}
+	err := d.syncPodProbe(t.Context(), &member{component: v1beta1.EngineComponent}, &p)
+	require.Same(t, reader.err, err)
+	require.EqualError(t, err, "gate read refused")
+	require.Equal(t, report, p.probe.ready)
+}
+
+func TestTargetPodReadinessSetsOnlyTheStagedTimes(t *testing.T) {
+	d, _ := newReadinessDriver()
+	now := d.clock.Now()
+	before := now.Add(-time.Second)
+	for _, tc := range []struct {
+		name                                    string
+		workers                                 int32
+		ready, serving, waiting, containersOnly bool
+		wantReadyAt                             time.Time
+		skip                                    bool
+	}{
+		{name: "ready gang pod already serving", workers: 1, ready: true, serving: true, wantReadyAt: before, skip: true},
+		{name: "gang pod first becomes ready", workers: 1, waiting: true, wantReadyAt: now},
+		{name: "gang pod starts its serving window", workers: 1, ready: true, wantReadyAt: now},
+		{name: "gang pod already waiting for service", workers: 1, ready: true, waiting: true, wantReadyAt: before},
+		{name: "single pod keeps its ready time", ready: true, wantReadyAt: before},
+		{name: "containers start before service", workers: 1, containersOnly: true, wantReadyAt: now},
+		{name: "container report keeps an open gate", serving: true, containersOnly: true, wantReadyAt: now},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &member{workers: tc.workers}
+			p := podState{ready: tc.ready, readyAt: before, serving: tc.serving, servingAt: before, waitForServing: tc.waiting, listedAfter: time.Second, probeReady: true}
+			ev := TimelineEvent{Args: EventArgs{ContainersOnly: tc.containersOnly}}
+			require.NoError(t, d.readyTargetPodState(t.Context(), m, &p, ev, 2*time.Second, now))
+			require.True(t, p.ready)
+			require.Equal(t, tc.wantReadyAt, p.readyAt)
+			require.Equal(t, tc.skip, p.probeReady)
+			require.Equal(t, tc.waiting || tc.containersOnly, p.waitForServing)
+			require.Equal(t, !tc.skip, p.runner.Ready)
+			if tc.skip {
+				require.Nil(t, p.runner.State.Running)
+				require.Zero(t, p.containersReadyAt)
+			} else {
+				require.Equal(t, now, p.runner.State.Running.StartedAt.Time)
+				require.Equal(t, now, p.containersReadyAt)
+			}
+			writesGate := !tc.containersOnly && !tc.skip
+			require.Equal(t, tc.serving || writesGate, p.serving)
+			require.Equal(t, writesGate, p.publishedServing)
+			if writesGate {
+				require.Equal(t, 2*time.Second, p.listedAfter)
+				require.Equal(t, now, p.servingAt)
+			} else {
+				require.Equal(t, time.Second, p.listedAfter)
+				require.Equal(t, before, p.servingAt)
+			}
+		})
+	}
+}
+
+func TestTargetPodRecordsTheEndpointDelayBeforeTheReadyReport(t *testing.T) {
+	const needsProbe = "replay: pod " + firstEnginePod + " needs a successful probe on this pod before pod.ready"
+	const closed = "replay: pod " + firstEnginePod + " cannot report Ready before its serving gate opens"
+	const changed = "replay: pod " + firstEnginePod + " changed UID after its probe"
+	for _, tc := range []struct {
+		name                         string
+		leaving, replacing, canServe bool
+		want                         string
+	}{
+		{name: "draining pod", leaving: true, want: needsProbe},
+		{name: "different UID", replacing: true, want: changed},
+		{name: "gate still closed", want: closed},
+		{name: "pod ready to serve", canServe: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, r := newReadinessDriver()
+			now := d.clock.Now()
+			p := podState{ready: true, draining: tc.leaving, probe: &podProbe{uid: r.pod.UID}}
+			m := &member{component: v1beta1.EngineComponent, keepStatus: true, rows: []rowState{{waiting: "probe"}}}
+			r.pod.Status.Conditions = []corev1.PodCondition{
+				podCondition(corev1.ContainersReady, true, now),
+				podCondition(query.ServingConditionType, tc.canServe, now),
+			}
+			if tc.replacing {
+				r.pod.UID = "replacement"
+			}
+			err := d.readyTargetPodState(t.Context(), m, &p, TimelineEvent{}, time.Second, now)
+			requireReadinessError(t, err, tc.want)
+			require.Equal(t, time.Second, p.listedAfter)
+			require.Equal(t, tc.canServe, p.podReady())
+			if tc.canServe {
+				require.Equal(t, now, p.podReadySince())
+				require.Empty(t, m.rows[0].waiting)
+			} else {
+				require.Equal(t, "probe", m.rows[0].waiting)
+			}
+		})
+	}
+}
+
+func TestTargetPodResumesItsSeparateProbeBeforeCheckingTheGang(t *testing.T) {
+	d, reader := newReadinessDriver()
+	m := &member{component: v1beta1.EngineComponent, workers: 1}
+	now := d.clock.Now()
+	for _, tc := range []struct {
+		name                                        string
+		stopped, runnerReady, ready, containersOnly bool
+		wantError                                   string
+	}{
+		{"returning kubelet with a ready runner", true, true, false, false, "gate read refused"},
+		{"returning kubelet with an unready runner", true, false, true, false, ""},
+		{"active kubelet keeps its readiness", false, false, true, false, "gate read refused"},
+		{"container report waits for pod readiness", true, true, false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader.keys = nil
+			reader.err = errors.New("gate read refused")
+			p := podState{ready: tc.ready, serving: true, kubeletStopped: tc.stopped, probe: &podProbe{uid: reader.pod.UID}, runner: corev1.ContainerStatus{Ready: tc.runnerReady}}
+			ev := TimelineEvent{Args: EventArgs{ContainersOnly: tc.containersOnly}}
+			err := d.readyTargetPodState(t.Context(), m, &p, ev, time.Second, now)
+			requireReadinessError(t, err, tc.wantError)
+			require.False(t, p.kubeletStopped)
+			require.True(t, p.ready)
+			if tc.wantError != "" {
+				require.Equal(t, []client.ObjectKey{client.ObjectKeyFromObject(reader.pod)}, reader.keys)
+			} else {
+				require.Empty(t, reader.keys)
+			}
+			if tc.containersOnly {
+				require.Zero(t, p.listedAfter)
+			} else {
+				require.Equal(t, time.Second, p.listedAfter)
+			}
+		})
+	}
 }

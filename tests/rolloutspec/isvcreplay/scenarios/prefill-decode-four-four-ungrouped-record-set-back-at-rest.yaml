@@ -1,0 +1,51 @@
+scenario: prefill-decode-four-four-ungrouped-record-set-back-at-rest
+cells:
+  - revision/Ahead/write.coordRolledOut/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  4 prefill and 4 decode behind 2 routers with no rollout group, every Component
+  under SurgeThenDrain with maxSurge 1 and maxUnavailable 0. The engine rolled
+  once to version 2 before the story, so the status names version 2 and version
+  1 before it. An outside write then puts the engine's record back on version 1,
+  as a restored status or a hand patch would. Nothing else is asked of the
+  service. Intent: nothing moves. The next pass finds every engine pod Ready on
+  version 2 and records version 2 again. The replica is not written and no pod
+  is rebuilt onto version 1. The walk moves its own clock five seconds a tick.
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      router: {replicas: 2, image: registry.example.com/router:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service on version 1: 4 prefill and 4 decode behind 2 routers, no rollout group and no run."
+  - tick: 2
+    note: "Before the story the engine rolls once to version 2, staged here in one tick. The status now names version 2 and version 1 before it."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 3
+    note: "A quiet pass. Every engine pod serves version 2 and the record names version 2."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "An outside write puts the engine's record back on version 1, and the controller is asked to look once. The pass finds every Ready engine pod on version 2 and records version 2 again. No pod moves."
+    events:
+      - clock.advance: 5s
+      - record.setBack: {component: engine}
+      - ctrl.resync
+  - tick: 5
+    note: "A quiet pass changes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: "A resync changes nothing: the record names the version every engine pod runs, and no pod ever ran version 1 again."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

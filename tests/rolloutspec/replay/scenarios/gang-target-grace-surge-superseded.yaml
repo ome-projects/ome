@@ -1,0 +1,65 @@
+# The readiness window ends in the same pass the grace elapses on a member
+# whose pull fails: the elapsed grace writes the pair Failed first, the kept
+# operations carry no deadline, so the elapsed window adds no second write,
+# and a new template lands the tick after. The retirement reads revision and
+# step, and the new target follows the reset.
+scenario: gang-target-grace-surge-superseded
+arrows:
+  - T-empty-gang-surge-target
+  - T-gangtarget-stuckgrace
+  - T-failedgangtarget-cleanup-failed
+  - T-failedgangcleanup-done
+  - T-ready-surge
+cells:
+  - instance/Update/GangSurgeTarget/timer.operationDeadline/boundary@T-gangtarget-stuckgrace
+  - instance/Update/GangSurgeTarget/spec.revision/after@T-gangtarget-stuckgrace
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 5m
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is announced before its first member, and both members are created
+  - tick: 5
+    note: the pull fails at once, but the member is younger than the grace, so the surge keeps polling
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 1, runner: worker}, message: "manifest unknown"}
+  - tick: 6
+    note: the grace elapses on the failing member as the readiness window ends; the escalation writes both halves of the pair Failed ahead of the deadline on this pass, with no deadline left on the kept operations
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 7
+    note: the template changes; the kept operations carry no deadline, the source abandons the failed surge for the pinned revision and nothing is written twice
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 8
+    note: the retired members are gone, so the marker is removed, the source is reset and the failed revision's block is recorded
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+  - tick: 9
+    note: the reset source is off the new target, and the roll claims a fresh replacement for it

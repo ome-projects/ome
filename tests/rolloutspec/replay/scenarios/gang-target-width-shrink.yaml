@@ -1,0 +1,73 @@
+# The gang is narrowed by one worker while a gang surge is in flight. The
+# width is part of the revision, so the edit moves the target away from the
+# target revision: the three-member replacement is abandoned while its
+# source stands, as a template edit abandons it, and a fresh surge builds a
+# replacement of the new width at the new revision.
+scenario: gang-target-width-shrink
+arrows:
+  - T-empty-gang-surge-target
+  - T-gangtarget-cleanup-superseded
+  - T-surge-abandon-superseded
+  - T-surgedrain-gang-complete
+  - T-gangtarget-ready
+cells:
+  - instance/Update/GangSurgeTarget/spec.gangWidth[shrink]/before
+  - instance/Update/Surge/spec.gangWidth[shrink]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 2
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes all three
+  - tick: 2
+    note: every member reports Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is announced before its first member, and all three members are created
+  - tick: 5
+    note: the gang is narrowed by one worker, which mints a new revision; the pinned replacement is superseded while the source stands, so its members are deleted
+    events:
+      - spec.gangWidth[shrink]: {to: 1}
+  - tick: 6
+    note: the retired members are gone, so the source is reset to Ready on its running revision and its replacement index is released
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+      - pod.deleted[target]: {pod: {index: 1, runner: worker, ordinal: 1}}
+  - tick: 7
+    note: the source claims a fresh replacement at the new revision
+  - tick: 8
+    note: the replacement's PodGroup is announced and its two members are created at the new width
+  - tick: 9
+    note: the whole replacement reports Ready, so the source advances to the drain and leaves rotation
+    events:
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+  - tick: 10
+    note: the leader's endpoint goes not-ready, which is the guard the drain waits on, so the three source pods are deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: the source pods are gone, so its row is removed and the two-member replacement is promoted as the Instance
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}

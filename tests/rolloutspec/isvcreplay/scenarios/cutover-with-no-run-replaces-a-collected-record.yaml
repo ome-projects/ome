@@ -1,0 +1,103 @@
+scenario: cutover-with-no-run-replaces-a-collected-record
+cells:
+  - revision/Settled/replica.currentPromoted[roll]/before
+  - revision/Behind/cr.collected/before
+  - revision/Pinned/Stable/write.canaryReady/before
+  - revision/Pinned/Stable/write.canarySettled/before
+  - revision/Behind/write.canaryPromoted/before
+  - revision/Behind/canary.cutoverCleared/before
+  - revision/Ahead/replica.targetBumped[spec]/before
+  - revision/Ahead/run.open[stableFromCurrentOffPin]/before
+intentional: >-
+  two engines in a canary group roll to version 2 with no run, their
+  record left on version 1 while every version 2 pod was out of
+  readiness, and the sweep removes version 1's ControllerRevision. Version
+  3 is pushed in the pass the pods are Ready again, before the settled
+  write could record version 2: the run opens toward version 3 with
+  version 2, the replica's current revision, as the stable, and the bind
+  writes that stable over the record, which named a revision no Instance
+  runs, keeping the collected version 1 as previous. Before the last
+  engine rolls, the inline body is edited to sample a metric through a
+  provider the cluster does not bind and the run's record is lost; the run
+  layer reads the record past its last step, with the cutover still to
+  land, as a roll to take over, finds the edited body does not compose
+  and holds the plan for that one pass. An inline body still executes
+  without a run: the cutover lands with no run on file, the record moves
+  from version 2 to version 3 with version 2 as previous, and the hold
+  ends on the next pass with the unit Stable
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands; the projection catches up one pass behind it
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replica has promoted version 2 before the run layer reads the pair fresh and every version 2 pod has dropped out of readiness; no run opens and the settled write has no Ready pod to record, so the record keeps naming version 1
+    events:
+      - ir.converged: {component: engine}
+      - member.capacityLost: {component: engine}
+  - tick: 4
+    note: version 1's ControllerRevision has no live name left and the sweep removes it; the record still names it
+    events:
+      - clock.advance: 1m
+      - cr.collected: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 5
+    note: the pods are Ready again and version 3 is pushed in the same pass; the replica's pair diverges before the settled write can record version 2, so the record keeps naming the collected version 1
+    events:
+      - clock.advance: 1m
+      - member.readyOnTarget: {component: engine}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: the run opens toward version 3 with version 2, the replica's current revision, as the stable; the unit starts at step 0 and the bind writes version 2 over the record, which named the collected version 1, now kept as previous
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the staged engine is Ready on version 3; the split serves at 10 percent under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the operator promotes; the record advances to the final step
+    events:
+      - verb.promote: {component: engine}
+  - tick: 9
+    note: 100 percent shifts onto version 3; the held stable engine drains through the window
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the window elapsed; partition 0 is projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 11
+    note: The operator selects an unbound metric provider and the run record disappears. The last engine still owes its update.
+    events:
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                prometheus: {providerRef: {name: unbound}}
+                steps:
+                  - {capacity: "50%", traffic: 10, pause: {}, analysis: {interval: 1m, failureLimit: 3, metrics: [{name: err, query: q, operator: LTE, threshold: "0.05"}]}}
+                  - {capacity: "100%", traffic: 100}
+      - run.lost
+  - tick: 12
+    note: The last engine rolls and the replica promotes version 3. OME reports the unbound provider and records the canary as complete with no run.
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 13
+    note: the unit reads Stable, so the record past its last step is finished and the hold on the plan ends with no run on file; RolloutPlanReady reads True NoActiveRun
+    events:
+      - ctrl.resync

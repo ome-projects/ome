@@ -1,0 +1,6 @@
+# Open rows of this machine as high-water marks: each number may go down,
+# never up. Lower a number when rows gain coverage or are decided, and
+# refresh set_on. TestCoverageFloorHolds in tests/rolloutspec enforces it.
+uncovered: 0
+undecided: 0
+set_on: "2026-10-06"

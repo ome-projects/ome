@@ -1,0 +1,61 @@
+# A move whose surge the scheduler grace failed, its claim kept, meets the
+# owner's deletion: both halves of the pair are handed to the scale-down
+# pipeline, which commits Deleting on each. The record's deadline elapses
+# the tick after; teardown owns the pair now, so nothing expires the record
+# and neither row moves.
+scenario: migrate-target-grace-failed-then-teardown-and-the-deadline
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-teardown
+  - T-failedmigratetarget-teardown
+cells:
+  - instance/Failed/MigrateTarget/spec.teardown[deleted]/before
+  - instance/Failed/MigrateTarget/timer.migrationDeadline/after@T-failedmigratetarget-teardown
+  - instance/Migrate/CreateSurge/timer.migrationDeadline/after@T-migrate-teardown
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+    unschedulableGrace: 10m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the scheduler finds the surge no node off node-0, so the scheduler hold is recorded on the surge row and both pair deadlines are held
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1}}
+  - tick: 5
+    note: the hold outlasts the configured grace, so the escalation writes the surge row Failed with its Migrate claim kept while the source keeps serving under its own claim
+    events:
+      - clock.advance: 11m
+  - tick: 6
+    note: the owner's deletion is observed inside its deadline, so every index is a scale-down extra and both halves of the pair are committed Deleting
+    events:
+      - spec.teardown[deleted]: {}
+  - tick: 7
+    note: the record's deadline elapses on a pair the teardown owns; nothing expires the record and neither row moves
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 8
+    note: the source pod leaves rotation, so the wave deletes it
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}

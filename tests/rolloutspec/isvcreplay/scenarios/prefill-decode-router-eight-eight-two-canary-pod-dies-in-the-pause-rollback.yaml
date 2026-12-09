@@ -1,0 +1,113 @@
+scenario: prefill-decode-router-eight-eight-two-canary-pod-dies-in-the-pause-rollback
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/pod.canaryCrashed[secondary]/before
+  - canary/Failed/pass.resync/before
+  - run/Open/canary.failed/before
+  - canary/Failed/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  eight prefill and eight decode behind two routers, all three in the unit
+  under a four-step canary (10, 30, 60 and 100 percent, 20-second pauses, a
+  ninety-second ready timeout): version 2 is pushed and its first engine pod
+  (Instance 7) comes up Ready; the pod serves ten seconds and dies, again and
+  again, inside the first 20-second pause: a canary pod that served and keeps
+  dying is the canary's reading of the revision, so the pass stops the unit
+  Failed at step 0 before any count is read and the split returns to version
+  1; the stable revision keeps serving every Instance the broken revision had
+  not replaced and no traffic names version 2 at the stop; the operator rolls
+  back: the stop ends, the staged pods drain, the unit reads RolledBack and
+  the run closes RolledBack with version 2 held out
+initial:
+  service:
+    containerName: ome-container
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          readyTimeout: "90s"
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: "a settled service of eight prefill and eight decode behind two routers, all three in the unit; the unit reads Stable with no run"
+  - tick: 2
+    note: "the templates change in one edit: version 2; the pushed engine revision passes readiness and exits later, every time the kubelet starts it again"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+  - tick: 3
+    note: "the run opens toward version 2; the record starts at step 0, which holds 7 Instances of each member on version 1 and stages the rest"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: The engine runner on Instance 7 starts and waits for its readiness probe.
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+      - capacity.dropped: {component: engine, index: 7}
+  - tick: 5
+    note: The runner passes its readiness probe after 15 seconds.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 7}
+  - tick: 6
+    note: The runner exits after serving for 10 seconds. The kubelet restarts it at once on the same pod.
+    events:
+      - clock.advance: 10s
+      - pod.canaryRestarted[secondary]: {component: engine, index: 7, ready: false}
+  - tick: 7
+    note: Ten seconds into its next run, the runner still waits for its readiness probe.
+    events:
+      - clock.advance: 10s
+  - tick: 8
+    note: The restarted runner passes its readiness probe after 15 seconds.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 7}
+  - tick: 9
+    note: The runner exits again after serving for 10 seconds. OME stops the canary.
+    events:
+      - clock.advance: 10s
+      - pod.canaryCrashed[secondary]: {component: engine, index: 7}
+  - tick: 10
+    note: "the stop holds the roll where it stands; the pass projects each member's whole count as its partition and the dispatch waits for the replicas' status to follow that write"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: "a minute later the stop stands; the stable revision serves every Instance the broken revision had not replaced and no traffic names version 2"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 12
+    note: "the operator rolls back; the stop ends, the rejection of version 2 is recorded and the staged pods drain"
+    events:
+      - clock.advance: 1m
+      - verb.rollback[stableServes]
+  - tick: 13
+    note: "the rejected pods are gone and the rows stand on version 1; the dispatch still reads the revert draining"
+    events:
+      - pod.rejectedGone: {component: engine}
+      - pod.rejectedGone: {component: decoder}
+      - pod.rejectedGone: {component: router}
+  - tick: 14
+    note: "the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run"
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: "the run closes RolledBack; the rejected revision is held out and the stable revision serves everything"
+    events:
+      - ctrl.resync

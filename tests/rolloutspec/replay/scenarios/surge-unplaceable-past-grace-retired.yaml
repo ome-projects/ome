@@ -1,0 +1,98 @@
+# One Instance of one pod serves version 1. The operator pushes version 2
+# while the cluster has no room for one more pod: the replacement is created
+# at the other ordinal and the scheduler refuses it, so the hold is recorded
+# and the deadline clock stops while the source keeps serving. Once the
+# placement grace has passed the attempt is ended once, with the scheduler's
+# message and no retry record for version 2. The next pass retires the
+# refused replacement on the grace a retired replacement is given; once it is
+# gone the roll opens a fresh attempt with its own replacement, which is
+# refused in turn, waits out its own grace and is ended once by it. When the
+# room is back the replacement serves and the Instance finishes on version 2.
+scenario: surge-unplaceable-past-grace-retired
+arrows:
+  - T-ready-surge
+  - T-surge-deadline
+  - T-failed-recycle-resurge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Update/Surge/pod.unschedulable[target]/before
+  - instance/Failed/pod.unschedulable[target]/before
+  - instance/Failed/pod.deleted[target]/before
+intentional: >-
+  one refusal ends one attempt: the replacement the placement grace ended is
+  retired before the next attempt opens, so the same pod is not ended again
+  on every pass, the shortage of nodes charges version 2 nothing, and each
+  attempt runs its own grace
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 2m
+    abandonedReplacementGrace: 10s
+    updateRetry: {maxAttempts: 2, initialDelay: 1m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the source becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: the pod template changes, so the rollout surges a replacement at the other ordinal
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the scheduler refuses the replacement; the hold is recorded on the row and the deadline clock stops while the source keeps serving
+    events:
+      - pod.unschedulable[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: the placement grace passes; the attempt is ended once with the scheduler's message, the operation cleared, and version 2 is charged nothing
+    events:
+      - clock.advance: 3m
+  - tick: 6
+    note: the scheduler reports the refusal again on the Failed row, which records no hold; the pass retires the refused replacement on the grace a retired replacement is given instead of opening the next attempt over it
+    events:
+      - pod.unschedulable[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 7
+    note: the retired replacement is gone, so the roll opens a fresh attempt at version 2 and builds its own replacement
+    events:
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 8
+    note: the fresh replacement is refused in turn; the hold is recorded again and the clock stops
+    events:
+      - pod.unschedulable[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 9
+    note: one minute into the fresh attempt's own grace nothing is ended
+    events:
+      - clock.advance: 1m
+  - tick: 10
+    note: the fresh attempt's grace passes; it is ended once, as the first was
+    events:
+      - clock.advance: 2m
+  - tick: 11
+    note: the next pass retires the second refused replacement on the same grace
+  - tick: 12
+    note: the slot is free again, so a third attempt opens and builds its replacement
+    events:
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 13
+    note: the room is back; the replacement is placed, reports Ready and enters rotation, so the source leaves the serving gate
+    events:
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}, message: node-0}
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 14
+    note: the source leaves the routed Service, so the drain has converged and the source is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 15
+    note: the source is gone, so the Instance is promoted Ready on version 2
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}

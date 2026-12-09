@@ -1,0 +1,60 @@
+tick=1 note the operator raises the count to three, so the Create pass opens the attempt for the new Instance
+tick=1 apply spec.replicasUp replicas=3 generation=1 now=t+0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=2 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-2-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the scheduler finds no node for the new pod; the hold is recorded on the row with the time the wait began
+tick=2 apply pod.unschedulable[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=2 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-2-default-0 reason=Unschedulable} precondition=ok
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=2 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-2-default-0 reason=Unschedulable} precondition=ok
+tick=3 note fourteen minutes pass with the pod unplaced; the hold stands
+tick=3 apply clock.advance by=14m0s now=t+14m0s
+tick=3 row=2 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note the manager restarts and waits 60s for the leader Lease; the new manager's first pass reads the wait's start off the row, finds exactly the grace used and not past, and keeps waiting
+tick=4 apply ctrl.crash expectations=dropped leaseWait=1m0s now=t+15m0s
+tick=4 row=2 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note one second later the grace is past, so the attempt ends with the scheduler's reason; the end is charged to no retry record
+tick=5 apply clock.advance by=1s now=t+15m1s
+tick=5 row=2 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=2 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod= reason=Unschedulable message=Unschedulable} precondition=ok
+tick=5 warn instanceFailed index=2 pod=svc-a-engine-2-default-0 reason=Unschedulable
+tick=5 pass result=after:5s
+tick=6 note the next pass starts a fresh attempt at once: it deletes the refused pod to rebuild it, and the two serving Instances are untouched
+tick=6 row=2 write incarnation=2 phase=Updating runningRevision=nil targetRevision=svc-a-engine-882059bb readySince=nil op=op#2{type=Update step=Drain target=svc-a-engine-882059bb reason=rebuild after a failed create -> svc-a-engine-882059bb strategy=RecreatePod started=t+15m1s lastProgressAt=t+15m1s deadline=t+45m1s} lastFailure={pod= reason=Unschedulable message=Unschedulable} precondition=ok
+tick=6 event Normal RecreateUpdateStarted OMENative component=engine instance=2 recreate (rebuild after a failed create -> svc-a-engine-882059bb, incarnation=2)
+tick=6 pod delete name=svc-a-engine-2-default-0 grace=default
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the refused pod is gone, so the fresh attempt creates its pod
+tick=7 apply pod.deleted[source] pod=svc-a-engine-2-default-0 now=t+15m1s
+tick=7 row=2 write no-op precondition=no-change
+tick=7 pod create name=svc-a-engine-2-default-0 revision=882059bb incarnation=2 ordinal=0
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the scheduler refuses the new pod too; the hold is recorded again and a new fifteen-minute wait begins on this pod
+tick=8 apply pod.unschedulable[source] pod=svc-a-engine-2-default-0 now=t+15m1s
+tick=8 row=2 write incarnation=2 phase=Updating runningRevision=nil targetRevision=svc-a-engine-882059bb readySince=nil op=op#2{type=Update step=Drain target=svc-a-engine-882059bb reason=rebuild after a failed create -> svc-a-engine-882059bb waiting=Unschedulable strategy=RecreatePod started=t+15m1s lastProgressAt=t+15m1s deadline=t+45m1s} lastFailure={pod=svc-a-engine-2-default-0 reason=Unschedulable} precondition=ok
+tick=8 row=2 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=8 row=2 write incarnation=2 phase=Updating runningRevision=nil targetRevision=svc-a-engine-882059bb readySince=nil op=op#2{type=Update step=Drain target=svc-a-engine-882059bb reason=rebuild after a failed create -> svc-a-engine-882059bb waiting=Unschedulable strategy=RecreatePod started=t+15m1s lastProgressAt=t+15m1s deadline=nil} lastFailure={pod=svc-a-engine-2-default-0 reason=Unschedulable} precondition=ok

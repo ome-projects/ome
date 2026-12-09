@@ -1,0 +1,69 @@
+# A gang repair stopped at Failed on a crash-looping rebuilt worker is
+# widened by a worker. The width is part of the revision, so the edit is a
+# corrective revision: the stopped repair yields the row to the roll, which
+# surges a replacement gang of the new width beside the broken set.
+scenario: restart-parked-repair-gang-width-grow
+arrows:
+  - T-ready-restart
+  - T-restart-stuck
+  - T-failedrepair-corrective-surge
+  - T-empty-gang-surge-target
+cells:
+  - instance/Failed/Repair/spec.gangWidth[grow]/before
+intentional: >-
+  the crashed worker's record stays on the row through the SourceUnrouted
+  wait of the corrective gang surge, which the token alone reports: a wait
+  never replaces a record that names a container
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, ready: true, serving: true}
+timeline:
+  - tick: 1
+    note: the Ready gang is steady on its two serving members
+  - tick: 2
+    note: the worker is deleted out from under the Instance, so the repair opens a Restart over the gang and takes the leader out of serving
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 3
+    note: the leader leaves rotation, so the drain deletes it
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: the old leader is gone, so both members are rebuilt at the bumped incarnation
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: the rebuilt leader comes up while the rebuilt worker crash-loops past the grace, so the repair parks at Failed with its operation preserved
+    events:
+      - clock.advance: 2m
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 6
+    note: the gang widens by a worker, which mints a new revision; the parked repair yields the row to the roll, which claims a replacement gang of the new width at the free index
+    events:
+      - spec.gangWidth[grow]: {to: 2}
+  - tick: 7
+    note: the replacement's PodGroup is announced and its three members are created at the new revision, while the broken set stands
+  - tick: 8
+    note: every replacement member reports Ready, so the roll advances to the drain; the broken leader is not routed, so the drain converges at once and the source pods are deleted
+    events:
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker, ordinal: 1}}

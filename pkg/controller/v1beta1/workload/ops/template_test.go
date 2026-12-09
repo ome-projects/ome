@@ -278,6 +278,8 @@ func TestDesiredTemplate_PairsTheCurrentTemplateWithTheGivenRevision(t *testing.
 // record is absent even though the current template carries it — a newer
 // revision added it. The queue label and the inherited annotation, which
 // no revision hashes, keep following the current template.
+//
+// Cells: instance/Restart/Drain/spec.revision/before
 func TestStoredTemplate_RendersTheRevisionItNames(t *testing.T) {
 	input := templateTestInput()
 	stored := storedPayloadRevision(t, "llama-70b-engine-0000v1", revision.DataPayload{
@@ -317,6 +319,8 @@ func TestStoredTemplate_RendersTheRevisionItNames(t *testing.T) {
 // keys no revision hashes. Rendering the target's annotation under the
 // stored revision's label would route and drain one revision while
 // running another's template.
+//
+// Cells: instance/Migrate/CreateSurge/spec.revision/before, instance/Restart/Drain/spec.revision/before
 func TestStoredTemplate_RevisionWithoutMetadataRendersNoneOfTheTargets(t *testing.T) {
 	input := templateTestInput()
 	stored := storedPayloadRevision(t, "llama-70b-engine-0000v1", revision.DataPayload{

@@ -311,23 +311,35 @@ func PolicyHTTPRoutes(ctx context.Context, reader client.Reader, isvc *v1beta1.I
 	return names, nil
 }
 
-// OwnedComponentHTTPRoutes finds previous routes even if a service no longer declares the role.
+// ComponentHTTPRouteNames includes old component routes even when the service omits the role.
+func ComponentHTTPRouteNames(service string) []string {
+	return []string{constants.EngineServiceName(service), constants.DecoderServiceName(service), constants.RouterServiceName(service)}
+}
+
+// OwnedComponentHTTPRoutes returns the component routes this service can manage.
 func OwnedComponentHTTPRoutes(ctx context.Context, reader client.Reader, isvc *v1beta1.InferenceService) ([]*gatewayapiv1.HTTPRoute, error) {
-	var routes []*gatewayapiv1.HTTPRoute
-	for _, name := range []string{constants.EngineServiceName(isvc.Name), constants.DecoderServiceName(isvc.Name), constants.RouterServiceName(isvc.Name)} {
+	owned, _, err := ComponentHTTPRoutes(ctx, reader, isvc)
+	return owned, err
+}
+
+// ComponentHTTPRoutes reads each component name once. Only owned routes are safe to delete or attach a policy to.
+func ComponentHTTPRoutes(ctx context.Context, reader client.Reader, isvc *v1beta1.InferenceService) (owned, unowned []*gatewayapiv1.HTTPRoute, err error) {
+	for _, name := range ComponentHTTPRouteNames(isvc.Name) {
 		route := &gatewayapiv1.HTTPRoute{}
 		err := reader.Get(ctx, client.ObjectKey{Namespace: isvc.Namespace, Name: name}, route)
 		if apierrors.IsNotFound(err) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if metav1.IsControlledBy(route, isvc) {
-			routes = append(routes, route)
+			owned = append(owned, route)
+		} else {
+			unowned = append(unowned, route)
 		}
 	}
-	return routes, nil
+	return owned, unowned, nil
 }
 
 // ComputeTargetHTTPRoutes returns the OME-managed HTTPRoute names for

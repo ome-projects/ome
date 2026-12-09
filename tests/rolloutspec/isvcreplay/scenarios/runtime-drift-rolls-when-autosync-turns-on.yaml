@@ -1,0 +1,50 @@
+scenario: runtime-drift-rolls-when-autosync-turns-on
+cells:
+  - revision/Settled/runtime.drifted/before
+  - revision/Settled/runtime.synced[autoSync]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+intentional: >-
+  six engines rendering a recorded revision of the runtime the service
+  names (spec.runtime.autoSync false). An edit of the live runtime is a
+  drift: no template moves and no pass runs while the drift stands. The
+  operator sets spec.runtime.autoSync true: the service's generation moves,
+  the service renders the live runtime from then on, the projection carries
+  the new template and the service rolls onto the edited runtime
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1, autoSync: false}
+    components:
+      engine: {replicas: 6}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service that renders a recorded revision of its runtime records no run and an idle group
+  - tick: 2
+    note: the live runtime's image changes while the service renders its recorded revision; the live hash moves off the recorded one and no pass runs
+    events:
+      - runtime.drifted: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the operator sets spec.runtime.autoSync true; the service's generation moves to 2 and the projection carries the live template with the new parent generation
+    events:
+      - runtime.synced[autoSync]
+  - tick: 4
+    note: the replica records the projected template as its update revision; the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: the new-revision pods exist but are not Ready
+    events:
+      - member.surgePodCreated: {component: engine}
+  - tick: 6
+    note: every Instance stands Ready on the target and the old pods are gone
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 7
+    note: the replica promotes its current revision; the group reads Idle and the run closes Completed
+    events:
+      - member.converged: {component: engine}

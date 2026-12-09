@@ -1,0 +1,21 @@
+tick=1 note the Pending gang sits with both members present and not yet Ready; the pass names the Held block on the revision the row records and creates nothing
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold gate=Held target=svc-a-engine-f21a855c reason=update to svc-a-engine-f21a855c held after 3 failed attempt(s): ImagePullBackOff; Instance 0 on revision svc-a-engine-f21a855c not serving
+tick=1 pass result=after:5s
+tick=2 note the worker is lost; a Held block stops the whole-gang rebuild and the Create pass's fill of the missing member alike, so nothing is drained or created and the hold stands
+tick=2 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold gate=Held target=svc-a-engine-f21a855c reason=update to svc-a-engine-f21a855c held after 3 failed attempt(s): ImagePullBackOff; Instance 0 on revision svc-a-engine-f21a855c not serving
+tick=2 pass result=after:5s
+tick=3 note a pass later nothing has changed; the gang stays short of a member until an operator releases the block
+tick=3 apply clock.advance by=5s now=t+5s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 hold gate=Held target=svc-a-engine-f21a855c reason=update to svc-a-engine-f21a855c held after 3 failed attempt(s): ImagePullBackOff; Instance 0 on revision svc-a-engine-f21a855c not serving
+tick=3 pass result=after:5s
+tick=4 note the surviving leader reports Ready and enters rotation; a gang short of a member clears no promote bar, so the row stays Pending under the hold
+tick=4 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+5s
+tick=4 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+5s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 hold gate=Held target=svc-a-engine-f21a855c reason=update to svc-a-engine-f21a855c held after 3 failed attempt(s): ImagePullBackOff; Instance 0 on revision svc-a-engine-f21a855c not serving
+tick=4 pass result=after:5s

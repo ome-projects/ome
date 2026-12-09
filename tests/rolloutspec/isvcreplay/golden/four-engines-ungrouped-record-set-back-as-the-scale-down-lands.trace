@@ -1,0 +1,62 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b]
+tick=1 note A settled service on version 1: 4 engines alone, no rollout group and no run.
+tick=1 pass cache=live generation=1
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note Before the story the engine rolls once to version 2, staged here in one tick. The status now names version 2 and version 1 before it.
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+5s
+tick=2 apply member.surgePodCreated component=engine instances=4 revision=registry.example.com/runtime:v2 now=t+5s
+tick=2 apply member.readyOnTarget component=engine pods=4 now=t+5s
+tick=2 apply member.oldPodsGone component=engine removed=4 now=t+5s
+tick=2 apply member.converged component=engine revision=registry.example.com/runtime:v2 now=t+5s
+tick=2 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=1 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada]
+tick=2 pass cache=live generation=2
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 service create name=svc-a-engine-rev-46e64ada stage=coordination
+tick=2 service create name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=2 service delete name=svc-a-engine-rev-f332566b stage=coordination
+tick=2 service delete name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=2 flush which=final result=written statusWrites=1 run=same groups=none
+tick=2 pass result=none
+tick=3 note A quiet pass. Every engine pod serves version 2 and the record names version 2.
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=2 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada]
+tick=3 pass cache=live generation=2
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note An outside write puts the engine's record back on version 1, and the engine is then scaled from 4 to 3. One pass reads both: it carries the new count to the replica and, with every Ready pod on version 2, records version 2 again.
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply record.setBack component=engine latest=svc-a-engine-rev-46e64ada→svc-a-engine-rev-f332566b now=t+15s
+tick=4 apply spec.replicas[down] component=engine to=3 generation=3 now=t+15s
+tick=4 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=3 serving=3 updated=3 updatedReady=3 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada]
+tick=4 pass cache=live generation=3
+tick=4 ir patch name=svc-a-engine stage=project replicas=4→3 parentGen=2→3 generation=2→3
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=4 flush which=final result=written statusWrites=1 run=same groups=none
+tick=4 pass result=none
+tick=5 note A quiet pass. The highest Instance has left and 3 engines serve version 2 on their own pods.
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=3 replicas=3 ready=3 serving=3 updated=3 updatedReady=3 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada]
+tick=5 pass cache=live generation=3
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none
+tick=6 note A resync changes nothing: the record names the version every engine pod runs, and no pod ever ran version 1 again.
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 apply ctrl.resync now=t+25s
+tick=6 pass cache=live generation=3
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none

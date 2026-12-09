@@ -1,0 +1,138 @@
+scenario: prefill-decode-recreate-ratio-scaled-to-seven-three-at-the-first-new-pod
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/spec.replicas[down]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.converged/before
+  - coordination/Surging/member.converged/boundary@T-surging-idle
+intentional: >-
+  the ratio anchor follows the spec: eight prefill and four decode pods
+  under RecreatePod one at a time, in one rollingUpdate group with
+  maintainRatio tolerance 20, are pushed to version 2 and scaled to seven
+  and three while the first prefill replacement is still starting; the
+  pass after the scale rewrites the anchor from 8:4 to 7:3, the counts the
+  operator asked for, so the tolerance and the version check measure the rest of the
+  roll against 7:3, and both sides end on version 2 at the new counts with
+  the anchor still at 7:3; the member events are staged in the order the
+  instance engine takes them, one Instance of each side at a time, and the
+  member stand-in has no event that deletes one old pod before its
+  replacement exists, so each replaced Instance is staged as a new pod
+  beside its old one and a side's old pods leave together once its last
+  replacement is Ready
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: 1}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; eight prefill pods and four decode pods serve version 1 and the group is first observed Idle with its anchor at 8:4
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and pins the plan
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the first prefill Instance and the first decode Instance are taken down and their replacements start; the first new pod exists
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: the operator scales the service to seven prefill and three decode while the first replacements are still starting; the anchor is rewritten from 8:4 to 7:3 on this pass
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 7}
+      - spec.replicas[down]: {component: decoder, to: 3}
+  - tick: 6
+    note: the next pass reads the anchor at 7:3 back and keeps it
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: the first replacements of both sides are Ready; one prefill and one decode Instance have a Ready pod on version 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+  - tick: 8
+    note: the second Instance of each side is taken down and its replacement starts
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 9
+    note: the second replacements are Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+  - tick: 10
+    note: the third Instance of each side is taken down and its replacement starts
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 11
+    note: the third replacements are Ready; every decode Instance has its replacement, the decode side's old pods leave, it is fully on version 2 at its new count of three and converges, and it paces nobody from here
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.converged: {component: decoder}
+  - tick: 12
+    note: the fourth prefill Instance is taken down and its replacement starts
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 13
+    note: the fourth prefill replacement is Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+  - tick: 14
+    note: the fifth prefill Instance is taken down and its replacement starts
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 15
+    note: the fifth prefill replacement is Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+  - tick: 16
+    note: the sixth prefill Instance is taken down and its replacement starts
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 17
+    note: the sixth prefill replacement is Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+  - tick: 18
+    note: the seventh and last prefill Instance is taken down and its replacement starts
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 19
+    note: the last prefill replacement is Ready, the prefill side's old pods leave and it converges; every Instance of both sides is on version 2 at 7:3 and the group reads Idle with the anchor at 7:3
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 20
+    note: a quiet pass on the settled service at its new counts
+    events:
+      - clock.advance: 5s

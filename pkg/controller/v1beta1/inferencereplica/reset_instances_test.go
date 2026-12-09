@@ -198,6 +198,9 @@ func assertInstanceUntouched(t *testing.T, g *gomega.WithT, c client.Client, ir 
 // Instances are skipped untouched, the annotation is consumed, one
 // InstancesReset event names the indices reset, and the delete
 // expectations are recorded so the Create pass waits for the watch.
+//
+// Cells: instance/Failed/spec.resetInstances[all]/before
+// Arrows: T-failed-reset
 func TestConsumeResetInstances_All_ResetsEveryFailedInstance(t *testing.T) {
 	g := gomega.NewWithT(t)
 	seed := resetIR(constants.ResetInstancesAll)
@@ -244,6 +247,8 @@ func TestConsumeResetInstances_All_ResetsEveryFailedInstance(t *testing.T) {
 // TestConsumeResetInstances_ExplicitList_ResetsOnlyNamed pins the index
 // form: only the named Failed Instance is reset; the other Failed one
 // keeps its pods and its Operation.
+//
+// Cells: instance/Failed/spec.resetInstances[indexList]/before
 func TestConsumeResetInstances_ExplicitList_ResetsOnlyNamed(t *testing.T) {
 	g := gomega.NewWithT(t)
 	seed := resetIR("2")
@@ -268,6 +273,8 @@ func TestConsumeResetInstances_ExplicitList_ResetsOnlyNamed(t *testing.T) {
 // TestConsumeResetInstances_RepairOwnedTargets_Reset pins the scope of
 // the verb: attempts parked by the repair passes — a Restart and a
 // Create — are both reset like an Operation-free Instance would be.
+//
+// Cells: instance/Failed/spec.resetInstances[all]/before, instance/Failed/spec.resetInstances[indexList]/before
 func TestConsumeResetInstances_RepairOwnedTargets_Reset(t *testing.T) {
 	g := gomega.NewWithT(t)
 	seed := resetIR("1,2")
@@ -308,6 +315,9 @@ func parkedAttemptRow(idx int32, phase v1beta1.OMENativeInstancePhase) v1beta1.O
 // whose set is out of the serving rotation loses its pods and the parked
 // operation and reads Failed, the fresh-start shape the Create pass
 // rebuilds; one whose set still serves is skipped as still serving.
+//
+// Cells: instance/Update/Parked/spec.resetInstances[indexList]/before, instance/Update/Parked/spec.resetInstances[all]/before
+// Arrows: T-parked-reset
 func TestConsumeResetInstances_ParkedAttemptReadingUpdating_Reset(t *testing.T) {
 	for _, value := range []string{"5", "all"} {
 		t.Run(value, func(t *testing.T) {
@@ -353,6 +363,9 @@ func TestConsumeResetInstances_ParkedAttemptReadingUpdating_Reset(t *testing.T) 
 
 // A worker that disappears before the reset leaves one leader to delete.
 // Its watch notification must settle the only outstanding delete.
+//
+// Cells: instance/Failed/Parked/pod.deleted[source]/boundary@T-failedparked-reset
+// Arrows: T-failedparked-reset
 func TestConsumeResetInstances_StoppedAttempt_LossAcrossTheResetIsReadOnce(t *testing.T) {
 	g := gomega.NewWithT(t)
 	ctx := t.Context()
@@ -421,6 +434,9 @@ func verdictEndedRecreateRow(idx int32) v1beta1.OMENativeInstanceStatus {
 // so the mailbox is the operator's way out beside a corrective revision.
 // Its members are deleted and the kept Update continuation cleared, with
 // Phase, LastFailure, Incarnation and the running revision kept.
+//
+// Cells: instance/Failed/Drain/spec.resetInstances[indexList]/before, instance/Failed/Drain/spec.resetInstances[all]/before
+// Arrows: T-faileddrain-reset
 func TestConsumeResetInstances_RecreateEndedByTheGangVerdict_Reset(t *testing.T) {
 	for _, value := range []string{"6", "all"} {
 		t.Run(value, func(t *testing.T) {
@@ -629,6 +645,8 @@ func TestConsumeResetInstances_MalformedValue_WarningConsumed(t *testing.T) {
 // simulated crash): the annotation survives and the error re-drives the
 // request. Pass two finds nothing to do — no delete, no status write,
 // no InstancesReset event — and just consumes.
+//
+// Cells: instance/Failed/spec.resetInstances[indexList]/after@T-failed-reset
 func TestConsumeResetInstances_CrashBeforeConsume_RedeliveryIsNoOp(t *testing.T) {
 	g := gomega.NewWithT(t)
 	crash := true
@@ -774,6 +792,8 @@ func TestParseResetInstancesValue(t *testing.T) {
 // consumed only after its effects commit, so a re-delivery that finds the
 // pods gone and the operations cleared deletes nothing, writes no status
 // and reports the targets as having nothing to reset.
+//
+// Cells: instance/Update/Parked/spec.resetInstances[indexList]/boundary@T-parked-reset, instance/Failed/Parked/spec.resetInstances[indexList]/boundary@T-failedparked-reset, instance/Failed/Create/spec.resetInstances[indexList]/boundary@T-failedcreate-reset
 func TestConsumeResetInstances_ParkedAndKeptCreate_RedeliveryIsNoOp(t *testing.T) {
 	g := gomega.NewWithT(t)
 	crash := true

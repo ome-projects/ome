@@ -1,0 +1,8 @@
+scenario: two-gangs-of-two-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-worker-placed-first
+room:
+  places: 4
+  others:
+    - who: 2 competing pods leaving on tick 13
+      takes: 2
+      from: 10
+      until: 13

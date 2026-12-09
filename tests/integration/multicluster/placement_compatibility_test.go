@@ -25,6 +25,7 @@ import (
 	"sigs.k8s.io/ome/pkg/placement/protocol"
 	ometesting "sigs.k8s.io/ome/pkg/utils/testing"
 	"sigs.k8s.io/ome/pkg/validation"
+	"sigs.k8s.io/ome/tests/integration/util"
 )
 
 func TestMigratedPlacementSurvivesSchemaUpgrade(t *testing.T) {
@@ -62,7 +63,8 @@ func TestMigratedPlacementSurvivesSchemaUpgrade(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := cl.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}); err != nil {
+	setup := util.Fixtures{Client: cl}
+	if err := setup.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}); err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
@@ -95,11 +97,11 @@ func TestMigratedPlacementSurvivesSchemaUpgrade(t *testing.T) {
 			}
 			object.SetAnnotations(map[string]string{constants.PlacementPolicy: string(v1beta1.PlacementPolicyClusterAffinity), constants.PlacementExecution: execution})
 		}
-		if err := cl.Create(t.Context(), object); err != nil {
+		if err := setup.Create(t.Context(), object); err != nil {
 			t.Fatalf("seed %s: %v", tt.name, err)
 		}
 		stored[i] = &v1beta1.InferenceService{}
-		if err := cl.Get(t.Context(), client.ObjectKeyFromObject(object), stored[i]); err != nil {
+		if err := setup.Get(t.Context(), client.ObjectKeyFromObject(object), stored[i]); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -141,7 +143,7 @@ func TestMigratedPlacementSurvivesSchemaUpgrade(t *testing.T) {
 	}
 	t.Run("policy handoff survives admission without webhooks", func(t *testing.T) {
 		source := &v1beta1.InferenceService{}
-		if err := cl.Get(t.Context(), client.ObjectKeyFromObject(stored[2]), source); err != nil {
+		if err := setup.Get(t.Context(), client.ObjectKeyFromObject(stored[2]), source); err != nil {
 			t.Fatal(err)
 		}
 		source.Spec.Placement = &v1beta1.PlacementSpec{Policy: v1beta1.PlacementPolicyClusterAffinity, Mode: v1beta1.PlacementModeSingle}
@@ -168,9 +170,10 @@ func TestMigratedPlacementSurvivesSchemaUpgrade(t *testing.T) {
 func awaitUpgradedSchema(t *testing.T, cl client.Client, service *v1beta1.InferenceService) {
 	t.Helper()
 	key := client.ObjectKeyFromObject(service)
+	setup := util.Fixtures{Client: cl}
 	err := wait.PollUntilContextTimeout(t.Context(), eventuallyPoll, eventuallyTimeout, true, func(ctx context.Context) (bool, error) {
 		probe := &v1beta1.InferenceService{}
-		if err := cl.Get(ctx, key, probe); err != nil {
+		if err := setup.Get(ctx, key, probe); err != nil {
 			return false, err
 		}
 		probe.Spec.Placement = nil

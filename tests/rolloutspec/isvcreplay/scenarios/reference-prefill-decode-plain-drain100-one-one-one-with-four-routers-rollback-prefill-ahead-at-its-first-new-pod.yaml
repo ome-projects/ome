@@ -1,0 +1,59 @@
+scenario: reference-prefill-decode-plain-drain100-one-one-one-with-four-routers-rollback-prefill-ahead-at-its-first-new-pod
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/spec.revision[revert]/before
+intentional: >-
+  a reference shape seen whole: 1 prefill Instance drain-first at maxUnavailable
+  100%, 1 decode Instance drain-first at maxUnavailable 100%, 4 router Instances
+  surging at maxSurge 10%; version 2 is pushed and the starting revision is
+  re-applied when the prefill side has new pods, none of them Ready yet, and the
+  decode side has none; the Instances of a batch start on one tick and turn
+  Ready one at a time; the old pods of a recreate batch leave service on the
+  tick the batch starts, as the engine takes the whole batch out of the serving
+  gate on its first pass; the pods a rollback leaves behind on such a side are
+  torn down one a tick; every Instance ends on version 1 serving; no side falls
+  below its serving minimum and no side runs more pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 1, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: "100%"}}, restartPolicy: RecreateInstanceOnPodRestart}
+      decoder: {replicas: 1, image: registry.example.com/decode:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: "100%"}}, restartPolicy: RecreateInstanceOnPodRestart}
+      router: {replicas: 4, image: registry.example.com/router:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: "10%", maxUnavailable: 0}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 1 prefill, 1 decode, 4 router pods serve version 1
+  - tick: 2
+    note: version 2 is pushed on the prefill and decode templates
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: "prefill Instance 0 is taken down, its replacement starting; the decode side is behind: none of its Instances has a new pod yet"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 4
+    note: the prefill side has new pods, none of them Ready yet, and the decode side has none and the operator re-applies the starting revision on every template; every Instance is to end on version 1 with no pod of version 2 left
+    events:
+      - clock.advance: 5s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+      - spec.revision[revert]: {component: decoder, image: registry.example.com/decode:v1}
+  - tick: 5
+    note: the pod of prefill Instance 0 on the revision the operator took back is torn down and Instance 0 rebuilt on the starting revision
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 6
+    note: the new pod of prefill Instance 0 is Ready and its old one is gone; it stands on the restored revision
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 7
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

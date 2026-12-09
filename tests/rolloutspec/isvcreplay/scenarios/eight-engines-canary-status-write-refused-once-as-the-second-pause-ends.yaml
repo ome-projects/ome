@@ -1,0 +1,103 @@
+scenario: eight-engines-canary-status-write-refused-once-as-the-second-pause-ends
+cells:
+  - run/Open/api.conflict/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/boundary@T-servt-advance
+  - canary/Staging/capacity.reached[primary]/boundary@T-staging-serve-timed
+  - run/Open/canary.completed/before
+intentional: >-
+  eight engines under a four-step canary with 20-second pauses: one
+  competing write changes the service's metadata while the second step's
+  pause runs, so the status write that carries the advance to the third step
+  is refused once with a conflict and is rebased onto the live object in the
+  same pass. The step index moves once and never goes back; the canary walks
+  every step to Stable, each Instance rolled once, and the run closes
+  Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands; the projection records the new generation and the open waits one pass
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at the first step, which stages one Instance on version 2
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10 percent and the first 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the pause has elapsed, so the unit advances to the second step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the second step's partition is projected; the step waits on its capacity and nothing is written
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: three Instances stand on version 2; the split serves at 30 percent and the second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the second pause has elapsed, so the unit advances to the third step; the status write that carries the advance is refused once and rebased onto the live object, and the step index moves once
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+      - api.conflict: {write: 1}
+  - tick: 9
+    note: the third step's partition is projected; the step waits on its capacity and nothing is written
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: five Instances stand on version 2; the split serves at 60 percent and the third pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: the third pause has elapsed, so the unit advances to the final step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 12
+    note: the final step's partition is projected; the step waits on its capacity and nothing is written
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: every Instance stands on version 2; 100 percent shifts onto them and the held Instances drain through the window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 14
+    note: the window has elapsed; the unit reads Done at step four, the step index never having gone back
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 15
+    note: the held Instances rolled through the window; every Instance stands on version 2 and the pass writes nothing
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 16
+    note: the replica promotes its current revision; the canary completes and the engine is Stable at step four, the step index never having gone back
+    events:
+      - member.converged: {component: engine}
+  - tick: 17
+    note: the run closes Completed
+    events:
+      - ctrl.resync
+  - tick: 18
+    note: the pass after the close records the last run and the engine Stable; nothing moves
+    events:
+      - ctrl.resync

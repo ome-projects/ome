@@ -1,0 +1,68 @@
+scenario: prefill-decode-three-three-rolling-recreate-both-pushed-to-an-image-that-cannot-be-pulled-after-the-first-failed-attempt-both-scaled-up-to-four
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.capacityLost[oldRevision]/before
+  - coordination/Surging/member.failed/before
+  - coordination/Surging/spec.replicas[up]/before
+intentional: >-
+  the whole-service view of a grouped prefill/decode push whose image no pod
+  can pull: three prefill beside three decode behind two routers, both
+  RecreatePod at a maxUnavailable of 1 in one rollingUpdate group; both sides
+  are pushed, each side's first attempt fails and its retry record counts it,
+  which the stand-in publishes at the moment the scenario names since it runs
+  no retry schedule; the operator then scales both sides from 3 to 4: each
+  side gains an Instance on the pushed revision alone, nothing rendered from
+  version 1, and nothing starts under the record; the survivors keep serving
+  version 1 and the push rests where the scale found it
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 3, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: 0, maxUnavailable: 1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service under one rollingUpdate group over engine and decoder: three prefill pods and three decode pods serve version 1 behind two routers, and the group is first observed Idle"
+  - tick: 2
+    note: version 2 is pushed on both templates; its image cannot be pulled; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens and records the plan; each side's first attempt opens on its Instance 0"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "each side takes Instance 0's old pod down and creates its pod on version 2; neither new pod can pull"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "each side's first attempt ends: the row reads Failed naming ImagePullBackOff and each side's retry record counts one attempt"
+    events:
+      - clock.advance: 90s
+      - member.failed: {component: decoder, index: 0, reason: ImagePullBackOff}
+      - member.failed: {component: engine, index: 0, reason: ImagePullBackOff}
+  - tick: 6
+    note: "while each side's first attempt failed and its record waits out its minute the operator scales both sides from 3 to 4: the new index is the pushed revision's to build, so each side gains a Creating row toward version 2 with no pod yet; nothing is rendered from version 1"
+    events:
+      - clock.advance: 5s
+      - spec.replicas[up]: {component: engine, to: 4}
+      - spec.replicas[up]: {component: decoder, to: 4}
+  - tick: 7
+    note: "the pass after the scale: each side's row 0 still reads Failed with its record standing; the survivors serve version 1 and nothing starts on the pushed revision"
+    events:
+      - clock.advance: 10s
+  - tick: 8
+    note: "five quiet minutes: the stand-in runs no retry schedule, so the push rests where the scale found it"
+    events:
+      - clock.advance: 5m

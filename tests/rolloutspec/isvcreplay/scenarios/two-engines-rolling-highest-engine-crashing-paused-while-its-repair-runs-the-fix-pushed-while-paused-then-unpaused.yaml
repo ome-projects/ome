@@ -1,0 +1,91 @@
+scenario: two-engines-rolling-highest-engine-crashing-paused-while-its-repair-runs-the-fix-pushed-while-paused-then-unpaused
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Idle/member.failed/before
+  - coordination/Failed/spec.pause/before
+  - coordination/Paused/spec.unpause/before
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 engines in one rollingUpdate group over engine serve version 1; the
+  engine's Instance 1 crashes at every start and its row reads Failed; the
+  operator pauses the service while the repair of that Instance is in flight;
+  the fix is pushed while paused and lands on no Instance until the unpause;
+  the repair finishes under the pause and Instance 1 serves again on its
+  running revision; the group reads Paused throughout; after the unpause the
+  roll lands version 2 on every Instance of engine by surge one at a time, the
+  repaired Instance included, and the run closes Completed; every row ends
+  Ready with no operation open
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 2 engines serve version 1 and the group is first observed Idle"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the engine's Instance 1 crashes at every start: its row reads Failed naming CrashLoopBackOff; the group reads Failed"
+    events:
+      - clock.advance: 5s
+      - member.failed: {component: engine, index: 1, reason: CrashLoopBackOff}
+  - tick: 3
+    note: "the operator pauses the service while the repair of the broken Instance is in flight; the pause outranks the failure and the group reads Paused"
+    events:
+      - clock.advance: 5s
+      - spec.pause
+  - tick: 4
+    note: "the fix is pushed while the service is paused: version 2 starts on no Instance; the group stays Paused"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: "the repair of the engine's Instance 1 finishes under the pause: the row reads Ready again on its running revision; the group stays Paused"
+    events:
+      - clock.advance: 5s
+      - member.recovered: {component: engine, index: 1}
+  - tick: 6
+    note: "the service is held paused for two minutes; nothing moves"
+    events:
+      - clock.advance: 2m
+  - tick: 7
+    note: "the operator removes the pause; the group is recomputed from its members"
+    events:
+      - clock.advance: 5s
+      - spec.unpause
+  - tick: 8
+    note: "the roll takes Instance 1 of engine by surge: the replacement pod is created on version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 9
+    note: "the replacement of Instance 1 reports Ready on version 2 and the old pod leaves; the Instance promotes"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 10
+    note: "the roll takes Instance 0 of engine by surge: the replacement pod is created on version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 11
+    note: "the replacement of Instance 0 reports Ready on version 2 and the old pod leaves; the Instance promotes"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 12
+    note: "every Instance of engine serves version 2; the members converge and the run closes Completed"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 13
+    note: "a resync after the unpause changes nothing: every row Ready with no operation open and no run open"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

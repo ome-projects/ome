@@ -32,6 +32,8 @@ func unschedulablePod(name string, since time.Time) *corev1.Pod {
 // the scheduler's Unschedulable reason counts, and it yields the
 // scheduler's message plus the condition's last transition (the start of
 // the hold, which a grace window is measured from).
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestPodUnschedulable(t *testing.T) {
 	since := time.Now().Add(-5 * time.Minute)
 	message, at, ok := PodUnschedulable(unschedulablePod("engine-0-default-0", since))

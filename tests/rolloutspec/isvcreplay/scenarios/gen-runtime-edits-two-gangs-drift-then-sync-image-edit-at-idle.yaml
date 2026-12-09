@@ -1,0 +1,86 @@
+scenario: gen-runtime-edits-two-gangs-drift-then-sync-image-edit-at-idle
+cells:
+  - revision/Settled/runtime.drifted/before
+  - revision/Settled/runtime.synced[autoSync]/before
+  - run/Open/ir.converged/before
+intentional: 2 engine in no group. The runtime's runner image changes while the service does not follow it (autoSync false) at the idle moment.
+  No pod runs the drifted image while the service ignores it. Once the service follows the live runtime (autoSync
+  true) every Component rolls once onto the drifted
+  runtime.
+initial:
+  service:
+    runtime: {name: runtime-a, image: 'registry.example.com/runtime:v1', autoSync: false}
+    containerName: ome-container
+    components:
+      engine:
+        replicas: 2
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+        workers: 1
+  replicas:
+    engine: {nodeName: node-engine, terminationGracePeriodSeconds: 60}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: A settled service renders the recorded revision of its pinned runtime.
+  - tick: 2
+    note: The runtime's runner image changes while the service does not follow it. The drift lands on the live runtime and nothing
+      renders it.
+    events:
+      - clock.advance: 5s
+      - runtime.drifted: {image: 'registry.example.com/runtime:v2'}
+  - tick: 3
+    events:
+      - clock.advance: 15s
+  - tick: 4
+    note: 'The service follows the live runtime from then on: spec.runtime.autoSync is set true.'
+    events:
+      - clock.advance: 2s
+      - runtime.synced[autoSync]: {}
+  - tick: 5
+    note: The replica records the projected template as its update revision.
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 6
+    note: OME starts draining engine Instance 0.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+  - tick: 7
+    note: The old engine pod has left. Its replacement takes the same Instance.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 8
+    note: The new pod of engine Instance 0 is Ready and its old one is gone; it stands on the new revision.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 9
+    note: OME starts draining engine Instance 1.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 1}
+  - tick: 10
+    note: The old engine pod has left. Its replacement takes the same Instance.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 11
+    note: The new pod of engine Instance 1 is Ready and its old one is gone; it stands on the new revision.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 12
+    note: The engine replica promotes its current revision; no run opens without a group.
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 13
+    note: A quiet pass after the promotion changes nothing.
+    events:
+      - clock.advance: 5s

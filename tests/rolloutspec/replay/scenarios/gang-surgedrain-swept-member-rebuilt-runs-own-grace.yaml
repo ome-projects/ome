@@ -1,0 +1,96 @@
+# A gang of a leader and a worker serves version 1 under a 15 minute
+# unschedulable grace, and the operator pushes version 2. The replacement
+# gang serves and takes over, so the source leaves rotation at the drain
+# step. The replacement worker's node then stops reporting: the worker's
+# name is held, and the attempt records when it started waiting for
+# placement. Five minutes later the force-delete sweep frees the name, the
+# loss ends the attempt on the source's row, and the next pass rebuilds the
+# worker as the next attempt under a fresh deadline. The rebuilt worker has
+# no placement. The start the ended attempt recorded is cleared before the
+# next attempt opens, so the rebuilt worker runs its own grace: the attempt
+# ends 15 minutes and 1 second after the scheduler refused that worker, not
+# 15 minutes after the first worker's node stopped reporting.
+scenario: gang-surgedrain-swept-member-rebuilt-runs-own-grace
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-surge-target-ready
+  - T-surgedrain-gang-replacement-lost
+  - T-surgedrain-deadline
+cells:
+  - instance/Update/SurgeDrain/pod.unschedulable[target]/before
+  - instance/Update/GangSurgeTarget/pod.unschedulable[target]/before
+intentional: >-
+  the replacement's row drops the attempt's placement wait (placementWaitSince)
+  in the first pass that reads the source Failed after the loss, so the
+  member rebuilt for the next attempt waits on its own clock and that
+  attempt ends at t+20m2s, 15 minutes and 1 second after its refusal. The
+  write that opens the next attempt also names the replacement's row, to
+  drop a start the hold pass's write left behind; that write landed here,
+  so the row reads as no change.
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 15m
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-1}
+timeline:
+  - tick: 1
+    note: the template changes, so the gang claims the free index as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 2
+    note: the replacement's PodGroup is created before its first member, and both members are created
+  - tick: 3
+    note: both replacement members are placed and report Ready and the leader enters rotation, so the source advances to the drain and leaves the serving gate
+    events:
+      - pod.scheduled[target]: {pod: {index: 1, runner: leader}, message: node-5}
+      - pod.scheduled[target]: {pod: {index: 1, runner: worker}, message: node-6}
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+  - tick: 4
+    note: the replacement worker's node stops reporting, so the worker's name is held and the replacement's row records when the attempt started waiting for placement
+    events:
+      - pod.nodeLost[UnreachableTaint]: {pod: {index: 1, runner: worker}}
+  - tick: 5
+    note: the node has been unreachable past the threshold, so the sweep force-deletes the worker; the replacement's row keeps the start
+    events:
+      - timer.forceDelete[nodeUnreachable]: {slack: 1s}
+  - tick: 6
+    note: the worker is gone, so the loss ends the attempt on the source's row and version 2's retry record counts it
+  - tick: 7
+    note: the source reads Failed, so the replacement's row drops the start of the attempt that ended; the worker is rebuilt and the source opens the next attempt under a fresh deadline
+  - tick: 8
+    note: the cluster has no room for the rebuilt worker; the hold is recorded on the replacement's row with no start of its own
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1, runner: worker}}
+  - tick: 9
+    note: ten minutes on, 15 minutes have passed since the first worker's node stopped reporting; the rebuilt worker has waited ten, so the attempt goes on
+    events:
+      - clock.advance: 10m
+  - tick: 10
+    note: the rebuilt worker has waited exactly the grace, which is not past it
+    events:
+      - clock.advance: 5m
+  - tick: 11
+    note: one second later the grace is past, so the attempt is ended once on the source's row with the scheduler's message
+    events:
+      - clock.advance: 1s
+  - tick: 12
+    note: the next pass retires the refused worker and leaves the placed leader standing

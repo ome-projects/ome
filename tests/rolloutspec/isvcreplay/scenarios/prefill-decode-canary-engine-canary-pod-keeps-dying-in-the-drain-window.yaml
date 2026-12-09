@@ -1,0 +1,101 @@
+scenario: prefill-decode-canary-engine-canary-pod-keeps-dying-in-the-drain-window
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/pod.canaryCrashed[primary]/before
+  - canary/Failed/pass.resync/before
+  - run/Open/canary.failed/before
+intentional: >-
+  two engines and two decoders under a two-step manual canary: 100 percent
+  has shifted onto version 2 on both members and the held version 1 Instances
+  drain through a ten-minute window; a minute in the engine's canary pod dies
+  a second time and the kubelet backs its restarts off; the pass reads the
+  crash loop before the window, stops the unit Failed at the final step and
+  returns 100 percent to the held version 1 Instance of each member; the
+  window never releases them, each member's whole count becomes its partition
+  and the stop stands while the run stays open
+initial:
+  service:
+    containerName: ome-container
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of two engines and two decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds one Instance of each member on version 1 and stages the other
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instance is Ready on version 2 first; the engine's is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: The engine runner on Instance 1 starts and waits for its readiness probe.
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.dropped: {component: engine, index: 1}
+  - tick: 6
+    note: The runner passes its readiness probe after 15 seconds.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 7
+    note: the operator promotes; the record advances to the final step, whose capacity already stands on both members since the final step keeps one Instance of each member
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 8
+    note: 100 percent shifts onto version 2 on both members; the held version 1 Instances drain through the window
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: The runner exits after serving for 75 seconds. The kubelet restarts it at once on the same pod.
+    events:
+      - clock.advance: 15s
+      - pod.canaryRestarted[primary]: {component: engine, index: 1, ready: false}
+  - tick: 10
+    note: Ten seconds into its next run, the runner still waits for its readiness probe.
+    events:
+      - clock.advance: 10s
+  - tick: 11
+    note: The restarted runner passes its readiness probe after 15 seconds.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 12
+    note: a minute into the window the engine's canary pod dies a second time since it served and the kubelet backs its restarts off; the pass reads the crash loop before any count, stops the unit Failed at step 1 and returns the split to version 1 on both members
+    events:
+      - clock.advance: 20s
+      - pod.canaryCrashed[primary]: {component: engine, index: 1}
+  - tick: 13
+    note: the stop holds the roll where it stands; the pass projects each member's whole count as its partition and the dispatch waits for the replicas' status to follow that write
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 14
+    note: both replicas' status is fresh again; the stop stands at the cadence of a stopped unit, the crash-looping pod still named by its Instance row, and the run stays open
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 15
+    note: five minutes later nothing has changed; the stop stands and no run closes
+    events:
+      - clock.advance: 5m
+      - ctrl.resync

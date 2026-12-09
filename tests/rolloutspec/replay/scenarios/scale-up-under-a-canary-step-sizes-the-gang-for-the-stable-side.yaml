@@ -1,0 +1,86 @@
+# Two gangs of a leader and one worker serve version 1. The operator widens
+# the gang to three workers, which is version 2, under a canary step whose
+# projected partition is 1: Instance 0 stays on version 1 and the roll
+# rebuilds Instance 1 as a gang of four. Once the wide gang serves the
+# operator scales the Component to three and the step projects its
+# partition again at the new count, 2. The new Instance is built on
+# version 1, the step's stable side, as a gang of two, and its PodGroup is
+# written once, sized for those two pods: the plan names the revision a new
+# Instance is built on, so the group the gang scheduler admits the gang
+# under and the pods the Create pass renders agree from the first pass. The
+# partition then holds Instances 0 and 2 and nothing more moves.
+scenario: scale-up-under-a-canary-step-sizes-the-gang-for-the-stable-side
+arrows:
+  - T-empty-create
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Empty/spec.replicasUp/boundary@T-empty-create
+  - instance/Empty/spec.partition/before
+  - instance/Ready/spec.gangWidth[grow]/before
+  - instance/Ready/spec.replicasUp/before
+  - instance/Ready/spec.partition/before
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+timeline:
+  - tick: 1
+    note: both gangs' PodGroups are written before their members, and the Create pass materializes two gangs of two
+  - tick: 2
+    note: every member reports Ready and both leaders enter rotation, so both Instances promote on version 1
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: the gang is widened to three workers, which mints version 2, under a canary step whose partition holds Instance 0; the roll takes Instance 1 out of serving
+    events:
+      - spec.gangWidth[grow]: {to: 3}
+      - spec.partition: {to: 1, canary: true}
+  - tick: 4
+    note: the leader of Instance 1 leaves rotation, so the roll deletes the old gang
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 5
+    note: the old gang is gone, so the roll rebuilds Instance 1 at version 2 as a gang of four under a group of four
+    events:
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 6
+    note: the four members report Ready and the leader enters rotation, so Instance 1 promotes on version 2
+    events:
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 7
+    note: the operator scales the Component to three and the step projects its partition at the new count, 2; the new Instance's PodGroup is written for a gang of two and the Create pass builds Instance 2 on version 1, the step's stable side
+    events:
+      - spec.replicasUp: {to: 3}
+      - spec.partition: {to: 2, canary: true}
+  - tick: 8
+    note: a further pass finds the group sized for the pods it has and rewrites nothing
+  - tick: 9
+    note: both members report Ready and the leader enters rotation, so Instance 2 promotes on version 1; the partition holds Instances 0 and 2 and nothing more moves
+    events:
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+  - tick: 10
+    note: a further pass finds the step's share of the new count in place and moves nothing

@@ -1,0 +1,69 @@
+scenario: manager-restart-canary-manual-pause
+cells:
+  - run/Open/ctrl.crash/before
+intentional: >-
+  four engines under a two-step canary whose first step waits for the
+  operator; the manager restarts under the pause; the new manager reads the
+  paused step back and keeps waiting, and the operator's promotion moves the
+  canary on
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: "a settled service of four engines under a two-step canary whose first step pauses for the operator; the unit reads Stable with no run"
+  - tick: 2
+    note: "version 2 is pushed"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens and the unit starts at step 0, which holds two Instances on version 1 and stages two on version 2"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "both staged Instances are Ready; the split serves at 10 percent and the unit waits for the operator"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: "the manager restarts under the manual pause; the new manager waits 60s for the leader Lease, then reads the paused step back from the record and keeps waiting for the operator"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 6
+    note: "ten minutes later nothing has moved: the pause still waits for the operator"
+    events:
+      - clock.advance: 10m
+      - ctrl.resync
+  - tick: 7
+    note: "the operator promotes the step; the unit stages the final step"
+    events:
+      - verb.promote: {component: engine}
+  - tick: 8
+    note: "the final step's partition is projected and the third Instance starts rolling"
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: "the third Instance is Ready on version 2; 100 percent shifts onto the three and the held Instance drains through the window"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 10
+    note: "the window elapsed; the held Instance is released and partition 0 projected"
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 11
+    note: "the released Instance rolled; every Instance stands on version 2 and the unit completes"
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 12
+    note: "the replica promotes its current revision; the run closes Completed"
+    events:
+      - member.converged: {component: engine}

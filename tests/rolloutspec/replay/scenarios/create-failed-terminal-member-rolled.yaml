@@ -1,0 +1,42 @@
+# A gang's Create attempt is ended by the gang verdict with its Create
+# operation kept, and one member then exits under a restart policy that
+# repairs nothing. The terminal pod is not recycled by the Create pass, which
+# leaves an attempt the verdict ended, and the update trigger withholds the
+# target revision, so no roll takes the set: the row stays Failed with its
+# Create kept and the terminal occupant holds its name until a corrective
+# recreate drains it or the reset deletes it.
+scenario: create-failed-terminal-member-rolled
+cells:
+  - instance/Failed/Create/pod.phaseTerminal[Failed]/before
+  - instance/Failed/Create/pod.terminating[source]/before
+  - instance/Failed/Create/ctrl.resync/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    restartPolicy: None
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: the group's controller reference is rewritten to another owner; the gang verdict ends the attempt, Failed with its Create operation kept
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 3
+    note: the worker exits and the leader is on its way out; neither frees its name to the Create pass, and no roll opens at the pinned revision
+    events:
+      - pod.phaseTerminal[Failed]: {pod: {index: 0, runner: worker}}
+      - pod.terminating[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: a further pass writes nothing; no replacement gang is built beside the ended one

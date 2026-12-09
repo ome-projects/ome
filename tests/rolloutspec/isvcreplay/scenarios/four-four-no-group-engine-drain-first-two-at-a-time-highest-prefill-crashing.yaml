@@ -1,0 +1,76 @@
+scenario: four-four-no-group-engine-drain-first-two-at-a-time-highest-prefill-crashing
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  four prefill and four decode single-pod Instances beside two routers;
+  version 2 is pushed on the engine alone; no rollout group is declared, so no
+  run opens and the decoder and the routers keep their pods; in the same
+  window the pod of prefill Instance 3, the one the roll would reach last, is
+  broken on version 1 and serves nothing from that moment; the broken Instance
+  is off the pushed revision, so the roll takes it first, within the same
+  budget as its peers, and no repair is recorded for it; the engine rolls
+  drain first two Instances at a time, the step maxUnavailable 50 percent of 4
+  resolves to, each old pod gone before its replacement is created; every
+  pushed Instance ends on version 2 serving, nothing is held, the live pods of
+  each side never exceed its ceiling and the routers never move
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service; four prefill, four decode and two routers serve version 1; no group is declared"
+  - tick: 2
+    note: "version 2 is pushed on the engine alone; the decoder and the routers are not pushed; in the same window the pod of prefill Instance 3 is broken on version 1 and serves nothing"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3}
+  - tick: 3
+    note: "the pass reads the push with no group to coordinate it; no run opens"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "the engine drains Instances 3 and 0 (the broken Instance first, since it is off the pushed revision), two at a time under maxUnavailable 50 percent of 4: the old pods are gone and replacements are created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "the replacements of engine Instances 3 and 0 report Ready on version 2 and the Instances serve again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 6
+    note: "the engine drains Instances 1 and 2, two at a time under maxUnavailable 50 percent of 4: the old pods are gone and replacements are created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 7
+    note: "the replacements of engine Instances 1 and 2 report Ready on version 2 and the Instances serve again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 8
+    note: "the engine converges; the decoder and the routers never moved"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 9
+    note: "a quiet pass on the settled service"
+    events:
+      - clock.advance: 5s

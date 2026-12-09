@@ -1,0 +1,62 @@
+scenario: sequential-chain-six-two-later-member-changed-alone
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - revision/Settled/run.open[stableFromSettledCurrent]/before
+  - coordination/Surging/member.readyOnTarget/before
+intentional: >-
+  6 prefill and 2 decode pods in a Sequential chain, the engine first and then
+  the decoder; the decode template alone changes; the engine ahead of it in
+  the chain has nothing to roll, so the chain releases the decoder without
+  waiting on the engine: the decoder is rebuilt one Instance at a time while
+  no prefill pod moves, and the run closes Completed with the engine still on
+  version 1
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+      - components: [decoder]
+        blueGreen: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; 6 prefill and 2 decode pods serve version 1 and the two single-member groups read as one Sequential group, first observed Idle
+  - tick: 2
+    note: the decode template alone changes; the projection writes the new generation after the run layer read the replicas, so the open waits one pass
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the decoder's pair is fresh and diverged, so the run opens with the engine recorded at the revision it already runs; the chain names the decoder as the active member, the engine ahead of it having nothing to roll
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: old decode pod 0 stops serving and its replacement on version 2 is created (the stand-in keeps the old pod beside it until the new one is Ready); prefill pods never move
+    events:
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: new decode pod 0 is Ready and the old pod is gone; Instance 0 serves version 2 (1 of 2)
+    events:
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: old decode pod 1 stops serving and its replacement on version 2 is created (the stand-in keeps the old pod beside it until the new one is Ready)
+    events:
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 7
+    note: new decode pod 1 is Ready and the old pod is gone; Instance 1 serves version 2 (2 of 2)
+    events:
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 8
+    note: the decoder replica promotes its current revision; the group reads Idle and the run closes Completed with the engine still on version 1
+    events:
+      - member.converged: {component: decoder}
+  - tick: 9
+    note: a resync after the close changes nothing
+    events:
+      - ctrl.resync

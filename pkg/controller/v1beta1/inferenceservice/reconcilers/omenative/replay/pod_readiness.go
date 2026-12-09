@@ -78,59 +78,79 @@ func (d *driver) reportContainersReady(ctx context.Context, name string, p *podS
 	if err := d.cluster.cli.Get(ctx, client.ObjectKey{Namespace: d.opts.Namespace, Name: name}, pod); err != nil {
 		return err
 	}
-	if !p.published || pod.Spec.NodeName == "" || pod.DeletionTimestamp != nil || query.IsTerminalPod(pod) {
-		return fmt.Errorf("replay: %s needs a live pod assigned to a node", name)
+	if err := p.checkContainerProbe(name, pod); err != nil {
+		return err
 	}
-	if p.probe != nil && p.probe.uid != pod.UID {
-		return fmt.Errorf("replay: pod %s changed UID after its probe", name)
-	}
-	if p.ready && p.probe != nil {
+	if p.ready {
 		return nil
-	}
-	if p.ready || (p.serving && p.probe == nil && !p.kubeletStopped) {
-		return fmt.Errorf("replay: pod %s has already passed its probe or opened its serving gate", name)
 	}
 	for _, condition := range pod.Status.Conditions {
 		if condition.Type == corev1.PodReady {
-			if p.probe == nil {
-				p.probe = &podProbe{uid: pod.UID, ready: condition}
-			}
-			p.readyAt = d.clock.Now()
-			p.kubeletStopped = false
-			p.startRunner(p.readyAt)
-			setReadinessCondition(&p.runner.Ready, &p.containersReadyAt, true, p.readyAt)
-			p.ready = true
+			d.recordContainerProbe(p, pod.UID, condition)
 			return nil
 		}
 	}
 	return fmt.Errorf("replay: pod %s has no kubelet readiness report", name)
 }
 
-func (d *driver) syncPodProbe(ctx context.Context, m *member, p *podState) error {
-	if m.imageRoll && p.kubeletStopped {
-		return nil
+// A report belongs to the live, assigned pod. A repeat must match its stored probe.
+func (p *podState) checkContainerProbe(name string, pod *corev1.Pod) error {
+	if !p.published || pod.Spec.NodeName == "" || pod.DeletionTimestamp != nil || query.IsTerminalPod(pod) {
+		return fmt.Errorf("replay: %s needs a live pod assigned to a node", name)
 	}
-	if !p.ready {
-		// The kubelet keeps the pod's identity across container restarts.
-		if p.probe.ready.Status == corev1.ConditionTrue {
-			p.probe.ready = corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(p.readyAt)}
+	if p.probe != nil {
+		if p.probe.uid != pod.UID {
+			return fmt.Errorf("replay: pod %s changed UID after its probe", name)
 		}
 		return nil
 	}
-	if p.draining || p.terminating {
-		return nil
-	}
-	row := m.row(p.index)
-	drainingSource := row != nil && row.draining != nil && p.version == row.running && !p.serving
-	if !drainingSource {
-		if _, err := d.openProbeGate(ctx, m, p); err != nil {
-			return err
-		}
-	}
-	if !p.serving && p.probe.ready.Status == corev1.ConditionTrue {
-		p.probe.ready = corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: metav1.NewTime(d.clock.Now())}
+	if p.ready || (p.serving && !p.kubeletStopped) {
+		return fmt.Errorf("replay: pod %s has already passed its probe or opened its serving gate", name)
 	}
 	return nil
+}
+
+// The probe keeps its first PodReady condition. The container ready time follows the runner's transition.
+func (d *driver) recordContainerProbe(p *podState, uid k8stypes.UID, condition corev1.PodCondition) {
+	if p.probe == nil {
+		p.probe = &podProbe{uid: uid, ready: condition}
+	}
+	p.readyAt = d.clock.Now()
+	p.kubeletStopped = false
+	p.startRunner(p.readyAt)
+	setReadinessCondition(&p.runner.Ready, &p.containersReadyAt, true, p.readyAt)
+	p.ready = true
+}
+
+func (d *driver) syncPodProbe(ctx context.Context, m *member, p *podState) error {
+	switch {
+	case m.imageRoll && p.kubeletStopped:
+		return nil
+	case !p.ready:
+		if p.probe.ready.Status == corev1.ConditionTrue {
+			p.probe.ready = podCondition(corev1.PodReady, false, p.readyAt)
+		}
+		return nil
+	case p.draining || p.terminating:
+		return nil
+	}
+	if err := d.openGateUnlessSourceIsDrained(ctx, m, p); err != nil {
+		return err
+	}
+	if !p.serving && p.probe.ready.Status == corev1.ConditionTrue {
+		p.probe.ready = podCondition(corev1.PodReady, false, d.clock.Now())
+	}
+	return nil
+}
+
+// Opening the gate again would put the drained source back into service.
+func (d *driver) openGateUnlessSourceIsDrained(ctx context.Context, m *member, p *podState) error {
+	row := m.row(p.index)
+	if row != nil && row.draining != nil && p.version == row.running && !p.serving {
+		return nil
+	}
+	_, err := d.openProbeGate(ctx, m, p)
+	return err
 }
 
 // The replica opens the gate from the probe it read in the API. The kubelet
@@ -220,17 +240,9 @@ func (d *driver) reportPodReady(ctx context.Context, m *member, p *podState) err
 	return nil
 }
 
-// readyTargetPodState brings one target-revision pod to the readiness the
-// event stages. A pod whose probe was staged apart finishes through its
-// PodReady report, and every other pod follows the ready step.
+// A target pod with a separate container probe completes its own PodReady report.
 func (d *driver) readyTargetPodState(ctx context.Context, m *member, p *podState, ev TimelineEvent, listedAfter time.Duration, now time.Time) error {
-	if p.kubeletStopped {
-		p.kubeletStopped = false
-		if p.probe != nil {
-			// A separate probe still belongs to this pod after its kubelet returns.
-			p.ready = p.runner.Ready
-		}
-	}
+	p.resumeKubelet()
 	if p.probe != nil && p.ready && !ev.Args.ContainersOnly {
 		p.listedAfter = listedAfter
 		return d.reportPodReady(ctx, m, p)
@@ -243,22 +255,38 @@ func (d *driver) readyTargetPodState(ctx context.Context, m *member, p *podState
 			p.readyAt = now
 		}
 	}
-	if !ev.Args.ContainersOnly {
+	p.reportTargetReadiness(ev.Args.ContainersOnly, listedAfter, now)
+	return nil
+}
+
+// A returning kubelet can finish its earlier probe if the runner is ready.
+func (p *podState) resumeKubelet() {
+	if !p.kubeletStopped {
+		return
+	}
+	p.kubeletStopped = false
+	if p.probe != nil {
+		p.ready = p.runner.Ready
+	}
+}
+
+// Only a full Ready report opens the serving gate and records the endpoint delay.
+func (p *podState) reportTargetReadiness(containersOnly bool, listedAfter time.Duration, now time.Time) {
+	if !containersOnly {
 		p.listedAfter = listedAfter
 		setReadinessCondition(&p.serving, &p.servingAt, true, now)
 		p.publishedServing = p.serving
 	}
 	p.startRunner(now)
-	p.waitForServing = p.waitForServing || ev.Args.ContainersOnly
+	p.waitForServing = p.waitForServing || containersOnly
 	setReadinessCondition(&p.ready, &p.readyAt, true, now)
 	setReadinessCondition(&p.runner.Ready, &p.containersReadyAt, true, now)
 	p.probeReady = false
-	return nil
 }
 
 func (d *driver) observeGangGates(ctx context.Context, m *member) error {
 	if m.keepStatus || !slices.ContainsFunc(m.pods, func(p podState) bool {
-		return p.probeReady && !p.serving && !p.terminating
+		return p.canAcceptOpenGangGate() && !p.terminating
 	}) {
 		return nil
 	}
@@ -274,6 +302,17 @@ func (d *driver) observeGangGates(ctx context.Context, m *member) error {
 	if err != nil {
 		return err
 	}
+	d.applyGangGates(m, pods, live)
+	return nil
+}
+
+// A terminating pod can accept the observed gate when another pod prompts the read.
+func (p podState) canAcceptOpenGangGate() bool {
+	return p.probeReady && !p.serving
+}
+
+// The gate observed by the replica belongs to the pod with that name and UID.
+func (d *driver) applyGangGates(m *member, pods []*corev1.Pod, live *corev1.PodList) {
 	uids := make(map[string]k8stypes.UID, len(live.Items))
 	for _, pod := range live.Items {
 		uids[pod.Name] = pod.UID
@@ -281,12 +320,14 @@ func (d *driver) observeGangGates(ctx context.Context, m *member) error {
 	observed := query.IndexPodsByName(pods)
 	for i := range m.pods {
 		p := &m.pods[i]
+		if !p.canAcceptOpenGangGate() {
+			continue
+		}
 		pod := observed[d.podName(m.component, *p)]
-		if p.probeReady && !p.serving && pod != nil && pod.UID == uids[pod.Name] && podreadiness.IsServing(pod) {
+		if pod != nil && pod.UID == uids[pod.Name] && podreadiness.IsServing(pod) {
 			p.serving = true
 		}
 	}
-	return nil
 }
 
 func (d *driver) reportGroupedGangProbes(ctx context.Context, m *member, pods []podState, ev TimelineEvent, version *memberVersion) error {

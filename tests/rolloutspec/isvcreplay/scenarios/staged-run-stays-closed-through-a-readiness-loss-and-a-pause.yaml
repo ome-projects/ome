@@ -1,0 +1,102 @@
+scenario: staged-run-stays-closed-through-a-readiness-loss-and-a-pause
+cells:
+  - run/Closed/ir.staged[grouped]/before
+  - run/Closed/coord.staged/before
+  - coordination/Staged/member.capacityLost[newRevision]/before
+  - coordination/Waiting/member.staged/before
+  - coordination/Staged/spec.pause/before
+  - coordination/Paused/spec.unpause/before
+  - coordination/Staged/ctrl.resync/before
+  - coordination/Staged/spec.partition[cleared]/before
+intentional: >-
+  a run that closed Completed on a Component resting under its partition
+  stays closed until the spec changes: two Instances under a partition of
+  one roll to a new revision, the higher Instance comes up on it and the
+  lower is held on the old one, and the run closes Completed on the rest.
+  The new pod then loses readiness and recovers, and the operator pauses
+  and unpauses the service. The group reads Waiting, Staged, Paused and
+  Staged again, the traffic follows the pods that are Ready, and the run
+  layer opens nothing, because the Instances the partition lets move still
+  run the target. Clearing the partition is the spec change that opens a
+  run again, toward the held Instance
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, partition: 1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service under a partition of one records no run and an idle group
+  - tick: 2
+    note: the template edit lands; the projection records the new generation after the run layer read the replica, so the open waits one pass
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replica pair is fresh and diverged, so the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: Instance 1 is rebuilt on the new revision and its pod is Ready while Instance 0 stays held on the old one; the member is at its staged shape, so the group rests Staged
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 5
+    note: a resync finds the group resting Staged, a run that reached its plan, so the run closes Completed
+    events:
+      - ctrl.resync
+  - tick: 6
+    note: the new pod loses readiness; the group reads Waiting and the traffic follows the one Ready pod onto the old revision; the row still runs the target, so nothing is a roll to do
+    events:
+      - member.capacityLost[newRevision]: {component: engine}
+  - tick: 7
+    note: a resync with the pod still not Ready; the run stays closed
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: the new pod is Ready again and its row reads Ready; the group rests Staged and the traffic returns to an even split
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.recovered: {component: engine, index: 1}
+  - tick: 9
+    note: a resync finds the group resting Staged with the run closed; nothing opens and nothing closes
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the operator pauses the service; the group reads Paused and the run stays closed
+    events:
+      - spec.pause
+  - tick: 11
+    note: a resync under the pause opens nothing
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the pause is removed; the group reads Staged again
+    events:
+      - spec.unpause
+  - tick: 13
+    note: a resync after the unpause opens nothing; the Completed record from the close stands
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the partition is cleared, so the held Instance is a roll to do; the projection records the new generation after the run layer read the replica, so the open waits one pass
+    events:
+      - spec.partition[cleared]: {component: engine}
+  - tick: 15
+    note: the replica is fresh and its held Instance trails the target, so a run opens toward it
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: the held Instance is rebuilt on the new revision and the member promotes its current revision; the run closes Completed on the converged member and the group settles
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.converged: {component: engine}
+  - tick: 17
+    note: a resync after the close finds the group Idle and opens nothing
+    events:
+      - ctrl.resync

@@ -1,0 +1,43 @@
+scenario: reference-engines-canary-drain10-small-six-with-ten-routers-no-rollout-group-engine-scaled-up-to-seven
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  a reference shape seen whole: 6 engine Instances drain-first at
+  maxUnavailable 10%, 10 router Instances surging at maxSurge 10%; the service
+  declares no rollout group; the engine side is scaled from 6 to 7 at steady
+  state; the new Instance comes up on the running revision and the others keep
+  their pods; no side falls below its serving minimum and no side runs more
+  pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      router: {replicas: 10, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 6 engine, 10 router pods serve version 1
+  - tick: 2
+    note: the operator scales the engine side from 6 to 7 at steady state
+    events:
+      - clock.advance: 5s
+      - spec.replicas[up]: {component: engine, to: 7}
+  - tick: 3
+    note: engine Instance 6 is created and its pod starts
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 4
+    note: the pod started last pass is still coming up
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: the pod of engine Instance 6 is Ready; it stands on the running revision
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 6
+    note: a pass on the settled service
+    events:
+      - clock.advance: 5s

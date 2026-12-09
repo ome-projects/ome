@@ -1,0 +1,310 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=6 ready=6 serving=6 updated=6 updatedReady=6 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b]
+tick=0 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=10 ready=10 serving=10 updated=10 updatedReady=10 rows=[0:Ready@0fe9d3c2 1:Ready@0fe9d3c2 2:Ready@0fe9d3c2 3:Ready@0fe9d3c2 4:Ready@0fe9d3c2 5:Ready@0fe9d3c2 6:Ready@0fe9d3c2 7:Ready@0fe9d3c2 8:Ready@0fe9d3c2 9:Ready@0fe9d3c2]
+tick=1 note a settled service; 6 engine, 10 router pods serve version 1 and the unit reads Stable with no run
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-router-rev-0fe9d3c2 stage=dispatch
+tick=1 service create name=svc-a-router-rev-0fe9d3c2-headless stage=dispatch
+tick=1 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=router nil
+tick=1 service create name=svc-a-engine-rev-f332566b stage=dispatch
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=1 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=engine nil
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=1 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=none
+tick=1 pass result=none
+tick=2 note the engine template changes; the other unit's plan is declared beside it and stays idle
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+0s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=6 ready=6 serving=6 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b]
+tick=2 pass cache=live generation=2
+tick=2 run outcome=none requeueAfter=10s policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 ir patch name=svc-a-router stage=project parentGen=1→2
+tick=2 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=2 traffic component=router nil
+tick=2 dispatch unit=engine state=Idle phase=Stable record=nil requeue=after:10s
+tick=2 traffic component=engine nil
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=2 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=after:10s
+tick=3 note the run opens toward version 2 and the unit starts at step 0, which holds 5 of 6 Instances on the stable revision
+tick=3 apply ctrl.resync now=t+0s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=6 ready=6 serving=6 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 event Normal RolloutRunOpened run svc-a-e40e14d9755d opened (rp1:2aee4a561f5a)
+tick=3 run outcome=opened stateChanged=true requeueAfter=10s policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=3 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=3 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=3 bind unit=router record=nil phase=Stable
+tick=3 bind unit=engine record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s} phase=Pending
+tick=3 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=3 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=3 traffic component=router nil
+tick=3 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} requeue=after:10s
+tick=3 traffic component=engine nil
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Pending
+tick=3 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=3 flush which=final result=written statusWrites=1 run=same groups=none
+tick=3 pass result=after:10s
+tick=4 note the step's partition of 5 holds that many Instances on the stable revision; the 1 Instance staged above it is Ready and the split serves at 10 percent and the timed wait starts
+tick=4 apply capacity.reached component=engine partition=5 staged=1 revision=registry.example.com/runtime:v2 now=t+0s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=6 ready=6 serving=6 updated=1 updatedReady=1 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@46e64ada]
+tick=4 pass cache=live generation=2
+tick=4 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=4 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=4 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=4 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=4 traffic component=router nil
+tick=4 service create name=svc-a-engine-rev-46e64ada stage=dispatch
+tick=4 service create name=svc-a-engine-rev-46e64ada-headless stage=dispatch
+tick=4 dispatch unit=engine state=Serving phase=Paused record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=10 entered=t+0s} requeue=after:10s
+tick=4 traffic component=engine [svc-a-engine-rev-46e64ada:10(latest) svc-a-engine-rev-f332566b:90]
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=Paused
+tick=4 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=4 flush which=final result=written statusWrites=1 run=same groups=none
+tick=4 pass result=after:10s
+tick=5 note the pause elapsed; the record advances to the next step
+tick=5 apply clock.advance by=21s now=t+21s
+tick=5 apply ctrl.resync now=t+21s
+tick=5 pass cache=live generation=2
+tick=5 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=5 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=5 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=5 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=5 traffic component=router nil
+tick=5 event Normal CanaryStepAdvanced canary advanced to step 1
+tick=5 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=1 weight=10 entered=t+21s} requeue=after:10s
+tick=5 traffic component=engine [svc-a-engine-rev-46e64ada:10(latest) svc-a-engine-rev-f332566b:90]
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=Pending
+tick=5 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=5 flush which=final result=written statusWrites=1 run=same groups=none
+tick=5 pass result=after:10s
+tick=6 note the next pass projects the step's partition
+tick=6 apply ctrl.resync now=t+21s
+tick=6 pass cache=live generation=2
+tick=6 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=6 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=6 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=6 ir patch name=svc-a-engine stage=project partition=5→4 generation=2→3
+tick=6 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=6 traffic component=router nil
+tick=6 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=1 weight=10 entered=t+21s capacityWaitSince=t+21s} requeue=after:10s
+tick=6 traffic component=engine [svc-a-engine-rev-46e64ada:10(latest) svc-a-engine-rev-f332566b:90]
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=Pending
+tick=6 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=6 flush which=final result=written statusWrites=1 run=same groups=none
+tick=6 pass result=after:10s
+tick=7 note the step's partition of 4 holds that many Instances on the stable revision; the 1 Instance staged above it is Ready and the split serves at 30 percent and the timed wait starts
+tick=7 apply capacity.reached component=engine partition=4 staged=2 revision=registry.example.com/runtime:v2 now=t+21s
+tick=7 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=3 replicas=6 ready=6 serving=6 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@46e64ada 5:Ready@46e64ada]
+tick=7 pass cache=live generation=2
+tick=7 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=7 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=7 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=7 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=7 traffic component=router nil
+tick=7 dispatch unit=engine state=Serving phase=Paused record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=1 weight=30 entered=t+21s} requeue=after:10s
+tick=7 traffic component=engine [svc-a-engine-rev-46e64ada:30(latest) svc-a-engine-rev-f332566b:70]
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=Paused
+tick=7 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=7 flush which=final result=written statusWrites=1 run=same groups=none
+tick=7 pass result=after:10s
+tick=8 note the pause elapsed; the record advances to the next step
+tick=8 apply clock.advance by=21s now=t+42s
+tick=8 apply ctrl.resync now=t+42s
+tick=8 pass cache=live generation=2
+tick=8 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=8 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=8 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=8 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=8 traffic component=router nil
+tick=8 event Normal CanaryStepAdvanced canary advanced to step 2
+tick=8 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=2 weight=30 entered=t+42s} requeue=after:10s
+tick=8 traffic component=engine [svc-a-engine-rev-46e64ada:30(latest) svc-a-engine-rev-f332566b:70]
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=Pending
+tick=8 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=8 flush which=final result=written statusWrites=1 run=same groups=none
+tick=8 pass result=after:10s
+tick=9 note the next pass projects the step's partition
+tick=9 apply ctrl.resync now=t+42s
+tick=9 pass cache=live generation=2
+tick=9 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=9 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=9 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=9 ir patch name=svc-a-engine stage=project partition=4→2 generation=3→4
+tick=9 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=9 traffic component=router nil
+tick=9 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=2 weight=30 entered=t+42s capacityWaitSince=t+42s} requeue=after:10s
+tick=9 traffic component=engine [svc-a-engine-rev-46e64ada:30(latest) svc-a-engine-rev-f332566b:70]
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=Pending
+tick=9 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=9 flush which=final result=written statusWrites=1 run=same groups=none
+tick=9 pass result=after:10s
+tick=10 note the step's partition of 2 holds that many Instances on the stable revision; the 2 Instances staged above it are Ready and the split serves at 60 percent and the timed wait starts
+tick=10 apply capacity.reached component=engine partition=2 staged=4 revision=registry.example.com/runtime:v2 now=t+42s
+tick=10 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=4 replicas=6 ready=6 serving=6 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada]
+tick=10 pass cache=live generation=2
+tick=10 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=10 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=10 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=10 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=10 traffic component=router nil
+tick=10 dispatch unit=engine state=Serving phase=Paused record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=2 weight=60 entered=t+42s} requeue=after:10s
+tick=10 traffic component=engine [svc-a-engine-rev-46e64ada:60(latest) svc-a-engine-rev-f332566b:40]
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=Paused
+tick=10 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=10 flush which=final result=written statusWrites=1 run=same groups=none
+tick=10 pass result=after:10s
+tick=11 note the pause elapsed; the record advances to the next step
+tick=11 apply clock.advance by=21s now=t+1m3s
+tick=11 apply ctrl.resync now=t+1m3s
+tick=11 pass cache=live generation=2
+tick=11 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=11 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=11 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=11 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=11 traffic component=router nil
+tick=11 event Normal CanaryStepAdvanced canary advanced to step 3
+tick=11 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=3 weight=60 entered=t+1m3s} requeue=after:10s
+tick=11 traffic component=engine [svc-a-engine-rev-46e64ada:60(latest) svc-a-engine-rev-f332566b:40]
+tick=11 coordination conditions RolloutCoordinationReady=absent
+tick=11 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=Pending
+tick=11 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=11 flush which=final result=written statusWrites=1 run=same groups=none
+tick=11 pass result=after:10s
+tick=12 note the next pass projects the step's partition
+tick=12 apply ctrl.resync now=t+1m3s
+tick=12 pass cache=live generation=2
+tick=12 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=12 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=12 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=12 ir patch name=svc-a-engine stage=project partition=2→1 generation=4→5
+tick=12 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=12 traffic component=router nil
+tick=12 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=3 weight=60 entered=t+1m3s capacityWaitSince=t+1m3s} requeue=after:10s
+tick=12 traffic component=engine [svc-a-engine-rev-46e64ada:60(latest) svc-a-engine-rev-f332566b:40]
+tick=12 coordination conditions RolloutCoordinationReady=absent
+tick=12 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=Pending
+tick=12 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=12 flush which=final result=written statusWrites=1 run=same groups=none
+tick=12 pass result=after:10s
+tick=13 note the step's partition of 1 holds that many Instances on the stable revision; the 1 Instance staged above it is Ready and the split serves at 100 percent and the timed wait starts
+tick=13 apply capacity.reached component=engine partition=1 staged=5 revision=registry.example.com/runtime:v2 now=t+1m3s
+tick=13 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=5 replicas=6 ready=6 serving=6 updated=5 updatedReady=5 rows=[0:Ready@f332566b 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada]
+tick=13 pass cache=live generation=2
+tick=13 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=13 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=13 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=13 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=13 traffic component=router nil
+tick=13 dispatch unit=engine state=Draining phase=Promoting record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=3 weight=100 entered=t+1m3s} requeue=after:10s
+tick=13 traffic component=engine [svc-a-engine-rev-46e64ada:100(latest)]
+tick=13 coordination conditions RolloutCoordinationReady=absent
+tick=13 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=Promoting
+tick=13 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=13 flush which=final result=written statusWrites=1 run=same groups=none
+tick=13 pass result=after:10s
+tick=14 note the done mark is set; the unit keeps Promoting until the held Instances have rolled
+tick=14 apply ctrl.resync now=t+1m3s
+tick=14 pass cache=live generation=2
+tick=14 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=14 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=14 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=14 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=14 traffic component=router nil
+tick=14 dispatch unit=engine state=Done phase=Promoting record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=4 weight=100 entered=t+1m3s} requeue=after:10s
+tick=14 traffic component=engine [svc-a-engine-rev-46e64ada:100(latest)]
+tick=14 coordination conditions RolloutCoordinationReady=absent
+tick=14 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=Promoting
+tick=14 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=14 flush which=final result=written statusWrites=1 run=same groups=none
+tick=14 pass result=after:10s
+tick=15 note partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replica still names version 1 as current
+tick=15 apply pod.lastStableRolled component=engine revision=registry.example.com/runtime:v2 now=t+1m3s
+tick=15 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=5 replicas=6 ready=6 serving=6 updated=6 updatedReady=6 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada]
+tick=15 pass cache=live generation=2
+tick=15 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=15 run active id=svc-a-e40e14d9755d openedAt=t+0s pinnedAt=t+0s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=15 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=15 ir patch name=svc-a-engine stage=project partition=1→0 generation=5→6
+tick=15 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=15 traffic component=router nil
+tick=15 service delete name=svc-a-engine-rev-f332566b stage=dispatch
+tick=15 service delete name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=15 event Normal CanaryCompleted canary rollout completed; engine is now stable at 100%
+tick=15 dispatch unit=engine state=Done phase=Stable record={targetID=ct1:6f43a43685dd canary=46e64ada stable=nil step=4 weight=100 entered=t+1m3s} requeue=after:10s
+tick=15 traffic component=engine [svc-a-engine-rev-46e64ada:100(latest)]
+tick=15 coordination conditions RolloutCoordinationReady=absent
+tick=15 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=Stable
+tick=15 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=15 flush which=final result=written statusWrites=1 run=same groups=none
+tick=15 pass result=after:10s
+tick=16 note every member serves on its target alone; the promoted revision is recorded and the unit reads Stable
+tick=16 apply ctrl.resync now=t+1m3s
+tick=16 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=6 replicas=6 ready=6 serving=6 updated=6 updatedReady=6 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada]
+tick=16 pass cache=live generation=2
+tick=16 event Normal RolloutRunClosed run svc-a-e40e14d9755d closed: Completed
+tick=16 run outcome=stateChanged stateChanged=true policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=16 run active=nil
+tick=16 run last outcome=Completed openedAt=t+0s closedAt=t+1m3s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b]
+tick=16 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=16 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=16 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=16 traffic component=router nil
+tick=16 dispatch unit=engine state=Done phase=Stable record={targetID=ct1:6f43a43685dd canary=46e64ada stable=nil step=4 weight=100 entered=t+1m3s} requeue=none
+tick=16 traffic component=engine [svc-a-engine-rev-46e64ada:100(latest)]
+tick=16 coordination conditions RolloutCoordinationReady=absent
+tick=16 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=Stable
+tick=16 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=16 flush which=final result=written statusWrites=1 run=same groups=none
+tick=16 pass result=none
+tick=17 note the replica promotes its current revision; the run closes Completed
+tick=17 apply member.converged component=engine revision=registry.example.com/runtime:v2 now=t+1m3s
+tick=17 pass cache=live generation=2
+tick=17 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=17 run active=nil
+tick=17 run last outcome=Completed openedAt=t+0s closedAt=t+1m3s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b]
+tick=17 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=17 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=17 traffic component=router nil
+tick=17 dispatch unit=engine state=Done phase=Stable record={targetID=ct1:6f43a43685dd canary=46e64ada stable=nil step=4 weight=100 entered=t+1m3s} requeue=none
+tick=17 traffic component=engine [svc-a-engine-rev-46e64ada:100(latest)]
+tick=17 coordination conditions RolloutCoordinationReady=absent
+tick=17 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=Stable
+tick=17 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=17 flush which=final result=written statusWrites=1 run=same groups=none
+tick=17 pass result=none
+tick=18 note a resync after the close opens nothing
+tick=18 apply clock.advance by=1m0s now=t+2m3s
+tick=18 apply ctrl.resync now=t+2m3s
+tick=18 pass cache=live generation=2
+tick=18 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=18 run active=nil
+tick=18 run last outcome=Completed openedAt=t+0s closedAt=t+1m3s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=46e64ada/stable=f332566b]
+tick=18 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=18 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=18 traffic component=router nil
+tick=18 dispatch unit=engine state=Done phase=Stable record={targetID=ct1:6f43a43685dd canary=46e64ada stable=nil step=4 weight=100 entered=t+1m3s} requeue=none
+tick=18 traffic component=engine [svc-a-engine-rev-46e64ada:100(latest)]
+tick=18 coordination conditions RolloutCoordinationReady=absent
+tick=18 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=Stable
+tick=18 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=18 flush which=final result=short-circuit
+tick=18 pass result=none

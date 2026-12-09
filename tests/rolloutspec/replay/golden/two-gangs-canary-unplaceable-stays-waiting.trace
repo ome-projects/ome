@@ -1,0 +1,61 @@
+tick=1 note both gangs serve version 1 under the step's partition of one; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed; the step releases gang 1 alone, which claims index 2 for its replacement gang, and holds gang 0
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+2m5s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-4925ac8e readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-4925ac8e strategy=SurgeThenDrain surgeIndex=2 started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 row=2 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-4925ac8e readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-4925ac8e started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=1 gang surge to revision svc-a-engine-4925ac8e (surge-index=2)
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the replacement's PodGroup is created before its first member, and both members are created
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 podgroup create name=svc-a-engine-2
+tick=3 row=2 write no-op precondition=no-change
+tick=3 pod create name=svc-a-engine-2-leader-0 revision=4925ac8e incarnation=1 ordinal=0
+tick=3 pod create name=svc-a-engine-2-worker-0 revision=4925ac8e incarnation=1 ordinal=0
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note every schedulable node carries a NoSchedule taint, so the replacement gang's pods cannot be placed; the Instance waits with the reason Unschedulable, no row reads Failed and nothing settled is taken down to make room
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.unschedulable[target] pod=svc-a-engine-2-leader-0 now=t+2m15s
+tick=4 apply pod.unschedulable[target] pod=svc-a-engine-2-worker-0 now=t+2m15s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=2 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-4925ac8e readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-4925ac8e waiting=Unschedulable started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} lastFailure={pod=svc-a-engine-2-leader-0 reason=Unschedulable} precondition=ok
+tick=4 row=2 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=4 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-4925ac8e readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-4925ac8e strategy=SurgeThenDrain surgeIndex=2 started=t+2m5s lastProgressAt=t+2m5s deadline=nil} precondition=ok
+tick=4 row=2 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-4925ac8e readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-4925ac8e waiting=Unschedulable started=t+2m5s lastProgressAt=t+2m5s deadline=nil} lastFailure={pod=svc-a-engine-2-leader-0 reason=Unschedulable} precondition=ok
+tick=5 note twenty seconds on the wait holds; the taint stays
+tick=5 apply clock.advance by=20s now=t+2m35s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the canary's ninety-second ready timeout ends with the pod still unplaced; the unit stops Failed and projects its whole count as the partition, so every Instance is held where it stands
+tick=6 apply clock.advance by=5s now=t+2m40s
+tick=6 apply spec.partition canaryPartition=2 generation=2 now=t+2m40s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note a minute later nothing has changed: the Instance still waits with its reason, no row reads Failed and nothing settled was taken down
+tick=7 apply clock.advance by=1m0s now=t+3m40s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s

@@ -1,0 +1,120 @@
+scenario: prefill-decode-protocol-change-decoder-first-keeps-the-old-decode
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/member.oldPodsGone/after@T-surging-shifting
+  - coordination/Shifting/member.readyOnTarget/before
+  - coordination/Shifting/ratio.batchWait[previousBatch]/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/ScalingDown/member.converged/before
+intentional: >-
+  the whole-service view of a pairing-protocol change, pair-v1 to pair-v2, on 2
+  prefill beside 2 decode in one blueGreen group with the ratio rule at a
+  tolerance of 5 and the decoder named as the side that moves first inside every
+  batch; the prefill side rebuilds its Instances one at a time (RecreatePod,
+  maxUnavailable 1) and the decode side surges one at a time with no decoder
+  allowed out of pairing (SurgeThenDrain, maxSurge 1, maxUnavailable 0); on the
+  walk's clock the new decode pod is Ready 17 seconds after its create, the
+  prefill rebuild takes 19 seconds; the stand-in does not run the pairing gates,
+  so the scenario stages what they answer and the gate probe records it: the
+  decode side moves first, its first replacement serves while no prefill speaks
+  pair-v2, and its old pod stays in rotation until the first rebuilt prefill
+  serves pair-v2, so both decoders keep a partner at every moment; the prefill's
+  first rebuild opens beside the kept pod instead of waiting for the decoder's
+  batch to promote; the second decoder's replacement pairs with the rebuilt
+  prefill the moment it serves, so its old pod leaves at once; the stand-in has
+  no event that deletes one old pod before its replacement exists, so a rebuilt
+  prefill is staged as a new pod beside its old one and reads as not serving
+  until the new pod is Ready
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+    pairingProtocol: pair-v1
+    revisionProtocols:
+      "registry.example.com/runtime:v1": pair-v1
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: a settled service; two prefill pods and two decode pods serve version 1 on pairing protocol pair-v1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates with the pairing protocol changed to pair-v2; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2, protocol: pair-v2}
+  - tick: 3
+    note: the run opens and records the plan; no replacement starts before that
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the decode side moves first; decoder 0 surges its replacement and the prefill's first rebuild waits for that decoder to serve
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: 17 seconds later new decode pod 0 is Ready on pair-v2 while no prefill speaks pair-v2; its old pod stays in rotation because the replacement has no partner, and the prefill's first rebuild opens beside the kept pod
+    events:
+      - clock.advance: 17s
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 6
+    note: 3 seconds later prefill 0 goes down for its rebuild; decoder 0 still serves both pods, so every decoder keeps a partner
+    events:
+      - clock.advance: 3s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 7
+    note: 19 seconds later new prefill pod 0 is Ready on pair-v2; the first pair of the new protocol exists and old decode pod 0 may leave
+    events:
+      - clock.advance: 19s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 8
+    note: old decode pod 0 and old prefill pod 0 leave and both Instances promote; one prefill and one decode serve pair-v2 beside one old prefill and one old decode
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 9
+    note: the second batch starts with the decode side; decoder 1 surges its replacement
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 10
+    note: 17 seconds later new decode pod 1 is Ready on pair-v2; prefill 0 already serves pair-v2, so the replacement pairs and old decode pod 1 may leave at once
+    events:
+      - clock.advance: 17s
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 11
+    note: old decode pod 1 leaves and decoder 1 promotes; both decoders serve pair-v2 and prefill 1, still on pair-v1, waits for its own rebuild
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 12
+    note: prefill 1 goes down for its rebuild
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 13
+    note: 19 seconds later new prefill pod 1 is Ready on pair-v2
+    events:
+      - clock.advance: 19s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 14
+    note: old prefill pod 1 leaves and prefill 1 promotes; every Instance of both sides runs version 2 on pair-v2
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 15
+    note: both sides converge and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 16
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,54 @@
+scenario: no-group-engine-push-reverted-at-the-first-new-pod-status-writes-refused-once
+cells:
+  - run/NoRun/api.conflict/before
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  four engines, four decoders and two routers with no rollout group; version
+  2 is pushed on the engine alone and, as soon as the first replacement pod
+  exists, version 1 is applied again, while another writer keeps changing
+  the service's metadata: the status write that carries the push and the one
+  that carries the revert are each refused once with a conflict and rebased
+  onto the live object in the same pass. No run opens for an ungrouped
+  Component; the service records the engine back on version 1 and every
+  later pass writes nothing; the decoder and the router never move
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/runtime:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service with no rollout group records no run
+  - tick: 2
+    note: the engine template edit lands and the projection records the new generation; the status write of the pass is refused once and rebased onto the live object
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - api.conflict: {write: 1}
+  - tick: 3
+    note: the next pass reads the fresh replica pair; with no group there is no run to open and nothing to write
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the first replacement pod exists; the rows still count on version 1, so nothing is written
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: version 1 is applied again while the replacement is still coming up; the status write that records the engine back on its running revision is refused once and rebased onto the live object
+    events:
+      - member.rollback: {component: engine}
+      - api.conflict: {write: 1}
+  - tick: 6
+    note: the next pass finds the record persisted and writes nothing
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the replica settles on version 1 and nothing is written
+    events:
+      - member.converged: {component: engine}
+  - tick: 8
+    note: a pass on the settled service writes nothing; the decoder and the router never moved
+    events:
+      - ctrl.resync

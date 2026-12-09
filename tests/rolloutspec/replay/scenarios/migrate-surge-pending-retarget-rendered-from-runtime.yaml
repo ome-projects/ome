@@ -1,0 +1,85 @@
+# An operator asks a serving Instance off its node and, while the move's
+# replacement is still coming up, the runtime the replica names changes
+# its image. The update trigger declines a migrate-owned Instance, so the
+# move keeps the revision its pair recorded: the replacement serves version
+# 1 on the new node, the source is drained and deleted, the replacement is
+# promoted at its own index and the record closes; only then does the roll
+# take the moved Instance to the edited runtime's revision.
+scenario: migrate-surge-pending-retarget-rendered-from-runtime
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migratetarget-promote
+  - T-migrate-complete
+  - T-ready-surge
+cells:
+  - instance/Migrate/CreateSurge/spec.revision/before
+  - instance/Migrate/SurgeTarget/spec.revision/before
+  - instance/Migrate/CreateSurge/pod.deleted[source]/boundary@T-migrate-complete
+  - instance/Migrate/SurgeTarget/pod.deleted[source]/boundary@T-migratetarget-promote
+intentional: >-
+  a move and a roll never stack on one Instance: a runtime edit that lands
+  while the move's replacement is pending waits until the record is
+  terminal, the replacement runs the revision the pair recorded, and the
+  roll rebuilds the moved Instance once
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the runtime's image changes while the replacement is pending; the replica renders the new template at its unchanged generation, but the update trigger declines a migrate-owned Instance, so the pair keeps the revision it recorded
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 5
+    note: the replacement binds off node-0 on the recorded revision, reports Ready and enters rotation, so the drive writes its serving gate and waits on its published availability
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.ready[target]: {pod: {index: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1}}
+  - tick: 6
+    note: the pass reads the replacement available, so the record advances and the source leaves the serving gate; the drain waits on the source leaving rotation
+  - tick: 7
+    note: the source leaves rotation, so the drain has converged and its pod is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 8
+    note: the source pod is gone, so the replacement is promoted Ready on the recorded revision at its own index, the source row is removed and the record closes Completed
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 9
+    note: with the record terminal the roll takes the moved Instance; it is off the edited runtime's revision, so a replacement surges beside it
+  - tick: 10
+    note: the roll's replacement is Ready and in rotation, so the moved pod is taken out of the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 11
+    note: the moved pod leaves rotation and is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 12
+    note: the drained pod is gone and the Instance promotes on the edited runtime's revision, rebuilt once by the roll after the move
+    events:
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}

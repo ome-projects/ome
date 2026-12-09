@@ -1,0 +1,40 @@
+scenario: node-notready-four-engines-two-lost-no-group-serve-again
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  Four engine Instances serve version 1. No rollout group is declared. The
+  kubelet of one node stops and, in one tick, the pods of engine Instances 2
+  and 3 stop serving. 2 of 4 engine Instances serve. Two minutes later the
+  kubelet is started again and the same pods serve again. No run opens and the
+  service settles with every Instance ready on version 1. A repair is not a
+  roll, so the rollout layer paces nothing here. The stand-in is one pod per
+  Instance.
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    engine:
+      nodeName: node-b
+      podNodes:
+        svc-a-engine-2-default-0: [node-a]
+        svc-a-engine-3-default-0: [node-a]
+timeline:
+  - tick: 1
+    note: A settled service. Four engine Instances serve version 1. No rollout group is declared.
+  - tick: 2
+    note: "The kubelet of one node stops. In this one tick the pods of engine Instances 2 and 3 stop serving: every pod of the service on that node. 2 of 4 engine Instances serve. No revision changes, so no run opens. The engine keeps the row Ready until the kubelet returns or the policy frees the pod, as the Instance walks of this loss show."
+    events:
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, kubeletStopped: true}
+  - tick: 3
+    note: Two minutes pass with the node down. A resync changes nothing. No run is open and the same counts serve.
+    events:
+      - clock.advance: 2m
+      - ctrl.resync
+  - tick: 4
+    note: The kubelet is started again and the same pods serve again. Every Instance is ready on version 1.
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}

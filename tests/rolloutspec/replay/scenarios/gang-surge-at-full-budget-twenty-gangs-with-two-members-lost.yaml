@@ -1,0 +1,258 @@
+# Twenty leader-and-worker gangs roll under SurgeThenDrain at maxSurge 100
+# percent. A push surges a replacement gang for every gang at once, twenty
+# gangs at indices 20 to 39. While they come up, the worker of one
+# replacement is lost and the leader of one source is lost. The replacement
+# whose worker was lost is rebuilt under the same name at its revision; the
+# source whose leader was lost serves nothing while its replacement comes up
+# and is replaced whole. Every replacement then serves, every source drains,
+# and the twenty gangs end on the new revision at the replacement indices.
+scenario: gang-surge-at-full-budget-twenty-gangs-with-two-members-lost
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-surge-target-ready
+  - T-surgedrain-gang-complete
+  - T-gangtarget-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/GangSurgeTarget/pod.deleted[target]/before
+  - instance/Update/Surge/pod.deleted[source]/before
+  - instance/Update/Surge/pod.deleted[target]/before
+  - instance/Update/GangSurgeTarget/pod.deleted[source]/before
+  - instance/Update/SurgeDrain/endpoint.rotationOut[source]/before
+  - instance/Update/SurgeDrain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 20
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "100%"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 2h
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 16, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 17, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 18, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 19, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3-0}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3-1}
+    - {index: 4, runner: leader, ready: true, serving: true, routed: true, node: node-4-0}
+    - {index: 4, runner: worker, ready: true, serving: true, node: node-4-1}
+    - {index: 5, runner: leader, ready: true, serving: true, routed: true, node: node-5-0}
+    - {index: 5, runner: worker, ready: true, serving: true, node: node-5-1}
+    - {index: 6, runner: leader, ready: true, serving: true, routed: true, node: node-6-0}
+    - {index: 6, runner: worker, ready: true, serving: true, node: node-6-1}
+    - {index: 7, runner: leader, ready: true, serving: true, routed: true, node: node-7-0}
+    - {index: 7, runner: worker, ready: true, serving: true, node: node-7-1}
+    - {index: 8, runner: leader, ready: true, serving: true, routed: true, node: node-8-0}
+    - {index: 8, runner: worker, ready: true, serving: true, node: node-8-1}
+    - {index: 9, runner: leader, ready: true, serving: true, routed: true, node: node-9-0}
+    - {index: 9, runner: worker, ready: true, serving: true, node: node-9-1}
+    - {index: 10, runner: leader, ready: true, serving: true, routed: true, node: node-10-0}
+    - {index: 10, runner: worker, ready: true, serving: true, node: node-10-1}
+    - {index: 11, runner: leader, ready: true, serving: true, routed: true, node: node-11-0}
+    - {index: 11, runner: worker, ready: true, serving: true, node: node-11-1}
+    - {index: 12, runner: leader, ready: true, serving: true, routed: true, node: node-12-0}
+    - {index: 12, runner: worker, ready: true, serving: true, node: node-12-1}
+    - {index: 13, runner: leader, ready: true, serving: true, routed: true, node: node-13-0}
+    - {index: 13, runner: worker, ready: true, serving: true, node: node-13-1}
+    - {index: 14, runner: leader, ready: true, serving: true, routed: true, node: node-14-0}
+    - {index: 14, runner: worker, ready: true, serving: true, node: node-14-1}
+    - {index: 15, runner: leader, ready: true, serving: true, routed: true, node: node-15-0}
+    - {index: 15, runner: worker, ready: true, serving: true, node: node-15-1}
+    - {index: 16, runner: leader, ready: true, serving: true, routed: true, node: node-16-0}
+    - {index: 16, runner: worker, ready: true, serving: true, node: node-16-1}
+    - {index: 17, runner: leader, ready: true, serving: true, routed: true, node: node-17-0}
+    - {index: 17, runner: worker, ready: true, serving: true, node: node-17-1}
+    - {index: 18, runner: leader, ready: true, serving: true, routed: true, node: node-18-0}
+    - {index: 18, runner: worker, ready: true, serving: true, node: node-18-1}
+    - {index: 19, runner: leader, ready: true, serving: true, routed: true, node: node-19-0}
+    - {index: 19, runner: worker, ready: true, serving: true, node: node-19-1}
+timeline:
+  - tick: 1
+    note: "twenty gangs serve version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 is pushed; the surge budget of 100 percent admits every gang at once, so each claims a replacement index from 20 up"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "every replacement's PodGroup is created before its members, and forty replacement pods follow"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "the worker of replacement gang 25 is lost before it reports Ready, and the leader of source gang 7 is lost while its replacement comes up"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 25, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 7, runner: leader}}
+  - tick: 5
+    note: "a further pass; the lost replacement worker is rebuilt under its name and the source short of its leader waits for its replacement"
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: "every replacement member reports Ready and every replacement leader enters rotation, so every source leaves the serving gate and drains"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 20, runner: leader}}
+      - pod.ready[target]: {pod: {index: 20, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 20, runner: leader}}
+      - pod.ready[target]: {pod: {index: 21, runner: leader}}
+      - pod.ready[target]: {pod: {index: 21, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 21, runner: leader}}
+      - pod.ready[target]: {pod: {index: 22, runner: leader}}
+      - pod.ready[target]: {pod: {index: 22, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 22, runner: leader}}
+      - pod.ready[target]: {pod: {index: 23, runner: leader}}
+      - pod.ready[target]: {pod: {index: 23, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 23, runner: leader}}
+      - pod.ready[target]: {pod: {index: 24, runner: leader}}
+      - pod.ready[target]: {pod: {index: 24, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 24, runner: leader}}
+      - pod.ready[target]: {pod: {index: 25, runner: leader}}
+      - pod.ready[target]: {pod: {index: 25, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 25, runner: leader}}
+      - pod.ready[target]: {pod: {index: 26, runner: leader}}
+      - pod.ready[target]: {pod: {index: 26, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 26, runner: leader}}
+      - pod.ready[target]: {pod: {index: 27, runner: leader}}
+      - pod.ready[target]: {pod: {index: 27, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 27, runner: leader}}
+      - pod.ready[target]: {pod: {index: 28, runner: leader}}
+      - pod.ready[target]: {pod: {index: 28, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 28, runner: leader}}
+      - pod.ready[target]: {pod: {index: 29, runner: leader}}
+      - pod.ready[target]: {pod: {index: 29, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 29, runner: leader}}
+      - pod.ready[target]: {pod: {index: 30, runner: leader}}
+      - pod.ready[target]: {pod: {index: 30, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 30, runner: leader}}
+      - pod.ready[target]: {pod: {index: 31, runner: leader}}
+      - pod.ready[target]: {pod: {index: 31, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 31, runner: leader}}
+      - pod.ready[target]: {pod: {index: 32, runner: leader}}
+      - pod.ready[target]: {pod: {index: 32, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 32, runner: leader}}
+      - pod.ready[target]: {pod: {index: 33, runner: leader}}
+      - pod.ready[target]: {pod: {index: 33, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 33, runner: leader}}
+      - pod.ready[target]: {pod: {index: 34, runner: leader}}
+      - pod.ready[target]: {pod: {index: 34, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 34, runner: leader}}
+      - pod.ready[target]: {pod: {index: 35, runner: leader}}
+      - pod.ready[target]: {pod: {index: 35, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 35, runner: leader}}
+      - pod.ready[target]: {pod: {index: 36, runner: leader}}
+      - pod.ready[target]: {pod: {index: 36, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 36, runner: leader}}
+      - pod.ready[target]: {pod: {index: 37, runner: leader}}
+      - pod.ready[target]: {pod: {index: 37, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 37, runner: leader}}
+      - pod.ready[target]: {pod: {index: 38, runner: leader}}
+      - pod.ready[target]: {pod: {index: 38, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 38, runner: leader}}
+      - pod.ready[target]: {pod: {index: 39, runner: leader}}
+      - pod.ready[target]: {pod: {index: 39, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 39, runner: leader}}
+  - tick: 7
+    note: "every source leader still standing leaves the routed Service, so the source pods are deleted; source gang 7 has no leader left to route, so its worker goes with the rest"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 3, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 4, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 5, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 6, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 8, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 9, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 10, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 11, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 12, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 13, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 14, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 15, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 16, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 17, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 18, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 19, runner: leader}}
+  - tick: 8
+    note: "the source pods are gone, so every replacement is promoted in its source's place and the source rows are removed"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 3, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 3, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 4, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 4, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 5, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 5, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 6, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 6, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 7, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 8, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 8, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 9, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 9, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 10, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 10, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 11, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 11, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 12, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 12, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 13, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 13, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 14, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 14, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 15, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 15, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 16, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 16, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 17, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 17, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 18, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 18, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 19, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 19, runner: worker}}
+  - tick: 9
+    note: "a quiet pass; twenty gangs serve version 2 at indices 20 to 39"
+    events:
+      - clock.advance: 5s

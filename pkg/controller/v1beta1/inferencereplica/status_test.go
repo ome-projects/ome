@@ -2288,6 +2288,8 @@ func TestEffectiveRolloutHold(t *testing.T) {
 // them carries no hold it did not observe; a same-target retry record, read
 // off live status, is the hold that stands either way; and a pass that
 // removed nothing keeps the persisted hold as written.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before
 func TestEffectiveRolloutHold_APassThatRemovedAnInstanceCarriesNoRecordedHold(t *testing.T) {
 	now := time.Unix(9000, 0)
 	recorded := &v1beta1.RolloutHold{
@@ -2524,6 +2526,8 @@ func TestAggregateAndWriteStatus_RolloutHold_PausedRetryBlockFallbackChurnSafe(t
 // verdict is written as it is for a roll in flight. A pass that reports
 // no verdict keeps it as written, and the pass that reports nothing to
 // hold clears it.
+//
+// Cells: instance/Ready/gate.deny[RetryBlock]/before
 func TestAggregateAndWriteStatus_RolloutHold_ConvergedSubjectPublishesTheHoldItsSetsStandBehind(t *testing.T) {
 	g := gomega.NewWithT(t)
 	ir := baselineIR("llama-engine", "prod", 1)
@@ -2587,6 +2591,8 @@ func TestAggregateAndWriteStatus_RolloutHold_ConvergedSubjectPublishesTheHoldIts
 // RetryBlock to read. The persisted hold must stand as written — Gate,
 // Reason, Target and Since — with ZERO writes, and only a pass that runs
 // the Update pass and observes progress clears it.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before
 func TestAggregateAndWriteStatus_RolloutHold_StandsAcrossAPassWithoutTheUpdatePass(t *testing.T) {
 	g := gomega.NewWithT(t)
 	ir := baselineIR("llama-engine", "prod", 1)
@@ -2658,6 +2664,8 @@ func TestAggregateAndWriteStatus_RolloutHold_StandsAcrossAPassWithoutTheUpdatePa
 // the row must not carry the hold: a hold an earlier pass recorded
 // describes the Instances that pass saw, and Instance 0 has no row and no
 // pod from this write on.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before, instance/Delete/Drain/pod.deleted[source]/boundary@T-delete-done
 func TestAggregateAndWriteStatus_RolloutHold_TheWriteThatRemovesAnInstanceCarriesNoRecordedHold(t *testing.T) {
 	g := gomega.NewWithT(t)
 	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "rev-target"}}
@@ -3515,6 +3523,8 @@ func TestPublicationCounters_DeriveFromPodsNotPhases(t *testing.T) {
 // advisory DrainOverdue condition: it counts the Deleting rows the
 // delete pass announced as overdue, names them, and ignores rows in any
 // other phase as well as ordinary failures.
+//
+// Cells: instance/Delete/Drain/timer.operationDeadline/before
 func TestDrainOverdueCondition_CountsDeletingRowsPastTheirDeadline(t *testing.T) {
 	g := gomega.NewWithT(t)
 	overdue := &v1beta1.InstanceTermination{Reason: workloadtypes.DrainOverdueReason, Time: metav1.Now()}
@@ -3545,6 +3555,8 @@ func TestDrainOverdueCondition_CountsDeletingRowsPastTheirDeadline(t *testing.T)
 // half: with the announced rows gone the condition reads False, and an
 // announcement never makes a rollout look stalled — it records a row on
 // its way out, not a failure to reach the target revision.
+//
+// Cells: instance/Delete/Drain/timer.operationDeadline/before
 func TestDrainOverdueCondition_ClearsWhenNoRowIsOverdue(t *testing.T) {
 	g := gomega.NewWithT(t)
 	status := &v1beta1.InferenceReplicaStatus{
@@ -3824,6 +3836,8 @@ func TestAggregateAndWriteStatus_PublishesReadyOverASourceWhoseReplacementCrashL
 // must name the Instance the record holds and the reason, so an operator
 // reading the service does not take the rollback for four healthy
 // Instances.
+//
+// Cells: instance/Failed/gate.deny[Held]/before
 func TestAggregateAndWriteStatus_HeldRecordOnTheStableRevisionNamesTheInstanceOnTheService(t *testing.T) {
 	g := gomega.NewWithT(t)
 	ir := baselineIR("llama-engine", "prod", 4)

@@ -1,0 +1,14 @@
+scenario: three-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first
+room:
+  # The service and the competing gang share 12 pod places. The competitor needs 4.
+  # Its pods free their places at the start of each ending tick.
+  places: 12
+  others:
+    - who: 3 competing pods leaving on tick 7
+      takes: 3
+      from: 4
+      until: 7
+    - who: the last pod of that competing gang
+      takes: 1
+      from: 4
+      until: 9

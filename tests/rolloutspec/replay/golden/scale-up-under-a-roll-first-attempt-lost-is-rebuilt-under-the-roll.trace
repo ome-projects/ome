@@ -1,0 +1,146 @@
+tick=1 note Two instances still serve version 1. The operator scales from three to four, and OME creates instance 3 on version 2.
+tick=1 apply spec.replicasUp replicas=4 generation=1 now=t+0s
+tick=1 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=1 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=1 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=1 hold cleared
+tick=1 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=1 row=3 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Create step=CreatePods target=svc-a-engine-6f8b1e6c started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=3 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-3-default-0 revision=6f8b1e6c incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note The scheduler binds the new pod. Its container never starts.
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-3-default-0 node=node-0 now=t+0s
+tick=2 row=0 write no-op precondition=no-change
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note The first attempt times out. The instance records no running version and the retry enters backoff.
+tick=3 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 retryblock target=svc-a-engine-6f8b1e6c persist nil→{state=Backoff attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}
+tick=3 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout} precondition=ok
+tick=3 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=3 row=3 write no-op precondition=no-change
+tick=3 retryblock target=svc-a-engine-6f8b1e6c persist {state=Backoff attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}→{state=Backoff attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}
+tick=3 row=3 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=3 warn instanceFailed index=3 pod=nil reason=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=3 pass result=after:5s
+tick=4 note The pod disappears during backoff. Instance 3 has never served.
+tick=4 apply pod.deleted[source] pod=svc-a-engine-3-default-0 now=t+30m1s
+tick=4 hold gate=RetryBlock target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 pass result=after:2m0s
+tick=5 note The retry is due. OME opens a fresh create for instance 3 on version 2.
+tick=5 apply timer.retryAt to=t+32m2s now=t+32m2s
+tick=5 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+32m2s lastProgressAt=t+32m2s deadline=t+1h2m2s} lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout} precondition=ok
+tick=5 retryblock target=svc-a-engine-6f8b1e6c persist {state=Backoff attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}→{state=RetryInProgress attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}
+tick=5 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=3)
+tick=5 hold cleared
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=5 row=3 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#4{type=Create step=CreatePods target=svc-a-engine-6f8b1e6c started=t+32m2s lastProgressAt=t+32m2s deadline=t+1h2m2s} lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=5 pod create name=svc-a-engine-3-default-0 revision=6f8b1e6c incarnation=1 ordinal=0
+tick=5 pass result=after:5s
+tick=6 note The scheduler binds the replacement pod.
+tick=6 apply pod.scheduled[source] pod=svc-a-engine-3-default-0 node=node-0 now=t+32m2s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note Instance 3 reports Ready.
+tick=7 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+32m2s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pod status-patch name=svc-a-engine-3-default-0 serving=absent→True
+tick=7 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+32m2s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=7 retryblock target=svc-a-engine-6f8b1e6c remove {state=RetryInProgress attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}→nil
+tick=7 event Normal InstanceReady OMENative component=engine instance=3 is Ready (1 pod(s) serving)
+tick=7 pass result=after:5s
+tick=8 note Instance 3 enters rotation. OME starts draining instance 0.
+tick=8 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+32m2s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note OME waits for instance 0 to leave rotation.
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note Instance 0 leaves rotation.
+tick=10 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+32m2s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note OME rebuilds instance 0 on version 2.
+tick=11 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+32m2s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 pod create name=svc-a-engine-0-default-0 revision=6f8b1e6c incarnation=3 ordinal=0
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note The scheduler binds the replacement for instance 0.
+tick=12 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+32m2s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note Instance 0 reports Ready.
+tick=13 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+32m2s
+tick=13 row=0 write no-op precondition=no-change
+tick=13 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=13 row=0 write incarnation=3 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+32m2s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout} precondition=ok
+tick=13 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=13 hold cleared
+tick=13 pass result=after:3s
+tick=14 note Instance 0 enters rotation. OME starts draining instance 1.
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+32m2s
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=14 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#5{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+32m2s lastProgressAt=t+32m2s deadline=t+1h2m2s} precondition=ok
+tick=14 event Normal RecreateUpdateStarted OMENative component=engine instance=1 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=14 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 note OME waits for instance 1 to leave rotation.
+tick=15 row=1 write no-op precondition=no-change
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 note Instance 1 leaves rotation.
+tick=16 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+32m2s
+tick=16 row=1 write no-op precondition=no-change
+tick=16 pod delete name=svc-a-engine-1-default-0 grace=default
+tick=16 hold cleared
+tick=16 pass result=after:5s
+tick=17 note OME rebuilds instance 1 on version 2.
+tick=17 apply pod.deleted[source] pod=svc-a-engine-1-default-0 now=t+32m2s
+tick=17 row=1 write no-op precondition=no-change
+tick=17 pod create name=svc-a-engine-1-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note The scheduler binds the replacement for instance 1.
+tick=18 apply pod.scheduled[source] pod=svc-a-engine-1-default-0 node=node-0 now=t+32m2s
+tick=18 row=1 write no-op precondition=no-change
+tick=18 hold cleared
+tick=18 pass result=after:5s
+tick=19 note Instance 1 reports Ready.
+tick=19 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+32m2s
+tick=19 row=1 write no-op precondition=no-change
+tick=19 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=19 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+32m2s op=nil precondition=ok
+tick=19 event Normal RecreateUpdateCompleted OMENative component=engine instance=1 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=19 hold cleared
+tick=19 pass result=requeue
+tick=20 note Instance 1 enters rotation.
+tick=20 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+32m2s
+tick=20 hold cleared
+tick=20 row=0 write no-op precondition=no-change
+tick=20 row=1 write no-op precondition=no-change
+tick=20 row=2 write no-op precondition=no-change
+tick=20 row=3 write no-op precondition=no-change
+tick=20 pass result=none
+tick=21 note All four instances serve version 2.
+tick=21 hold cleared
+tick=21 row=0 write no-op precondition=no-change
+tick=21 row=1 write no-op precondition=no-change
+tick=21 row=2 write no-op precondition=no-change
+tick=21 row=3 write no-op precondition=no-change
+tick=21 pass result=none

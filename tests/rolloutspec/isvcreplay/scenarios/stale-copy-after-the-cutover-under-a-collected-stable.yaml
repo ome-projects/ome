@@ -1,0 +1,74 @@
+scenario: stale-copy-after-the-cutover-under-a-collected-stable
+cells:
+  - revision/Pinned/Stable/cr.collected/before
+  - revision/Pinned/Disagrees/read.staleCopy[canaryOwned]/before
+  - revision/Pinned/Disagrees/run.close[completed]/before
+intentional: >-
+  Two engines roll to version 2. Once the last instance rolls, the replica
+  promotes version 2 and the retention sweep removes version 1. The canary
+  records version 1 as its previous revision even though the history is gone.
+  The next pass reads a copy from before that write. OME keeps the live
+  revisions and closes the run after it reads the live canary record.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with version 1 as the stable revision and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10 percent under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes; the record advances to the final step
+    events:
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: 100 percent shifts onto version 2; the held stable Instance drains through the window
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the window elapsed; partition 0 is projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 8
+    note: The last instance rolls and the replica promotes version 2. The sweep removes version 1 before the canary records it as the previous revision.
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - member.converged: {component: engine}
+      - cr.collected: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 9
+    note: The pass reads a copy from before the canary completed. OME keeps the live revisions and retries.
+    events:
+      - clock.advance: 10s
+      - read.staleCopy[canaryOwned]
+  - tick: 10
+    note: The pass reads the live canary record and closes the run as Completed.
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 11
+    note: The engine stays on version 2.
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: a resync changes nothing
+    events:
+      - ctrl.resync

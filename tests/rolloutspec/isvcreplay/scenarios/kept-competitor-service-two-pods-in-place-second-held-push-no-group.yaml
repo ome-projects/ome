@@ -1,0 +1,68 @@
+scenario: kept-competitor-service-two-pods-in-place-second-held-push-no-group
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  Two engine gangs serve without a rollout group. A competing gang arrives
+  at the first version 2 pod and keeps the room it occupies.
+  One gang reports that it cannot find a node for the replacement. The other
+  gang serves through the 90 second hold and the following 20 second check.
+initial:
+  replicas:
+    engine:
+      nodeName: node-a
+      headlessEndpoints: true
+      podNodes:
+        svc-a-engine-1-leader-0: [node-a, ""]
+        svc-a-engine-1-worker-0: [node-a, ""]
+  service:
+    components:
+      engine: {replicas: 2, workers: 1, image: registry.example.com/runtime:v1, updateStrategy: {type: InPlaceIfPossible, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "Both gangs serve version 1."
+  - tick: 2
+    note: "The operator pushes version 2 by changing the engine pod annotation."
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2}}}
+  - tick: 3
+    note: "The replica publishes the new target."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Gang 0 rebuilds. The first version 2 pods take the room before the competitor arrives."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "Gang 0 begins serving version 2."
+    events:
+      - clock.advance: 16s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 6
+    note: "The competitor takes the places gang 1 frees. The replacement reports that it cannot find a node."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1, waiting: Unschedulable}
+  - tick: 7
+    note: "After 30 seconds one gang still waits and the other still serves."
+    events:
+      - clock.advance: 30s
+  - tick: 8
+    note: "After 60 seconds one gang still waits and the other still serves."
+    events:
+      - clock.advance: 30s
+  - tick: 9
+    note: "After 90 seconds one gang still waits and the other still serves."
+    events:
+      - clock.advance: 30s
+  - tick: 10
+    note: "The same gang serves twenty seconds after the hold ends."
+    events:
+      - clock.advance: 20s
+      - ctrl.resync

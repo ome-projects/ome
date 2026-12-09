@@ -1,0 +1,144 @@
+scenario: in-place-correction-after-two-extra-pods-fail-readiness
+arrows: [T-ready-surge, T-surge-deadline]
+intentional: >-
+  Twelve prefill pods serve while two extra pods fail readiness.
+  The operator removes the broken setting and switches to InPlaceIfPossible.
+  OME must remove both failed extras and update the twelve original pods in place.
+initial:
+  spec:
+    replicas: 12
+    strategy: SurgeThenDrain
+    maxSurge: "10%"
+    maxUnavailable: "10%"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 90s
+  config:
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+    - {index: 8, ready: true, serving: true, routed: true}
+    - {index: 9, ready: true, serving: true, routed: true}
+    - {index: 10, ready: true, serving: true, routed: true}
+    - {index: 11, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: The twelve original pods serve.
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: The new template gives every new pod a readiness setting it cannot pass.
+    events:
+      - spec.revision: {env: {READINESS_PATH: /never-ready}}
+  - tick: 3
+    events:
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.scheduled[target]: {pod: {index: 1, ordinal: 1}}
+      - pod.runningNotReady[target]: {pod: {index: 0, ordinal: 1}, slack: 1s}
+      - pod.runningNotReady[target]: {pod: {index: 1, ordinal: 1}, slack: 1s}
+  - tick: 4
+    note: Both extra pods reach the readiness deadline beside the serving originals.
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 5
+    events:
+      - spec.strategy: {strategy: InPlaceIfPossible}
+  - tick: 6
+    note: The operator drops the broken setting and marks the corrected template as version 3.
+    events:
+      - spec.revision: {env: {}, annotations: {example.com/version: "3"}}
+  - tick: 7
+    note: The two failed extra pods finish terminating.
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 1}}
+  - tick: 8
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 9
+    events:
+      - clock.advance: 1s
+  - tick: 10
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 11
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 12
+    events:
+      - clock.advance: 1s
+  - tick: 13
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 14
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 15
+    events:
+      - clock.advance: 1s
+  - tick: 16
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 17
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 18
+    events:
+      - clock.advance: 1s
+  - tick: 19
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+  - tick: 20
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 8}}
+      - endpoint.rotationOut[source]: {pod: {index: 9}}
+  - tick: 21
+    events:
+      - clock.advance: 1s
+  - tick: 22
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+  - tick: 23
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 10}}
+      - endpoint.rotationOut[source]: {pod: {index: 11}}
+  - tick: 24
+    events:
+      - clock.advance: 1s
+  - tick: 25
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+      - endpoint.rotationIn[source]: {pod: {index: 11}}
+  - tick: 26
+    note: All twelve original pods serve the corrected revision.
+    events:
+      - clock.advance: 1s

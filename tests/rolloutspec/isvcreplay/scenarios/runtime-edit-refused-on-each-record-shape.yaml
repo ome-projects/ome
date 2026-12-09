@@ -1,0 +1,61 @@
+scenario: runtime-edit-refused-on-each-record-shape
+cells:
+  - revision/Empty/runtime.editRefused/before
+  - revision/Behind/runtime.editRefused/before
+  - revision/Ahead/runtime.editRefused/before
+intentional: >-
+  Three engines share a runtime. The webhook refuses an edit before the first
+  rollout record, another while one engine still runs version 1, and a third
+  after an older record is restored and all three engines run version 2.
+  Each refusal keeps the live runtime and the engine template at their accepted versions.
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1}
+    components:
+      engine: {replicas: 3, partition: 1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: the webhook refuses an edit of the runtime before the first pass has written a record; the pass then records the one revision with Ready pods and an idle group
+    events:
+      - runtime.editRefused: {image: registry.example.com/runtime:v2, reason: UnknownAcceleratorClass}
+  - tick: 2
+    note: the edit lands with a valid accelerator class; the projection carries the new template at the service's unchanged generation
+    events:
+      - replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replica records the projected template as its update revision; the run opens with version 1 as the stable revision and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: Instances 1 and 2 stand Ready on version 2 with their old pods gone while Instance 0 is held on version 1; two revisions have Ready pods, so the record keeps version 1 while the latest ready revision moves to version 2
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 5
+    note: two of the three engines run version 2. The group stays Staged and the completed rollout saves version 2, with version 1 as the previous version
+    events:
+      - ctrl.resync
+  - tick: 6
+    note: a status restore saves version 1 while two engines serve version 2. The webhook refuses the edit and the runtime keeps its hash
+    events:
+      - record.setBack: {component: engine}
+      - runtime.editRefused: {image: registry.example.com/runtime:v3, reason: UnknownAcceleratorClass}
+  - tick: 7
+    note: all three engines reach version 2 after the partition clears. Every pod loses readiness, so the record still names version 1
+    events:
+      - spec.partition[cleared]: {component: engine}
+      - ir.converged: {component: engine}
+      - member.capacityLost: {component: engine}
+  - tick: 8
+    note: the webhook refuses a third edit while the saved version has no instances. Ready pods return on version 2 and coordination records it with version 1 as previous
+    events:
+      - runtime.editRefused: {image: registry.example.com/runtime:v4, reason: UnknownAcceleratorClass}
+      - member.readyOnTarget: {component: engine}

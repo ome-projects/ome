@@ -1,0 +1,15 @@
+# Rule for the instance-machine cells below, on the desired pod count per
+# Instance changing while a surge or a migration is in flight: a gang's
+# width is part of its revision (instance-review-width-is-a-revision.yaml).
+# The operation sees a changed target and never resizes a running gang.
+#
+# Selectors match the cells files exactly: an empty variants, windows or
+# transition matches all of them.
+history:
+  # --- cells-update-surge.yaml ---
+  - {state: Update/Surge, event: spec.gangWidth, variants: [grow], windows: [], transition: "", decision: "A change to the pod count per Instance during a surge or a migration is a new revision. The operation follows the rules for a changed target and never resizes a running gang."}
+  - {state: Update/SurgeDrain, event: spec.gangWidth, variants: [grow], windows: [], transition: "", decision: "A change to the pod count per Instance during a surge or a migration is a new revision. The operation follows the rules for a changed target and never resizes a running gang."}
+
+  # --- cells-migrate.yaml ---
+  - {state: Migrate/CreateSurge, event: spec.gangWidth, variants: [grow], windows: [], transition: "", decision: "A change to the pod count per Instance during a surge or a migration is a new revision. The operation follows the rules for a changed target and never resizes a running gang."}
+  - {state: Migrate/SurgeTarget, event: spec.gangWidth, variants: [grow], windows: [], transition: "", decision: "A change to the pod count per Instance during a surge or a migration is a new revision. The operation follows the rules for a changed target and never resizes a running gang."}

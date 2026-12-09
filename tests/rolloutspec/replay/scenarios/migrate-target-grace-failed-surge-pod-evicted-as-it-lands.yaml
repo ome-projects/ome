@@ -1,0 +1,80 @@
+# OME sees the replacement get a node and suffer eviction in the same pass.
+# It resumes the move and rebuilds the evicted pod. The new pod waits for a node until the deadline.
+scenario: migrate-target-grace-failed-surge-pod-evicted-as-it-lands
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-failedmigratetarget-placed
+  - T-migratetarget-expired
+  - T-migrate-deadline-restore
+  - T-delete-done
+cells:
+  - instance/Failed/MigrateTarget/pod.scheduled[target]/before
+  - instance/Failed/MigrateTarget/pod.evicted/before
+  - instance/Migrate/SurgeTarget/pod.deleted[target]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    minReadySeconds: 30
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    unschedulableGrace: 10m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the availability window elapses, so the Instance promotes on its running revision
+    events:
+      - clock.advance: 1m
+  - tick: 4
+    note: a minute into steady Ready the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - clock.advance: 1m
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 5
+    note: the scheduler finds the surge no node off node-0, so the scheduler hold is recorded on the surge row and both pair deadlines stop
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1}}
+  - tick: 6
+    note: the hold outlasts the configured grace, so the escalation writes the surge row Failed with its Migrate claim kept while the source keeps serving under its own claim
+    events:
+      - clock.advance: 11m
+  - tick: 7
+    note: The replacement still has no node. Its status stays Failed and the move stays open.
+  - tick: 8
+    note: OME sees placement and a memory-pressure eviction together. It restores Creating before handling the eviction.
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.evicted: {pod: {index: 1}, message: "The node was low on resource: memory."}
+  - tick: 9
+    note: OME clears the placement hold and restarts both instance deadlines. The evicted pod still occupies its name.
+  - tick: 10
+    note: The evicted pod disappears. OME creates its replacement under the same request.
+    events:
+      - pod.deleted[target]: {pod: {index: 1}}
+  - tick: 11
+    note: The move expires while the new pod waits for a node. OME releases the replacement and restores the source to Ready.
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 12
+    note: the released index is beyond the desired set, so the scale-down pipeline commits Phase Deleting on it
+  - tick: 13
+    note: The unplaced pod has no routed endpoint. OME requests deletion.
+  - tick: 14
+    note: The pod disappears and OME removes its status.
+    events:
+      - pod.deleted[source]: {pod: {index: 1}}

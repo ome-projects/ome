@@ -286,6 +286,8 @@ func servedThenParkedPod(now time.Time, reason string, brokeAgo time.Duration) *
 // still measured from its creation. The repair's wedge reading of the
 // same pods measures their age: a pod older than the grace that parks is
 // wedged at once, and it is the wedge reading the grace left belongs to.
+//
+// Cells: instance/Ready/timer.stuckPodGrace/before, instance/Restart/Drain/pod.waiting[CrashLoopBackOff]/before, instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestPodStuckInTerminalWaiting_MeasuresFromTheWaitingEpisode(t *testing.T) {
 	now := time.Now()
 	const grace = 30 * time.Second
@@ -439,6 +441,8 @@ func TestWaitingEpisodeStart(t *testing.T) {
 // wedge on one of those is the repair's reason, never its failure. A pod
 // with no incarnation label stays in scope, an Update keeps its
 // revision scope, and any other attempt is judged on every pod.
+//
+// Cells: instance/Restart/Drain/pod.waiting[CrashLoopBackOff]/before
 func TestAttemptStuckPods_RestartIsJudgedOnItsOwnIncarnation(t *testing.T) {
 	podAt := func(name, incarnation string) *corev1.Pod {
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: map[string]string{}}}

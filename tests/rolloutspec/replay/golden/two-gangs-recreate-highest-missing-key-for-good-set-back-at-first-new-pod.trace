@@ -1,0 +1,79 @@
+tick=1 note both gangs serve version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the ConfigMap key the runner of the leader of gang 1 reads is removed and the runner restarted: its next start waits in CreateContainerConfigError, out of rotation and serving nothing
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply pod.containerRestart pod=svc-a-engine-1-leader-0 container=ome-container reason=Error now=t+2m5s
+tick=2 apply pod.waiting[CreateContainerConfigError] pod=svc-a-engine-1-leader-0 reason=CreateContainerConfigError now=t+2m5s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-1-leader-0 now=t+2m5s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 row=1 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-f21a855c readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-1-leader-0 wedged in CreateContainerConfigError past the stuck-pod grace started=t+2m5s lastProgressAt=t+2m5s deadline=t+3m35s} lastFailure={pod=svc-a-engine-1-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=1 restart triggered: pod svc-a-engine-1-leader-0 wedged in CreateContainerConfigError past the stuck-pod grace (incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-1-leader-0 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-1-worker-0 serving=True→False
+tick=2 pod delete name=svc-a-engine-1-leader-0 grace=default uidPrecondition=set
+tick=2 pod delete name=svc-a-engine-1-worker-0 grace=default uidPrecondition=set
+tick=2 hold gate=Budget target=svc-a-engine-f21a855c reason=per-Component unavailability budget 1 exhausted; Instance 1 on revision svc-a-engine-f21a855c not serving
+tick=2 pass result=after:5s
+tick=3 note the members of gang 1 on version 1 are gone; version 2 is pushed over the broken fleet
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-1-leader-0 now=t+2m10s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-1-worker-0 now=t+2m10s
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+2m10s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=1 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-4925ac8e readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-1-leader-0 wedged in CreateContainerConfigError past the stuck-pod grace started=t+2m5s lastProgressAt=t+2m5s deadline=t+3m35s} lastFailure={pod=svc-a-engine-1-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=3 pod create name=svc-a-engine-1-leader-0 revision=4925ac8e incarnation=2 ordinal=0
+tick=3 pod create name=svc-a-engine-1-worker-0 revision=4925ac8e incarnation=2 ordinal=0
+tick=3 pass result=after:5s
+tick=4 note the first pod of version 2 is bound; version 1 is set back as the first pod of version 2 is scheduled
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.scheduled[source] pod=svc-a-engine-1-leader-0 node=node-1 now=t+2m15s
+tick=4 apply spec.revision image=registry.example.com/runtime:v1 generation=2 now=t+2m15s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=1 write incarnation=3 phase=Restarting runningRevision=svc-a-engine-4925ac8e readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-1-leader-0 wedged in CreateContainerConfigError past the stuck-pod grace started=t+2m5s lastProgressAt=t+2m15s deadline=t+3m45s} lastFailure={pod=svc-a-engine-1-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=4 event Normal RestartRetargeted OMENative component=engine instance=1 restart replaces the pod set built on svc-a-engine-4925ac8e at svc-a-engine-f21a855c (incarnation=3)
+tick=4 pod delete name=svc-a-engine-1-leader-0 grace=default uidPrecondition=set
+tick=4 pod delete name=svc-a-engine-1-worker-0 grace=default uidPrecondition=set
+tick=4 pass result=after:5s
+tick=5 note the members of gang 1 on version 2 are gone
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-1-leader-0 now=t+2m20s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-1-worker-0 now=t+2m20s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=1 write incarnation=3 phase=Restarting runningRevision=svc-a-engine-f21a855c readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-1-leader-0 wedged in CreateContainerConfigError past the stuck-pod grace started=t+2m5s lastProgressAt=t+2m15s deadline=t+3m45s} lastFailure={pod=svc-a-engine-1-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=5 pod create name=svc-a-engine-1-leader-0 revision=f21a855c incarnation=3 ordinal=0
+tick=5 pod create name=svc-a-engine-1-worker-0 revision=f21a855c incarnation=3 ordinal=0
+tick=5 pass result=after:5s
+tick=6 note the rebuilt leader of gang 1 waits on the key again
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 apply pod.waiting[CreateContainerConfigError] pod=svc-a-engine-1-leader-0 reason=CreateContainerConfigError now=t+2m25s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=1 write no-op precondition=no-change
+tick=6 hold gate=Budget target=svc-a-engine-f21a855c reason=per-Component unavailability budget 1 exhausted; Instance 1 on revision svc-a-engine-f21a855c not serving
+tick=6 pass result=after:5s
+tick=7 note the rebuilt pod has held CreateContainerConfigError past the grace a waiting pod gets to come up, so the repair's attempt ends and the row is written Failed with the reason
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 apply timer.stuckPodGrace to=t+3m21s now=t+3m21s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 row=1 write no-op precondition=no-change
+tick=7 hold gate=Budget target=svc-a-engine-f21a855c reason=per-Component unavailability budget 1 exhausted; Instance 1 on revision svc-a-engine-f21a855c not serving
+tick=7 row=1 write incarnation=3 phase=Failed runningRevision=svc-a-engine-f21a855c readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-1-leader-0 wedged in CreateContainerConfigError past the stuck-pod grace started=t+2m5s lastProgressAt=t+2m15s deadline=nil} lastFailure={pod=svc-a-engine-1-leader-0 reason=CreateContainerConfigError container=ome-container message=couldn't find key in ConfigMap} precondition=ok
+tick=7 warn instanceFailed index=1 pod=svc-a-engine-1-leader-0 reason=CreateContainerConfigError
+tick=7 pass result=after:5s
+tick=8 note no event: the engine records that the repair waits at Failed on the leader of gang 1, which still lacks its key, and it looks again every five seconds; the walk ends with the break kept
+tick=8 apply clock.advance by=5s now=t+3m26s
+tick=8 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=8 hold gate=Budget target=svc-a-engine-f21a855c reason=per-Component unavailability budget 1 exhausted; Instance 1 on revision svc-a-engine-f21a855c not serving
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write incarnation=3 phase=Failed runningRevision=svc-a-engine-f21a855c readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-1-leader-0 wedged in CreateContainerConfigError past the stuck-pod grace started=t+2m5s lastProgressAt=t+2m15s deadline=nil} lastFailure={pod=svc-a-engine-1-leader-0 reason=CreateContainerConfigError container=ome-container message=couldn't find key in ConfigMap; waiting for the configuration or image the pod needs; the kubelet retries in place} announced=[RepairWaitingOnWorkload@op#1] precondition=ok
+tick=8 event Warning RepairWaitingOnWorkload OMENative component=engine instance=1 repair parked at Failed on pod svc-a-engine-1-leader-0 container ome-container stuck (CreateContainerConfigError): waiting for the configuration or image the pod needs; the kubelet retries in place, and the Instance resumes on its own once the pod starts
+tick=8 pass result=after:5s

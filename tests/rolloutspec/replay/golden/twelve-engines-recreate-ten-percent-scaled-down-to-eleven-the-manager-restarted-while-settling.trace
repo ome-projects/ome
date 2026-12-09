@@ -1,0 +1,54 @@
+tick=1 note 12 Instances serve version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 row=8 write no-op precondition=no-change
+tick=1 row=9 write no-op precondition=no-change
+tick=1 row=10 write no-op precondition=no-change
+tick=1 row=11 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator scales the Component from 12 to 11 at steady state
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.replicasDown replicas=11 generation=1 now=t+2m5s
+tick=2 row=11 write incarnation=1 phase=Deleting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Delete step=Drain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 pass result=requeue
+tick=3 note the manager pod is deleted while the change is in flight; the new manager waits 60s for the leader Lease, reads every operation back from status and resumes; the engine takes Instance 11 out of the serving gate
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply ctrl.crash expectations=dropped leaseWait=1m0s now=t+3m10s
+tick=3 row=11 write no-op precondition=no-change
+tick=3 pod status-patch name=svc-a-engine-11-default-0 serving=True→False
+tick=3 pass result=after:5s
+tick=4 note the pod of Instance 11 the engine took out of the serving gate leaves rotation
+tick=4 apply clock.advance by=5s now=t+3m15s
+tick=4 apply endpoint.rotationOut[source] pod=svc-a-engine-11-default-0 now=t+3m15s
+tick=4 row=11 write no-op precondition=no-change
+tick=4 pod delete name=svc-a-engine-11-default-0 grace=default uidPrecondition=set
+tick=4 pass result=after:5s
+tick=5 note the pod of Instance 11 the engine deleted is gone
+tick=5 apply clock.advance by=5s now=t+3m20s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-11-default-0 now=t+3m20s
+tick=5 row=11 write no-op precondition=no-change
+tick=5 row=11 remove incarnation=1 phase=Deleting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Delete step=Drain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=5 pass result=requeue
+tick=6 note a quiet pass; 11 Instances serve version 1 and nothing is held
+tick=6 apply clock.advance by=5s now=t+3m25s
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=3 write no-op precondition=no-change
+tick=6 row=4 write no-op precondition=no-change
+tick=6 row=5 write no-op precondition=no-change
+tick=6 row=6 write no-op precondition=no-change
+tick=6 row=7 write no-op precondition=no-change
+tick=6 row=8 write no-op precondition=no-change
+tick=6 row=9 write no-op precondition=no-change
+tick=6 row=10 write no-op precondition=no-change
+tick=6 pass result=none

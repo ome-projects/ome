@@ -1,0 +1,159 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I1/below-floor[Create/CreatePods,Update/GangSurgeTarget]"
+    scenarios:
+      - three-gangs-of-three-surge-leader-deleted-before-the-push-policy-none
+      - three-gangs-surge-leader-deleted-before-the-push-policy-none
+  - class: "I1/below-floor[Create/CreatePods]"
+    scenarios:
+      - three-gangs-of-three-surge-leader-deleted-before-the-push-policy-none
+      - three-gangs-surge-leader-deleted-before-the-push-policy-none
+  - class: "I1/below-floor[Ready,Update/Drain]"
+    scenarios:
+      - three-gangs-of-three-recreate-leader-deleted-at-first-drain-policy-none
+      - three-gangs-of-three-recreate-leader-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-recreate-leader-deleted-at-first-drain-policy-none
+      - three-gangs-recreate-leader-deleted-at-first-drain-recreate-on-restart
+  - class: "I1/below-floor[Ready]"
+    scenarios:
+      - three-gangs-of-three-surge-leader-deleted-at-first-drain-policy-none
+      - three-gangs-of-three-surge-leader-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-surge-leader-deleted-at-first-drain-policy-none
+      - three-gangs-surge-leader-deleted-at-first-drain-recreate-on-restart
+  - class: "I1/below-floor[Restart/Drain]"
+    scenarios:
+      - three-gangs-of-three-surge-leader-deleted-before-the-push-recreate-on-restart
+      - three-gangs-of-three-surge-worker-deleted-before-the-push-recreate-on-restart
+      - three-gangs-surge-leader-deleted-before-the-push-recreate-on-restart
+      - three-gangs-surge-worker-deleted-before-the-push-recreate-on-restart
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/Surge]"
+    scenarios:
+      - three-gangs-of-three-surge-leader-deleted-a-pass-later-policy-none
+      - three-gangs-of-three-surge-leader-deleted-a-pass-later-recreate-on-restart
+      - three-gangs-of-three-surge-leader-deleted-at-first-drain-policy-none
+      - three-gangs-of-three-surge-leader-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-of-three-surge-leader-deleted-with-the-push-policy-none
+      - three-gangs-of-three-surge-leader-deleted-with-the-push-recreate-on-restart
+      - three-gangs-surge-leader-being-deleted-with-the-push-policy-none
+      - three-gangs-surge-leader-being-deleted-with-the-push-recreate-on-restart
+      - three-gangs-surge-leader-deleted-a-pass-later-policy-none
+      - three-gangs-surge-leader-deleted-a-pass-later-recreate-on-restart
+      - three-gangs-surge-leader-deleted-at-first-drain-policy-none
+      - three-gangs-surge-leader-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-surge-leader-deleted-with-the-push-policy-none
+      - three-gangs-surge-leader-deleted-with-the-push-recreate-on-restart
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    scenarios:
+      - three-gangs-of-three-recreate-leader-deleted-before-the-push-policy-none
+      - three-gangs-of-three-recreate-worker-deleted-before-the-push-policy-none
+      - three-gangs-of-three-surge-leader-deleted-before-the-push-policy-none
+      - three-gangs-of-three-surge-worker-deleted-before-the-push-policy-none
+      - three-gangs-recreate-leader-deleted-before-the-push-policy-none
+      - three-gangs-recreate-worker-deleted-before-the-push-policy-none
+      - three-gangs-surge-leader-deleted-before-the-push-policy-none
+      - three-gangs-surge-worker-deleted-before-the-push-policy-none
+  - class: "I4/podcount-differs[Restart/Drain]"
+    scenarios:
+      - three-gangs-of-three-recreate-leader-deleted-before-the-push-recreate-on-restart
+      - three-gangs-of-three-recreate-worker-deleted-before-the-push-recreate-on-restart
+      - three-gangs-of-three-surge-leader-deleted-before-the-push-recreate-on-restart
+      - three-gangs-of-three-surge-worker-deleted-before-the-push-recreate-on-restart
+      - three-gangs-recreate-leader-deleted-before-the-push-recreate-on-restart
+      - three-gangs-recreate-worker-deleted-before-the-push-recreate-on-restart
+      - three-gangs-surge-leader-deleted-before-the-push-recreate-on-restart
+      - three-gangs-surge-worker-deleted-before-the-push-recreate-on-restart
+  - class: "I4/podcount-differs[Update/Drain]"
+    scenarios:
+      - three-gangs-of-three-recreate-leader-deleted-a-pass-later-policy-none
+      - three-gangs-of-three-recreate-leader-deleted-a-pass-later-recreate-on-restart
+      - three-gangs-of-three-recreate-leader-deleted-at-first-drain-policy-none
+      - three-gangs-of-three-recreate-leader-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-of-three-recreate-leader-deleted-before-the-push-policy-none
+      - three-gangs-of-three-recreate-leader-deleted-before-the-push-recreate-on-restart
+      - three-gangs-of-three-recreate-leader-deleted-with-the-push-policy-none
+      - three-gangs-of-three-recreate-leader-deleted-with-the-push-recreate-on-restart
+      - three-gangs-of-three-recreate-worker-deleted-a-pass-later-policy-none
+      - three-gangs-of-three-recreate-worker-deleted-a-pass-later-recreate-on-restart
+      - three-gangs-of-three-recreate-worker-deleted-at-first-drain-policy-none
+      - three-gangs-of-three-recreate-worker-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-of-three-recreate-worker-deleted-before-the-push-policy-none
+      - three-gangs-of-three-recreate-worker-deleted-before-the-push-recreate-on-restart
+      - three-gangs-of-three-recreate-worker-deleted-with-the-push-policy-none
+      - three-gangs-of-three-recreate-worker-deleted-with-the-push-recreate-on-restart
+      - three-gangs-recreate-leader-deleted-a-pass-later-policy-none
+      - three-gangs-recreate-leader-deleted-a-pass-later-recreate-on-restart
+      - three-gangs-recreate-leader-deleted-at-first-drain-policy-none
+      - three-gangs-recreate-leader-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-recreate-leader-deleted-before-the-push-policy-none
+      - three-gangs-recreate-leader-deleted-before-the-push-recreate-on-restart
+      - three-gangs-recreate-leader-deleted-with-the-push-policy-none
+      - three-gangs-recreate-leader-deleted-with-the-push-recreate-on-restart
+      - three-gangs-recreate-worker-deleted-a-pass-later-policy-none
+      - three-gangs-recreate-worker-deleted-a-pass-later-recreate-on-restart
+      - three-gangs-recreate-worker-deleted-at-first-drain-policy-none
+      - three-gangs-recreate-worker-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-recreate-worker-deleted-before-the-push-policy-none
+      - three-gangs-recreate-worker-deleted-before-the-push-recreate-on-restart
+      - three-gangs-recreate-worker-deleted-with-the-push-policy-none
+      - three-gangs-recreate-worker-deleted-with-the-push-recreate-on-restart
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    scenarios:
+      - three-gangs-of-three-surge-leader-deleted-a-pass-later-policy-none
+      - three-gangs-of-three-surge-leader-deleted-a-pass-later-recreate-on-restart
+      - three-gangs-of-three-surge-leader-deleted-at-first-drain-policy-none
+      - three-gangs-of-three-surge-leader-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-of-three-surge-leader-deleted-before-the-push-policy-none
+      - three-gangs-of-three-surge-leader-deleted-before-the-push-recreate-on-restart
+      - three-gangs-of-three-surge-leader-deleted-with-the-push-policy-none
+      - three-gangs-of-three-surge-leader-deleted-with-the-push-recreate-on-restart
+      - three-gangs-of-three-surge-new-leader-deleted-policy-none
+      - three-gangs-of-three-surge-new-leader-deleted-recreate-on-restart
+      - three-gangs-of-three-surge-new-worker-deleted-policy-none
+      - three-gangs-of-three-surge-new-worker-deleted-recreate-on-restart
+      - three-gangs-of-three-surge-worker-deleted-a-pass-later-policy-none
+      - three-gangs-of-three-surge-worker-deleted-a-pass-later-recreate-on-restart
+      - three-gangs-of-three-surge-worker-deleted-at-first-drain-policy-none
+      - three-gangs-of-three-surge-worker-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-of-three-surge-worker-deleted-before-the-push-policy-none
+      - three-gangs-of-three-surge-worker-deleted-before-the-push-recreate-on-restart
+      - three-gangs-of-three-surge-worker-deleted-with-the-push-policy-none
+      - three-gangs-of-three-surge-worker-deleted-with-the-push-recreate-on-restart
+      - three-gangs-surge-leader-being-deleted-with-the-push-policy-none
+      - three-gangs-surge-leader-being-deleted-with-the-push-recreate-on-restart
+      - three-gangs-surge-leader-deleted-a-pass-later-policy-none
+      - three-gangs-surge-leader-deleted-a-pass-later-recreate-on-restart
+      - three-gangs-surge-leader-deleted-at-first-drain-policy-none
+      - three-gangs-surge-leader-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-surge-leader-deleted-before-the-push-policy-none
+      - three-gangs-surge-leader-deleted-before-the-push-recreate-on-restart
+      - three-gangs-surge-leader-deleted-with-the-push-policy-none
+      - three-gangs-surge-leader-deleted-with-the-push-recreate-on-restart
+      - three-gangs-surge-new-leader-deleted-policy-none
+      - three-gangs-surge-new-leader-deleted-recreate-on-restart
+      - three-gangs-surge-new-worker-deleted-policy-none
+      - three-gangs-surge-new-worker-deleted-recreate-on-restart
+      - three-gangs-surge-worker-being-deleted-with-the-push-policy-none
+      - three-gangs-surge-worker-being-deleted-with-the-push-recreate-on-restart
+      - three-gangs-surge-worker-deleted-a-pass-later-policy-none
+      - three-gangs-surge-worker-deleted-a-pass-later-recreate-on-restart
+      - three-gangs-surge-worker-deleted-at-first-drain-policy-none
+      - three-gangs-surge-worker-deleted-at-first-drain-recreate-on-restart
+      - three-gangs-surge-worker-deleted-before-the-push-policy-none
+      - three-gangs-surge-worker-deleted-before-the-push-recreate-on-restart
+      - three-gangs-surge-worker-deleted-with-the-push-policy-none
+      - three-gangs-surge-worker-deleted-with-the-push-recreate-on-restart

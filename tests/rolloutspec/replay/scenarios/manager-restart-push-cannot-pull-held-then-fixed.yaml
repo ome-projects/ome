@@ -1,0 +1,80 @@
+# One Instance serves version 1; version 2 is pushed and its replacement
+# cannot pull its image. The pull fails past the start grace, the surge
+# ends, and version 2 is held for the operator after its one allowed
+# attempt while version 1 keeps serving. The manager restarts on that hold
+# and waits 60s for the leader Lease. The new manager's first pass reads the
+# hold back and starts no new attempt; the operator's corrected image rolls
+# the Instance to version 3.
+scenario: manager-restart-push-cannot-pull-held-then-fixed
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-surge
+  - T-failed-corrective-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Failed/ctrl.crash/before
+intentional: >-
+  the hold on the pushed revision and the serving source both survive the
+  restart; the new manager neither retries the image that cannot be pulled
+  nor touches the pod that serves
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+timeline:
+  - tick: 1
+    note: "cold start opens the attempt on the Component's current revision"
+  - tick: 2
+    note: "the source becomes Ready and enters rotation"
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: "version 2 is pushed, so the rollout surges a replacement beside the source"
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the replacement is still booting two minutes on, which is longer than the grace but proves nothing on its own"
+    events:
+      - clock.advance: 2m
+  - tick: 5
+    note: "the pull fails on a replacement already older than the grace, so the surge ends on the pass that reads the reason and version 2 is held after its one allowed attempt"
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, ordinal: 1}, message: "manifest unknown"}
+  - tick: 6
+    note: "the manager restarts on the hold and waits 60s for the leader Lease; the new manager's first pass reads the hold back, starts no new attempt and leaves the serving source alone"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 7
+    note: "ten minutes later nothing has moved: the hold still waits for the operator"
+    events:
+      - clock.advance: 10m
+  - tick: 8
+    note: "the operator corrects the image to version 3; the held Instance starts again toward the corrected revision and the replacement that could not pull is deleted"
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 9
+    note: "the old replacement is gone, so the surge creates the replacement of version 3"
+    events:
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 10
+    note: "the replacement becomes Ready and enters rotation, so the source leaves the serving gate"
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 11
+    note: "the source leaves rotation, so it is deleted"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 12
+    note: "the source is gone, so the Instance promotes onto version 3"
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}

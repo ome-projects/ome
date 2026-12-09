@@ -1,0 +1,107 @@
+# One state per shape the record can take against the replica: no record,
+# the record level with the running revision, behind it, or naming a
+# revision no Instance runs, and the three shapes an open run gives the
+# Component. An open run's shape outranks a record shape because every reader
+# takes the run's revision first.
+states:
+  - id: Empty
+    phase: ""
+    decided_in: pkg/controller/v1beta1/inferenceservice/cleanup.go
+    note: "no rolled-out record exists for the Component: a first rollout, or the fields cleared when the Component left the OMENative mode"
+    not_applicable:
+      read.pinStable[latestRolledout]: the record is empty, so the link yields nothing and the chooser falls through
+      run.open[stableFromLatestRolledout]: the record is empty, so this link cannot answer the pin
+      run.retarget: no run is pinned
+      run.close: no run is pinned
+      replica.currentWithdrawn: a withdrawal needs a current revision the record would have followed
+      cr.collected: nothing is recorded that a collected revision could invalidate
+      read.rollbackStable[activeRun]: an open run puts the member in a Pinned shape, where the pin answers
+      read.rollbackStable[lastRunRolledBack]: a rolled-back run record that carries a stable revision for the member had it written on the member by the revert, so such a member reads Settled; a record that carries none does not answer
+      read.rollbackStable[canaryRecord]: the unit record answers for the primary alone, and the revert wrote the primary's stable revision on its record, so a member with no record is a secondary
+      read.rollbackStable[latestRolledout]: the record is empty, so the link yields nothing
+      read.stableCR: no stable revision is known for a member with no record and no pin, so no hash is resolved against the history
+      read.rollbackCR: the dispatch writes no revert target for a member whose stable revision is unknown, so the replica has none to resolve
+      read.staleCopy[canaryOwned]: a canary-owned record is cleared only when the Component leaves the OMENative mode, and admission has it leave its canary group in the same write, so no copy of a canary-owned record is read against an empty live one
+      read.staleCopy[coordinationOwnedEmpty]: an empty copy of an empty record misses nothing
+  - id: Settled
+    phase: ""
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/traffic.go
+    note: "latestRolledoutRevision names the version every instance runs. When another version is requested and has no serving endpoint, latestReady can still be empty or name a different version. After a completed rollback, members with a rollback target record it. For other members, OME records the version they settled on. Each pass requests the rollback again while the spec still names the rejected version"
+    not_applicable:
+      run.retarget: no run is pinned
+      run.close: no run is pinned
+      read.rollbackStable[activeRun]: an open run puts the Component in a Pinned shape, where the run's record answers
+      read.rollbackStable[none]: the record answers before nothing, so the chooser cannot come up empty while a record exists
+      read.stableCR[notRetained]: the recorded revision is the one every Instance runs, which the retention sweep keeps for its live names
+      read.stableCR[otherOwner]: the recorded revision is the one the replica's own Instances run, so its ControllerRevision is the replica's or its service's; a referenced replica recreated under a new owner reads Ahead
+      read.rollbackCR[gone]: the revert signal names the recorded revision's ControllerRevision, which the retention sweep keeps for its live names
+      read.rollbackCR[otherOwner]: the replica resolves a revert signal the dispatch wrote only for a ControllerRevision it controls
+  - id: Behind
+    phase: ""
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/traffic.go
+    note: "the replica has moved past the record: it promoted a new current revision (a roll completed), or Ready pods run a revision newer than the record while the current revision may still equal it (a canary target gained Ready capacity, or a roll rests at its partition with some Instances rolled), and latestRolledoutRevision still names the revision that owned the traffic before"
+    not_applicable:
+      run.retarget: no run is pinned
+      run.close: no run is pinned
+      read.rollbackStable[activeRun]: an open run gives the member one of the shapes the run's record answers for
+      read.rollbackStable[lastRunRolledBack]: a rolled-back run on file closed on the completed revert, whose write recorded the stable revision on every member with one, so such a member reads Settled
+      read.rollbackStable[latestRolledout]: the lane stages no secondary whose record trails its replica while a revert runs with no run open; the primary's read answers for the unit through its canary record
+      read.rollbackStable[none]: the record answers before nothing, so the chooser cannot come up empty while a record exists
+      read.stableCR[notRetained]: a Behind record names the revision the Instances not yet rolled, or already rolled back, still run, and the sweep retains a ControllerRevision with a live name; once the last of them rolls and the sweep collects it the record reads Ahead
+      read.stableCR[otherOwner]: a standalone replica's ControllerRevisions leave with it, so its recreation leaves no revision another object controls behind; a projected replica's stay as the service's and read as retained
+      read.rollbackCR[gone]: the dispatch writes a revert target only for a stable ControllerRevision it resolved as retained, and the Instances rolling back to it keep its name live
+      read.rollbackCR[otherOwner]: the dispatch writes a revert target only for a ControllerRevision of the replica's history, so none another object controls is written for it to resolve
+      read.staleCopy[coordinationOwnedEmpty]: the copy from before the Component's first record write is read by the pass after that write alone, and one pass after the record is first written the replica is on the recorded revision, so the record it finds is level, not behind
+  - id: Ahead
+    phase: ""
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/traffic.go
+    note: "latestRolledoutRevision names a revision no Instance runs any more: a rollback onto the last promoted revision, a stale copy written back, hashes re-minted under a new scope, or a record left behind by a roll that finished while every new pod was out of readiness, whose revision the retention sweep then collected"
+    not_applicable:
+      run.retarget: no run is pinned
+      run.close: no run is pinned
+      read.rollbackStable[activeRun]: an open run puts the member in a Pinned shape, where the run's record answers
+      read.rollbackStable[none]: the record names a revision, so the chooser answers at that link at the latest
+      read.stableCR[otherOwner]: a standalone replica's ControllerRevisions leave with it, so its recreation leaves no revision another object controls behind; a projected replica's stay as the service's and read as retained
+      read.rollbackCR[gone]: the dispatch writes a revert target only for a stable ControllerRevision it resolved as retained, so the replica never finds the one it names gone while the record reads Ahead
+      read.rollbackCR[otherOwner]: the dispatch writes a revert target only for a ControllerRevision of the replica's history, so none another object controls is written for it to resolve
+      read.staleCopy[coordinationOwnedEmpty]: the copy from before the Component's first record write is read by the pass after that write alone, and one pass after the record is first written the replica is on the recorded revision, so the record it finds is level, not ahead; a current revision emptied by a roll back onto the last promoted revision, a collected ControllerRevision or a replica recreated under a new owner UID comes later
+  - id: Pinned/Stable
+    phase: ""
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/rolloutrun/rolloutrun.go
+    note: "a run pins the Component's target and a stable revision that the replica's history carries; every reader takes the pin"
+    not_applicable:
+      read.rollbackStable[lastRunRolledBack]: the active pin's stable answers before this link
+      read.rollbackStable[canaryRecord]: the active pin's stable answers before this link
+      read.rollbackStable[latestRolledout]: the active pin's stable answers before this link
+      read.rollbackStable[none]: the active pin's stable answers before this link
+      read.stableCR[notRetained]: a pinned stable the history carries resolves to its ControllerRevision
+      read.stableCR[otherOwner]: a pinned stable the history carries is one the replica controls
+      read.rollbackCR[gone]: a pinned stable the history carries is retained
+      read.rollbackCR[otherOwner]: a pinned stable the history carries is one the replica controls
+      run.open: a run is already pinned; a new target retargets it instead
+  - id: Pinned/NoStable
+    phase: ""
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/rolloutrun/rolloutrun.go
+    note: "a run records the Component's target with no stable revision: the Component's first rollout. A primary held so starts no canary and has no rollback target; a secondary held so, a member created in the same change that put it in the canary group, is staged and shifted with its unit on the primary's stable identity and is sent no revert signal until the settled write records it on the revision its replica settled on, after which the hold points it at that revision, the one it already runs"
+    not_applicable:
+      run.retarget[movedDuringRevert]: a member with no stable revision is sent no revert, so none is in flight for a push to land over
+      run.retarget[backToStableDuringRevert]: a member with no stable revision is sent no revert and has no stable revision for the template to be set back to, so no such retarget exists
+      read.rollbackStable[activeRun]: the pin carries no stable, so this link yields nothing
+      run.open: a run is already pinned
+      read.stableCR: no stable hash exists to resolve
+      read.rollbackCR: no rollback revision is pinned on the replica
+  - id: Pinned/Disagrees
+    phase: ""
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/dispatch.go
+    note: "a run pins a stable revision that the replica's history no longer carries or never did - the record it was taken from named a revision the fleet left, the revision's ControllerRevision was collected, or the hashes were re-minted - so the pin and the history disagree and no reader has a rule to prefer one"
+    not_applicable:
+      run.close[rolledBack]: a revert toward a stable the history does not carry parks and never settles
+      run.retarget[backToStableDuringRevert]: the template set back to the stable renders the pod template the stable hash names, so the replica mints that ControllerRevision again under its old name as it publishes the hash as its update revision; the retarget then reads a stable the history carries, which is the Pinned/Stable row of this variant
+      read.rollbackStable[lastRunRolledBack]: the active pin's stable answers before this link
+      read.rollbackStable[canaryRecord]: the active pin's stable answers before this link
+      read.rollbackStable[latestRolledout]: the active pin's stable answers before this link
+      read.rollbackStable[none]: the active pin's stable answers before this link
+      read.stableCR[retained]: in this shape the history does not carry the pinned stable under the replica's control
+      read.rollbackCR[retained]: in this shape the history does not carry the pinned stable under the replica's control
+      run.open: a run is already pinned
+      read.staleCopy[coordinationOwnedEmpty]: the run's recorded stable revision disagrees with the history only once a record older than one pass fed it, or once the history moved under a run that rested on a record, so no copy from before the first record write is read in this shape

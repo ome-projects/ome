@@ -1,0 +1,174 @@
+scenario: twelve-eight-canary-metric-protocol-retargeted-at-the-metric-step
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Analysis/analysis.sample[passBaked]/before
+  - canary/Serving/Analysis/target.new[runOpen]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  twelve engines and eight decoders in one canary group under a four-step canary
+  at 10, 30, 60 and 100 percent gated on a metric sample at each step but the
+  cutover, both sides pushed: the protocol change is retargeted to pair-v3 at
+  the second step's metric gate; the canary completes with every Instance of the
+  pushed members on the newest version serving and the run closed. The member
+  stand-in stages capacity by count, so the walk reads the same under
+  SurgeThenDrain and under RecreatePod
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: "10%"}}}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: "10%"}}}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "30%", traffic: 30, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "60%", traffic: 60, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+    pairingProtocol: pair-v1
+    revisionProtocols:
+      "registry.example.com/runtime:v1": pair-v1
+      "registry.example.com/decode:v1": pair-v1
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of twelve engines and eight decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit to version 2 carrying pairing protocol pair-v2; the pass that first sees the new generation projects the replicas and waits
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2, protocol: pair-v2}
+  - tick: 3
+    note: the run opens with the pushed members recorded at version 2; the bind writes the record at step 0, which stages two engines and one decoder and holds the rest on the version they run
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instances are Ready on version 2 (one decoder); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instances are Ready on version 2 (two engines); the step's capacity stands and the split serves at 10 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: both sampled members pass their metric check past the warm-up; with no bake the gate opens and the record advances to step 1
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+  - tick: 7
+    note: step 1's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: the decoder's staged Instances are Ready on version 2 (three decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 9
+    note: the engine's staged Instances are Ready on version 2 (four engines); the step's capacity stands and the split serves at 30 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 10
+    note: both templates change in one edit to version 3 carrying pairing protocol pair-v3; the pass that first sees the new generation projects the replicas and waits
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3, protocol: pair-v3}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v3, protocol: pair-v3}
+  - tick: 11
+    note: the open run closes and a fresh run opens toward version 3 with the stable identity kept; the bind resets the record to step 0 toward it
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 12
+    note: step 0's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the decoder's staged Instances are Ready on version 3 (one decoder); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 14
+    note: the engine's staged Instances are Ready on version 3 (two engines); the step's capacity stands and the split serves at 10 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 15
+    note: both sampled members pass their metric check past the warm-up; with no bake the gate opens and the record advances to step 1
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+  - tick: 16
+    note: step 1's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: the decoder's staged Instances are Ready on version 3 (three decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 18
+    note: the engine's staged Instances are Ready on version 3 (four engines); the step's capacity stands and the split serves at 30 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 19
+    note: both sampled members pass their metric check past the warm-up; with no bake the gate opens and the record advances to step 2
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+  - tick: 20
+    note: step 2's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 21
+    note: the decoder's staged Instances are Ready on version 3 (five decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 22
+    note: the engine's staged Instances are Ready on version 3 (eight engines); the step's capacity stands and the split serves at 60 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 23
+    note: both sampled members pass their metric check past the warm-up; with no bake the gate opens and the record advances to step 3
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+  - tick: 24
+    note: step 3's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 25
+    note: the decoder's staged Instances are Ready on version 3 (seven decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 26
+    note: the engine's staged Instances are Ready on version 3 (eleven engines); 100 percent shifts onto the new version
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 27
+    note: the drain completes at once with no window; the record moves past its last step and the held Instances are released
+    events:
+      - ctrl.resync
+  - tick: 28
+    note: the released Instances rolled; every Instance of the pushed members stands on version 3 while the replicas still name the old version as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 29
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 30
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 31
+    note: a later pass finds the closed service and the finished unit; nothing changes
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

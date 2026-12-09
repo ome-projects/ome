@@ -1,0 +1,73 @@
+scenario: prefill-decode-two-two-no-group-decoder-pushed-to-a-crash-at-every-start-held-after-three-failed-attempts-engine-scaled-down-to-one
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  the whole-service view of a push of one sibling while another member is
+  scaled: two prefill beside two decode behind two routers with no rollout
+  group; the decoder alone is pushed onto a runner that crashes at every
+  start, three attempts fail and its retry record reads Held, which the
+  stand-in publishes at the moment the scenario names; the operator then
+  scales the engine from 2 to 1: the engine, which the push never touched, is
+  scaled as a plain scale, its rows serve version 1 throughout, and the scale
+  neither takes the decoder's broken Instance nor ends its hold
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service with no rollout group: two prefill pods, two decode pods and two routers serve version 1"
+  - tick: 2
+    note: "version 2 is pushed on the decoder template alone; its runner crashes at every start; the engine's template is untouched"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the decoder's first attempt opens on its Instance 0: a replacement beside the serving pod"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 4
+    note: "the replacement crashes at every start: the decoder's row 0 reads Failed naming CrashLoopBackOff and its retry record counts one attempt"
+    events:
+      - clock.advance: 90s
+      - member.failed: {component: decoder, index: 0, reason: CrashLoopBackOff}
+  - tick: 5
+    note: "attempt 2 opens on the decoder's Instance 0, taking the failed pod's slot"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 6
+    note: the second attempt ends the same way; the record counts two
+    events:
+      - clock.advance: 90s
+      - member.failed: {component: decoder, index: 0, reason: CrashLoopBackOff}
+  - tick: 7
+    note: "attempt 3 opens on the decoder's Instance 0, taking the failed pod's slot"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 8
+    note: "the third attempt ends and the decoder's retry schedule is spent: its record reads Held, which the stand-in publishes at the moment the scenario names"
+    events:
+      - clock.advance: 90s
+      - member.failed: {component: decoder, index: 0, reason: CrashLoopBackOff}
+      - member.held[set]: {component: decoder, attempts: 3}
+  - tick: 9
+    note: "while the decoder is held the operator scales the engine from 2 to 1: the engine, which the push never touched, retires its highest index; the decoder's broken Instance is not the scale's to take"
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 1}
+  - tick: 10
+    note: "the pass after the scale: the decoder's row 0 still reads Failed under its held record; the engine's one rows serve version 1"
+    events:
+      - clock.advance: 10s
+  - tick: 11
+    note: "a resync five minutes on changes nothing: no run is open and the hold stands"
+    events:
+      - clock.advance: 5m
+      - ctrl.resync

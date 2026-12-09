@@ -1,0 +1,104 @@
+tick=1 note 20 gangs serve version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 podgroup create name=svc-a-engine-2
+tick=1 podgroup create name=svc-a-engine-3
+tick=1 podgroup create name=svc-a-engine-4
+tick=1 podgroup create name=svc-a-engine-5
+tick=1 podgroup create name=svc-a-engine-6
+tick=1 podgroup create name=svc-a-engine-7
+tick=1 podgroup create name=svc-a-engine-8
+tick=1 podgroup create name=svc-a-engine-9
+tick=1 podgroup create name=svc-a-engine-10
+tick=1 podgroup create name=svc-a-engine-11
+tick=1 podgroup create name=svc-a-engine-12
+tick=1 podgroup create name=svc-a-engine-13
+tick=1 podgroup create name=svc-a-engine-14
+tick=1 podgroup create name=svc-a-engine-15
+tick=1 podgroup create name=svc-a-engine-16
+tick=1 podgroup create name=svc-a-engine-17
+tick=1 podgroup create name=svc-a-engine-18
+tick=1 podgroup create name=svc-a-engine-19
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 row=8 write no-op precondition=no-change
+tick=1 row=9 write no-op precondition=no-change
+tick=1 row=10 write no-op precondition=no-change
+tick=1 row=11 write no-op precondition=no-change
+tick=1 row=12 write no-op precondition=no-change
+tick=1 row=13 write no-op precondition=no-change
+tick=1 row=14 write no-op precondition=no-change
+tick=1 row=15 write no-op precondition=no-change
+tick=1 row=16 write no-op precondition=no-change
+tick=1 row=17 write no-op precondition=no-change
+tick=1 row=18 write no-op precondition=no-change
+tick=1 row=19 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator scales the Component from 20 to 19 at steady state
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.replicasDown replicas=19 generation=1 now=t+2m5s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 row=19 write incarnation=1 phase=Deleting runningRevision=svc-a-engine-f21a855c readySince=t+0s op=op#1{type=Delete step=Drain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 pass result=requeue
+tick=3 note the engine takes gang 19 out of the serving gate
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=19 write no-op precondition=no-change
+tick=3 pod status-patch name=svc-a-engine-19-leader-0 serving=True→False
+tick=3 pod status-patch name=svc-a-engine-19-worker-0 serving=True→False
+tick=3 pass result=after:5s
+tick=4 note the manager pod is deleted before the pods of gang 19 leave rotation; the new manager takes the leader Lease 1s later, reads the operation back from status and finds the pods of gang 19 still in rotation
+tick=4 apply clock.advance by=1s now=t+2m11s
+tick=4 apply ctrl.crash expectations=dropped leaseWait=1s now=t+2m12s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=19 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note the pods of gang 19 the engine took out of the serving gate leave rotation
+tick=5 apply clock.advance by=5s now=t+2m17s
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-19-leader-0 now=t+2m17s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=19 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-19-leader-0 grace=default uidPrecondition=set
+tick=5 pod delete name=svc-a-engine-19-worker-0 grace=default uidPrecondition=set
+tick=5 pass result=after:5s
+tick=6 note the pods of gang 19 the engine deleted are gone
+tick=6 apply clock.advance by=5s now=t+2m22s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-19-leader-0 now=t+2m22s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-19-worker-0 now=t+2m22s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=19 write no-op precondition=no-change
+tick=6 row=19 remove incarnation=1 phase=Deleting runningRevision=svc-a-engine-f21a855c readySince=t+0s op=op#1{type=Delete step=Drain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=6 pass result=requeue
+tick=7 note a quiet pass; 19 gangs serve version 1 and nothing is held
+tick=7 apply clock.advance by=5s now=t+2m27s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 row=4 write no-op precondition=no-change
+tick=7 row=5 write no-op precondition=no-change
+tick=7 row=6 write no-op precondition=no-change
+tick=7 row=7 write no-op precondition=no-change
+tick=7 row=8 write no-op precondition=no-change
+tick=7 row=9 write no-op precondition=no-change
+tick=7 row=10 write no-op precondition=no-change
+tick=7 row=11 write no-op precondition=no-change
+tick=7 row=12 write no-op precondition=no-change
+tick=7 row=13 write no-op precondition=no-change
+tick=7 row=14 write no-op precondition=no-change
+tick=7 row=15 write no-op precondition=no-change
+tick=7 row=16 write no-op precondition=no-change
+tick=7 row=17 write no-op precondition=no-change
+tick=7 row=18 write no-op precondition=no-change
+tick=7 pass result=none

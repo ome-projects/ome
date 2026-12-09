@@ -1,0 +1,103 @@
+# An in-place attempt whose patch has been issued and waits for the container
+# to come back on the new image. A strategy edit, a pause in either mode, a
+# move request, four operator-configuration edits and the container's own
+# restart land while it waits; the attempt keeps the strategy it recorded, the
+# request is recorded Accepted with nothing naming the wait, the edits write
+# nothing, and the restart is the confirmation the patch was waiting for. The
+# move opens on the first pass that finds the Instance steady again.
+scenario: inplace-attempt-edits-requests-and-config
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+  - T-ready-migrate
+cells:
+  - instance/Update/InPlace/spec.strategy/before
+  - instance/Update/InPlace/spec.pauseTrue/before
+  - instance/Update/InPlace/spec.unpause/before
+  - instance/Update/InPlace/spec.pauseFreeze/before
+  - instance/Update/InPlace/spec.migrateRequest/before
+  - instance/Update/InPlace/config.changed[updateRetry]/before
+  - instance/Update/InPlace/config.changed[forceDelete]/before
+  - instance/Update/InPlace/config.changed[scaleDownInterval]/before
+  - instance/Update/InPlace/config.changed[requeue]/before
+  - instance/Update/InPlace/pod.containerRestart/before
+initial:
+  spec:
+    replicas: 1
+    strategy: InPlaceIfPossible
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the pod is bound to node-0, becomes Ready and enters rotation
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: only the image changed, so the update is eligible to run in place
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the pod leaves rotation, so the transition annotation is written
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the next pass issues the image patch and rewrites the revision label
+  - tick: 6
+    note: the strategy is switched to RecreatePod under the attempt; the attempt keeps the strategy recorded on its operation and nothing is written
+    events:
+      - spec.strategy: {strategy: RecreatePod}
+  - tick: 7
+    note: the operator pauses the rollout; the attempt is held where it is
+    events:
+      - spec.pauseTrue: {}
+  - tick: 8
+    note: the pause is cleared and the attempt waits on as before
+    events:
+      - spec.unpause: {}
+  - tick: 9
+    note: the operator sets the pause mode to Freeze; the attempt is held where it is
+    events:
+      - spec.pauseFreeze: {}
+  - tick: 10
+    note: the Freeze pause is cleared and the attempt waits on as before
+    events:
+      - spec.unpause: {}
+  - tick: 11
+    note: the operator asks the Instance off node-0; a row with an update in flight is not steady, so the request is recorded Accepted and held with nothing naming the wait
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 12
+    note: the retry schedule is re-tuned; the attempt reads it only when it fails, so nothing is written
+    events:
+      - config.changed[updateRetry]: {config: {updateRetry: {maxAttempts: 3, initialDelay: 5m, maxDelay: 10m, multiplier: 2}}}
+  - tick: 13
+    note: force delete is switched on; no pod of the attempt is Terminating, so nothing is written
+    events:
+      - config.changed[forceDelete]: {config: {forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}}}
+  - tick: 14
+    note: the scale-down cadence is re-tuned, which no update attempt reads
+    events:
+      - config.changed[scaleDownInterval]: {config: {scaleDownRequeueInterval: 1m}}
+  - tick: 15
+    note: the requeue cadences are re-tuned; the next pass is asked for on the new cadence and nothing is written
+    events:
+      - config.changed[requeue]: {config: {requeueOperation: 7s, requeueGate: 4s}}
+  - tick: 16
+    note: the kubelet restarts the container for the patched image, which is the confirmation the patch was waiting for; the pod has read Ready throughout, so the serving gate goes back on and the attempt promotes
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 17
+    note: the pod's readiness is reported again and it enters rotation; the Instance is steady, so the move recorded under the attempt opens now and allocates its surge
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

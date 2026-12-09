@@ -1,0 +1,85 @@
+tick=1 note the Create pass materializes the leader and its worker
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 2 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note both members come up and the leader enters rotation
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-9 now=t+0s
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-8 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-72a34684 readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (2 pod(s) serving)
+tick=2 pass result=none
+tick=3 note the leader pod is lost, so the gang restarts
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=3 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod count 1 below desired 2 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod count 1 below desired 2 (incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=3 pod delete name=svc-a-engine-0-worker-0 grace=default uidPrecondition=set
+tick=3 pass result=after:5s
+tick=4 note the Restart drains the worker
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note the old worker is gone
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod create name=svc-a-engine-0-leader-0 revision=72a34684 incarnation=2 ordinal=0
+tick=5 pod create name=svc-a-engine-0-worker-0 revision=72a34684 incarnation=2 ordinal=0
+tick=5 pass result=after:5s
+tick=6 note the Restart rebuilds both members
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pass result=after:5s
+tick=7 note a minute later the rebuilt worker is placed; the scheduler cannot place the rebuilt leader
+tick=7 apply clock.advance by=1m0s now=t+1m0s
+tick=7 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-0 now=t+1m0s
+tick=7 apply pod.containersReady[source] pod=svc-a-engine-0-worker-0 now=t+1m0s
+tick=7 apply pod.unschedulable[source] pod=svc-a-engine-0-leader-0 now=t+1m0s
+tick=7 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod count 1 below desired 2 waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=7 row=0 write no-op precondition=no-change
+tick=7 pass result=after:5s
+tick=7 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod count 1 below desired 2 waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=8 note the worker's node stops reporting, so its name is held and the attempt records when it started waiting for placement
+tick=8 apply pod.nodeLost[UnreachableTaint] pod=svc-a-engine-0-worker-0 node=node-0 evidence=UnreachableTaint since=t+1m0s now=t+1m0s
+tick=8 apply pod.phaseTerminal[Unknown] pod=svc-a-engine-0-worker-0 now=t+1m0s
+tick=8 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod count 1 below desired 2 waiting=Unschedulable placementWaitSince=t+1m0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pass result=after:5s
+tick=9 note fourteen minutes pass with the leader unplaceable
+tick=9 apply clock.advance by=14m0s now=t+15m0s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=0 write no-op precondition=no-change
+tick=9 pass result=after:5s
+tick=10 note the leader is placed; the worker's name is still held
+tick=10 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-1 now=t+15m0s
+tick=10 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod count 1 below desired 2 placementWaitSince=t+1m0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=10 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod count 1 below desired 2 waiting=NodeUnknown placementWaitSince=t+1m0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-worker-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-0-worker-0 on node node-0 is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pass result=after:5s
+tick=11 note the worker's node has been unreachable past the threshold, so the sweep force-deletes the worker; the attempt keeps its start
+tick=11 apply timer.forceDelete[nodeUnreachable] to=t+16m1s now=t+16m1s
+tick=11 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod count 1 below desired 2 placementWaitSince=t+1m0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-worker-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-0-worker-0 on node node-0 is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=11 row=0 write no-op precondition=no-change
+tick=11 pod delete name=svc-a-engine-0-worker-0 grace=0 uidPrecondition=set
+tick=11 event Warning PodForceDeleted OMENative component=engine instance=0: force-deleted pod svc-a-engine-0-worker-0 on node node-0, which its kubelet stopped reporting (evidence=node-unreachable-taint)
+tick=11 pass result=after:5s
+tick=11 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod count 1 below desired 2 placementWaitSince=t+1m0s started=t+0s lastProgressAt=t+0s deadline=t+46m1s} lastFailure={pod=svc-a-engine-0-worker-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-0-worker-0 on node node-0 is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=12 note the name is free, so the Restart rebuilds the worker
+tick=12 row=0 write no-op precondition=no-change
+tick=12 pod create name=svc-a-engine-0-worker-0 revision=72a34684 incarnation=2 ordinal=0
+tick=12 pass result=after:5s
+tick=13 note the rebuilt worker has no placement; the Restart has waited 15 minutes and 1 second since its start, so it ends
+tick=13 apply pod.unschedulable[source] pod=svc-a-engine-0-worker-0 now=t+16m1s
+tick=13 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod count 1 below desired 2 waiting=Unschedulable placementWaitSince=t+1m0s started=t+0s lastProgressAt=t+0s deadline=t+46m1s} lastFailure={pod=svc-a-engine-0-worker-0 reason=Unschedulable} precondition=ok
+tick=13 row=0 write no-op precondition=no-change
+tick=13 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod count 1 below desired 2 waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-worker-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=13 warn instanceFailed index=0 pod=svc-a-engine-0-worker-0 reason=Unschedulable
+tick=13 pass result=after:5s

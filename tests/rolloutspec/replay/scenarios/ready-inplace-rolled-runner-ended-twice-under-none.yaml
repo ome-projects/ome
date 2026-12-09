@@ -1,0 +1,103 @@
+# Two single-pod Instances under restart policy None roll in place to a
+# new image, one at a time behind a partition. The first rolled Instance
+# serves the new revision; then someone ends its runner's process twice
+# inside the crash window, and the kubelet starts the same container
+# again each time, so the pod keeps serving and the engine rebuilds
+# nothing. An exit the engine did not answer with a rebuild is a restart
+# the policy leaves to the kubelet, not a failed attempt of the roll: the
+# new revision's retry record stays empty, the row remembers the crash,
+# and when the partition is removed the second Instance's patch starts at
+# once instead of waiting a minute for a backoff the roll never earned.
+scenario: ready-inplace-rolled-runner-ended-twice-under-none
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+cells:
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/spec.partition/before
+intentional: >-
+  the retry record counts the attempts the engine makes: under restart
+  policy None a runner that dies and comes back under the same pod is
+  rebuilt by nothing until a pod waiting in CrashLoopBackOff past the grace
+  opens a repair, so the roll's record moves only when that repair opens,
+  and an exit the kubelet answers in place never holds the roll's next
+  start behind a backoff
+initial:
+  spec:
+    replicas: 2
+    strategy: InPlaceIfPossible
+    maxUnavailable: "2"
+    restartPolicy: None
+    partition: 1
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+timeline:
+  - tick: 1
+    note: both Instances serve the first revision
+  - tick: 2
+    note: the image moves, so the Instance above the partition is patched in place and its pod is taken out of rotation for the patch
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the pod leaves rotation and reports Ready, so the in-place transition record is written
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 4
+    note: the image patch lands while the pod is out of rotation
+  - tick: 5
+    note: the kubelet has rolled the container with the new image, so the Instance promotes on the new revision
+    events:
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 6
+    note: the endpoint follows the pod back into rotation on the new revision
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 7
+    note: twenty seconds in, someone ends the runner's process and the kubelet starts it again under the same pod; one restart is never a crash of the revision
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 1}, message: Completed}
+  - tick: 8
+    note: ten seconds later the runner's process is ended again and the kubelet backs off before starting it, so the pod is out of rotation for a moment; the policy rebuilds nothing and the pod is younger than the grace, so the row remembers the crash and the retry record stays empty
+    events:
+      - clock.advance: 10s
+      - pod.containersNotReady: {pod: {index: 1}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 1}, message: "back-off restarting failed container"}
+  - tick: 9
+    note: ten seconds later the kubelet starts the runner again and the same pod serves, its status carrying the restart that brought it back
+    events:
+      - clock.advance: 10s
+      - pod.ready[source]: {pod: {index: 1}}
+      - pod.containerRestart: {pod: {index: 1}, message: Completed}
+  - tick: 10
+    note: the partition is removed, so the second Instance's patch starts at once; no backoff holds it
+    events:
+      - spec.partition: {to: 0}
+  - tick: 11
+    note: the second pod leaves rotation and reports Ready, so its in-place transition record is written
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 12
+    note: the second image patch lands while the pod is out of rotation
+  - tick: 13
+    note: the kubelet has rolled the second container, so the second Instance promotes on the new revision
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 14
+    note: the endpoint follows the second pod back into rotation, so both Instances serve the new revision
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

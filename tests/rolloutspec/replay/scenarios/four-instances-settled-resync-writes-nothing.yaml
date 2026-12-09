@@ -1,0 +1,43 @@
+# Four single-pod Instances serve version 1 and nothing changes. Passes
+# provoked by nothing of the engine's, as a metadata change on the owner
+# provokes them, list the pods, find every row as it stands and write no row:
+# no pod is created or deleted, no event is recorded and no hold opens. A
+# competing writer that only changes the owner's metadata therefore meets no
+# status write of this controller on a settled service.
+scenario: four-instances-settled-resync-writes-nothing
+cells:
+  - instance/Ready/ctrl.resync/before
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all four Instances serve version 1; nothing rolls
+  - tick: 2
+    note: a pass with nothing new, as a metadata change on the owner provokes one, lists the pods and writes no row, so a competing writer at idle has no status write to refuse
+  - tick: 3
+    note: a minute later another such pass writes nothing again; no pod is created or deleted, every row still reads Ready with no operation open and no hold
+    events:
+      - clock.advance: 1m
+  - tick: 4
+    note: a third pass, five seconds on, is the same
+    events:
+      - clock.advance: 5s

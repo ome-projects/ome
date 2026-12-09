@@ -1,0 +1,22 @@
+tick=1 note all four Instances serve
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator lowers the count to three as the first Instance's pod is deleted by hand
+tick=2 apply spec.replicasDown replicas=3 generation=1 now=t+0s
+tick=2 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 row=0 write incarnation=1 phase=Deleting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Delete step=Drain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 pass result=requeue
+tick=3 note The three remaining Instances keep serving on their original pods.
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=0 remove incarnation=1 phase=Deleting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Delete step=Drain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 pass result=requeue
+tick=4 note The scale-down is complete. OME leaves all three pods in service.
+tick=4 hold cleared
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 pass result=none

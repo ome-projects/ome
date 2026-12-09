@@ -1,0 +1,70 @@
+# Two Instances serve; the operator raises the count to three and the new
+# pod finds no node under a placement grace of 15 minutes. Fourteen minutes
+# into the wait the manager restarts and waits 60s for the leader Lease.
+# The new manager's first pass reads the wait's start off the row, finds
+# the grace used up to the second but not past, and keeps waiting; one
+# second later the attempt ends with the scheduler's reason. The end is the
+# cluster's, not the workload's, so it is charged to no retry record and
+# the next pass starts a fresh attempt at once, whose own wait begins when
+# its pod is refused again. The wait runs from the row's record, not from
+# the manager's start.
+scenario: manager-restart-scale-up-instance-cannot-be-placed
+cells:
+  - instance/Create/CreatePods/ctrl.crash/before
+  - instance/Create/CreatePods/pod.unschedulable[source]/before
+intentional: >-
+  the attempt ends 15 minutes and one second after the pod first had no
+  node, through a manager restart in the fourteenth minute; a wait that
+  started over at the restart would have ended a minute later. The retry
+  schedule of one attempt holds nothing here: an end the placement grace
+  writes is the cluster's failure, charged to no retry record, so the next
+  pass rebuilds the pod and the fifteen-minute wait starts again on the
+  fresh pod, with no hold naming the Instance in between
+initial:
+  spec:
+    replicas: 2
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 1, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+timeline:
+  - tick: 1
+    note: "the operator raises the count to three, so the Create pass opens the attempt for the new Instance"
+    events:
+      - spec.replicasUp: {to: 3}
+  - tick: 2
+    note: "the scheduler finds no node for the new pod; the hold is recorded on the row with the time the wait began"
+    events:
+      - pod.unschedulable[source]: {pod: {index: 2}}
+  - tick: 3
+    note: "fourteen minutes pass with the pod unplaced; the hold stands"
+    events:
+      - clock.advance: 14m
+  - tick: 4
+    note: "the manager restarts and waits 60s for the leader Lease; the new manager's first pass reads the wait's start off the row, finds exactly the grace used and not past, and keeps waiting"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 5
+    note: "one second later the grace is past, so the attempt ends with the scheduler's reason; the end is charged to no retry record"
+    events:
+      - clock.advance: 1s
+  - tick: 6
+    note: "the next pass starts a fresh attempt at once: it deletes the refused pod to rebuild it, and the two serving Instances are untouched"
+  - tick: 7
+    note: "the refused pod is gone, so the fresh attempt creates its pod"
+    events:
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 8
+    note: "the scheduler refuses the new pod too; the hold is recorded again and a new fifteen-minute wait begins on this pod"
+    events:
+      - pod.unschedulable[source]: {pod: {index: 2}}

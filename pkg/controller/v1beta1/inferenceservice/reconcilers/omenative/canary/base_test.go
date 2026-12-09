@@ -196,6 +196,8 @@ func TestBaseKeepsTheLiveRolledOutRevisionsOverAStalePass(t *testing.T) {
 // on the fields a step moves: a hold whose record changed only in its
 // capacity-wait clock, or only in the phase the revert projected, still
 // keeps the live state over a pass that read the copy before it.
+//
+// Cells: canary/Draining/ShortInWindow/pass.staleRecord/before, canary/Draining/ShortElapsed/pass.staleRecord/before, canary/RolledBack/pass.staleRecord/before
 func TestBaseKeepsALiveHoldOverAPassThatMissedItsClockOrPhase(t *testing.T) {
 	drain := &v1beta1.CanaryStatus{CanaryRevisionHash: "new", StableRevisionHash: "old", CurrentStep: 1, ObservedTrafficWeight: 100}
 	shortDrain := drain.DeepCopy()

@@ -1,0 +1,81 @@
+scenario: rollback-rests-and-records-the-new-decoder-once-its-pod-serves
+cells:
+  - revision/Empty/run.open[stableUnknown]/before
+  - revision/Pinned/NoStable/read.rollbackStable[none]/before
+  - revision/Pinned/NoStable/write.canaryRolledBack/before
+  - revision/Pinned/NoStable/write.canarySettled/before
+  - revision/Pinned/NoStable/run.close[rolledBack]/before
+  - revision/Empty/read.rollbackStable[none]/before
+  - revision/Empty/write.canaryRolledBack/before
+  - revision/Empty/write.canarySettled/before
+  - revision/Settled/read.rollbackStable[latestRolledout]/before
+  - revision/Settled/write.canaryRolledBack/before
+  - revision/Settled/write.canarySettled/before
+  - revision/Empty/replica.currentPromoted[roll]/before
+intentional: >-
+  the same push and rollback as rollback-leaves-the-new-decoder-unrecorded,
+  with the new decoder's pod still coming up through the revert: two
+  engines pushed to version 2 under a canary beside a decoder created in
+  the same change, the canary at its first step, the operator rolling back
+  and the run closing RolledBack. The decoder's replica has not settled on
+  any revision when the unit reads RolledBack, so the settled write has
+  nothing to record and the decoder leaves the closed run with no record.
+  Its pod serves one minute after the close and its replica promotes
+  version 1; the unit still rests on the rejection with no run on file,
+  which is no roll, so the settled write records the decoder on version 1
+  in that pass and the hold points its replica at the revision it already
+  runs
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v2}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+  replicas:
+    engine: {current: registry.example.com/runtime:v1, target: registry.example.com/runtime:v2}
+    decoder: {current: none}
+timeline:
+  - tick: 1
+    note: the engine's pair is diverged and the decoder's replica has no current revision; the run opens with version 1 as the engine's stable revision and none for the decoder, and the canary starts at step 0
+  - tick: 2
+    note: the staged engine is Ready on version 2, but the step's capacity gate waits for the decoder, whose only pod is still coming up, so no traffic shifts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 3
+    note: the operator rolls back; the engine's replica is pointed at version 1 and the decoder, with no stable revision, is sent no revert
+    events:
+      - clock.advance: 1m
+      - verb.rollback
+  - tick: 4
+    note: the rejected engine pod is gone and the engines stand on version 1
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 5
+    note: the dispatch reports the unit RolledBack; the engine is recorded on version 1 by the revert, and the settled write finds the decoder's replica settled on nothing, so the decoder stays unrecorded
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 6
+    note: the run closes RolledBack; the decoder leaves the run with no record, since its replica had not settled by the close, and the closed run names it with no stable revision
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the decoder's pod is Ready on version 1 and its replica promotes it; the unit rests on the rejection with no run on file, which is no roll, so the settled write records the decoder on version 1 and the hold points its replica at the revision it already runs
+    events:
+      - clock.advance: 1m
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - replica.currentPromoted: {component: decoder}
+  - tick: 8
+    note: the records stand; the hold keeps the engine's replica pointed at version 1 from the closed run's record and the decoder's at the revision it runs from its own record
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

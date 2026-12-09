@@ -1,0 +1,52 @@
+tick=1 note two gangs have served version 1 for two minutes; the namespace quota has room for no further pod
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator asks gang 0 off node-0-0; the migrate pass records the request, claims index 2 for the replacement gang and writes its PodGroup before its first member; on the next pass the quota refuses the first member's create, so the record waits with the replacement row naming the wait and a warning saying the surge create was blocked
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.migrateRequest uuid=uid#5 instance=0 fromNode=node-0-0 now=t+2m5s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 condition type=MigrationPolicyUnconfigured status=False reason=MigrationCapacityConfigured message=Migration capacity policy is configured
+tick=2 migration uuid=uid#5 write phase=Accepted→SurgePending surge=nil→2 message=nil→surge allocated; waiting for surge pods allocatedAt=nil→t+2m5s
+tick=2 row=0 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-f21a855c readySince=t+0s op=op#1{type=Migrate step=CreateSurge surgeIndex=2 started=t+2m5s lastProgressAt=t+2m5s deadline=t+3m35s} precondition=ok
+tick=2 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Migrate step=CreateSurge surgeIndex=0 started=t+2m5s lastProgressAt=t+2m5s deadline=t+3m35s} precondition=ok
+tick=2 event Normal MigrationRequestAccepted OMENative component=engine instance=0 migration accepted (uuid=uid#5, source-node=node-0-0, surge-index=2)
+tick=2 pass result=after:5s
+tick=3 note half a minute on, every pass meets the same refusal; the source keeps serving and nothing settled is taken down to make room
+tick=3 apply clock.advance by=30s now=t+2m35s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 podgroup create name=svc-a-engine-2
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 quota pods used=4 hard=4
+tick=3 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Migrate step=CreateSurge surgeIndex=0 started=t+2m5s lastProgressAt=t+2m5s deadline=t+3m35s} precondition=ok
+tick=3 event Normal InstanceQuotaBlocked OMENative component=engine instance=2 waiting on capacity for all 2 members: quota replay-quota leaves room for 0 pods, the 2 members need 2
+tick=3 event Warning MigrationSurgeCreateBlocked OMENative migration uuid=uid#5 waiting to create surge pod svc-a-engine-2-leader-0 before its deadline
+tick=3 pass result=after:5s
+tick=3 row=0 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-f21a855c readySince=t+0s op=op#1{type=Migrate step=CreateSurge surgeIndex=2 started=t+2m5s lastProgressAt=t+2m5s deadline=nil} precondition=ok
+tick=3 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Migrate step=CreateSurge surgeIndex=0 started=t+2m5s lastProgressAt=t+2m5s deadline=nil} precondition=ok
+tick=4 note the record's deadline comes due with the replacement never admitted: the record ends Failed, the request is consumed, the replacement index is released and the source keeps serving
+tick=4 apply timer.migrationDeadline to=t+3m36s now=t+3m36s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Migrate step=CreateSurge waiting=QuotaExceeded surgeIndex=0 started=t+2m5s lastProgressAt=t+2m5s deadline=nil} precondition=ok
+tick=4 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=nil precondition=ok
+tick=4 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-f21a855c readySince=t+0s op=nil precondition=ok
+tick=4 migration uuid=uid#5 write phase=SurgePending→Failed message=surge allocated; waiting for surge pods→deadline exceeded in phase SurgePending: surge pods never became ready completedAt=nil→t+3m36s
+tick=4 event Warning MigrationExpired OMENative migration uuid=uid#5 expired: deadline exceeded in phase SurgePending: surge pods never became ready. OME will remove replacement instance 2. Check its pod events before requesting another move.
+tick=4 pass result=requeue
+tick=5 note the released replacement row, which never had a pod, is torn down
+tick=5 apply clock.advance by=5s now=t+3m41s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=2 write incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#3{type=Delete step=Drain started=t+3m41s lastProgressAt=t+3m41s deadline=t+5m11s} precondition=ok
+tick=5 pass result=requeue
+tick=6 note and removed; a minute on, the quota stays full: no further move is attempted and the source keeps serving
+tick=6 apply clock.advance by=1m0s now=t+4m41s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=2 remove incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#3{type=Delete step=Drain started=t+3m41s lastProgressAt=t+3m41s deadline=t+5m11s} precondition=ok
+tick=6 pass result=requeue

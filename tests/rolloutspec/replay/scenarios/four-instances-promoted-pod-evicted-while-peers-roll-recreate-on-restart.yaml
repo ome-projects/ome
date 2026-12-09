@@ -1,0 +1,174 @@
+scenario: four-instances-promoted-pod-evicted-while-peers-roll-recreate-on-restart
+cells:
+  - instance/Ready/pod.terminating[source]/before
+intentional: >-
+  four single-pod Instances roll to version 2 under SurgeThenDrain with
+  maxSurge 1 and maxUnavailable 0 and restart policy
+  RecreateInstanceOnPodRestart. Instance 0 already serves version 2. Its pod
+  is evicted through the Eviction API and stays Terminating for several
+  passes before it is gone. The disruption budget admits the eviction.
+  While this pod is deleting, the next instance starts its replacement within the surge budget. Once the pod
+  is gone the repair rebuilds Instance 0 on version 2. The roll then
+  replaces one Instance at a time, the live pods never exceed five, and
+  every Instance ends Ready on version 2 with nothing held.
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v2
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, activeOrdinal: 1, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+  pods:
+    - {index: 0, ordinal: 1, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "The pod of Instance 0 is evicted through the Eviction API: it is marked for deletion and leaves rotation. The engine opens a surge for Instance 1."
+    events:
+      - clock.advance: 2m
+      - pod.terminating[source]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 2
+    note: "The evicted pod of Instance 0 is still Terminating. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 3
+    note: "The evicted pod of Instance 0 is still Terminating. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The evicted pod of Instance 0 is still Terminating. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "The evicted pod of Instance 0 is gone. The engine records a restart of Instance 0 and creates its pod again on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 6
+    note: "The new pod of Instance 0 is placed on its node. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, ordinal: 1}, message: node-0}
+  - tick: 7
+    note: "The containers of instance 0 are ready. OME opens the serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 8
+    note: "The new pod of Instance 0 reports Ready and enters rotation. The engine marks Instance 0 Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 9
+    note: "The replacement of Instance 1 is placed on its node. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 1, ordinal: 1}, message: node-1-1}
+  - tick: 10
+    note: "The containers of instance 1 are ready. OME opens the serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 11
+    note: "The replacement of Instance 1 reports Ready and enters rotation. The engine takes the old pod of Instance 1 out of service."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 12
+    note: "The pod of Instance 1 leaves rotation. The engine deletes the old pod of Instance 1."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 13
+    note: "The pod of Instance 1 is gone. The engine marks Instance 1 Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 14
+    note: "The engine opens a surge for Instance 2 and creates the replacement of Instance 2 on version 2."
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "The replacement of Instance 2 is placed on its node. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 2, ordinal: 1}, message: node-2-1}
+  - tick: 16
+    note: "The containers of instance 2 are ready. OME opens the serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 17
+    note: "The replacement of Instance 2 reports Ready and enters rotation. The engine takes the old pod of Instance 2 out of service."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 18
+    note: "The pod of Instance 2 leaves rotation. The engine deletes the old pod of Instance 2."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 19
+    note: "The pod of Instance 2 is gone. The engine marks Instance 2 Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 20
+    note: "The engine opens a surge for Instance 3 and creates the replacement of Instance 3 on version 2."
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: "The replacement of Instance 3 is placed on its node. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 3, ordinal: 1}, message: node-3-1}
+  - tick: 22
+    note: "The containers of instance 3 are ready. OME opens the serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 23
+    note: "The replacement of Instance 3 reports Ready and enters rotation. The engine takes the old pod of Instance 3 out of service."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 24
+    note: "The pod of Instance 3 leaves rotation. The engine deletes the old pod of Instance 3."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 25
+    note: "The pod of Instance 3 is gone. The engine marks Instance 3 Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 26
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s

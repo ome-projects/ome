@@ -1,0 +1,52 @@
+# Eight Instances under migration mode Never: a request to move Instance 0 starts nothing in
+# the workload engine, no surge pod, no record and no event; the fleet stays at eight pods.
+scenario: eight-instances-move-refused-under-mode-never
+cells:
+  - instance/Ready/spec.migrateRequest/before
+initial:
+  spec:
+    replicas: 8
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    migrationMode: Never
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 4, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 5, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 6, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-7}
+timeline:
+  - tick: 1
+    note: all eight Instances serve version 1, each on its own node; nothing moves
+  - tick: 2
+    note: the operator asks Instance 0 off node-0 while the migration mode is Never; the mode plans no migrate pass, so the request starts nothing, no surge, no record and no event
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 3
+    note: a quiet pass; every Instance serves where it was and nothing is in flight
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: another quiet pass; nothing is in flight
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,1321 @@
+tick=0 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-1815583c observedGeneration=1 replicas=12 ready=12 serving=12 updated=12 updatedReady=12 rows=[0:Ready@1815583c 1:Ready@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=0 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-1815583c observedGeneration=1 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@1815583c 1:Ready@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=1 pass cache=live generation=1
+tick=1 event Normal ConsiderCoordinationGroup InferenceService has 2 OMENative Components ([engine decoder]) but no spec.rollout.coordination block declared; consider adding a coord group to define rollout behavior across them
+tick=1 service create name=svc-a-engine-rev-1815583c stage=coordination
+tick=1 service create name=svc-a-engine-rev-1815583c-headless stage=coordination
+tick=1 service create name=svc-a-decoder-rev-1815583c stage=coordination
+tick=1 service create name=svc-a-decoder-rev-1815583c-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=1815583c latest=1815583c previous=nil phase=nil
+tick=1 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.templateAnnotations components=decoder,engine generation=2 now=t+5s
+tick=2 pass cache=live generation=2
+tick=2 ir patch name=svc-a-engine stage=project parentGen=1→2 generation=1→2
+tick=2 ir patch name=svc-a-decoder stage=project parentGen=1→2 generation=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=1815583c latest=1815583c previous=nil phase=nil
+tick=2 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 apply ctrl.resync now=t+5s
+tick=3 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=0 updatedReady=0 rows=[0:Ready@1815583c 1:Ready@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=3 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=0 updatedReady=0 rows=[0:Ready@1815583c 1:Ready@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=3 pass cache=live generation=2
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=1815583c latest=1815583c previous=nil phase=nil
+tick=3 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=3 flush which=final result=written statusWrites=1 run=same groups=none
+tick=3 pass result=none
+tick=4 apply clock.advance by=5s now=t+10s
+tick=4 apply member.recreateStarted component=engine index=0 revision=registry.example.com/runtime:v1 now=t+10s
+tick=4 apply member.capacityLost[oldRevision] component=engine instance=0 revision=registry.example.com/runtime:v1 pods=1 gone now=t+10s
+tick=4 apply member.recreateStarted component=engine index=1 revision=registry.example.com/runtime:v1 now=t+10s
+tick=4 apply member.capacityLost[oldRevision] component=engine instance=1 revision=registry.example.com/runtime:v1 pods=1 gone now=t+10s
+tick=4 apply member.recreateStarted component=decoder index=0 revision=registry.example.com/runtime:v1 now=t+10s
+tick=4 apply member.capacityLost[oldRevision] component=decoder instance=0 revision=registry.example.com/runtime:v1 pods=1 gone now=t+10s
+tick=4 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=0 updatedReady=0 rows=[0:Updating@1815583c 1:Updating@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=4 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=0 updatedReady=0 rows=[0:Updating@1815583c 1:Ready@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=4 pass cache=live generation=2
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=1815583c latest=1815583c previous=nil phase=nil
+tick=4 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 apply clock.advance by=5s now=t+15s
+tick=5 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+15s
+tick=5 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+15s
+tick=5 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v1 now=t+15s
+tick=5 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=0 updatedReady=0 rows=[0:Updating@1815583c 1:Updating@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=5 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=0 updatedReady=0 rows=[0:Updating@1815583c 1:Ready@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=5 pass cache=live generation=2
+tick=5 service create name=svc-a-engine-rev-213c2db0 stage=coordination
+tick=5 service create name=svc-a-engine-rev-213c2db0-headless stage=coordination
+tick=5 service create name=svc-a-decoder-rev-213c2db0 stage=coordination
+tick=5 service create name=svc-a-decoder-rev-213c2db0-headless stage=coordination
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=1815583c latest=1815583c previous=nil phase=nil
+tick=5 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none
+tick=6 apply clock.advance by=5s now=t+20s
+tick=6 pass cache=live generation=2
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=1815583c latest=1815583c previous=nil phase=nil
+tick=6 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none
+tick=7 apply clock.advance by=5s now=t+25s
+tick=7 apply pod.containersReady pod=svc-a-engine-0-default-0 now=t+25s
+tick=7 apply pod.containersReady pod=svc-a-engine-1-default-0 now=t+25s
+tick=7 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=10 updated=0 updatedReady=0 rows=[0:Updating@1815583c 1:Updating@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=7 pass cache=live generation=2
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=1815583c latest=1815583c previous=nil phase=nil
+tick=7 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none
+tick=8 apply clock.advance by=5s now=t+30s
+tick=8 pass cache=live generation=2
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=1815583c latest=1815583c previous=nil phase=nil
+tick=8 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=8 flush which=final result=short-circuit
+tick=8 pass result=none
+tick=9 apply clock.advance by=5s now=t+35s
+tick=9 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+35s
+tick=9 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+35s
+tick=9 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=0 updatedReady=0 rows=[0:Updating@1815583c 1:Updating@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=9 pass cache=live generation=2
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) engine revision 213c2db0: waiting for endpoints: 2 pods Ready, 0 listed
+tick=9 revisions component=engine ready=1815583c latest=1815583c previous=nil phase=nil
+tick=9 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=9 flush which=final result=written statusWrites=1 run=same groups=none
+tick=9 pass result=none
+tick=10 apply clock.advance by=5s now=t+40s
+tick=10 apply member.oldPodsGone component=engine instance=0 removed=0 now=t+40s
+tick=10 apply member.oldPodsGone component=engine instance=1 removed=0 now=t+40s
+tick=10 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=2 updatedReady=2 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=10 pass cache=live generation=2
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=10 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=10 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=10 flush which=final result=written statusWrites=1 run=same groups=none
+tick=10 pass result=none
+tick=11 apply clock.advance by=5s now=t+45s
+tick=11 apply member.recreateStarted component=engine index=2 revision=registry.example.com/runtime:v1 now=t+45s
+tick=11 apply member.capacityLost[oldRevision] component=engine instance=2 revision=registry.example.com/runtime:v1 pods=1 gone now=t+45s
+tick=11 apply member.recreateStarted component=engine index=3 revision=registry.example.com/runtime:v1 now=t+45s
+tick=11 apply member.capacityLost[oldRevision] component=engine instance=3 revision=registry.example.com/runtime:v1 pods=1 gone now=t+45s
+tick=11 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=2 updatedReady=2 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Updating@1815583c 3:Updating@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=11 pass cache=live generation=2
+tick=11 coordination conditions RolloutCoordinationReady=absent
+tick=11 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=11 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=11 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=11 flush which=final result=written statusWrites=1 run=same groups=none
+tick=11 pass result=none
+tick=12 apply clock.advance by=5s now=t+50s
+tick=12 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+50s
+tick=12 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+50s
+tick=12 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=2 updatedReady=2 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Updating@1815583c 3:Updating@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=12 pass cache=live generation=2
+tick=12 coordination conditions RolloutCoordinationReady=absent
+tick=12 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=12 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=12 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=12 flush which=final result=short-circuit
+tick=12 pass result=none
+tick=13 apply clock.advance by=5s now=t+55s
+tick=13 pass cache=live generation=2
+tick=13 coordination conditions RolloutCoordinationReady=absent
+tick=13 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=13 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=13 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=13 flush which=final result=short-circuit
+tick=13 pass result=none
+tick=14 apply clock.advance by=5s now=t+1m0s
+tick=14 apply pod.containersReady pod=svc-a-engine-2-default-0 now=t+1m0s
+tick=14 apply pod.containersReady pod=svc-a-engine-3-default-0 now=t+1m0s
+tick=14 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=10 updated=2 updatedReady=2 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Updating@1815583c 3:Updating@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=14 pass cache=live generation=2
+tick=14 coordination conditions RolloutCoordinationReady=absent
+tick=14 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=14 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=14 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=14 flush which=final result=short-circuit
+tick=14 pass result=none
+tick=15 apply clock.advance by=5s now=t+1m5s
+tick=15 apply pod.containersReady pod=svc-a-decoder-0-default-0 now=t+1m5s
+tick=15 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=7 updated=0 updatedReady=0 rows=[0:Updating@1815583c 1:Ready@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=15 pass cache=live generation=2
+tick=15 coordination conditions RolloutCoordinationReady=absent
+tick=15 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=15 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=15 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=15 flush which=final result=short-circuit
+tick=15 pass result=none
+tick=16 apply clock.advance by=5s now=t+1m10s
+tick=16 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+1m10s
+tick=16 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+1m10s
+tick=16 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=2 updatedReady=2 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Updating@1815583c 3:Updating@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=16 pass cache=live generation=2
+tick=16 coordination conditions RolloutCoordinationReady=absent
+tick=16 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) engine revision 213c2db0: waiting for endpoints: 4 pods Ready, 2 listed
+tick=16 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=16 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=16 flush which=final result=written statusWrites=1 run=same groups=none
+tick=16 pass result=none
+tick=17 apply clock.advance by=5s now=t+1m15s
+tick=17 apply member.oldPodsGone component=engine instance=2 removed=0 now=t+1m15s
+tick=17 apply member.oldPodsGone component=engine instance=3 removed=0 now=t+1m15s
+tick=17 apply member.readyOnTarget component=decoder pods=1 listedAfter=2s now=t+1m15s
+tick=17 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=4 updatedReady=4 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=17 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=0 updatedReady=0 rows=[0:Updating@1815583c 1:Ready@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=17 pass cache=live generation=2
+tick=17 coordination conditions RolloutCoordinationReady=absent
+tick=17 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) decoder revision 213c2db0: waiting for endpoints: 1 pod Ready, 0 listed
+tick=17 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=17 revisions component=decoder ready=1815583c latest=1815583c previous=nil phase=nil
+tick=17 flush which=final result=written statusWrites=1 run=same groups=none
+tick=17 pass result=none
+tick=18 apply clock.advance by=5s now=t+1m20s
+tick=18 apply member.recreateStarted component=engine index=4 revision=registry.example.com/runtime:v1 now=t+1m20s
+tick=18 apply member.capacityLost[oldRevision] component=engine instance=4 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m20s
+tick=18 apply member.recreateStarted component=engine index=5 revision=registry.example.com/runtime:v1 now=t+1m20s
+tick=18 apply member.capacityLost[oldRevision] component=engine instance=5 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m20s
+tick=18 apply member.oldPodsGone component=decoder instance=0 removed=0 now=t+1m20s
+tick=18 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=4 updatedReady=4 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Updating@1815583c 5:Updating@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=18 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=1 updatedReady=1 rows=[0:Ready@213c2db0 1:Ready@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=18 pass cache=live generation=2
+tick=18 coordination conditions RolloutCoordinationReady=absent
+tick=18 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=18 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=18 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=18 flush which=final result=written statusWrites=1 run=same groups=none
+tick=18 pass result=none
+tick=19 apply clock.advance by=5s now=t+1m25s
+tick=19 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+1m25s
+tick=19 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+1m25s
+tick=19 apply member.recreateStarted component=decoder index=1 revision=registry.example.com/runtime:v1 now=t+1m25s
+tick=19 apply member.capacityLost[oldRevision] component=decoder instance=1 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m25s
+tick=19 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=4 updatedReady=4 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Updating@1815583c 5:Updating@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=19 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=1 updatedReady=1 rows=[0:Ready@213c2db0 1:Updating@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=19 pass cache=live generation=2
+tick=19 coordination conditions RolloutCoordinationReady=absent
+tick=19 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=19 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=19 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=19 flush which=final result=written statusWrites=1 run=same groups=none
+tick=19 pass result=none
+tick=20 apply clock.advance by=5s now=t+1m30s
+tick=20 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v1 now=t+1m30s
+tick=20 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=1 updatedReady=1 rows=[0:Ready@213c2db0 1:Updating@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=20 pass cache=live generation=2
+tick=20 coordination conditions RolloutCoordinationReady=absent
+tick=20 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=20 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=20 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=20 flush which=final result=short-circuit
+tick=20 pass result=none
+tick=21 apply clock.advance by=5s now=t+1m35s
+tick=21 apply pod.containersReady pod=svc-a-engine-4-default-0 now=t+1m35s
+tick=21 apply pod.containersReady pod=svc-a-engine-5-default-0 now=t+1m35s
+tick=21 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=10 updated=4 updatedReady=4 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Updating@1815583c 5:Updating@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=21 pass cache=live generation=2
+tick=21 coordination conditions RolloutCoordinationReady=absent
+tick=21 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=21 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=21 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=21 flush which=final result=short-circuit
+tick=21 pass result=none
+tick=22 apply clock.advance by=5s now=t+1m40s
+tick=22 pass cache=live generation=2
+tick=22 coordination conditions RolloutCoordinationReady=absent
+tick=22 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=22 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=22 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=22 flush which=final result=short-circuit
+tick=22 pass result=none
+tick=23 apply clock.advance by=5s now=t+1m45s
+tick=23 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+1m45s
+tick=23 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+1m45s
+tick=23 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=4 updatedReady=4 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Updating@1815583c 5:Updating@1815583c 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=23 pass cache=live generation=2
+tick=23 coordination conditions RolloutCoordinationReady=absent
+tick=23 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) engine revision 213c2db0: waiting for endpoints: 6 pods Ready, 4 listed
+tick=23 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=23 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=23 flush which=final result=written statusWrites=1 run=same groups=none
+tick=23 pass result=none
+tick=24 apply clock.advance by=5s now=t+1m50s
+tick=24 apply member.oldPodsGone component=engine instance=4 removed=0 now=t+1m50s
+tick=24 apply member.oldPodsGone component=engine instance=5 removed=0 now=t+1m50s
+tick=24 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=6 updatedReady=6 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@1815583c 7:Ready@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=24 pass cache=live generation=2
+tick=24 coordination conditions RolloutCoordinationReady=absent
+tick=24 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=24 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=24 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=24 flush which=final result=written statusWrites=1 run=same groups=none
+tick=24 pass result=none
+tick=25 apply clock.advance by=5s now=t+1m55s
+tick=25 apply member.recreateStarted component=engine index=6 revision=registry.example.com/runtime:v1 now=t+1m55s
+tick=25 apply member.capacityLost[oldRevision] component=engine instance=6 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m55s
+tick=25 apply member.recreateStarted component=engine index=7 revision=registry.example.com/runtime:v1 now=t+1m55s
+tick=25 apply member.capacityLost[oldRevision] component=engine instance=7 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m55s
+tick=25 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=6 updatedReady=6 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Updating@1815583c 7:Updating@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=25 pass cache=live generation=2
+tick=25 coordination conditions RolloutCoordinationReady=absent
+tick=25 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=25 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=25 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=25 flush which=final result=written statusWrites=1 run=same groups=none
+tick=25 pass result=none
+tick=26 apply clock.advance by=5s now=t+2m0s
+tick=26 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+2m0s
+tick=26 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+2m0s
+tick=26 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=6 updatedReady=6 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Updating@1815583c 7:Updating@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=26 pass cache=live generation=2
+tick=26 coordination conditions RolloutCoordinationReady=absent
+tick=26 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=26 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=26 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=26 flush which=final result=short-circuit
+tick=26 pass result=none
+tick=27 apply clock.advance by=5s now=t+2m5s
+tick=27 pass cache=live generation=2
+tick=27 coordination conditions RolloutCoordinationReady=absent
+tick=27 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=27 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=27 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=27 flush which=final result=short-circuit
+tick=27 pass result=none
+tick=28 apply clock.advance by=5s now=t+2m10s
+tick=28 apply pod.containersReady pod=svc-a-engine-6-default-0 now=t+2m10s
+tick=28 apply pod.containersReady pod=svc-a-engine-7-default-0 now=t+2m10s
+tick=28 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=10 updated=6 updatedReady=6 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Updating@1815583c 7:Updating@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=28 pass cache=live generation=2
+tick=28 coordination conditions RolloutCoordinationReady=absent
+tick=28 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=28 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=28 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=28 flush which=final result=short-circuit
+tick=28 pass result=none
+tick=29 apply clock.advance by=5s now=t+2m15s
+tick=29 pass cache=live generation=2
+tick=29 coordination conditions RolloutCoordinationReady=absent
+tick=29 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=29 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=29 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=29 flush which=final result=short-circuit
+tick=29 pass result=none
+tick=30 apply clock.advance by=5s now=t+2m20s
+tick=30 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+2m20s
+tick=30 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+2m20s
+tick=30 apply pod.containersReady pod=svc-a-decoder-1-default-0 now=t+2m20s
+tick=30 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=6 updatedReady=6 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Updating@1815583c 7:Updating@1815583c 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=30 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=7 updated=1 updatedReady=1 rows=[0:Ready@213c2db0 1:Updating@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=30 pass cache=live generation=2
+tick=30 coordination conditions RolloutCoordinationReady=absent
+tick=30 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) engine revision 213c2db0: waiting for endpoints: 8 pods Ready, 6 listed
+tick=30 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=30 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=30 flush which=final result=written statusWrites=1 run=same groups=none
+tick=30 pass result=none
+tick=31 apply clock.advance by=5s now=t+2m25s
+tick=31 apply member.oldPodsGone component=engine instance=6 removed=0 now=t+2m25s
+tick=31 apply member.oldPodsGone component=engine instance=7 removed=0 now=t+2m25s
+tick=31 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=8 updatedReady=8 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Ready@1815583c 9:Ready@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=31 pass cache=live generation=2
+tick=31 coordination conditions RolloutCoordinationReady=absent
+tick=31 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=31 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=31 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=31 flush which=final result=written statusWrites=1 run=same groups=none
+tick=31 pass result=none
+tick=32 apply clock.advance by=5s now=t+2m30s
+tick=32 apply member.recreateStarted component=engine index=8 revision=registry.example.com/runtime:v1 now=t+2m30s
+tick=32 apply member.capacityLost[oldRevision] component=engine instance=8 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m30s
+tick=32 apply member.recreateStarted component=engine index=9 revision=registry.example.com/runtime:v1 now=t+2m30s
+tick=32 apply member.capacityLost[oldRevision] component=engine instance=9 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m30s
+tick=32 apply member.readyOnTarget component=decoder pods=1 listedAfter=2s now=t+2m30s
+tick=32 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=8 updatedReady=8 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Updating@1815583c 9:Updating@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=32 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=1 updatedReady=1 rows=[0:Ready@213c2db0 1:Updating@1815583c 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=32 pass cache=live generation=2
+tick=32 coordination conditions RolloutCoordinationReady=absent
+tick=32 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) decoder revision 213c2db0: waiting for endpoints: 2 pods Ready, 1 listed
+tick=32 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=32 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=32 flush which=final result=written statusWrites=1 run=same groups=none
+tick=32 pass result=none
+tick=33 apply clock.advance by=5s now=t+2m35s
+tick=33 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+2m35s
+tick=33 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+2m35s
+tick=33 apply member.oldPodsGone component=decoder instance=1 removed=0 now=t+2m35s
+tick=33 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=8 updatedReady=8 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Updating@1815583c 9:Updating@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=33 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=2 updatedReady=2 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=33 pass cache=live generation=2
+tick=33 coordination conditions RolloutCoordinationReady=absent
+tick=33 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=33 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=33 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=33 flush which=final result=written statusWrites=1 run=same groups=none
+tick=33 pass result=none
+tick=34 apply clock.advance by=5s now=t+2m40s
+tick=34 apply member.recreateStarted component=decoder index=2 revision=registry.example.com/runtime:v1 now=t+2m40s
+tick=34 apply member.capacityLost[oldRevision] component=decoder instance=2 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m40s
+tick=34 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=2 updatedReady=2 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Updating@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=34 pass cache=live generation=2
+tick=34 coordination conditions RolloutCoordinationReady=absent
+tick=34 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=34 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=34 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=34 flush which=final result=written statusWrites=1 run=same groups=none
+tick=34 pass result=none
+tick=35 apply clock.advance by=5s now=t+2m45s
+tick=35 apply pod.containersReady pod=svc-a-engine-8-default-0 now=t+2m45s
+tick=35 apply pod.containersReady pod=svc-a-engine-9-default-0 now=t+2m45s
+tick=35 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v1 now=t+2m45s
+tick=35 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=10 updated=8 updatedReady=8 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Updating@1815583c 9:Updating@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=35 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=2 updatedReady=2 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Updating@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=35 pass cache=live generation=2
+tick=35 coordination conditions RolloutCoordinationReady=absent
+tick=35 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=35 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=35 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=35 flush which=final result=short-circuit
+tick=35 pass result=none
+tick=36 apply clock.advance by=5s now=t+2m50s
+tick=36 pass cache=live generation=2
+tick=36 coordination conditions RolloutCoordinationReady=absent
+tick=36 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=36 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=36 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=36 flush which=final result=short-circuit
+tick=36 pass result=none
+tick=37 apply clock.advance by=5s now=t+2m55s
+tick=37 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+2m55s
+tick=37 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+2m55s
+tick=37 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=8 updatedReady=8 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Updating@1815583c 9:Updating@1815583c 10:Ready@1815583c 11:Ready@1815583c]
+tick=37 pass cache=live generation=2
+tick=37 coordination conditions RolloutCoordinationReady=absent
+tick=37 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) engine revision 213c2db0: waiting for endpoints: 10 pods Ready, 8 listed
+tick=37 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=37 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=37 flush which=final result=written statusWrites=1 run=same groups=none
+tick=37 pass result=none
+tick=38 apply clock.advance by=5s now=t+3m0s
+tick=38 apply member.oldPodsGone component=engine instance=8 removed=0 now=t+3m0s
+tick=38 apply member.oldPodsGone component=engine instance=9 removed=0 now=t+3m0s
+tick=38 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=10 updatedReady=10 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Ready@213c2db0 9:Ready@213c2db0 10:Ready@1815583c 11:Ready@1815583c]
+tick=38 pass cache=live generation=2
+tick=38 coordination conditions RolloutCoordinationReady=absent
+tick=38 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=38 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=38 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=38 flush which=final result=written statusWrites=1 run=same groups=none
+tick=38 pass result=none
+tick=39 apply clock.advance by=5s now=t+3m5s
+tick=39 apply member.recreateStarted component=engine index=10 revision=registry.example.com/runtime:v1 now=t+3m5s
+tick=39 apply member.capacityLost[oldRevision] component=engine instance=10 revision=registry.example.com/runtime:v1 pods=1 gone now=t+3m5s
+tick=39 apply member.recreateStarted component=engine index=11 revision=registry.example.com/runtime:v1 now=t+3m5s
+tick=39 apply member.capacityLost[oldRevision] component=engine instance=11 revision=registry.example.com/runtime:v1 pods=1 gone now=t+3m5s
+tick=39 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=10 updatedReady=10 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Ready@213c2db0 9:Ready@213c2db0 10:Updating@1815583c 11:Updating@1815583c]
+tick=39 pass cache=live generation=2
+tick=39 service delete name=svc-a-engine-rev-1815583c stage=coordination
+tick=39 service delete name=svc-a-engine-rev-1815583c-headless stage=coordination
+tick=39 coordination conditions RolloutCoordinationReady=absent
+tick=39 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=39 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=39 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=39 flush which=final result=written statusWrites=1 run=same groups=none
+tick=39 pass result=none
+tick=40 apply clock.advance by=5s now=t+3m10s
+tick=40 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+3m10s
+tick=40 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+3m10s
+tick=40 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=10 serving=10 updated=10 updatedReady=10 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Ready@213c2db0 9:Ready@213c2db0 10:Updating@1815583c 11:Updating@1815583c]
+tick=40 pass cache=live generation=2
+tick=40 coordination conditions RolloutCoordinationReady=absent
+tick=40 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=40 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=40 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=40 flush which=final result=short-circuit
+tick=40 pass result=none
+tick=41 apply clock.advance by=5s now=t+3m15s
+tick=41 pass cache=live generation=2
+tick=41 coordination conditions RolloutCoordinationReady=absent
+tick=41 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=41 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=41 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=41 flush which=final result=short-circuit
+tick=41 pass result=none
+tick=42 apply clock.advance by=5s now=t+3m20s
+tick=42 apply pod.containersReady pod=svc-a-engine-10-default-0 now=t+3m20s
+tick=42 apply pod.containersReady pod=svc-a-engine-11-default-0 now=t+3m20s
+tick=42 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=10 updated=10 updatedReady=10 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Ready@213c2db0 9:Ready@213c2db0 10:Updating@1815583c 11:Updating@1815583c]
+tick=42 pass cache=live generation=2
+tick=42 coordination conditions RolloutCoordinationReady=absent
+tick=42 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=42 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=42 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=42 flush which=final result=short-circuit
+tick=42 pass result=none
+tick=43 apply clock.advance by=5s now=t+3m25s
+tick=43 pass cache=live generation=2
+tick=43 coordination conditions RolloutCoordinationReady=absent
+tick=43 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=43 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=43 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=43 flush which=final result=short-circuit
+tick=43 pass result=none
+tick=44 apply clock.advance by=5s now=t+3m30s
+tick=44 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+3m30s
+tick=44 apply member.readyOnTarget component=engine pods=1 listedAfter=2s now=t+3m30s
+tick=44 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=10 updatedReady=10 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Ready@213c2db0 9:Ready@213c2db0 10:Updating@1815583c 11:Updating@1815583c]
+tick=44 pass cache=live generation=2
+tick=44 coordination conditions RolloutCoordinationReady=absent
+tick=44 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) engine revision 213c2db0: waiting for endpoints: 12 pods Ready, 10 listed
+tick=44 revisions component=engine ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=44 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=44 flush which=final result=written statusWrites=1 run=same groups=none
+tick=44 pass result=none
+tick=45 apply clock.advance by=5s now=t+3m35s
+tick=45 apply member.oldPodsGone component=engine instance=10 removed=0 now=t+3m35s
+tick=45 apply member.oldPodsGone component=engine instance=11 removed=0 now=t+3m35s
+tick=45 apply pod.containersReady pod=svc-a-decoder-2-default-0 now=t+3m35s
+tick=45 publish component=engine current=svc-a-engine-1815583c update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=12 updatedReady=12 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Ready@213c2db0 9:Ready@213c2db0 10:Ready@213c2db0 11:Ready@213c2db0]
+tick=45 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=7 updated=2 updatedReady=2 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Updating@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=45 pass cache=live generation=2
+tick=45 coordination conditions RolloutCoordinationReady=absent
+tick=45 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=45 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=45 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=45 flush which=final result=written statusWrites=1 run=same groups=none
+tick=45 pass result=none
+tick=46 apply clock.advance by=5s now=t+3m40s
+tick=46 publish component=engine current=svc-a-engine-213c2db0 update=svc-a-engine-213c2db0 observedGeneration=2 replicas=12 ready=12 serving=12 updated=12 updatedReady=12 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0 8:Ready@213c2db0 9:Ready@213c2db0 10:Ready@213c2db0 11:Ready@213c2db0]
+tick=46 pass cache=live generation=2
+tick=46 coordination conditions RolloutCoordinationReady=absent
+tick=46 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=46 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=46 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=46 flush which=final result=short-circuit
+tick=46 pass result=none
+tick=47 apply clock.advance by=5s now=t+3m45s
+tick=47 apply member.readyOnTarget component=decoder pods=1 listedAfter=2s now=t+3m45s
+tick=47 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=2 updatedReady=2 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Updating@1815583c 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=47 pass cache=live generation=2
+tick=47 coordination conditions RolloutCoordinationReady=absent
+tick=47 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) decoder revision 213c2db0: waiting for endpoints: 3 pods Ready, 2 listed
+tick=47 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=47 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=47 flush which=final result=written statusWrites=1 run=same groups=none
+tick=47 pass result=none
+tick=48 apply clock.advance by=5s now=t+3m50s
+tick=48 apply member.oldPodsGone component=decoder instance=2 removed=0 now=t+3m50s
+tick=48 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=3 updatedReady=3 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=48 pass cache=live generation=2
+tick=48 coordination conditions RolloutCoordinationReady=absent
+tick=48 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=48 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=48 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=48 flush which=final result=written statusWrites=1 run=same groups=none
+tick=48 pass result=none
+tick=49 apply clock.advance by=5s now=t+3m55s
+tick=49 apply member.recreateStarted component=decoder index=3 revision=registry.example.com/runtime:v1 now=t+3m55s
+tick=49 apply member.capacityLost[oldRevision] component=decoder instance=3 revision=registry.example.com/runtime:v1 pods=1 gone now=t+3m55s
+tick=49 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=3 updatedReady=3 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Updating@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=49 pass cache=live generation=2
+tick=49 coordination conditions RolloutCoordinationReady=absent
+tick=49 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=49 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=49 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=49 flush which=final result=written statusWrites=1 run=same groups=none
+tick=49 pass result=none
+tick=50 apply clock.advance by=5s now=t+4m0s
+tick=50 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v1 now=t+4m0s
+tick=50 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=3 updatedReady=3 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Updating@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=50 pass cache=live generation=2
+tick=50 coordination conditions RolloutCoordinationReady=absent
+tick=50 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=50 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=50 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=50 flush which=final result=short-circuit
+tick=50 pass result=none
+tick=51 apply clock.advance by=5s now=t+4m5s
+tick=51 pass cache=live generation=2
+tick=51 coordination conditions RolloutCoordinationReady=absent
+tick=51 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=51 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=51 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=51 flush which=final result=short-circuit
+tick=51 pass result=none
+tick=52 apply clock.advance by=5s now=t+4m10s
+tick=52 pass cache=live generation=2
+tick=52 coordination conditions RolloutCoordinationReady=absent
+tick=52 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=52 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=52 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=52 flush which=final result=short-circuit
+tick=52 pass result=none
+tick=53 apply clock.advance by=5s now=t+4m15s
+tick=53 pass cache=live generation=2
+tick=53 coordination conditions RolloutCoordinationReady=absent
+tick=53 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=53 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=53 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=53 flush which=final result=short-circuit
+tick=53 pass result=none
+tick=54 apply clock.advance by=5s now=t+4m20s
+tick=54 pass cache=live generation=2
+tick=54 coordination conditions RolloutCoordinationReady=absent
+tick=54 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=54 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=54 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=54 flush which=final result=short-circuit
+tick=54 pass result=none
+tick=55 apply clock.advance by=5s now=t+4m25s
+tick=55 pass cache=live generation=2
+tick=55 coordination conditions RolloutCoordinationReady=absent
+tick=55 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=55 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=55 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=55 flush which=final result=short-circuit
+tick=55 pass result=none
+tick=56 apply clock.advance by=5s now=t+4m30s
+tick=56 pass cache=live generation=2
+tick=56 coordination conditions RolloutCoordinationReady=absent
+tick=56 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=56 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=56 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=56 flush which=final result=short-circuit
+tick=56 pass result=none
+tick=57 apply clock.advance by=5s now=t+4m35s
+tick=57 pass cache=live generation=2
+tick=57 coordination conditions RolloutCoordinationReady=absent
+tick=57 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=57 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=57 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=57 flush which=final result=short-circuit
+tick=57 pass result=none
+tick=58 apply clock.advance by=5s now=t+4m40s
+tick=58 pass cache=live generation=2
+tick=58 coordination conditions RolloutCoordinationReady=absent
+tick=58 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=58 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=58 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=58 flush which=final result=short-circuit
+tick=58 pass result=none
+tick=59 apply clock.advance by=5s now=t+4m45s
+tick=59 pass cache=live generation=2
+tick=59 coordination conditions RolloutCoordinationReady=absent
+tick=59 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=59 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=59 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=59 flush which=final result=short-circuit
+tick=59 pass result=none
+tick=60 apply clock.advance by=5s now=t+4m50s
+tick=60 apply pod.containersReady pod=svc-a-decoder-3-default-0 now=t+4m50s
+tick=60 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=7 updated=3 updatedReady=3 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Updating@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=60 pass cache=live generation=2
+tick=60 coordination conditions RolloutCoordinationReady=absent
+tick=60 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=60 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=60 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=60 flush which=final result=short-circuit
+tick=60 pass result=none
+tick=61 apply clock.advance by=5s now=t+4m55s
+tick=61 pass cache=live generation=2
+tick=61 coordination conditions RolloutCoordinationReady=absent
+tick=61 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=61 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=61 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=61 flush which=final result=short-circuit
+tick=61 pass result=none
+tick=62 apply clock.advance by=5s now=t+5m0s
+tick=62 apply member.readyOnTarget component=decoder pods=1 listedAfter=2s now=t+5m0s
+tick=62 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=3 updatedReady=3 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Updating@1815583c 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=62 pass cache=live generation=2
+tick=62 coordination conditions RolloutCoordinationReady=absent
+tick=62 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) decoder revision 213c2db0: waiting for endpoints: 4 pods Ready, 3 listed
+tick=62 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=62 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=62 flush which=final result=written statusWrites=1 run=same groups=none
+tick=62 pass result=none
+tick=63 apply clock.advance by=5s now=t+5m5s
+tick=63 apply member.oldPodsGone component=decoder instance=3 removed=0 now=t+5m5s
+tick=63 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=4 updatedReady=4 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=63 pass cache=live generation=2
+tick=63 coordination conditions RolloutCoordinationReady=absent
+tick=63 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=63 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=63 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=63 flush which=final result=written statusWrites=1 run=same groups=none
+tick=63 pass result=none
+tick=64 apply clock.advance by=5s now=t+5m10s
+tick=64 apply member.recreateStarted component=decoder index=4 revision=registry.example.com/runtime:v1 now=t+5m10s
+tick=64 apply member.capacityLost[oldRevision] component=decoder instance=4 revision=registry.example.com/runtime:v1 pods=1 gone now=t+5m10s
+tick=64 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=4 updatedReady=4 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Updating@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=64 pass cache=live generation=2
+tick=64 coordination conditions RolloutCoordinationReady=absent
+tick=64 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=64 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=64 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=64 flush which=final result=written statusWrites=1 run=same groups=none
+tick=64 pass result=none
+tick=65 apply clock.advance by=5s now=t+5m15s
+tick=65 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v1 now=t+5m15s
+tick=65 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=4 updatedReady=4 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Updating@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=65 pass cache=live generation=2
+tick=65 coordination conditions RolloutCoordinationReady=absent
+tick=65 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=65 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=65 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=65 flush which=final result=short-circuit
+tick=65 pass result=none
+tick=66 apply clock.advance by=5s now=t+5m20s
+tick=66 pass cache=live generation=2
+tick=66 coordination conditions RolloutCoordinationReady=absent
+tick=66 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=66 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=66 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=66 flush which=final result=short-circuit
+tick=66 pass result=none
+tick=67 apply clock.advance by=5s now=t+5m25s
+tick=67 pass cache=live generation=2
+tick=67 coordination conditions RolloutCoordinationReady=absent
+tick=67 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=67 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=67 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=67 flush which=final result=short-circuit
+tick=67 pass result=none
+tick=68 apply clock.advance by=5s now=t+5m30s
+tick=68 pass cache=live generation=2
+tick=68 coordination conditions RolloutCoordinationReady=absent
+tick=68 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=68 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=68 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=68 flush which=final result=short-circuit
+tick=68 pass result=none
+tick=69 apply clock.advance by=5s now=t+5m35s
+tick=69 pass cache=live generation=2
+tick=69 coordination conditions RolloutCoordinationReady=absent
+tick=69 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=69 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=69 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=69 flush which=final result=short-circuit
+tick=69 pass result=none
+tick=70 apply clock.advance by=5s now=t+5m40s
+tick=70 pass cache=live generation=2
+tick=70 coordination conditions RolloutCoordinationReady=absent
+tick=70 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=70 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=70 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=70 flush which=final result=short-circuit
+tick=70 pass result=none
+tick=71 apply clock.advance by=5s now=t+5m45s
+tick=71 pass cache=live generation=2
+tick=71 coordination conditions RolloutCoordinationReady=absent
+tick=71 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=71 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=71 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=71 flush which=final result=short-circuit
+tick=71 pass result=none
+tick=72 apply clock.advance by=5s now=t+5m50s
+tick=72 pass cache=live generation=2
+tick=72 coordination conditions RolloutCoordinationReady=absent
+tick=72 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=72 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=72 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=72 flush which=final result=short-circuit
+tick=72 pass result=none
+tick=73 apply clock.advance by=5s now=t+5m55s
+tick=73 pass cache=live generation=2
+tick=73 coordination conditions RolloutCoordinationReady=absent
+tick=73 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=73 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=73 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=73 flush which=final result=short-circuit
+tick=73 pass result=none
+tick=74 apply clock.advance by=5s now=t+6m0s
+tick=74 pass cache=live generation=2
+tick=74 coordination conditions RolloutCoordinationReady=absent
+tick=74 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=74 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=74 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=74 flush which=final result=short-circuit
+tick=74 pass result=none
+tick=75 apply clock.advance by=5s now=t+6m5s
+tick=75 apply pod.containersReady pod=svc-a-decoder-4-default-0 now=t+6m5s
+tick=75 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=7 updated=4 updatedReady=4 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Updating@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=75 pass cache=live generation=2
+tick=75 coordination conditions RolloutCoordinationReady=absent
+tick=75 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=75 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=75 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=75 flush which=final result=short-circuit
+tick=75 pass result=none
+tick=76 apply clock.advance by=5s now=t+6m10s
+tick=76 pass cache=live generation=2
+tick=76 coordination conditions RolloutCoordinationReady=absent
+tick=76 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=76 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=76 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=76 flush which=final result=short-circuit
+tick=76 pass result=none
+tick=77 apply clock.advance by=5s now=t+6m15s
+tick=77 apply member.readyOnTarget component=decoder pods=1 listedAfter=2s now=t+6m15s
+tick=77 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=4 updatedReady=4 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Updating@1815583c 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=77 pass cache=live generation=2
+tick=77 coordination conditions RolloutCoordinationReady=absent
+tick=77 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) decoder revision 213c2db0: waiting for endpoints: 5 pods Ready, 4 listed
+tick=77 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=77 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=77 flush which=final result=written statusWrites=1 run=same groups=none
+tick=77 pass result=none
+tick=78 apply clock.advance by=5s now=t+6m20s
+tick=78 apply member.oldPodsGone component=decoder instance=4 removed=0 now=t+6m20s
+tick=78 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=5 updatedReady=5 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=78 pass cache=live generation=2
+tick=78 coordination conditions RolloutCoordinationReady=absent
+tick=78 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=78 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=78 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=78 flush which=final result=written statusWrites=1 run=same groups=none
+tick=78 pass result=none
+tick=79 apply clock.advance by=5s now=t+6m25s
+tick=79 apply member.recreateStarted component=decoder index=5 revision=registry.example.com/runtime:v1 now=t+6m25s
+tick=79 apply member.capacityLost[oldRevision] component=decoder instance=5 revision=registry.example.com/runtime:v1 pods=1 gone now=t+6m25s
+tick=79 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=5 updatedReady=5 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Updating@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=79 pass cache=live generation=2
+tick=79 coordination conditions RolloutCoordinationReady=absent
+tick=79 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=79 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=79 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=79 flush which=final result=written statusWrites=1 run=same groups=none
+tick=79 pass result=none
+tick=80 apply clock.advance by=5s now=t+6m30s
+tick=80 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v1 now=t+6m30s
+tick=80 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=5 updatedReady=5 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Updating@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=80 pass cache=live generation=2
+tick=80 coordination conditions RolloutCoordinationReady=absent
+tick=80 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=80 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=80 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=80 flush which=final result=short-circuit
+tick=80 pass result=none
+tick=81 apply clock.advance by=5s now=t+6m35s
+tick=81 pass cache=live generation=2
+tick=81 coordination conditions RolloutCoordinationReady=absent
+tick=81 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=81 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=81 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=81 flush which=final result=short-circuit
+tick=81 pass result=none
+tick=82 apply clock.advance by=5s now=t+6m40s
+tick=82 pass cache=live generation=2
+tick=82 coordination conditions RolloutCoordinationReady=absent
+tick=82 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=82 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=82 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=82 flush which=final result=short-circuit
+tick=82 pass result=none
+tick=83 apply clock.advance by=5s now=t+6m45s
+tick=83 pass cache=live generation=2
+tick=83 coordination conditions RolloutCoordinationReady=absent
+tick=83 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=83 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=83 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=83 flush which=final result=short-circuit
+tick=83 pass result=none
+tick=84 apply clock.advance by=5s now=t+6m50s
+tick=84 pass cache=live generation=2
+tick=84 coordination conditions RolloutCoordinationReady=absent
+tick=84 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=84 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=84 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=84 flush which=final result=short-circuit
+tick=84 pass result=none
+tick=85 apply clock.advance by=5s now=t+6m55s
+tick=85 pass cache=live generation=2
+tick=85 coordination conditions RolloutCoordinationReady=absent
+tick=85 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=85 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=85 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=85 flush which=final result=short-circuit
+tick=85 pass result=none
+tick=86 apply clock.advance by=5s now=t+7m0s
+tick=86 pass cache=live generation=2
+tick=86 coordination conditions RolloutCoordinationReady=absent
+tick=86 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=86 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=86 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=86 flush which=final result=short-circuit
+tick=86 pass result=none
+tick=87 apply clock.advance by=5s now=t+7m5s
+tick=87 pass cache=live generation=2
+tick=87 coordination conditions RolloutCoordinationReady=absent
+tick=87 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=87 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=87 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=87 flush which=final result=short-circuit
+tick=87 pass result=none
+tick=88 apply clock.advance by=5s now=t+7m10s
+tick=88 pass cache=live generation=2
+tick=88 coordination conditions RolloutCoordinationReady=absent
+tick=88 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=88 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=88 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=88 flush which=final result=short-circuit
+tick=88 pass result=none
+tick=89 apply clock.advance by=5s now=t+7m15s
+tick=89 pass cache=live generation=2
+tick=89 coordination conditions RolloutCoordinationReady=absent
+tick=89 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=89 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=89 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=89 flush which=final result=short-circuit
+tick=89 pass result=none
+tick=90 apply clock.advance by=5s now=t+7m20s
+tick=90 apply pod.containersReady pod=svc-a-decoder-5-default-0 now=t+7m20s
+tick=90 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=7 updated=5 updatedReady=5 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Updating@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=90 pass cache=live generation=2
+tick=90 coordination conditions RolloutCoordinationReady=absent
+tick=90 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=90 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=90 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=90 flush which=final result=short-circuit
+tick=90 pass result=none
+tick=91 apply clock.advance by=5s now=t+7m25s
+tick=91 pass cache=live generation=2
+tick=91 coordination conditions RolloutCoordinationReady=absent
+tick=91 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=91 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=91 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=91 flush which=final result=short-circuit
+tick=91 pass result=none
+tick=92 apply clock.advance by=5s now=t+7m30s
+tick=92 apply member.readyOnTarget component=decoder pods=1 listedAfter=2s now=t+7m30s
+tick=92 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=5 updatedReady=5 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Updating@1815583c 6:Ready@1815583c 7:Ready@1815583c]
+tick=92 pass cache=live generation=2
+tick=92 coordination conditions RolloutCoordinationReady=absent
+tick=92 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) decoder revision 213c2db0: waiting for endpoints: 6 pods Ready, 5 listed
+tick=92 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=92 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=92 flush which=final result=written statusWrites=1 run=same groups=none
+tick=92 pass result=none
+tick=93 apply clock.advance by=5s now=t+7m35s
+tick=93 apply member.oldPodsGone component=decoder instance=5 removed=0 now=t+7m35s
+tick=93 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=6 updatedReady=6 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@1815583c 7:Ready@1815583c]
+tick=93 pass cache=live generation=2
+tick=93 coordination conditions RolloutCoordinationReady=absent
+tick=93 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=93 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=93 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=93 flush which=final result=written statusWrites=1 run=same groups=none
+tick=93 pass result=none
+tick=94 apply clock.advance by=5s now=t+7m40s
+tick=94 apply member.recreateStarted component=decoder index=6 revision=registry.example.com/runtime:v1 now=t+7m40s
+tick=94 apply member.capacityLost[oldRevision] component=decoder instance=6 revision=registry.example.com/runtime:v1 pods=1 gone now=t+7m40s
+tick=94 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=6 updatedReady=6 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Updating@1815583c 7:Ready@1815583c]
+tick=94 pass cache=live generation=2
+tick=94 coordination conditions RolloutCoordinationReady=absent
+tick=94 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=94 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=94 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=94 flush which=final result=written statusWrites=1 run=same groups=none
+tick=94 pass result=none
+tick=95 apply clock.advance by=5s now=t+7m45s
+tick=95 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v1 now=t+7m45s
+tick=95 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=6 updatedReady=6 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Updating@1815583c 7:Ready@1815583c]
+tick=95 pass cache=live generation=2
+tick=95 coordination conditions RolloutCoordinationReady=absent
+tick=95 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=95 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=95 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=95 flush which=final result=short-circuit
+tick=95 pass result=none
+tick=96 apply clock.advance by=5s now=t+7m50s
+tick=96 pass cache=live generation=2
+tick=96 coordination conditions RolloutCoordinationReady=absent
+tick=96 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=96 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=96 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=96 flush which=final result=short-circuit
+tick=96 pass result=none
+tick=97 apply clock.advance by=5s now=t+7m55s
+tick=97 pass cache=live generation=2
+tick=97 coordination conditions RolloutCoordinationReady=absent
+tick=97 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=97 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=97 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=97 flush which=final result=short-circuit
+tick=97 pass result=none
+tick=98 apply clock.advance by=5s now=t+8m0s
+tick=98 pass cache=live generation=2
+tick=98 coordination conditions RolloutCoordinationReady=absent
+tick=98 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=98 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=98 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=98 flush which=final result=short-circuit
+tick=98 pass result=none
+tick=99 apply clock.advance by=5s now=t+8m5s
+tick=99 pass cache=live generation=2
+tick=99 coordination conditions RolloutCoordinationReady=absent
+tick=99 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=99 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=99 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=99 flush which=final result=short-circuit
+tick=99 pass result=none
+tick=100 apply clock.advance by=5s now=t+8m10s
+tick=100 pass cache=live generation=2
+tick=100 coordination conditions RolloutCoordinationReady=absent
+tick=100 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=100 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=100 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=100 flush which=final result=short-circuit
+tick=100 pass result=none
+tick=101 apply clock.advance by=5s now=t+8m15s
+tick=101 pass cache=live generation=2
+tick=101 coordination conditions RolloutCoordinationReady=absent
+tick=101 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=101 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=101 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=101 flush which=final result=short-circuit
+tick=101 pass result=none
+tick=102 apply clock.advance by=5s now=t+8m20s
+tick=102 pass cache=live generation=2
+tick=102 coordination conditions RolloutCoordinationReady=absent
+tick=102 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=102 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=102 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=102 flush which=final result=short-circuit
+tick=102 pass result=none
+tick=103 apply clock.advance by=5s now=t+8m25s
+tick=103 pass cache=live generation=2
+tick=103 coordination conditions RolloutCoordinationReady=absent
+tick=103 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=103 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=103 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=103 flush which=final result=short-circuit
+tick=103 pass result=none
+tick=104 apply clock.advance by=5s now=t+8m30s
+tick=104 pass cache=live generation=2
+tick=104 coordination conditions RolloutCoordinationReady=absent
+tick=104 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=104 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=104 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=104 flush which=final result=short-circuit
+tick=104 pass result=none
+tick=105 apply clock.advance by=5s now=t+8m35s
+tick=105 apply pod.containersReady pod=svc-a-decoder-6-default-0 now=t+8m35s
+tick=105 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=7 updated=6 updatedReady=6 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Updating@1815583c 7:Ready@1815583c]
+tick=105 pass cache=live generation=2
+tick=105 coordination conditions RolloutCoordinationReady=absent
+tick=105 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=105 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=105 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=105 flush which=final result=short-circuit
+tick=105 pass result=none
+tick=106 apply clock.advance by=5s now=t+8m40s
+tick=106 pass cache=live generation=2
+tick=106 coordination conditions RolloutCoordinationReady=absent
+tick=106 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=106 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=106 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=106 flush which=final result=short-circuit
+tick=106 pass result=none
+tick=107 apply clock.advance by=5s now=t+8m45s
+tick=107 apply member.readyOnTarget component=decoder pods=1 listedAfter=2s now=t+8m45s
+tick=107 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=6 updatedReady=6 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Updating@1815583c 7:Ready@1815583c]
+tick=107 pass cache=live generation=2
+tick=107 coordination conditions RolloutCoordinationReady=absent
+tick=107 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) decoder revision 213c2db0: waiting for endpoints: 7 pods Ready, 6 listed
+tick=107 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=107 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=107 flush which=final result=written statusWrites=1 run=same groups=none
+tick=107 pass result=none
+tick=108 apply clock.advance by=5s now=t+8m50s
+tick=108 apply member.oldPodsGone component=decoder instance=6 removed=0 now=t+8m50s
+tick=108 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=7 updatedReady=7 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@1815583c]
+tick=108 pass cache=live generation=2
+tick=108 coordination conditions RolloutCoordinationReady=absent
+tick=108 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=108 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=108 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=108 flush which=final result=written statusWrites=1 run=same groups=none
+tick=108 pass result=none
+tick=109 apply clock.advance by=5s now=t+8m55s
+tick=109 apply spec.planEdit[pacing] groups=1 generation=3 now=t+8m55s
+tick=109 pass cache=live generation=3
+tick=109 run outcome=none requeueAfter=10s policies=disabled
+tick=109 run active=nil
+tick=109 run conditions RolloutPlanReady=absent RolloutPlanDrift=absent
+tick=109 ir patch name=svc-a-engine stage=project parentGen=2→3
+tick=109 ir patch name=svc-a-decoder stage=project parentGen=2→3
+tick=109 event Normal MixedPairingObserved RollingUpdate group 0 observed distinct per-Component revision hashes
+tick=109 coordination group=0 before=nil after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+8m55s anchor={decoder:8 engine:12}}
+tick=109 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=109 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=109 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=109 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=109 flush which=final result=written statusWrites=1 run=desired groups=0:added
+tick=109 pass result=after:10s
+tick=110 apply ctrl.resync now=t+8m55s
+tick=110 pass cache=live generation=3
+tick=110 event Normal RolloutRunOpened run svc-a-c9ca144a1a35 opened (rp1:7db56a9a9b7b)
+tick=110 run outcome=opened stateChanged=true requeueAfter=10s policies=disabled
+tick=110 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=110 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=110 flush which=boundary result=written statusWrites=1 run=desired groups=0:unchanged
+tick=110 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+8m55s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+8m55s anchor={decoder:8 engine:12}}
+tick=110 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=110 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=110 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=110 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=110 flush which=final result=written statusWrites=1 run=same groups=0:unchanged
+tick=110 pass result=after:10s
+tick=111 apply clock.advance by=5s now=t+9m0s
+tick=111 apply member.recreateStarted component=decoder index=7 revision=registry.example.com/runtime:v1 now=t+9m0s
+tick=111 apply member.capacityLost[oldRevision] component=decoder instance=7 revision=registry.example.com/runtime:v1 pods=1 gone now=t+9m0s
+tick=111 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=7 updatedReady=7 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Updating@1815583c]
+tick=111 pass cache=live generation=3
+tick=111 run outcome=none policies=disabled
+tick=111 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=111 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=111 service delete name=svc-a-decoder-rev-1815583c stage=coordination
+tick=111 service delete name=svc-a-decoder-rev-1815583c-headless stage=coordination
+tick=111 event Normal CoordinationGroupShifting coordination group 0 shifting: writing per-Component traffic weights
+tick=111 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+8m55s anchor={decoder:8 engine:12}} after={phase=Shifting composite=Shifting current=nil previous=nil transition=t+9m0s anchor={decoder:8 engine:12}}
+tick=111 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=111 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=111 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=111 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=111 flush which=final result=written statusWrites=1 run=same groups=0:updated{phase:ScalingDown→Shifting composite:ScalingDown→Shifting transition:t+8m55s→t+9m0s}
+tick=111 pass result=none
+tick=112 apply clock.advance by=5s now=t+9m5s
+tick=112 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v1 now=t+9m5s
+tick=112 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=7 serving=7 updated=7 updatedReady=7 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Updating@1815583c]
+tick=112 pass cache=live generation=3
+tick=112 run outcome=none policies=disabled
+tick=112 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=112 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=112 coordination group=0 before={phase=Shifting composite=Shifting current=nil previous=nil transition=t+9m0s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=112 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=112 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=112 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=112 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=112 flush which=final result=written statusWrites=1 run=same groups=0:updated{phase:Shifting→ScalingDown composite:Shifting→ScalingDown transition:t+9m0s→t+9m5s}
+tick=112 pass result=none
+tick=113 apply clock.advance by=5s now=t+9m10s
+tick=113 pass cache=live generation=3
+tick=113 run outcome=none policies=disabled
+tick=113 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=113 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=113 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=113 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=113 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=113 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=113 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=113 flush which=final result=short-circuit
+tick=113 pass result=none
+tick=114 apply clock.advance by=5s now=t+9m15s
+tick=114 pass cache=live generation=3
+tick=114 run outcome=none policies=disabled
+tick=114 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=114 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=114 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=114 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=114 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=114 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=114 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=114 flush which=final result=short-circuit
+tick=114 pass result=none
+tick=115 apply clock.advance by=5s now=t+9m20s
+tick=115 pass cache=live generation=3
+tick=115 run outcome=none policies=disabled
+tick=115 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=115 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=115 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=115 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=115 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=115 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=115 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=115 flush which=final result=short-circuit
+tick=115 pass result=none
+tick=116 apply clock.advance by=5s now=t+9m25s
+tick=116 pass cache=live generation=3
+tick=116 run outcome=none policies=disabled
+tick=116 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=116 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=116 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=116 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=116 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=116 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=116 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=116 flush which=final result=short-circuit
+tick=116 pass result=none
+tick=117 apply clock.advance by=5s now=t+9m30s
+tick=117 pass cache=live generation=3
+tick=117 run outcome=none policies=disabled
+tick=117 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=117 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=117 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=117 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=117 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=117 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=117 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=117 flush which=final result=short-circuit
+tick=117 pass result=none
+tick=118 apply clock.advance by=5s now=t+9m35s
+tick=118 pass cache=live generation=3
+tick=118 run outcome=none policies=disabled
+tick=118 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=118 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=118 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=118 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=118 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=118 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=118 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=118 flush which=final result=short-circuit
+tick=118 pass result=none
+tick=119 apply clock.advance by=5s now=t+9m40s
+tick=119 pass cache=live generation=3
+tick=119 run outcome=none policies=disabled
+tick=119 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=119 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=119 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=119 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=119 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=119 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=119 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=119 flush which=final result=short-circuit
+tick=119 pass result=none
+tick=120 apply clock.advance by=5s now=t+9m45s
+tick=120 pass cache=live generation=3
+tick=120 run outcome=none policies=disabled
+tick=120 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=120 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=120 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=120 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=120 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=120 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=120 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=120 flush which=final result=short-circuit
+tick=120 pass result=none
+tick=121 apply clock.advance by=5s now=t+9m50s
+tick=121 pass cache=live generation=3
+tick=121 run outcome=none policies=disabled
+tick=121 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=121 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=121 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=121 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=121 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=121 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=121 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=121 flush which=final result=short-circuit
+tick=121 pass result=none
+tick=122 apply clock.advance by=5s now=t+9m55s
+tick=122 apply pod.containersReady pod=svc-a-decoder-7-default-0 now=t+9m55s
+tick=122 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=7 updated=7 updatedReady=7 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Updating@1815583c]
+tick=122 pass cache=live generation=3
+tick=122 run outcome=none policies=disabled
+tick=122 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=122 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=122 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=122 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=122 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=122 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=122 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=122 flush which=final result=short-circuit
+tick=122 pass result=none
+tick=123 apply clock.advance by=5s now=t+10m0s
+tick=123 pass cache=live generation=3
+tick=123 run outcome=none policies=disabled
+tick=123 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=123 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=123 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=123 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=123 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=123 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=123 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=123 flush which=final result=short-circuit
+tick=123 pass result=none
+tick=124 apply clock.advance by=5s now=t+10m5s
+tick=124 apply member.readyOnTarget component=decoder pods=1 listedAfter=2s now=t+10m5s
+tick=124 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=7 updatedReady=7 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Updating@1815583c]
+tick=124 pass cache=live generation=3
+tick=124 run outcome=none policies=disabled
+tick=124 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=124 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=124 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}}
+tick=124 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=124 coordination endpoints TrafficEndpointsReady=False(WaitingForEndpoints) decoder revision 213c2db0: waiting for endpoints: 8 pods Ready, 7 listed
+tick=124 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=124 revisions component=decoder ready=213c2db0 latest=1815583c previous=nil phase=nil
+tick=124 flush which=final result=written statusWrites=1 run=same groups=0:unchanged
+tick=124 pass result=none
+tick=125 apply clock.advance by=5s now=t+10m10s
+tick=125 apply member.oldPodsGone component=decoder instance=7 removed=0 now=t+10m10s
+tick=125 publish component=decoder current=svc-a-decoder-1815583c update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0]
+tick=125 pass cache=live generation=3
+tick=125 run outcome=none policies=disabled
+tick=125 run active id=svc-a-c9ca144a1a35 openedAt=t+8m55s pinnedAt=t+8m55s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c] digests=[Inline:rp1:00bdc25af8ad]
+tick=125 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=125 event Normal CoordinationGroupShifting coordination group 0 shifting: writing per-Component traffic weights
+tick=125 coordination group=0 before={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+9m5s anchor={decoder:8 engine:12}} after={phase=Shifting composite=Shifting current=nil previous=nil transition=t+10m10s anchor={decoder:8 engine:12}}
+tick=125 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=125 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=125 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=125 revisions component=decoder ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=125 flush which=final result=written statusWrites=1 run=same groups=0:updated{phase:ScalingDown→Shifting composite:ScalingDown→Shifting transition:t+9m5s→t+10m10s}
+tick=125 pass result=none
+tick=126 apply clock.advance by=5s now=t+10m15s
+tick=126 publish component=decoder current=svc-a-decoder-213c2db0 update=svc-a-decoder-213c2db0 observedGeneration=2 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@213c2db0 1:Ready@213c2db0 2:Ready@213c2db0 3:Ready@213c2db0 4:Ready@213c2db0 5:Ready@213c2db0 6:Ready@213c2db0 7:Ready@213c2db0]
+tick=126 pass cache=live generation=3
+tick=126 event Normal RolloutRunClosed run svc-a-c9ca144a1a35 closed: Completed
+tick=126 run outcome=stateChanged stateChanged=true policies=disabled
+tick=126 run active=nil
+tick=126 run last outcome=Completed openedAt=t+8m55s closedAt=t+10m15s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c]
+tick=126 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=126 flush which=boundary result=written statusWrites=1 run=desired groups=0:unchanged
+tick=126 event Normal CoordinationGroupCompleted coordination group 0 idle: no rollout in flight
+tick=126 coordination group=0 before={phase=Shifting composite=Shifting current=nil previous=nil transition=t+10m10s anchor={decoder:8 engine:12}} after={phase=Idle composite=Idle current=nil previous=nil transition=t+10m15s anchor={decoder:8 engine:12}}
+tick=126 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=126 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=126 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=126 revisions component=decoder ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=126 flush which=final result=written statusWrites=1 run=same groups=0:updated{phase:Shifting→Idle composite:Shifting→Idle transition:t+10m10s→t+10m15s}
+tick=126 pass result=none
+tick=127 apply clock.advance by=5s now=t+10m20s
+tick=127 pass cache=live generation=3
+tick=127 run outcome=none policies=disabled
+tick=127 run active=nil
+tick=127 run last outcome=Completed openedAt=t+8m55s closedAt=t+10m15s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c]
+tick=127 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=127 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+10m15s anchor={decoder:8 engine:12}} after={phase=Idle composite=Idle current=nil previous=nil transition=t+10m15s anchor={decoder:8 engine:12}}
+tick=127 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=127 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=127 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=127 revisions component=decoder ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=127 flush which=final result=written statusWrites=1 run=same groups=0:unchanged
+tick=127 pass result=none
+tick=128 apply clock.advance by=5s now=t+10m25s
+tick=128 pass cache=live generation=3
+tick=128 run outcome=none policies=disabled
+tick=128 run active=nil
+tick=128 run last outcome=Completed openedAt=t+8m55s closedAt=t+10m15s targets=[engine=213c2db0/stable=213c2db0 decoder=213c2db0/stable=1815583c]
+tick=128 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=128 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+10m15s anchor={decoder:8 engine:12}} after={phase=Idle composite=Idle current=nil previous=nil transition=t+10m15s anchor={decoder:8 engine:12}}
+tick=128 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=128 coordination endpoints TrafficEndpointsReady=True(EndpointsListed)
+tick=128 revisions component=engine ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=128 revisions component=decoder ready=213c2db0 latest=213c2db0 previous=1815583c phase=nil
+tick=128 flush which=final result=short-circuit
+tick=128 pass result=none

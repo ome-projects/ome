@@ -1,0 +1,31 @@
+scenario: prefill-decode-four-four-rolling-engine-scaled-down-to-one
+cells:
+  - coordination/Idle/spec.replicas[down]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  four prefill and four decode Instances in one rollingUpdate group behind two
+  routers; the operator scales the engine alone from 4 to 1 with no revision
+  change: no run opens, the group reads Idle throughout, the decoder and the
+  routers keep their pods, and the service settles at the new count; a scale
+  is not a roll the group paces
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: four engines and four decoders in one rollingUpdate group, two routers outside it; the group is first observed Idle"
+  - tick: 2
+    note: "the operator scales the engine from 4 to 1; no revision changes, so the group stays Idle: a scale is not a roll the group paces; the decoder and the routers stay as they were"
+    events:
+      - spec.replicas[down]: {component: engine, to: 1}
+  - tick: 3
+    note: "a resync after the scale changes nothing: no run is open, the group Idle, the decoder and the routers untouched"
+    events:
+      - ctrl.resync

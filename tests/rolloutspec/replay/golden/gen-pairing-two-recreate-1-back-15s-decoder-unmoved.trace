@@ -1,0 +1,53 @@
+tick=1 note The starting pods take traffic.
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note Nothing moves on this pass.
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 pass result=none
+tick=3 note Nothing moves on this pass.
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 pass result=none
+tick=4 note Nothing moves on this pass.
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pass result=none
+tick=5 note Nothing moves on this pass.
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pass result=none
+tick=6 note Nothing moves on this pass.
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note Nothing moves on this pass.
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pass result=none
+tick=8 note Nothing moves on this pass.
+tick=8 apply clock.advance by=5s now=t+35s
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 pass result=none
+tick=9 note Both pods still serve the starting revision.
+tick=9 apply clock.advance by=5s now=t+40s
+tick=9 hold cleared
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=1 write no-op precondition=no-change
+tick=9 pass result=none

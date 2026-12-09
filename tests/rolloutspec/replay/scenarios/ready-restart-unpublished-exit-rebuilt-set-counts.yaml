@@ -1,0 +1,88 @@
+# A Ready Instance under RecreateInstanceOnPodRestart, idle on its own
+# revision, loses its runner twenty seconds after it entered Ready. The
+# pass reads the restart before the kubelet has published the run that
+# ended: the container status shows the new run's start and no last
+# termination. The policy rebuilds the set at once, the one free rebuild
+# it promises, and the row records the runner with its exit unobserved,
+# dated at the pass. The rebuilt set dies the same way twenty seconds
+# after it entered Ready. It was built inside the proven window after the
+# recorded failure, so its death is the revision's crash loop: the retry schedule
+# counts one failed attempt, the row remembers the crash, no rebuild
+# opens, the hold names the Instance as the attempt's rebuild, and the
+# rebuild opens only when the backoff comes due.
+scenario: ready-restart-unpublished-exit-rebuilt-set-counts
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-restart-crash
+  - T-restart-ready
+cells:
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/timer.retryAt/before
+intentional: >-
+  the policy's first rebuild of a promoted set leaves a failure record
+  naming the runner even when the kubelet shows no termination for the
+  restart, so the rebuilt set's death reads as the set's comeback dying
+  and the retry schedule paces and names every further rebuild instead of the
+  policy rebuilding the set again at once with nothing in status naming it
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start opens the attempt on the Component's current revision and creates the pod
+  - tick: 2
+    note: the pod reports Ready, so the Instance promotes and ReadySince is stamped
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 3
+    note: twenty seconds of steady serving, inside the crash window
+    events:
+      - clock.advance: 20s
+  - tick: 4
+    note: the runner dies and the kubelet starts it again; the pass reads the new run's start before the kubelet has published the run that ended, so the policy rebuilds the set and the row records the runner with its exit unobserved
+    events:
+      - pod.containerRestart: {pod: {index: 0}, termination: unpublished}
+  - tick: 5
+    note: the drained pod is gone, so the rebuild creates the set at the bumped incarnation
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the rebuilt pod reports Ready, so the repair completes and ReadySince is restamped
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 7
+    note: twenty seconds of steady serving, inside the crash window of the rebuilt set
+    events:
+      - clock.advance: 20s
+  - tick: 8
+    note: the rebuilt runner dies and the kubelet starts it again, the termination published this time; the set was built right after the recorded failure, so its death is the revision's crash loop and the ladder counts one failed attempt, the row remembers the crash, and no rebuild opens
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 9
+    note: ten seconds later the pass reports the ladder in backoff, naming the Instance as the rebuild its attempt makes
+    events:
+      - clock.advance: 10s
+  - tick: 10
+    note: the backoff comes due, so the ladder admits the rebuild and the attempt opens, draining the crashed pod
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 11
+    note: the drained pod is gone, so the attempt's rebuild creates the set
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 12
+    note: the rebuilt pod reports Ready, so the attempt completes and the Instance is Ready on its revision again
+    events:
+      - pod.ready[source]: {pod: {index: 0}}

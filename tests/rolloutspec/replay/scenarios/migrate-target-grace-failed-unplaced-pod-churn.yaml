@@ -1,0 +1,93 @@
+# A replacement pod changes identity and disappears while it waits for a node.
+# The source keeps serving until the move expires. A scale-up then takes the empty index.
+scenario: migrate-target-grace-failed-unplaced-pod-churn
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-deadline-restore
+cells:
+  - instance/Failed/MigrateTarget/pod.schedulingGated/before
+  - instance/Failed/MigrateTarget/pod.admitted/before
+  - instance/Failed/MigrateTarget/spec.replicasUp/before
+  - instance/Failed/MigrateTarget/pod.uidRotated/before
+  - instance/Failed/MigrateTarget/pod.terminating[target]/before
+  - instance/Failed/MigrateTarget/pod.stuckTerminating/before
+  - instance/Failed/MigrateTarget/timer.forceDelete[overdueSlack]/before
+  - instance/Failed/MigrateTarget/pod.deleted[target]/before
+  - instance/Failed/MigrateTarget/timer.migrationDeadline/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    minReadySeconds: 30
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    unschedulableGrace: 10m
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 10m}
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the availability window elapses, so the Instance promotes on its running revision
+    events:
+      - clock.advance: 1m
+  - tick: 4
+    note: a minute into steady Ready the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - clock.advance: 1m
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 5
+    note: the scheduler finds the surge no node off node-0, so the scheduler hold is recorded on the surge row and both pair deadlines stop
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1}}
+  - tick: 6
+    note: the hold outlasts the configured grace, so the escalation writes the surge row Failed with its Migrate claim kept while the source keeps serving under its own claim
+    events:
+      - clock.advance: 11m
+  - tick: 7
+    note: A new pod takes the same name. The queue gives it a scheduling gate at creation.
+    events:
+      - pod.uidRotated: {pod: {index: 1}}
+      - pod.schedulingGated: {pod: {index: 1}}
+  - tick: 8
+    note: The queue releases the pod. It still needs a node, so the replacement stays Failed.
+    events:
+      - pod.admitted: {pod: {index: 1}}
+  - tick: 9
+    note: The operator requests a second instance. The move still owns the replacement index.
+    events:
+      - spec.replicasUp: {to: 2}
+  - tick: 10
+    note: The admitted pod still has no node. The move keeps its original deadline.
+  - tick: 11
+    note: An external deletion begins while the pod waits for a node.
+    events:
+      - pod.terminating[target]: {pod: {index: 1}}
+  - tick: 12
+    note: The deletion timeout passes. The pod never had a node, so OME leaves its deletion pending.
+    events:
+      - pod.stuckTerminating: {pod: {index: 1}}
+      - timer.forceDelete[overdueSlack]: {slack: 1s}
+  - tick: 13
+    note: The unplaced pod disappears. OME leaves the index empty while the move waits.
+    events:
+      - pod.deleted[target]: {pod: {index: 1}}
+  - tick: 14
+    note: the record's deadline elapses, so the expiry clears the claim from the Failed surge row, closes the record and restores the source to Ready on its running revision
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 15
+    note: The requested replica count includes the released index. OME starts the missing pod on the running revision.

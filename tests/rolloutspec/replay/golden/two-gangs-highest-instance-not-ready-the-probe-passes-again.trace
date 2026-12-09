@@ -1,0 +1,34 @@
+tick=1 note two gangs have served version 1 for two minutes; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the leader pod of gang 1 stops passing its readiness probe while it keeps running, so it leaves the endpoints; a running pod is rebuilt by no restart policy; its row stays Ready and publishes the set as serving nothing
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply pod.containersNotReady[source] pod=svc-a-engine-1-leader-0 now=t+2m5s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-1-leader-0 now=t+2m5s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=3 note twenty seconds on, the readiness switch is put back: the leader pod of gang 1 passes readiness and re-enters rotation
+tick=3 apply clock.advance by=20s now=t+2m25s
+tick=3 apply pod.causeRemoved pod=svc-a-engine-1-leader-0 now=t+2m25s
+tick=3 apply pod.ready[source] pod=svc-a-engine-1-leader-0 now=t+2m25s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-1-leader-0 now=t+2m25s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 pass result=none
+tick=4 note a pass that writes nothing; the other gangs serve version 1 and nothing is held
+tick=4 apply clock.advance by=5s now=t+2m30s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pass result=none

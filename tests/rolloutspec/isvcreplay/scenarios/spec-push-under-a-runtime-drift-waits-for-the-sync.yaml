@@ -1,0 +1,62 @@
+scenario: spec-push-under-a-runtime-drift-waits-for-the-sync
+cells:
+  - revision/Settled/runtime.drifted/before
+  - revision/Settled/runtime.synced[annotation]/before
+  - revision/Settled/replica.targetBumped[spec]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+intentional: >-
+  two engines with the service's own image, rendering a recorded revision of the
+  runtime the service names (spec.runtime.autoSync false). Someone edits the
+  shared runtime, a drift the service does not render. The operator then pushes
+  version 2 of the service's own image: the service's generation moves, but no
+  pass runs while the drift stands, so the projection never carries the push to
+  the replica and no pod moves. Once the operator writes a new
+  ome.io/runtime-sync value the next pass projects version 2, the replica
+  records it, the run opens one pass later and the service rolls.
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1, autoSync: false}
+    components:
+      engine: {replicas: 2, image: registry.example.com/engine:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service that renders a recorded revision of its runtime records no run and an idle group
+  - tick: 2
+    note: the shared runtime is edited; the service renders its recorded revision, so no template moves, and the drift ends the pass before the rollout stages
+    events:
+      - runtime.drifted: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the operator pushes version 2 of the service's own image; the generation moves to 2, but no pass runs while the drift stands, so the projection does not carry the push and the replica keeps version 1
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/engine:v2}
+  - tick: 4
+    note: a resync while the drift stands runs no pass either; the push is still not projected
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: the operator writes a new ome.io/runtime-sync value; the pass runs again and the projection carries version 2 with the new parent generation
+    events:
+      - runtime.synced[annotation]
+  - tick: 6
+    note: the replica records version 2 as its update revision; the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the new-revision pods exist but are not Ready
+    events:
+      - member.surgePodCreated: {component: engine}
+  - tick: 8
+    note: every Instance stands Ready on version 2 and the old pods are gone
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 9
+    note: the replica promotes its current revision; the group reads Idle and the run closes Completed
+    events:
+      - member.converged: {component: engine}

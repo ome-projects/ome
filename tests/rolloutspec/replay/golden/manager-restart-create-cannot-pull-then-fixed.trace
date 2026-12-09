@@ -1,0 +1,49 @@
+tick=1 note the index is planned and no row exists, so the Create pass opens the attempt
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the pod is still booting two minutes on, which is longer than the grace but proves nothing on its own
+tick=2 apply clock.advance by=2m0s now=t+2m0s
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the pull fails on a pod already older than the grace, so the attempt ends on the pass that first reads the reason and version 1 is held after its one allowed attempt
+tick=3 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-default-0 reason=ImagePullBackOff now=t+2m0s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 retryblock target=svc-a-engine-882059bb persist nil→{state=Held attempts=1 reason=ImagePullBackOff}
+tick=3 warn retryHeld target=svc-a-engine-882059bb attempts=1 reason=ImagePullBackOff
+tick=3 row=0 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=3 warn instanceFailed index=0 pod=svc-a-engine-0-default-0 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-882059bb held for retry — fix the image/config and publish a corrected revision
+tick=3 pass result=after:5s
+tick=4 note the manager restarts on the hold and waits 60s for the leader Lease; the new manager's first pass reads the hold back and starts no new attempt
+tick=4 apply ctrl.crash expectations=dropped leaseWait=1m0s now=t+3m0s
+tick=4 hold gate=Held target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb held after 1 failed attempt(s): ImagePullBackOff
+tick=4 pass result=after:5s
+tick=5 note ten minutes later nothing has moved: the hold still waits for the operator
+tick=5 apply clock.advance by=10m0s now=t+13m0s
+tick=5 hold gate=Held target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb held after 1 failed attempt(s): ImagePullBackOff
+tick=5 pass result=after:5s
+tick=6 note the operator corrects the image to version 2; the Instance starts again toward the corrected revision
+tick=6 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+13m0s
+tick=6 row=0 write incarnation=2 phase=Updating runningRevision=nil targetRevision=svc-a-engine-6f8b1e6c readySince=nil op=op#2{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=rebuild after a failed create -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+13m0s lastProgressAt=t+13m0s deadline=t+43m0s} lastFailure={pod=svc-a-engine-0-default-0 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=6 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (rebuild after a failed create -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=6 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the pod that could not pull is gone, so the attempt creates the pod of version 2
+tick=7 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+13m0s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 pod create name=svc-a-engine-0-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the new pod becomes Ready and enters rotation, so the Instance promotes onto version 2
+tick=8 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+13m0s
+tick=8 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+13m0s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=8 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+13m0s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=8 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=8 hold cleared
+tick=8 pass result=requeue

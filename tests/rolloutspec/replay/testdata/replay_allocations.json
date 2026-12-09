@@ -1,0 +1,12 @@
+{
+  "recordedOn": {
+    "date": "2026-11-28",
+    "machine": "linux/amd64, 384 cores, go1.26.7"
+  },
+  "reason": "The fake store resolves a unique resource name from the current scheme. Ordinary writes avoid building a full resource map.",
+  "tolerancePercent": 2,
+  "budgets": {
+    "drain-stale-cache-source-gone": 102530,
+    "eight-engines-repair-during-an-annotation-rollout": 371369
+  }
+}

@@ -309,6 +309,7 @@ func containersUpThenReadyPod(name string, containersAt, readyAt time.Time) *cor
 // window clears it, and a set still inside the window reports the
 // remainder so the caller wakes on it instead of polling.
 //
+// Cells: instance/Create/CreatePods/pod.containersReady[source]/before, instance/Create/CreatePods/pod.ready[source]/before
 // conditionedPod builds a pod in phase carrying the given conditions True,
 // with its one container running.
 func conditionedPod(name string, phase corev1.PodPhase, conds ...corev1.PodConditionType) *corev1.Pod {

@@ -1,0 +1,55 @@
+# A single-pod repair under a force-delete policy whose rebuilt pod is
+# bound to a node that stops reporting before the pod starts: the kubelet
+# never writes a container status, the node reads NotReady, and nothing
+# holds a wait on the row. Until the node has read NotReady for the
+# policy's threshold the repair keeps the pod, as it keeps every pod that
+# may still run. At the threshold the pod never ran a container, so it
+# served nothing and holds no state: the repair removes it with grace zero,
+# says why, and creates the name again on the next pass; the scheduler
+# places it on a live node and the same attempt promotes on it.
+scenario: restart-rebuilt-pod-never-ran-on-a-lost-node-rebuilt-elsewhere
+arrows:
+  - T-ready-restart
+  - T-restart-rebuilt-pod-off-a-lost-node
+  - T-restart-ready
+cells:
+  - instance/Restart/Drain/pod.nodeLost[NodeNotReady]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: the Ready row is steady on its one serving pod
+  - tick: 2
+    note: the pod is deleted out from under the Instance, so the repair opens a Restart and creates the rebuilt pod
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the scheduler binds the rebuilt pod to node-1 and, in the same second, the node reads NotReady; the kubelet there writes nothing, so no container ever runs, and the pod may still start if the kubelet returns inside the threshold, so the repair keeps it
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-1}
+      - pod.nodeLost[NodeNotReady]: {pod: {index: 0}}
+  - tick: 4
+    note: the node has read NotReady for the threshold and the pod never ran a container, so the repair removes it with grace zero and says why
+    events:
+      - timer.forceDelete[nodeUnreachable]: {slack: 1s}
+  - tick: 5
+    note: the name is free, so the same attempt creates the pod again
+  - tick: 6
+    note: the scheduler places the new pod on node-2, it reports Ready and enters rotation, so the Instance promotes on its running revision
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-2}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

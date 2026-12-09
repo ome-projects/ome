@@ -77,6 +77,12 @@ import (
 // outage, permission denied) is returned to the caller so the
 // reconcile retries; transient NotFound on the IR Get is swallowed.
 func AggregateIRStatus(ctx context.Context, c client.Client, reads client.Reader, isvc *v1beta1.InferenceService, componentModes map[v1beta1.ComponentType]constants.DeploymentModeType) error {
+	return AggregateIRStatusAndReport(ctx, c, reads, isvc, componentModes, nil)
+}
+
+// AggregateIRStatusAndReport calls report when a replica status write changes the service's readiness.
+// OME records how long the service took to become Ready. The reporter receives the saved service and its previous Ready condition.
+func AggregateIRStatusAndReport(ctx context.Context, c client.Client, reads client.Reader, isvc *v1beta1.InferenceService, componentModes map[v1beta1.ComponentType]constants.DeploymentModeType, report func(*v1beta1.InferenceService, *knapis.Condition)) error {
 	if reads == nil {
 		reads = c
 	}
@@ -95,7 +101,7 @@ func AggregateIRStatus(ctx context.Context, c client.Client, reads client.Reader
 		if !IsIRManagedComponent(mode) {
 			continue
 		}
-		if err := aggregateOneComponent(ctx, c, reads, isvc, comp); err != nil {
+		if err := aggregateOneComponent(ctx, c, reads, isvc, comp, report); err != nil {
 			return err
 		}
 	}
@@ -111,7 +117,7 @@ func AggregateIRStatus(ctx context.Context, c client.Client, reads client.Reader
 // A replica the cache does not hold is not an error: the next pass reads it
 // once the cache has it. A service gone before or during the write is not an
 // error either: the deletion takes the status with it.
-func aggregateOneComponent(ctx context.Context, c client.Client, reads client.Reader, isvc *v1beta1.InferenceService, component v1beta1.ComponentType) error {
+func aggregateOneComponent(ctx context.Context, c client.Client, reads client.Reader, isvc *v1beta1.InferenceService, component v1beta1.ComponentType, report func(*v1beta1.InferenceService, *knapis.Condition)) error {
 	key := RoleReplicaKey(isvc, component)
 	ir := &v1beta1.InferenceReplica{}
 	if err := c.Get(ctx, key, ir); err != nil {
@@ -130,6 +136,7 @@ func aggregateOneComponent(ctx context.Context, c client.Client, reads client.Re
 	write := roleStatusWrite{
 		component: component,
 		replica:   ir,
+		report:    report,
 		// The pass's copy seeds the carried generation for the paths that
 		// never read the live service; the write settles it on the live read.
 		lifecycle: IRStatusToComponentStatus(ir, isvc.Status.Components[component].Lifecycle),
@@ -138,12 +145,8 @@ func aggregateOneComponent(ctx context.Context, c client.Client, reads client.Re
 	// it is derived once and written on every attempt. The replica's desired
 	// count sizes the serving minimum, so a surge does not raise it.
 	write.ready = status.TopLevelComponentReadyFromLifecycle(component, write.lifecycle, ir.Spec.Lifecycle, ir.Spec.Replicas)
-	flip, err := write.persist(ctx, c, reads, isvc)
-	if err != nil {
+	if err := write.persist(ctx, c, reads, isvc); err != nil {
 		return fmt.Errorf("AggregateIRStatus: persist component=%s status: %w", component, err)
-	}
-	if flip.happened {
-		status.ObserveTimeToReady(isvc, flip.before)
 	}
 	return nil
 }
@@ -152,6 +155,7 @@ func aggregateOneComponent(ctx context.Context, c client.Client, reads client.Re
 // replica it was read from, the lifecycle block and the ready condition to
 // write.
 type roleStatusWrite struct {
+	report            func(*v1beta1.InferenceService, *knapis.Condition)
 	component         v1beta1.ComponentType
 	replica           *v1beta1.InferenceReplica
 	lifecycle         *v1beta1.LifecycleStatus
@@ -159,17 +163,9 @@ type roleStatusWrite struct {
 	keepWaitingReason bool
 }
 
-// readinessFlip says whether a write made the service Ready, and what the
-// aggregate Ready condition on the live service was before that write.
-type readinessFlip struct {
-	happened bool
-	before   *knapis.Condition
-}
-
 // persist uses the live generation on each attempt. It updates the working copy after the live check succeeds.
-func (w *roleStatusWrite) persist(ctx context.Context, c client.Client, reads client.Reader, working *v1beta1.InferenceService) (readinessFlip, error) {
+func (w *roleStatusWrite) persist(ctx context.Context, c client.Client, reads client.Reader, working *v1beta1.InferenceService) error {
 	key := client.ObjectKeyFromObject(working)
-	var flip readinessFlip
 	var published *v1beta1.InferenceServiceStatus
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		fresh := &v1beta1.InferenceService{}
@@ -202,13 +198,13 @@ func (w *roleStatusWrite) persist(ctx context.Context, c client.Client, reads cl
 			return fmt.Errorf("update ISVC status: %w", err)
 		}
 		published = &fresh.Status
-		flip = readinessFlipOf(previousReady, fresh.Status)
+		w.reportReadiness(fresh, previousReady)
 		return nil
 	})
 	if err == nil {
 		w.mirrorOnto(working, published)
 	}
-	return flip, err
+	return err
 }
 
 // While ingress waits for a referenced role, its reason remains valid across individual replica status writes.
@@ -218,6 +214,20 @@ func frontWaitsForRoute(isvc *v1beta1.InferenceService) bool {
 	}
 	route := isvc.Status.GetCondition(v1beta1.IngressReady)
 	return route != nil && route.IsFalse() && sameReadiness(isvc.Status.GetCondition(knapis.ConditionReady), route)
+}
+
+// Only the successful write knows whether this component changed the live service's readiness.
+func (w *roleStatusWrite) reportReadiness(saved *v1beta1.InferenceService, before *knapis.Condition) {
+	ready := status.IsReadyTrue(saved.Status)
+	if ready == before.IsTrue() {
+		return
+	}
+	if ready {
+		status.ObserveTimeToReady(saved, before)
+	}
+	if w.report != nil {
+		w.report(saved, before)
+	}
 }
 
 // mirrorOnto copies the replica summary onto the service that this pass is updating.
@@ -478,17 +488,6 @@ func sameReadyInputs(a, b *v1beta1.InferenceServiceStatus) bool {
 func sameConditionValue(a, b knapis.Condition) bool {
 	a.LastTransitionTime = b.LastTransitionTime
 	return a == b
-}
-
-// readinessFlipOf reads whether a committed write took the service from not
-// Ready to Ready. The baseline is the live status the write replaced, never
-// the pass's copy: the reconciler's own flush writes readiness too, and a
-// stale baseline would count one path's transition for the other.
-func readinessFlipOf(prev *knapis.Condition, after v1beta1.InferenceServiceStatus) readinessFlip {
-	return readinessFlip{
-		happened: status.IsReadyTrue(after) && (prev == nil || prev.Status != v1.ConditionTrue),
-		before:   prev,
-	}
 }
 
 // IRStatusToComponentStatus projects the IR.Status fields onto a

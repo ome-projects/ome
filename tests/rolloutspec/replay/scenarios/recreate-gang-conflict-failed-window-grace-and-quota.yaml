@@ -1,0 +1,87 @@
+# A gang's recreate was ended by the PodGroup ownership check: its PodGroup is
+# controlled by another owner, so the row rests at Failed with its Drain
+# kept and no pass re-runs it. The ended attempt's leader then binds and
+# reports Ready, the availability window elapses, the leader runs without
+# readiness past the grace, and a quota refusal is staged for a create: no
+# clock runs on the row, no promote waits on the ended attempt, and no
+# create is issued for the refusal to land on.
+scenario: recreate-gang-conflict-failed-window-grace-and-quota
+arrows:
+  - T-ready-recreate
+cells:
+  - instance/Failed/Drain/pod.ready[source]/before
+  - instance/Failed/Drain/timer.minReady/before
+  - instance/Failed/Drain/pod.runningNotReady[source]/before
+  - instance/Failed/Drain/api.quotaDenied/before
+intentional: >-
+  a recreate the PodGroup ownership check ended stays Failed with its operation kept:
+  nothing this controller does frees a name another controller holds, so no
+  pass re-runs it at the revision it was pointed at; it resumes through a revision
+  other than the attempt's own or the reset annotation
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    containerName: ome-container
+    minReadySeconds: 30
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members are bound to node-0 and report Ready, and the leader enters rotation, and the promote waits on the availability window
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the availability window elapses, so the Instance promotes as one
+    events:
+      - clock.advance: 1m
+  - tick: 4
+    note: the pod template changes and the strategy rebuilds the gang in place of surging, so Phase A takes the serving gates down
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the leader leaves rotation, so Phase A deletes both members
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: both members are gone, so Phase B rebuilds the gang at the bumped incarnation behind its existing PodGroup
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 7
+    note: the group's controller reference is rewritten to another owner, which is a name this controller may not write, so the PodGroup ownership check writes the Instance Failed with the recreate kept
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 8
+    note: the ended attempt's leader is bound and reports Ready; nothing reads it on a row no pass re-drives
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-1}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+  - tick: 9
+    note: the availability window elapses on the Ready leader; no promote waits on an ended attempt, so nothing is written
+    events:
+      - timer.minReady: {slack: 1s}
+  - tick: 10
+    note: the leader runs without readiness past the grace; no clock runs on a Failed row, so nothing is written
+    events:
+      - pod.runningNotReady[source]: {pod: {index: 0, runner: leader}, slack: 1s}
+  - tick: 11
+    note: a quota refusal is armed for the next create; a row no pass re-drives issues none, so the refusal is consumed by nobody
+    events:
+      - api.quotaDenied: {}
+  - tick: 12
+    note: a further pass with nothing new writes nothing

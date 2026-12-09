@@ -1,0 +1,84 @@
+# Eight single-pod Instances roll under RecreatePod at maxUnavailable 10
+# percent with restart policy None. A canary step projects a partition of 7:
+# Instances 0 to 6 stay on version 1 while Instance 7 runs version 2. Held
+# Instance 2's pod is deleted. Under None the Create pass rebuilds it, on
+# version 1 since the step holds it there, but the cluster has no room: the
+# pod waits for placement until the placement grace ends the attempt, Failed
+# with no operation and counted on no record, since the environment caused
+# it. When the pod is placed and runs, the Create pass writes its serving
+# gate and, once the kubelet folds the gate into Ready, returns the Instance
+# to Ready on version 1: the step's stable side serves whole again, and the
+# roll takes the Instance only when the step releases it.
+scenario: held-instance-rebuild-unplaceable-past-the-grace-serves-again-when-placed
+arrows:
+  - T-failed-held-reproved
+cells:
+  - instance/Create/CreatePods/pod.unschedulable[source]/before
+  - instance/Failed/pod.scheduled[source]/before
+  - instance/Failed/pod.containersReady[source]/before
+  - instance/Failed/pod.ready[source]/boundary@T-failed-held-reproved
+initial:
+  spec:
+    replicas: 8
+    strategy: RecreatePod
+    maxUnavailable: "10%"
+    canaryPartition: 7
+    restartPolicy: None
+    image: registry.example.com/runtime:v2
+    containerName: ome-container
+    instanceReadyTimeout: 2h
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  currentRevision: registry.example.com/runtime:v1
+  rows:
+    - {index: 0, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: registry.example.com/runtime:v2, readySince: 0s}
+  pods:
+    - {index: 0, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 4, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 5, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 6, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-7}
+timeline:
+  - tick: 1
+    note: the step serves with seven Instances on version 1 and one on version 2; the partition holds the seven and nothing moves
+  - tick: 2
+    note: held Instance 2's pod is deleted; under restart policy None the Create pass rebuilds it, on version 1 because the step holds the Instance there
+    events:
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 3
+    note: the cluster has no room, so the scheduler refuses the rebuilt pod; the attempt records when it started waiting for placement
+    events:
+      - pod.unschedulable[source]: {pod: {index: 2}}
+  - tick: 4
+    note: the placement grace runs out with the pod still unplaced; the escalation ends the attempt, Failed with no operation, and the failure, the environment's, counts on no retry record
+    events:
+      - clock.advance: 15m1s
+  - tick: 5
+    note: room comes back, the pod is placed and its containers come up; the held Instance's whole set runs version 1 again, so the Create pass writes the serving gate on the pod and leaves the row Failed for the kubelet to fold the gate into Ready
+    events:
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.containersReady[source]: {pod: {index: 2}}
+  - tick: 6
+    note: the pod reports Ready and enters rotation, so the Instance returns to Ready on version 1, the revision the step holds it on
+    events:
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 7
+    note: a further pass moves nothing; the step still holds the Instance on version 1
+  - tick: 8
+    note: the step releases its hold, so the roll takes Instance 0 first, one Instance at a time, and the recovered Instance 2 waits its turn like any other
+    events:
+      - spec.partition: {to: 0, canary: true}

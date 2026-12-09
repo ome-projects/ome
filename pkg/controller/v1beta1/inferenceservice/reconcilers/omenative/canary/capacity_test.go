@@ -161,6 +161,7 @@ func expectFinalStepCutover(t *testing.T, isvc *v1beta1.InferenceService, deps D
 // replica publishes its row is not capacity yet. The pass does not wait on a
 // pod event that already came: it comes back at the step cadence, and the
 // replica's row write re-enqueues the service sooner than that.
+// Cells: canary/Staging/capacity.reached[primary]/before
 func TestDispatch_RowsOnePassBehindReadyPodsWakeAtTheStepCadence(t *testing.T) {
 	ns, name := "default", "rows-behind"
 	n4 := 4
@@ -222,6 +223,7 @@ func TestDispatch_RowsOnePassBehindReadyPodsWakeAtTheStepCadence(t *testing.T) {
 // and the final traffic write lands, however long the capacity wait ran
 // before the fleet finished rolling. A capacity timeout is a verdict on
 // capacity that never arrived, never on capacity that is serving.
+// Cells: canary/Staging/Final/capacity.reached[primary]/before
 func TestDispatch_FullyRolledReplicaCutsOverAtTheFinalStep(t *testing.T) {
 	isvc, deps := freshStartFinalStep(t, "again", 0)
 	expectFinalStepCutover(t, isvc, deps)
@@ -231,6 +233,7 @@ func TestDispatch_FullyRolledReplicaCutsOverAtTheFinalStep(t *testing.T) {
 // every Instance serving on the canary revision, a pod view that has not yet
 // folded the last surge pods' readiness gates neither holds the step nor
 // spends the capacity budget on capacity that is already serving.
+// Cells: canary/Staging/Final/capacity.reached[primary]/before, canary/Staging/Final/timer.readyTimeout[clocked]/before
 func TestDispatch_FinalStepCountsServingInstancesOverALaggingPodView(t *testing.T) {
 	isvc, deps := freshStartFinalStep(t, "again-lag", 2)
 	expectFinalStepCutover(t, isvc, deps)
@@ -273,6 +276,7 @@ func expectFinishedUnitUntouched(t *testing.T, isvc *v1beta1.InferenceService, o
 // A negative step written by hand into a finished unit's record is read back
 // as the done sentinel on the next pass: nothing re-runs, the stable identity
 // stays dropped and the pass asks for nothing more.
+// Cells: canary/Done/record.legacy[negativeStep]/before
 func TestDispatch_FinishedUnitReadsANegativeStepBackAsTheSentinel(t *testing.T) {
 	isvc, deps := finishedUnit(t, "again-neg")
 	rollout.CanaryStatusFor(&isvc.Status, v1beta1.EngineComponent).CurrentStep = -1
@@ -286,6 +290,7 @@ func TestDispatch_FinishedUnitReadsANegativeStepBackAsTheSentinel(t *testing.T) 
 // A stable identity equal to the canary hash written by hand into a finished
 // unit's record is dropped again on the next pass, with no second completion:
 // the record reads finished and the pass asks for nothing more.
+// Cells: canary/Done/record.legacy[stableEqualsCanary]/before
 func TestDispatch_FinishedUnitDropsAWrittenStableIdentity(t *testing.T) {
 	isvc, deps := finishedUnit(t, "again-ident")
 	rollout.CanaryStatusFor(&isvc.Status, v1beta1.EngineComponent).StableRevisionHash = "fixed"

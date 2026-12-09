@@ -1,0 +1,68 @@
+tick=1 note The three pods have served version 1 for 45 s, longer than the window of 30 s. Nothing rolls.
+tick=1 apply clock.advance by=45s now=t+45s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note 5 s later the operator scales the Component from 3 to 4. The engine adds Instance 3 and creates the version 1 pod of Instance 3.
+tick=2 apply clock.advance by=5s now=t+50s
+tick=2 apply spec.replicasUp replicas=4 generation=1 now=t+50s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 row=3 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+50s lastProgressAt=t+50s deadline=t+30m50s} precondition=ok
+tick=2 event Normal InstanceCreated OMENative component=engine instance=3 materialized; 1 pod(s) requested
+tick=2 pod create name=svc-a-engine-3-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note 1 s later the scheduler binds the version 1 pod of Instance 3 to a node. The engine writes nothing.
+tick=3 apply clock.advance by=1s now=t+51s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-3-default-0 node=node-6 now=t+51s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note 14 s later the containers of the version 1 pod of Instance 3 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 1 pod of Instance 3.
+tick=4 apply clock.advance by=14s now=t+1m5s
+tick=4 apply pod.containersReady[source] pod=svc-a-engine-3-default-0 now=t+1m5s
+tick=4 hold cleared
+tick=4 pod status-patch name=svc-a-engine-3-default-0 serving=absent→True
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note 1 s later the version 1 pod of Instance 3 reports Ready and enters the endpoints. The engine writes nothing: the row waits until the pod has been Ready for 30 s.
+tick=5 apply clock.advance by=1s now=t+1m6s
+tick=5 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+1m6s
+tick=5 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+1m6s
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 pass result=after:30s
+tick=6 note 29 s later the engine passes again, 29 s after the version 1 pod of Instance 3 reported Ready. The engine writes nothing: the pod is 1 s short of the 30 s it needs.
+tick=6 apply clock.advance by=29s now=t+1m35s
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 pass result=after:1s
+tick=7 note 1 s later the engine passes again, 30 s after the version 1 pod of Instance 3 reported Ready. The pod has been Ready for 30 s, so the row of Instance 3 reads Ready and the engine records InstanceReady. The scale is complete at 4.
+tick=7 apply clock.advance by=1s now=t+1m36s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+1m36s op=nil precondition=ok
+tick=7 event Normal InstanceReady OMENative component=engine instance=3 is Ready (1 pod(s) serving)
+tick=7 pass result=none
+tick=8 note 5 s later a last pass changes nothing.
+tick=8 apply clock.advance by=5s now=t+1m41s
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 row=3 write no-op precondition=no-change
+tick=8 pass result=none

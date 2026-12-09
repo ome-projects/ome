@@ -1,0 +1,145 @@
+# The source loses readiness and recovers while the replacement waits for a node.
+# The replacement then lands and serves briefly. It loses readiness before OME can drain the source.
+scenario: migrate-target-grace-failed-pod-observations
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-failedmigratetarget-placed
+  - T-migratetarget-expired
+  - T-migrate-deadline-restore
+  - T-delete-done
+cells:
+  - instance/Failed/MigrateTarget/ctrl.resync/before
+  - instance/Failed/MigrateTarget/pod.scheduled[source]/before
+  - instance/Failed/MigrateTarget/pod.containersReady[source]/before
+  - instance/Failed/MigrateTarget/endpoint.rotationOut[source]/before
+  - instance/Failed/MigrateTarget/pod.servingOff[source]/before
+  - instance/Failed/MigrateTarget/pod.containersNotReady[source]/before
+  - instance/Failed/MigrateTarget/pod.containerRestart/before
+  - instance/Failed/MigrateTarget/pod.servingOn[source]/before
+  - instance/Failed/MigrateTarget/endpoint.rotationIn[source]/before
+  - instance/Failed/MigrateTarget/pod.scheduled[target]/before
+  - instance/Migrate/SurgeTarget/pod.containersReady[target]/before
+  - instance/Migrate/SurgeTarget/pod.ready[target]/before
+  - instance/Migrate/SurgeTarget/pod.servingOn[target]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationIn[target]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationOut[target]/before
+  - instance/Migrate/SurgeTarget/pod.servingOff[target]/before
+  - instance/Migrate/SurgeTarget/pod.containersNotReady[target]/before
+  - instance/Migrate/SurgeTarget/pod.runningNotReady[target]/before
+  - instance/Migrate/SurgeTarget/pod.containerRestart/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    minReadySeconds: 30
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    unschedulableGrace: 10m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the availability window elapses, so the Instance promotes on its running revision
+    events:
+      - clock.advance: 1m
+  - tick: 4
+    note: a minute into steady Ready the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - clock.advance: 1m
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 5
+    note: the scheduler finds the surge no node off node-0, so the scheduler hold is recorded on the surge row and both pair deadlines stop
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1}}
+  - tick: 6
+    note: the hold outlasts the configured grace, so the escalation writes the surge row Failed with its Migrate claim kept while the source keeps serving under its own claim
+    events:
+      - clock.advance: 11m
+  - tick: 7
+    note: The replacement still has no node. Its status stays Failed and the move stays open.
+  - tick: 8
+    note: the source's binding and container readiness are observed again, which gate no step of the migration
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.containersReady[source]: {pod: {index: 0}}
+  - tick: 9
+    note: The source loses container readiness, stops serving and leaves rotation. The unplaced replacement stays Failed.
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - pod.servingOff[source]: {pod: {index: 0}}
+      - pod.containersNotReady[source]: {pod: {index: 0}}
+  - tick: 10
+    note: The source container restarts. The source is still migrating, so the restart leaves the move open.
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 11
+    note: The source's serving gate becomes True and it re-enters rotation. The replacement is still waiting for a node.
+    events:
+      - pod.containersReady[source]: {pod: {index: 0}}
+      - pod.servingOn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 12
+    note: The replacement gets a node. OME restores Creating and preserves the operation and placement failure.
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+  - tick: 13
+    note: The replacement reports ContainersReady. OME enables the serving gate and restarts both instance deadlines.
+    events:
+      - pod.containersReady[target]: {pod: {index: 1}}
+  - tick: 14
+    note: The replacement reports Ready with its serving gate enabled.
+    events:
+      - pod.ready[target]: {pod: {index: 1}}
+      - pod.servingOn[target]: {pod: {index: 1}}
+  - tick: 15
+    note: The replacement enters rotation. OME waits for its availability window.
+    events:
+      - endpoint.rotationIn[target]: {pod: {index: 1}}
+  - tick: 16
+    note: OME publishes the replacement as available after a minute in rotation.
+    events:
+      - clock.advance: 1m
+  - tick: 17
+    note: The replacement leaves rotation before OME acts on availability. OME enables its serving gate again.
+    events:
+      - endpoint.rotationOut[target]: {pod: {index: 1}}
+      - pod.servingOff[target]: {pod: {index: 1}}
+  - tick: 18
+    note: The replacement loses container readiness while it keeps running. OME waits for it to recover.
+    events:
+      - pod.containersNotReady[target]: {pod: {index: 1}}
+  - tick: 19
+    note: After two minutes the pod still runs without readiness. OME waits under the move's original deadline.
+    events:
+      - clock.advance: 2m
+  - tick: 20
+    note: The replacement container restarts while the move is open.
+    events:
+      - pod.containerRestart: {pod: {index: 1}, message: Error}
+  - tick: 21
+    note: The move expires. OME releases the replacement index, keeps its status and restores the source to Ready.
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 22
+    note: the released index is beyond the desired set, so the scale-down pipeline commits Phase Deleting on it
+  - tick: 23
+    note: OME clears the pod's serving gate and deletes it after finding no routed endpoint.
+  - tick: 24
+    note: the surge pod is gone, so its row is removed with it
+    events:
+      - pod.deleted[source]: {pod: {index: 1}}

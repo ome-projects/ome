@@ -1,0 +1,69 @@
+# A short admission outage, opened and closed between two passes, staged
+# against a migration surge row left Creating with no operation. The row
+# issues no create, so the outage is met by nobody: the wave's Delete
+# write lands on the leftover index as it would without it, and the
+# restore changes nothing either.
+scenario: idle-creating-admission-unreachable-then-restored
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-deadline-restore
+  - T-migratetarget-expired
+  - T-creating-reap
+  - T-delete-done
+cells:
+  - instance/Creating/api.admissionUnavailable/before
+  - instance/Creating/api.admissionRestored/before
+intentional: >-
+  a move expires with its surge pod never Ready, which leaves the surge row
+  Creating with no operation; the apiserver then stops reaching the pod
+  admission webhook and reaches it again before the next pass: the row
+  issues no create, so nothing is refused, the wave's delete of the leftover
+  pod is not an admission write and goes through, and the row is removed
+  once the pod is gone; the source Instance keeps serving on version 1
+  throughout
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the surge pod is bound and comes up on its node while the migration waits on its promote
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.containersReady[target]: {pod: {index: 1}}
+  - tick: 5
+    note: the record's deadline elapses with the source healthy, so expiry restores the source and releases the surge, whose row is left Creating with no operation beyond the desired set
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 6
+    note: the apiserver stops reaching the pod admission webhook and reaches it again before the next pass; the row issues no create, so nothing is refused, and the wave writes its Delete on the leftover index as it would without the outage
+    events:
+      - api.admissionUnavailable: {}
+      - api.admissionRestored: {}
+  - tick: 7
+    note: the wave's delete of the leftover pod is not an admission write and goes through
+  - tick: 8
+    note: the leftover pod is gone, so the wave removes the row
+    events:
+      - pod.deleted[source]: {pod: {index: 1}}

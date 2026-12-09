@@ -1,0 +1,424 @@
+scenario: gen-node-faults-twenty-four-recreate-first-bound-pod-lost
+cells:
+  - instance/Ready/pod.nodeLost[NodeGone]/before
+  - instance/Ready/spec.revision/before
+  - instance/Update/Drain/pod.nodeLost[NodeGone]/before
+intentional: >-
+  The operator updates 24 engines and lets the rollout take 3 out of service at a time.
+  A version 2 pod binds to the node that disappears. It goes with 8 serving version 1 pods.
+  OME frees the lost pods' names and finishes the update on live nodes.
+initial:
+  spec:
+    replicas: 24
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "10%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 16, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 17, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 18, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 19, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 20, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 21, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 22, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 23, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 4, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 5, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 6, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-7}
+    - {index: 8, ready: true, serving: true, routed: true, node: node-8}
+    - {index: 9, ready: true, serving: true, routed: true, node: node-9}
+    - {index: 10, ready: true, serving: true, routed: true, node: node-10}
+    - {index: 11, ready: true, serving: true, routed: true, node: node-11}
+    - {index: 12, ready: true, serving: true, routed: true, node: node-12}
+    - {index: 13, ready: true, serving: true, routed: true, node: node-13}
+    - {index: 14, ready: true, serving: true, routed: true, node: node-14}
+    - {index: 15, ready: true, serving: true, routed: true, node: node-15}
+    - {index: 16, ready: true, serving: true, routed: true, node: node-lost}
+    - {index: 17, ready: true, serving: true, routed: true, node: node-lost}
+    - {index: 18, ready: true, serving: true, routed: true, node: node-lost}
+    - {index: 19, ready: true, serving: true, routed: true, node: node-lost}
+    - {index: 20, ready: true, serving: true, routed: true, node: node-lost}
+    - {index: 21, ready: true, serving: true, routed: true, node: node-lost}
+    - {index: 22, ready: true, serving: true, routed: true, node: node-lost}
+    - {index: 23, ready: true, serving: true, routed: true, node: node-lost}
+timeline:
+  - tick: 1
+    note: 24 engine Instances serve version 1.
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: The operator pushes version 2.
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: The endpoints leave rotation for Instances 0, 1, 2.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 4
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: The terminating pods disappear for Instances 0, 1, 2.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 6
+    note: The scheduler binds pods for Instances 0, 1, 2.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-lost}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-r1}
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-r2}
+  - tick: 7
+    note: The Node disappears while its pods are still bound for Instance 23.
+    events:
+      - clock.advance: 5s
+      - pod.nodeLost[NodeGone]: {pod: {index: 23}}
+  - tick: 8
+    note: The scheduler binds pods for Instance 0.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-r0}
+  - tick: 9
+    note: The scheduler binds pods for Instances 16, 17, 18, 19, 20, 21, 22, 23.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 16}, message: node-r16}
+      - pod.scheduled[source]: {pod: {index: 17}, message: node-r17}
+      - pod.scheduled[source]: {pod: {index: 18}, message: node-r18}
+      - pod.scheduled[source]: {pod: {index: 19}, message: node-r19}
+      - pod.scheduled[source]: {pod: {index: 20}, message: node-r20}
+      - pod.scheduled[source]: {pod: {index: 21}, message: node-r21}
+      - pod.scheduled[source]: {pod: {index: 22}, message: node-r22}
+      - pod.scheduled[source]: {pod: {index: 23}, message: node-r23}
+  - tick: 10
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: The kubelets report Ready for Instances 1, 2. The endpoints enter rotation for Instances 1, 2.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 12
+    note: The kubelets report Ready for Instance 0. The endpoints enter rotation for Instance 0.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 13
+    note: The kubelets report Ready for Instances 16, 17, 18, 19, 20, 21, 22, 23. The endpoints enter rotation for Instances 16, 17, 18, 19, 20, 21, 22, 23.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 16}}
+      - endpoint.rotationIn[source]: {pod: {index: 16}}
+      - pod.ready[source]: {pod: {index: 17}}
+      - endpoint.rotationIn[source]: {pod: {index: 17}}
+      - pod.ready[source]: {pod: {index: 18}}
+      - endpoint.rotationIn[source]: {pod: {index: 18}}
+      - pod.ready[source]: {pod: {index: 19}}
+      - endpoint.rotationIn[source]: {pod: {index: 19}}
+      - pod.ready[source]: {pod: {index: 20}}
+      - endpoint.rotationIn[source]: {pod: {index: 20}}
+      - pod.ready[source]: {pod: {index: 21}}
+      - endpoint.rotationIn[source]: {pod: {index: 21}}
+      - pod.ready[source]: {pod: {index: 22}}
+      - endpoint.rotationIn[source]: {pod: {index: 22}}
+      - pod.ready[source]: {pod: {index: 23}}
+      - endpoint.rotationIn[source]: {pod: {index: 23}}
+  - tick: 14
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: The endpoints leave rotation for Instances 3, 4, 5.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 16
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: The terminating pods disappear for Instances 3, 4, 5.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+      - pod.deleted[source]: {pod: {index: 4}}
+      - pod.deleted[source]: {pod: {index: 5}}
+  - tick: 18
+    note: The scheduler binds pods for Instances 3, 4, 5.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-r3}
+      - pod.scheduled[source]: {pod: {index: 4}, message: node-r4}
+      - pod.scheduled[source]: {pod: {index: 5}, message: node-r5}
+  - tick: 19
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    note: The kubelets report Ready for Instances 3, 4, 5. The endpoints enter rotation for Instances 3, 4, 5.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 23
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: The endpoints leave rotation for Instances 6, 7, 8.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+      - endpoint.rotationOut[source]: {pod: {index: 8}}
+  - tick: 25
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 26
+    note: The terminating pods disappear for Instances 6, 7, 8.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6}}
+      - pod.deleted[source]: {pod: {index: 7}}
+      - pod.deleted[source]: {pod: {index: 8}}
+  - tick: 27
+    note: The scheduler binds pods for Instances 6, 7, 8.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 6}, message: node-r6}
+      - pod.scheduled[source]: {pod: {index: 7}, message: node-r7}
+      - pod.scheduled[source]: {pod: {index: 8}, message: node-r8}
+  - tick: 28
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 29
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 30
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 31
+    note: The kubelets report Ready for Instances 6, 7, 8. The endpoints enter rotation for Instances 6, 7, 8.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+      - pod.ready[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+      - pod.ready[source]: {pod: {index: 8}}
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+  - tick: 32
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 33
+    note: The endpoints leave rotation for Instances 9, 10, 11.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 9}}
+      - endpoint.rotationOut[source]: {pod: {index: 10}}
+      - endpoint.rotationOut[source]: {pod: {index: 11}}
+  - tick: 34
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 35
+    note: The terminating pods disappear for Instances 9, 10, 11.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 9}}
+      - pod.deleted[source]: {pod: {index: 10}}
+      - pod.deleted[source]: {pod: {index: 11}}
+  - tick: 36
+    note: The scheduler binds pods for Instances 9, 10, 11.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 9}, message: node-r9}
+      - pod.scheduled[source]: {pod: {index: 10}, message: node-r10}
+      - pod.scheduled[source]: {pod: {index: 11}, message: node-r11}
+  - tick: 37
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 38
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 39
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 40
+    note: The kubelets report Ready for Instances 9, 10, 11. The endpoints enter rotation for Instances 9, 10, 11.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 9}}
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+      - pod.ready[source]: {pod: {index: 10}}
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+      - pod.ready[source]: {pod: {index: 11}}
+      - endpoint.rotationIn[source]: {pod: {index: 11}}
+  - tick: 41
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 42
+    note: The endpoints leave rotation for Instances 12, 13, 14.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 12}}
+      - endpoint.rotationOut[source]: {pod: {index: 13}}
+      - endpoint.rotationOut[source]: {pod: {index: 14}}
+  - tick: 43
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 44
+    note: The terminating pods disappear for Instances 12, 13, 14.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 12}}
+      - pod.deleted[source]: {pod: {index: 13}}
+      - pod.deleted[source]: {pod: {index: 14}}
+  - tick: 45
+    note: The scheduler binds pods for Instances 12, 13, 14.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 12}, message: node-r12}
+      - pod.scheduled[source]: {pod: {index: 13}, message: node-r13}
+      - pod.scheduled[source]: {pod: {index: 14}, message: node-r14}
+  - tick: 46
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 47
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 48
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 49
+    note: The kubelets report Ready for Instances 12, 13, 14. The endpoints enter rotation for Instances 12, 13, 14.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 12}}
+      - endpoint.rotationIn[source]: {pod: {index: 12}}
+      - pod.ready[source]: {pod: {index: 13}}
+      - endpoint.rotationIn[source]: {pod: {index: 13}}
+      - pod.ready[source]: {pod: {index: 14}}
+      - endpoint.rotationIn[source]: {pod: {index: 14}}
+  - tick: 50
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 51
+    note: The endpoints leave rotation for Instance 15.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 15}}
+  - tick: 52
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 53
+    note: The terminating pods disappear for Instance 15.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 15}}
+  - tick: 54
+    note: The scheduler binds pods for Instance 15.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 15}, message: node-r15}
+  - tick: 55
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 56
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 57
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 58
+    note: The kubelets report Ready for Instance 15. The endpoints enter rotation for Instance 15.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 15}}
+      - endpoint.rotationIn[source]: {pod: {index: 15}}
+  - tick: 59
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s
+  - tick: 60
+    note: OME reads the current pods again.
+    events:
+      - clock.advance: 5s

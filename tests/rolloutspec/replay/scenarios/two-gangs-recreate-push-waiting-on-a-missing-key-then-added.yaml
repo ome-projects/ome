@@ -1,0 +1,101 @@
+scenario: two-gangs-recreate-push-waiting-on-a-missing-key-then-added
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/pod.waiting[CreateContainerConfigError]/before
+intentional: >-
+  two gangs of a leader and a worker serve version 1 under RecreatePod with
+  maxUnavailable 1 and restart policy None; version 2 is pushed and points the
+  runner at a ConfigMap key the ConfigMap lacks, so the pushed revision's
+  first pod waits in CreateContainerConfigError from its creation; the roll
+  drains gang 0 and rebuilds it on version 2, so gang 0 serves nothing from
+  the drain on; twenty seconds after the wait showed the key is added and the
+  kubelet's own retry starts the runner, inside the grace a pod gets to come
+  up, so no attempt ends and no row reads Failed; the roll lands version 2 on
+  every gang within its budget with no hold behind it, 1 Instances serve
+  throughout, no repair runs and nothing surges above the count
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "two gangs have served version 1 for two minutes; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed and points the runner at a ConfigMap key the ConfigMap lacks; the roll takes gang 0 first: its set leaves the serving gate"
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the leader of gang 0 leaves rotation, so its set is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "the old set is gone, so gang 0 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: "both members' runners wait in CreateContainerConfigError from their creation; gang 0 serves nothing and gang 1 serves version 1"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 0, runner: leader}, message: "couldn't find key value in ConfigMap"}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 0, runner: worker}, message: "couldn't find key value in ConfigMap"}
+  - tick: 6
+    note: "twenty seconds after the wait showed, the key is added and the kubelet's retry starts both runners, which come up inside the grace, so no attempt ends: gang 0 reports Ready, its leader enters rotation and the gang promotes onto version 2"
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 7
+    note: "with the published counters caught up, the budget admits gang 1, so its set leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "the leader of gang 1 leaves rotation, so its set is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 9
+    note: "the old set of gang 1 is gone, so it is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 10
+    note: "the rebuilt set of gang 1 reports Ready and enters rotation, so gang 1 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 11
+    note: "a quiet pass: every gang serves version 2; nothing is held and no row is mid-operation"
+    events:
+      - clock.advance: 5s

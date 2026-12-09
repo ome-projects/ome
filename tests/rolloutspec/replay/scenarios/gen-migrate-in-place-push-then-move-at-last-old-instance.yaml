@@ -1,0 +1,167 @@
+# Four single-pod Instances serve version 1. Version 2 is pushed and the
+# roll takes the Instances in place one at a time. When Instance 3 is the last
+# one still on version 1 and its own step is in flight, the operator asks
+# it off its node: the request is declined without ownership until the
+# Instance is steady again, so the record stays Accepted. The roll
+# completes on Instance 3, the move is then admitted, surges its
+# replacement at a free index on version 2 and runs to its end: every
+# Instance ends on version 2 with one move recorded and nothing held. The roll
+# runs under a rolling group, whose drain budget of a quarter of the count
+# admits one Instance at a time.
+scenario: gen-migrate-in-place-push-then-move-at-last-old-instance
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migratetarget-promote
+  - T-migrate-complete
+  - T-ready-inplace
+  - T-inplace-ready
+cells:
+  - instance/Update/InPlace/spec.migrateRequest/before
+  - instance/Migrate/CreateSurge/endpoint.rotationIn[target]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationIn[target]/before
+  - instance/Migrate/CreateSurge/endpoint.rotationOut[source]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationOut[source]/before
+  - instance/Migrate/CreateSurge/pod.deleted[source]/boundary@T-migrate-complete
+  - instance/Migrate/SurgeTarget/pod.deleted[source]/boundary@T-migratetarget-promote
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+  - instance/Update/InPlace/endpoint.rotationOut[source]/before
+  - instance/Update/InPlace/pod.ready[source]/before
+initial:
+  spec:
+    replicas: 4
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "25%"
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, node: node-0, ready: true, serving: true, routed: true}
+    - {index: 1, node: node-1, ready: true, serving: true, routed: true}
+    - {index: 2, node: node-2, ready: true, serving: true, routed: true}
+    - {index: 3, node: node-3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all four Instances serve version 1; nothing moves and nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the budget admits Instance 0, whose patch opens in place and whose pod leaves the serving gate, and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: v2}}
+  - tick: 3
+    note: the pod of Instance 0 leaves rotation and reports Ready, so the annotation patch lands on it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 4
+    note: the pod of Instance 0 is annotated and serving again, so Instance 0 promotes onto version 2 and its update completes
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: the pod of Instance 0 reports Ready while its endpoint is still out of rotation, so the budget holds the next patch
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the endpoint of Instance 0 follows its pod back into rotation on version 2; the budget frees and the patch of Instance 1 opens, so its pod leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the pod of Instance 1 leaves rotation and reports Ready, so the annotation patch lands on it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 8
+    note: the pod of Instance 1 is annotated and serving again, so Instance 1 promotes onto version 2 and its update completes
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the pod of Instance 1 reports Ready while its endpoint is still out of rotation, so the budget holds the next patch
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 10
+    note: the endpoint of Instance 1 follows its pod back into rotation on version 2; the budget frees and the patch of Instance 2 opens, so its pod leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 11
+    note: the pod of Instance 2 leaves rotation and reports Ready, so the annotation patch lands on it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - pod.ready[source]: {pod: {index: 2}}
+  - tick: 12
+    note: the pod of Instance 2 is annotated and serving again, so Instance 2 promotes onto version 2 and its update completes
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: the pod of Instance 2 reports Ready while its endpoint is still out of rotation, so the budget holds the next patch
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+  - tick: 14
+    note: the endpoint of Instance 2 follows its pod back into rotation on version 2; the budget frees and the patch of Instance 3, the last one on version 1, opens, so its pod leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 15
+    note: "the operator asks Instance 3 off node-3 as its pod leaves rotation and reports Ready: the request is declined without ownership while the patch is in flight, so the record stays Accepted; the annotation patch lands on the pod"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+      - pod.ready[source]: {pod: {index: 3}}
+      - spec.migrateRequest: {instance: 3, fromNode: node-3, reason: NodeDrain}
+  - tick: 16
+    note: the pod of Instance 3 is annotated and serving again, so Instance 3 promotes onto version 2 and its update completes
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: Engine 3 reports Ready. OME creates its version 2 copy at index 4.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+  - tick: 18
+    note: Engine 3 returns to rotation while its copy waits for a node.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 19
+    note: the replacement is bound off the node it left, reports Ready and enters rotation; the pass writes its serving gate and waits for the publication to count it available
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 4}, message: node-4}
+      - pod.ready[target]: {pod: {index: 4}}
+      - endpoint.rotationIn[target]: {pod: {index: 4}}
+  - tick: 20
+    note: the pass reads the replacement available, so the record advances to Draining and the source leaves the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: the source leaves rotation, so the drain has converged and the source is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 22
+    note: the source is gone, so the Instance is promoted Ready at index 4 on version 2, the source row is removed and the move closes Completed
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 23
+    note: a quiet pass; every Instance serves version 2, the one move stays Completed and nothing is held
+    events:
+      - clock.advance: 5s

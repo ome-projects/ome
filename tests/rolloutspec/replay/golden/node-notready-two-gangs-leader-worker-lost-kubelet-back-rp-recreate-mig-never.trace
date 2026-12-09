@@ -1,0 +1,38 @@
+tick=1 note Two gangs of a leader and one worker have served version 1 for two minutes under restart policy RecreateInstanceOnPodRestart and migration mode Never. Worker-b runs the worker of gang 0 and the leader of gang 1, and worker-a runs the other two pods. Nothing rolls.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The kubelet of worker-b stops and the node reads unreachable. In this one tick the two pods on it, the worker of gang 0 and the leader of gang 1, leave Ready and the endpoints. No gang serves whole, since gang 0 is one worker short behind a leader that still takes requests and gang 1 has lost its leader. The rows of gangs 0 and 1 stay Ready. No force-delete policy is configured, so nothing frees the pods and nothing rebuilds the gangs.
+tick=2 apply pod.nodeLost[UnreachableTaint] pod=svc-a-engine-0-worker-0 node=worker-b evidence=UnreachableTaint since=t+2m0s now=t+2m0s
+tick=2 apply pod.nodeLost[UnreachableTaint] pod=svc-a-engine-1-leader-0 node=worker-b evidence=UnreachableTaint since=t+2m0s now=t+2m0s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-1-leader-0 now=t+2m0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note Two minutes pass with worker-b down. Every pass reads the same picture, writes nothing and rebuilds nothing. The pods are still there and no container restarted, so restart policy RecreateInstanceOnPodRestart has nothing to act on. Migration mode Never plays no part, since a node that stopped reporting is no move request.
+tick=3 apply clock.advance by=2m0s now=t+4m0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note The kubelet of worker-b is started again. The two pods it ran were never stopped, so they report Ready and enter the endpoints again. All two gangs serve on the pods they had.
+tick=4 apply clock.advance by=5s now=t+4m5s
+tick=4 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+4m5s
+tick=4 apply pod.ready[source] pod=svc-a-engine-1-leader-0 now=t+4m5s
+tick=4 apply endpoint.rotationIn[source] pod=svc-a-engine-1-leader-0 now=t+4m5s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pass result=none
+tick=5 note A pass that writes nothing. Every gang serves version 1 on its first pods, nothing was rebuilt and nothing is held.
+tick=5 apply clock.advance by=5s now=t+4m10s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pass result=none

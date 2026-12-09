@@ -1,0 +1,97 @@
+# Two engines serve. One loses its pod and its repair fails on the new revision.
+# Its next recreate clears the revision, but the group waits because that engine served before.
+scenario: ready-once-recreated-with-no-revision-holds-the-roll
+arrows:
+  - T-ready-restart
+  - T-failedrepair-corrective
+  - T-drain-ready
+  - T-ready-recreate
+cells:
+  - instance/Ready/gate.deny[Budget]/before
+  - instance/Failed/Repair/spec.revision/before
+intentional: >-
+  Two engines serve. Rebuilding one can clear its revision, but the time it entered Ready still records its earlier service.
+  The other engine waits until the rebuilt pod serves.
+initial:
+  spec:
+    replicas: 2
+    strategy: RecreatePod
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    groupMaxUnavailable: "1"
+    updateRetry: {maxAttempts: 3, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+timeline:
+  - tick: 1
+    note: Both pods serve version 1.
+  - tick: 2
+    note: Pod 0 fails outside rotation. OME starts a repair and requests deletion. The kubelet still reports the old pod terminating.
+    events:
+      - clock.advance: 1h
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - pod.servingOff[source]: {pod: {index: 0}}
+      - pod.phaseTerminal[Failed]: {pod: {index: 0}}
+  - tick: 3
+    note: The operator requests version 2 while the old pod is terminating. The repair waits for deletion.
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: The old pod is gone. OME creates its replacement on version 2 and records that revision.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: The replacement cannot start because a ConfigMap key is missing. OME marks the repair failed after the waiting period.
+    events:
+      - clock.advance: 2m
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 0}, message: "couldn't find key mode in ConfigMap"}
+  - tick: 6
+    note: The operator requests version 3. OME replaces the failed repair and clears its unserved revision. Engine 1 waits.
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 7
+    note: OME creates pod 0 on version 3. Its last Ready time still shows that engine 0 served, so engine 1 waits.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 8
+    note: The new pod binds to node-0, reports Ready and enters rotation on version 3.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 9
+    note: The last published count still has engine 0 down. The group holds engine 1 for one more pass.
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: The published count now includes engine 0. OME admits engine 1 and deletes its old pod after it leaves rotation.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 11
+    note: The old pod is gone. OME creates engine 1 on version 3.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 12
+    note: The new pod binds to node-1 and enters rotation. Both engines serve version 3.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}

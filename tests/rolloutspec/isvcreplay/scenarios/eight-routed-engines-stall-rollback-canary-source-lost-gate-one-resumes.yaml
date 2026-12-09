@@ -1,0 +1,117 @@
+scenario: eight-routed-engines-stall-rollback-canary-source-lost-gate-one-resumes
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Analysis/analysis.unavailable[noFreshSample]/before
+  - canary/Serving/Analysis/analysis.sample[inconclusive]/before
+  - canary/Serving/Analysis/analysis.sample[passBaked]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  eight engines behind a router of two that stays outside the canary group
+  roll through a four-step canary (10, 30, 60 and 100 percent) whose first
+  three steps are gated on a metric read every 20 seconds under the
+  RollbackOnStall policy for an unreadable source and a ready timeout of
+  four minutes; at step 0 the source cannot be read: two samples read
+  inconclusive, each holding the step with no breach counted, and the source
+  answers again inside the timeout; the passing sample advances the step,
+  the later gates pass and the canary completes with every Instance on
+  version 2; the RollbackOnStall policy acts only at the stall, so an outage
+  shorter than the timeout never rolls back
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          readyTimeout: 240s
+          steps:
+            - {capacity: "10%", traffic: 10, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, onInconclusive: RollbackOnStall, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "30%", traffic: 30, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, onInconclusive: RollbackOnStall, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "60%", traffic: 60, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, onInconclusive: RollbackOnStall, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines behind a router of two that stays outside the canary group; the unit reads Stable with no run
+  - tick: 2
+    note: the engine template changes; the router keeps its revision
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with the unit recorded at version 2; the record starts at step 0, which holds 7 Instances on version 1 and stages 1
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready on version 2; the split serves at 10 percent and the metric gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: thirty seconds into step 0's split the metrics source cannot be read, so the sample reads inconclusive, the step holds, no breach is counted and the stall clock runs from the split's first serving
+    events:
+      - clock.advance: 30s
+      - analysis.sample[inconclusive]: {component: engine, outcome: inconclusive}
+  - tick: 6
+    note: thirty seconds later the source still answers nothing the checks can read; the step holds, a minute into a ready timeout of four minutes
+    events:
+      - clock.advance: 30s
+      - analysis.sample[inconclusive]: {component: engine, outcome: inconclusive}
+  - tick: 7
+    note: the source answers again and the unit's sample passes at step 0; the step has no timed wait, so the record advances to step 1
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+  - tick: 8
+    note: the next pass projects step 1's partition, which stages 2 more Instances; the rebuild is still coming up
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: step 1's Instances are Ready on version 2; the split serves at 30 percent and the gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 10
+    note: thirty seconds on, the unit's sample passes at step 1; the step has no timed wait, so the record advances to step 2
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+  - tick: 11
+    note: the next pass projects step 2's partition, which stages 2 more Instances; the rebuild is still coming up
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: step 2's Instances are Ready on version 2; the split serves at 60 percent and the gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 13
+    note: thirty seconds on, the unit's sample passes at step 2; the step has no timed wait, so the record advances to step 3
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+  - tick: 14
+    note: the next pass projects the final step's partition, which stages 7 Instances and keeps one on version 1 until the cutover; the released Instances are still coming up
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: the final step's capacity is Ready; 100 percent shifts onto version 2
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 16
+    note: with no drain window the next pass sets the done step, which releases the kept Instance; the projection follows on the pass after
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: the released Instance rolled and the pass projects partition 0; every Instance stands on version 2 while the replica still names version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 18
+    note: the replica promotes its current revision; every member serves on its target alone, the promoted revision is recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 19
+    note: the run closes Completed on the Stable unit and the converged replica
+    events:
+      - member.converged: {component: engine}

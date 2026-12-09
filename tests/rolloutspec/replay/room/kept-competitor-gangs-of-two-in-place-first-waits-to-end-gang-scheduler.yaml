@@ -1,0 +1,13 @@
+scenario: kept-competitor-gangs-of-two-in-place-first-waits-to-end-gang-scheduler
+room:
+  # Every node's spare CPU is filled, so the cluster holds exactly 4 pods:
+  # 2 gangs of 2. The competing gang is as wide as one gang of the
+  # service. It waited in the scheduler's queue, and it takes the room the
+  # pods deleted over ticks 4 to 5 leave, whole on tick 5. It stays to the
+  # end of the walk, so no pod of the waiting gang is ever placed.
+  places: 4
+  gang: whole
+  others:
+    - who: a competing gang of 2 pods
+      takes: 2
+      from: 5

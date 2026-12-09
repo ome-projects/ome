@@ -1,0 +1,101 @@
+scenario: four-instances-highest-instance-broken-by-a-runner-that-exits-after-ready-as-the-replacement-appears-under-recreate-on-restart
+cells:
+  - instance/Ready/spec.migrateRequest/boundary@T-ready-migrate
+  - instance/Migrate/CreateSurge/pod.deleted[source]/boundary@T-migrate-complete
+  - instance/Migrate/SurgeTarget/pod.deleted[source]/boundary@T-migratetarget-promote
+intentional: >-
+  four Instances serve version 1 under RecreateInstanceOnPodRestart and the
+  operator asks Instance 0 off its node; as the replacement appears, before it
+  is Ready, the pod of Instance 3 is broken by a runner that exits after
+  Ready: Instance 3 is rebuilt whole by a repair under
+  RecreateInstanceOnPodRestart, every pod new, Ready and serving on the
+  revision it ran; while it is down the Component's unavailability budget is
+  exhausted and holds the move's next step, and once the repair completes the
+  move completes at index 4; the serving minimum, lowered by that one
+  Instance, holds throughout
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+    migrationMode: Auto
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: four Instances have served version 1 for two minutes; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: the operator asks Instance 0 off node-0; the migrate pass records the request, claims index 4 for the replacement and creates it beside the serving pod
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 3
+    note: the replacement binds off node-0, on node-4; nothing reports Ready yet
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 4}, message: node-4}
+  - tick: 4
+    note: "the runner of the pod of Instance 3 exits after Ready and the kubelet starts it again, then again; it backs off and leaves the pod in CrashLoopBackOff between restarts, out of the endpoints; the runner's exit after Ready is what RecreateInstanceOnPodRestart answers: the policy rebuilds Instance 3 whole; with one Instance down the Component's unavailability budget is exhausted, which holds the move's next step"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - clock.advance: 10s
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 3}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 5
+    note: the broken set of Instance 3 is gone, so the repair creates it again
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 6
+    note: the rebuilt set of Instance 3 reports Ready and enters rotation, so the repair completes and the budget clears
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 7
+    note: the replacement reports Ready and enters rotation
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 4}}
+      - endpoint.rotationIn[target]: {pod: {index: 4}}
+  - tick: 8
+    note: the pass reads the replacement available, so the record advances and the source leaves the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the source leaves rotation, so its pod is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 10
+    note: "the source pod is gone, so the replacement is promoted Ready at index 4 on the source's revision, the source row is removed and the record closes Completed"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 11
+    note: a pass that writes nothing; four Instances serve version 1, the moved one at its new index, and nothing is held
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,74 @@
+# The PodGroup of a gang set that is down under an attempt that stopped on
+# its deadline (the leader up, the worker still booting) is deleted and
+# later held Terminating. The PodGroup pass keeps the group: it re-creates
+# the deleted group from the plan and leaves the Terminating one alone, and
+# a row nobody owns is held by no gang reading, so the row stays Failed with
+# the attempt kept.
+scenario: stopped-attempt-down-gang-podgroup-deleted-then-terminating
+arrows:
+  - T-empty-create
+  - T-ready-recreate
+  - T-drain-deadline
+cells:
+  - instance/Failed/Parked/gang.podGroup[Deleted]/before
+  - instance/Failed/Parked/gang.podGroup[Terminating]/before
+intentional: >-
+  an attempt that stopped on its deadline with its set down is nobody's:
+  the group of its set is the PodGroup pass's to keep, re-created when
+  deleted and left alone when held Terminating, and no pass reads the
+  group's state into the row, which waits for the retry schedule's next
+  admission
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is created before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the pod template changes, so the roll drains the gang for a recreate
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the leader leaves rotation and the drained members are deleted, so the roll recreates them at the new revision
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: the rebuilt leader reports ContainersReady and is gated serving while the worker is still booting, so the set is short of serving
+    events:
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: the deadline elapses on the live set; the retry schedule counts the wave and the attempt stops with the row Failed and the attempt kept
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 7
+    note: the down set's PodGroup is deleted; the PodGroup pass re-creates it from the plan and the row is untouched
+    events:
+      - gang.podGroup[Deleted]: {instance: 0}
+  - tick: 8
+    note: a further pass finds the re-created group and the row where its set left it
+  - tick: 9
+    note: the re-created group is held Terminating; a row nobody owns records no gang hold
+    events:
+      - gang.podGroup[Terminating]: {instance: 0}
+  - tick: 10
+    note: a further pass finds the group still Terminating and the row where its set left it

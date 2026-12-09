@@ -1,0 +1,124 @@
+scenario: two-engine-gangs-surge-to-recreate-at-the-failure-held-by-no-config-key-then-fixed
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 engine gangs of a leader and one worker serve version 1 with no rollout
+  group. The engine side rolls under SurgeThenDrain with maxSurge 1 and
+  maxUnavailable 1. Version 2 is pushed on the engine side alone, and its runner
+  reads a ConfigMap key that does not exist. The replacement of gang 0 fails at
+  the Instance ready timeout. The operator switches the engine side to
+  RecreatePod before the engine side's next pass, while the failed replacement
+  gang still stands whole and no retry record is written, and pushes the fix,
+  version 3, seven seconds later. Intent: the switch reaches the engine replica
+  and no other. The engine side then starts gang 0 again toward version 2 under
+  RecreatePod, so gang 0 stops serving for a version that just failed. The
+  failed replacement still stands then, so three gangs stand and one serves.
+  Gang 1 serves alone until the fix has rebuilt gang 0 on version 3. No retry
+  record counts the failed surge. The stand-in holds one pod for each gang. It
+  stages the rows as the Instance walk
+  two-gangs-surge-to-recreate-at-the-failure-held-by-no-config-key-then-fixed
+  records them: both rows Failed at tick 5, and the replacement row gone at tick
+  9, uncounted. A gang's drain and its new pod are staged in one tick, as the
+  lane's RecreatePod walks do, so a gang under RecreatePod holds its new pod
+  from the tick it leaves service. The Instance walk
+  two-gangs-surge-to-recreate-early-fix-at-the-failure-held-by-no-config-key
+  reads the fix while gang 0 still drains, and the rows read the same here. A
+  cluster can read eight orders of the switch and the fix. The Instance lane
+  walks each, and this lane walks six: the switch read right after the failure,
+  in the teardown or in the retry backoff, with the fix read later or in the
+  same pass. A cluster reads this order when the manager is busy with other
+  replicas or restarts, so that one pass reads what two passes read otherwise.
+  An edit that lands right after a start failed does not wait for the retry
+  backoff before the gang starts again.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 1}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 2 engine gangs serve version 1 and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Version 2 is pushed on the engine side alone: its runner reads a ConfigMap key that does not exist. The pass carries the new template to the engine replica."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "Under SurgeThenDrain the engine side builds the replacement of gang 0 as a row of its own at index 2. Both old gangs keep serving version 1."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 2}
+  - tick: 4
+    note: "The replacement gang does not come up: the kubelet cannot create the container without the key. Both old gangs keep serving version 1."
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "The attempt reaches the Instance ready timeout of 90 seconds. Gang 0 and its replacement row read Failed with the reason CreateContainerConfigError, and no retry record is written yet. Gang 0 still serves version 1."
+    events:
+      - clock.advance: 1m21s
+      - member.failed: {component: engine, index: 0, reason: CreateContainerConfigError, unrecorded: true}
+      - member.failed: {component: engine, index: 2, reason: CreateContainerConfigError, unrecorded: true}
+  - tick: 6
+    note: "The operator switches the engine side's update strategy from SurgeThenDrain to RecreatePod before the engine side's next pass, while the failed replacement gang still stands whole. No retry record exists yet. The pass writes the new strategy on the engine replica and on no other."
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {component: engine, strategy: RecreatePod}
+  - tick: 7
+    note: "The engine side reads RecreatePod and starts gang 0 again toward version 2, the version that just failed: gang 0 leaves service, is deleted and is rebuilt on version 2. The failed replacement gang still stands, so three gangs stand and one serves."
+    events:
+      - clock.advance: 1s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0, ordinal: 0}
+  - tick: 8
+    note: "The engine side deletes the failed replacement gang. Gang 1 serves version 1 alone."
+    events:
+      - clock.advance: 1s
+  - tick: 9
+    note: "The failed replacement gang is gone and its row is removed. No retry record counts the failed surge."
+    events:
+      - clock.advance: 1s
+      - member.surgeFailed: {component: engine, index: 0, reason: CreateContainerConfigError, unrecorded: true}
+  - tick: 10
+    note: "The rebuilt gang 0 does not come up: the kubelet cannot create the container without the key. Gang 1 serves version 1 alone."
+    events:
+      - clock.advance: 1s
+  - tick: 11
+    note: "The fix, version 3, is pushed on the engine side seven seconds after the switch. The pass carries the new template to the engine replica."
+    events:
+      - clock.advance: 3s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 12
+    note: "Gang 0 turns toward version 3: its version 2 pods, which never served, are deleted, and the gang is rebuilt on version 3."
+    events:
+      - clock.advance: 2s
+      - member.capacityLost: {component: engine, index: 0, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 0, ordinal: 0}
+  - tick: 13
+    note: "The rebuilt gang 0 reports Ready and serves version 3."
+    events:
+      - clock.advance: 18s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 14
+    note: "Gang 1 leaves service, is deleted and is rebuilt on version 3. Gang 0 serves version 3 alone."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1, ordinal: 0}
+  - tick: 15
+    note: "The rebuilt gang 1 reports Ready and serves version 3."
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 16
+    note: "The engine replica promotes version 3. Nothing of version 2 is left and nothing is held."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 17
+    note: "A quiet pass: both gangs serve version 3."
+    events:
+      - clock.advance: 5s

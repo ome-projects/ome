@@ -1,0 +1,152 @@
+scenario: prefill-decode-surge-protocol-change-group-edited-keeps-the-kept-decode
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/member.oldPodsGone/boundary@T-surging-shifting
+  - coordination/Shifting/member.readyOnTarget/before
+  - coordination/Shifting/ratio.batchWait[previousBatch]/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/Shifting/spec.groupEdited[memberAdded]/before
+  - coordination/Shifting/spec.groupEdited[groupRemoved]/before
+  - coordination/Surging/pairing.drainHeld[noPartner]/before
+  - coordination/Shifting/pairing.drainHeld[belowMinimum]/before
+  - run/Open/spec.planEdit[membersChanged]/before
+  - run/Open/spec.planEdit[allGroupsRemoved]/before
+intentional: >-
+  a group edit while a run is open never switches the pairing gates off in
+  the middle of a pairing-protocol change: pair-v1 to pair-v2 on 6 prefill
+  beside 2 decode in one blueGreen group with a router beside them, both
+  sides SurgeThenDrain with maxUnavailable 1, so the steps are 2 prefill
+  and 1 decode and the prefill's pairable minimum is 5 of 6; the stand-in
+  does not run the drain-time pairing gate, so the scenario stages what
+  that gate answers and the gate probe records it. The decode's last old
+  pod is kept for the prefill Instances still on pair-v1 after the second
+  batch. With the run open the operator adds the router to the group: the
+  gates keep the members the run recorded, the plan reads drift
+  (SpecNewerThanRun) and the kept pod stays kept. Then the operator
+  removes the group: its entry is pruned at once and the prefill side rolls
+  on its own budget, while the pairing gates keep reading the recorded
+  group, so the kept pod still stays kept until every prefill serves
+  pair-v2; the run keeps its revisions and closes Completed once both
+  sides converge, and with no group declared no run opens again
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 1, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+    pairingProtocol: pair-v1
+    revisionProtocols:
+      "registry.example.com/runtime:v1": pair-v1
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; six prefill pods and two decode pods serve version 1 on pairing protocol pair-v1 beside one router, and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates with the pairing protocol changed to pair-v2; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2, protocol: pair-v2}
+  - tick: 3
+    note: the run opens and records the plan; no replacement starts before that
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The engine starts a replacement for Instance 0. The decoder starts a replacement for Instance 0."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "The engine starts a replacement for Instance 1."
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 6
+    note: new decode pod 0 is Ready on pair-v2 while no prefill serves pair-v2 yet; its old pod stays in rotation because the replacement has no partner
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder}
+  - tick: 7
+    note: new prefill pods 0 and 1 are Ready on pair-v2; the first pair of the new cohort exists and old decode pod 0 may leave
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+  - tick: 8
+    note: the old pods of the first batch leave and their Instances promote; two prefill and one decode serve pair-v2 beside four old prefill and one old decode
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 9
+    note: "The engine starts a replacement for Instance 2. The decoder starts a replacement for Instance 1."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 10
+    note: "The engine starts a replacement for Instance 3."
+    events:
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 11
+    note: new decode pod 1 is Ready on pair-v2; its old pod is the last pair-v1 partner of prefill 2 to 5, so the drain gate keeps it, and the prefill's third batch waits on the prefill's own second batch
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder}
+  - tick: 12
+    note: the operator adds the router to the group while old decode pod 1 is kept; the gates keep the members the run recorded, the plan reads drift, and the drain gate keeps the pod for the four prefill Instances still on pair-v1
+    events:
+      - clock.advance: 5s
+      - spec.planEdit: {groups: [{components: [engine, decoder, router], blueGreen: {}}]}
+  - tick: 13
+    note: new prefill pods 2 and 3 are Ready on pair-v2; their old pods still serve, so the prefill's second batch has not promoted and its third batch still waits on it; old decode pod 1 is still kept
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+  - tick: 14
+    note: the operator removes the group while old decode pod 1 is still kept; the group's entry is pruned at once and the run keeps its revisions, while the pairing gates keep reading the recorded group and the drain gate keeps the pod
+    events:
+      - clock.advance: 5s
+      - spec.planEdit: {groups: []}
+  - tick: 15
+    note: the old pods of prefill 2 and 3 leave and the Instances promote, four prefill serve pair-v2; old decode pod 1 is still kept for prefill 4 and 5, and with no group the prefill's next surges answer to the pairing gate and the side's own budget alone
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 16
+    note: "The engine starts a replacement for Instance 4."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 17
+    note: "The engine starts a replacement for Instance 5."
+    events:
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 18
+    note: new prefill pods 4 and 5 are Ready on pair-v2; every prefill Instance has a pair-v2 pod with a partner, so the drain gate releases old decode pod 1
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+  - tick: 19
+    note: the last old pods leave, prefill 4 and 5 and decode 1; every Instance of both sides runs version 2 on pair-v2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 20
+    note: both sides converge; the run closes Completed on the members it recorded, and with no group declared nothing opens another
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 21
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

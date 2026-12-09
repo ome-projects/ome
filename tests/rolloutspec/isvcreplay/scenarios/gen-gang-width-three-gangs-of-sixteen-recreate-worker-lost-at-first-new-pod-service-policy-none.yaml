@@ -1,0 +1,158 @@
+scenario: gen-gang-width-three-gangs-of-sixteen-recreate-worker-lost-at-first-new-pod-service-policy-none
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  three engine gangs of one leader and fifteen workers, sixteen pods each, with no
+  rollout group and no other Component: an annotation push lands and each gang
+  is rebuilt whole at the new revision, one gang at a time within
+  maxUnavailable 1. The first new worker of gang 0 is deleted by hand before
+  the gang serves, and that one worker is built again; the short gang never
+  counts as serving. With no rollout group the run layer opens nothing, no
+  group event is recorded, the engine's own budget sets the batch and the
+  service reads settled once the replica promotes; the component walk beside it shows the batch pod by pod.
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1, autoSync: true}
+    containerName: ome-container
+    components:
+      engine:
+        replicas: 3
+        workers: 15
+        annotations: {ome.io/deploymentMode: OMENative}
+        restartPolicy: None
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+  replicas:
+    engine: {nodeName: node-a}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service; three gangs of sixteen pods serve version 1; no rollout group stands in front of them"
+  - tick: 2
+    note: "the operator edits the pod template annotation alone; the replica spec moves"
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2}}}
+  - tick: 3
+    note: "with no rollout group the run layer opens nothing and records nothing; the replica rolls under its own budget and the service only publishes what it reports"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "gang 0 stops accepting new requests and starts draining"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+  - tick: 5
+    note: "requests finish on the old gang 0"
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: "gang 0 drains its sixteen old pods and builds all sixteen replacements on version 2; gangs 1 and 2 keep serving"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 7
+    note: "the first new worker of gang 0 is deleted by hand and built again; the leader and the fourteen other new workers stand"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, runner: worker, ordinal: 14, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0, runner: worker, ordinal: 14}
+  - tick: 8
+    note: "The new pods are starting."
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "The new pods are starting."
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "The new pods are starting."
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the sixteen replacements of gang 0 serve version 2 and the old pods are gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 12
+    note: "gang 1 stops accepting new requests and starts draining"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 1}
+  - tick: 13
+    note: "requests finish on the old gang 1"
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "gang 1 drains its sixteen old pods and builds all sixteen replacements on version 2; gangs 0 and 2 keep serving"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 15
+    note: "The new pods are starting."
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "The new pods are starting."
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: "The new pods are starting."
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: "the sixteen replacements of gang 1 serve version 2 and the old pods are gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 19
+    note: "gang 2 stops accepting new requests and starts draining"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 2}
+  - tick: 20
+    note: "requests finish on the old gang 2"
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: "gang 2 drains its sixteen old pods and builds all sixteen replacements on version 2; gangs 0 and 1 keep serving"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 22
+    note: "The new pods are starting."
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: "The new pods are starting."
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: "The new pods are starting."
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: "the sixteen replacements of gang 2 serve version 2 and the old pods are gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 26
+    note: "the pushed replica promotes its current revision; with no group there was no run to close"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 27
+    note: "a quiet pass after the promotion changes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    note: "a resync finds every replica settled on version 2; the run layer records nothing without a group"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

@@ -1,0 +1,89 @@
+scenario: adopted-run-closes-when-the-canary-reads-stable
+cells:
+  - run/NoRun/ctrl.runLost/before
+  - run/Adopted/ctrl.resync/before
+  - run/Adopted/canary.progress/before
+  - run/Adopted/ir.converged/before
+  - run/Adopted/canary.completed/before
+  - run/Adopted/api.flushFailed[afterClose]/boundary@T-adopted-canary-complete
+  - run/Closed/ctrl.resync/before
+intentional: >-
+  Two engines start a canary. The run record disappears while one engine
+  serves version 2. OME opens a run around the same canary. The operator
+  promotes it and the last engine rolls to version 2. OME records the
+  canary as stable. The API refuses the first write that closes the run.
+  The next pass records the close as Completed.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the run's record is lost while the unit serves its step; the same pass takes the canary over in place under a new run id without resetting it
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 6
+    note: a resync under the taken-over run changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator promotes; the record advances to the final step and waits on its capacity
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 8
+    note: the final step's capacity already stands, so 100% shifts onto it; the held stable Instance drains through the window
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the window elapsed with the capacity Ready; partition 0 is projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 10
+    note: The last instance rolls. The replica promotes version 2 and OME records the canary as stable.
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 11
+    note: OME closes the run after the canary finishes. The API refuses the status write, so the run stays open.
+    events:
+      - api.flushFailed[afterClose]
+      - ctrl.resync
+  - tick: 12
+    note: A minute later OME retries the close and records it.
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: A resync finds the completed run.
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

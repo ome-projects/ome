@@ -1,0 +1,115 @@
+scenario: prefill-decode-second-push-waits-for-the-decoder-to-record-it
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.targetChanged[first]/before
+  - coordination/Surging/ir.stale/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - run/Open/ir.stale/before
+intentional: >-
+  the whole-service view of a second push on 6 prefill beside 2 decode
+  rolling under RecreatePod, 3 and 1 at a time, in one rollingUpdate group
+  with maintainRatio at tolerance 20; the gate probe runs under the
+  operator's ratio rule with the decoder named to move first; version 2 is
+  pushed and the first new decoder serves while no prefill has moved, then
+  version 3 is pushed on both templates; the decoder's controller has not
+  run across the two service passes that see the push and open the run, so
+  its status keeps naming version 2 as its roll target with Instance 0
+  promoted on it (ir.stale with lag status, staged on both ticks), while
+  the prefill side's status names version 3; the gate record shows the
+  prefill side held on the decoder's first batch of the new push while the
+  decoder's status predates it, one write before the status records it,
+  and admitted once the first new decoder serves version 3; on the ticks
+  the decoder's status predates the push the probe asks the decoder's own
+  start toward the target its status names, version 2, since the stand-in
+  does not mint the target the decoder's controller would read off its
+  spec
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: "50%"}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; six prefill pods and two decode pods serve version 1 and the group is first observed Idle with its ratio anchor
+  - tick: 2
+    note: version 2 is pushed on both templates; both sides roll drain-first, so the batch step paces the group, and the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan; the decode side moves first, so the prefill side waits for the first new decoder
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "batch 1 of version 2: old decode pod 0 stops serving and its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: new decode pod 0 is starting; the prefill side waits for it
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: new decode pod 0 is Ready and old decode pod 0 is gone; decode Instance 0 serves version 2 and the prefill side's first batch may open
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 7
+    note: version 3 is pushed on both templates before any prefill moved; the decoder's controller has not run since, so its status keeps naming version 2 with Instance 0 promoted on it, while the prefill side's status names version 3; the run layer waits for the projection to catch up
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v3}
+      - ir.stale: {component: decoder, lag: status}
+  - tick: 8
+    note: the service's second pass under the push reads the decoder's status still predating it; the prefill side's first batch of the new push is decided on this picture
+    events:
+      - clock.advance: 5s
+      - ir.stale: {component: decoder, lag: status}
+  - tick: 9
+    note: the decoder's status records version 3 with nothing moved yet; the prefill side waits for the decoder's first batch
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "batch 1 of version 3: old decode pod 0 stops serving and its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 11
+    note: new decode pod 0 is starting; the prefill side waits for it
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: new decode pod 0 is Ready and old decode pod 0 is gone; decode Instance 0 serves version 3
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 13
+    note: "the prefill side takes its batch of 3: old prefill pods 0, 1 and 2 stop serving and their replacements are created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 14
+    note: new prefill pods 0, 1 and 2 are Ready and the old pods gone; version 3 runs 3 prefill beside 1 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 15
+    note: a quiet pass between batches; the decode side's second batch is next
+    events:
+      - clock.advance: 5s

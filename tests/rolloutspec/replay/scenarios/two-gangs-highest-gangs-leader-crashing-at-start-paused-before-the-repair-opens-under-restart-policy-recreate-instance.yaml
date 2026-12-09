@@ -1,0 +1,94 @@
+scenario: two-gangs-highest-gangs-leader-crashing-at-start-paused-before-the-repair-opens-under-restart-policy-recreate-instance
+cells:
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/pod.waiting[CrashLoopBackOff]/before
+  - instance/Ready/spec.pauseTrue/before
+  - instance/Ready/spec.unpause/before
+intentional: >-
+  two gangs of a leader and one worker serve version 1 under restart policy
+  RecreateInstanceOnPodRestart, which drains and rebuilds an Instance whose
+  runner restarted or whose pod is gone; the operator pauses the service
+  (paused) and then the leader of gang 1 is broken so that its runner exits at
+  every start and the kubelet backs the pod off into CrashLoopBackOff; while
+  paused gang 1 is still rebuilt on the revision it runs, since a pause holds
+  the fleet and not the repair, and nothing else is rebuilt; after the unpause
+  nothing moves: every Instance keeps serving its running revision; every row
+  ends Ready with no operation open, no pod is left mid-deletion and the live
+  pods never exceed the ceiling
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "all two gangs serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the operator pauses the service before anything is broken"
+    events:
+      - clock.advance: 5s
+      - spec.pauseTrue: {}
+  - tick: 3
+    note: "the leader of gang 1 is broken: the runner exits at every start, the kubelet backs the pod off into CrashLoopBackOff and it leaves rotation serving nothing; the engine takes gang 1 out of the serving gate; the engine deletes every member of gang 1; a repair opens and is recorded; the engine takes gang 1 out of the serving gate; the engine deletes every member of gang 1; a repair opens and is recorded"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 1, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 4
+    note: "every member of gang 1 is gone; the engine creates the members of gang 1 again"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 5
+    note: "every member of the rebuilt gang 1 reports Ready and its leader enters rotation; the repair of gang 1 closes: it is Ready again on version 1"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the service is held paused for two minutes; nothing moves"
+    events:
+      - clock.advance: 2m
+  - tick: 8
+    note: "the operator removes the pause"
+    events:
+      - clock.advance: 5s
+      - spec.unpause: {}
+  - tick: 9
+    note: "a quiet pass; every Instance serves its running revision and nothing is held"
+    events:
+      - clock.advance: 5s

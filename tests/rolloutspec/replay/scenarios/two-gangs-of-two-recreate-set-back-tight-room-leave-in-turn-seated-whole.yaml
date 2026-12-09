@@ -1,0 +1,129 @@
+# The clock of this walk is the walk's own choice, not a cluster's. A pod with
+# room is bound 1 s after its creation, and the containers of a pod are ready
+# 14 s after it is bound. OME then opens the pod's serving gate, and the pod
+# reports Ready 1 s later and its leader enters the endpoints.
+# A leader the engine deletes leaves the endpoints 1 s after the delete and is
+# gone 2 s after it. Each worker of its gang is gone 1 s after the pod before
+# it. The walk acts at the first pod of version 2. The walk sets the image back 5 s
+# after the engine created that pod, while the gang is bound and its containers are
+# not ready yet. The lane runs no scheduler.
+# room/two-gangs-of-two-recreate-set-back-tight-room-leave-in-turn-seated-whole.yaml
+# declares the room, and the walk states by hand what the scheduler tells each pod.
+# No pod of this walk is told that no node fits.
+scenario: two-gangs-of-two-recreate-set-back-tight-room-leave-in-turn-seated-whole
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/spec.revision/before
+intentional: >-
+  Two gangs of a leader and one worker serve version 1 under RecreatePod with
+  maxSurge 0 and maxUnavailable 1. The cluster has room for 4 pods, and the
+  two gangs hold them all. The operator pushes version 2. Five seconds after
+  the engine creates the two version 2 pods of gang 0, the operator sets the
+  image back to version 1. The engine deletes the new pods of gang 0 and
+  builds the gang again on version 1. Each gang the roll deletes leaves in
+  turn: the leader first, then one worker a second. The engine passes over the
+  gang while it is partly gone and creates nothing in its room before the last
+  pod is gone. The service names the gang scheduler, so the engine writes a
+  PodGroup for each gang. The scheduler binds the pods of a new gang in one
+  step. No pod of the walk waits for a place: the engine creates a pod only
+  once the room it needs is free. The live pods never exceed 2 gangs' worth,
+  and at least 1 gang serves at every tick. Both gangs are Ready on version 1
+  28 s after the push.
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "Two gangs of a leader and one worker have served version 1 for 15 s. The cluster has room for 4 pods, and the two gangs hold them all. Nothing rolls. The engine creates a PodGroup for each gang: that is how the gang scheduler learns which pods form a gang."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "5 s later the operator pushes version 2. The engine starts gang 0 toward version 2 and takes its two pods out of rotation."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "1 s later the version 1 leader of gang 0 leaves the endpoints. The engine deletes the two version 1 pods of gang 0."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "2 s later the version 1 leader of gang 0 is gone. The engine writes nothing: the version 1 worker of gang 0 is still listed."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: "1 s later the version 1 worker of gang 0 is gone. The engine creates the two version 2 pods of gang 0."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 6
+    note: "1 s later the scheduler binds the two version 2 pods of gang 0 to their nodes. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+  - tick: 7
+    note: "4 s later the operator sets the image back to version 1. The new pods are bound, and their containers are not ready yet. The engine turns gang 0 back toward version 1 and deletes the two version 2 pods of gang 0, which were still starting."
+    events:
+      - clock.advance: 4s
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 8
+    note: "2 s later the version 2 leader of gang 0 is gone. The engine writes nothing: the version 2 worker of gang 0 is still listed."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 9
+    note: "1 s later the version 2 worker of gang 0 is gone. The engine creates the two version 1 pods of gang 0."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 10
+    note: "1 s later the scheduler binds the two version 1 pods of gang 0 to their nodes. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+  - tick: 11
+    note: "14 s later the containers of the two version 1 pods of gang 0 are ready. The engine opens the serving gates of the two version 1 pods of gang 0."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 12
+    note: "1 s later the two version 1 pods of gang 0 report Ready, and the leader enters the endpoints. The two new pods are Ready, so gang 0 now runs version 1."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 13
+    note: "5 s later a last pass changes nothing."
+    events:
+      - clock.advance: 5s

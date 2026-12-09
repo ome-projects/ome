@@ -1,0 +1,106 @@
+# Four engines serve. One moves and its replacement serves while the old kubelet is unreachable.
+# A second engine loses its pod. Its rebuild spends the group's one outage slot.
+scenario: ready-move-waiting-on-a-lost-kubelet-beside-a-rebuild-holds-the-roll
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-create-ready
+  - T-ready-recreate
+cells:
+  - instance/Migrate/CreateSurge/pod.stuckTerminating/before
+  - instance/Migrate/CreateSurge/spec.revision/before
+  - instance/Migrate/SurgeTarget/spec.revision/before
+  - instance/Ready/gate.deny[Budget]/before
+intentional: >-
+  A replacement supplies the capacity of the engine that moved. If another engine goes down,
+  the group with one allowed outage holds further drains until that engine returns.
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxUnavailable: "2"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "1"
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: All four engines serve version 1 on separate nodes.
+  - tick: 2
+    note: The operator moves engine 1 off node-1. OME creates its replacement at index 4 on version 1.
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 1, fromNode: node-1, reason: NodeDrain}
+  - tick: 3
+    note: The replacement binds to node-4 and reports Ready. OME opens its serving gate and waits for the published count.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 4}, message: node-4}
+      - pod.ready[target]: {pod: {index: 4}}
+      - endpoint.rotationIn[target]: {pod: {index: 4}}
+  - tick: 4
+    note: The published count includes the replacement. OME starts draining old pod 1.
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: Old pod 1 leaves rotation. OME requests its deletion.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 6
+    note: The kubelet is unreachable. The old pod remains terminating while the replacement serves.
+    events:
+      - clock.advance: 5s
+      - pod.stuckTerminating: {pod: {index: 1}}
+  - tick: 7
+    note: The old pod passes its deletion deadline. Engine 3 loses its only pod and OME starts rebuilding it.
+    events:
+      - clock.advance: 1m
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 8
+    note: The operator requests version 2. The component allows two outages. Engine 3 already uses the only outage the group permits.
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 9
+    note: The group holds the update. OME requests deletion of engine 3's version 1 pod so it can start version 2.
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: The version 1 pod for engine 3 disappears. OME creates its replacement on version 2.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 11
+    note: The scheduler places the new pod for engine 3 on node-3.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-3}
+  - tick: 12
+    note: Engine 3 reports Ready on version 2. OME opens its serving gate.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+  - tick: 13
+    note: Engine 3 enters rotation on version 2. The published count still holds the next drain.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 14
+    note: The published count includes engine 3. OME drains engine 0 while the old kubelet remains unreachable.
+    events:
+      - clock.advance: 5s

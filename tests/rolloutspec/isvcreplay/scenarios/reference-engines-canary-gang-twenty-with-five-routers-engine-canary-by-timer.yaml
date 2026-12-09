@@ -1,0 +1,116 @@
+scenario: reference-engines-canary-gang-twenty-with-five-routers-engine-canary-by-timer
+cells:
+  - canary/Staging/capacity.reached[primary]/before
+intentional: >-
+  a reference shape seen whole: 20 engine Instances drain-first at
+  maxUnavailable 10%, 5 router Instances surging at maxSurge 10%; the engine
+  template changes under its 4-step canary plan (10%, 30%, 60%, 100%) declared
+  in a RolloutPolicy the group names, with the other unit's plan declared
+  beside it and idle; each step's timed wait elapses and the last step
+  releases the hold, so every Instance of the unit ends on the new revision
+  serving; no side falls below its serving minimum and no side runs more pods
+  than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 20, image: registry.example.com/runtime:v1}
+      router: {replicas: 5, image: registry.example.com/router:v1}
+    groups:
+      - components: [router]
+        policyRef: {name: router-canary-policy, progression: canary}
+      - components: [engine]
+        policyRef: {name: engine-canary-policy, progression: canary}
+  policies:
+    - name: router-canary-policy
+      spec:
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "70%", traffic: 70, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+    - name: engine-canary-policy
+      spec:
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; 20 engine, 5 router pods serve version 1 and the unit reads Stable with no run
+  - tick: 2
+    note: the engine template changes; the other unit's plan is declared beside it and stays idle
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds 18 of 20 Instances on the stable revision
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the step's partition of 18 holds that many Instances on the stable revision; the 2 Instances staged above it are Ready and the split serves at 10 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the pause elapsed; the record advances to the next step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the next pass projects the step's partition
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the step's partition of 14 holds that many Instances on the stable revision; the 4 Instances staged above it are Ready and the split serves at 30 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the pause elapsed; the record advances to the next step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 9
+    note: the next pass projects the step's partition
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the step's partition of 8 holds that many Instances on the stable revision; the 6 Instances staged above it are Ready and the split serves at 60 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: the pause elapsed; the record advances to the next step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 12
+    note: the next pass projects the step's partition
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the step's partition of 1 holds that many Instances on the stable revision; the 7 Instances staged above it are Ready and the split serves at 100 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 14
+    note: the done mark is set; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replica still names version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 16
+    note: every member serves on its target alone; the promoted revision is recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: the replica promotes its current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 18
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -1,0 +1,258 @@
+scenario: sequential-router-then-decoder-then-engine-eight-eight-no-wait
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Shifting/seq.nextTurn/before
+intentional: >-
+  a Sequential chain of three, the router then the decoder then the engine, 2 routers and
+  8 Instances on each side, all three templates pushed at once with no wait: each member
+  rolls one Instance at a time in its turn and the next starts in the pass the previous
+  converges; the run closes Completed when the engine converges
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [router]
+        blueGreen: {}
+      - components: [decoder]
+        blueGreen: {}
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; eight prefill pods, eight decode pods and two router pods serve version 1; the single-Component groups collapse into one Sequential chain, router then decode then prefill, first observed Idle
+  - tick: 2
+    note: version 2 is pushed on the router and decode and prefill templates at once; the router rolls first and the later members are deferred
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan; the chain's first member rolls first
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "router round 1: the new pod of router Instance 0 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: router, index: 0}
+  - tick: 5
+    note: "router round 1 serves: router Instance 0 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: router, index: 0}
+      - member.oldPodsGone: {component: router, index: 0}
+  - tick: 6
+    note: "router round 2: the new pod of router Instance 1 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: router, index: 1}
+  - tick: 7
+    note: "router round 2 serves: router Instance 1 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: router, index: 1}
+      - member.oldPodsGone: {component: router, index: 1}
+  - tick: 8
+    note: the router converges, so the decode takes its turn in the same pass with no wait between them
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: router}
+  - tick: 9
+    note: "decode round 1: the new pod of decode Instance 0 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 10
+    note: "decode round 1 serves: decode Instance 0 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 11
+    note: "decode round 2: the new pod of decode Instance 1 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 12
+    note: "decode round 2 serves: decode Instance 1 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 13
+    note: "decode round 3: the new pod of decode Instance 2 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 14
+    note: "decode round 3 serves: decode Instance 2 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 15
+    note: "decode round 4: the new pod of decode Instance 3 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 16
+    note: "decode round 4 serves: decode Instance 3 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 17
+    note: "decode round 5: the new pod of decode Instance 4 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 18
+    note: "decode round 5 serves: decode Instance 4 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 19
+    note: "decode round 6: the new pod of decode Instance 5 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 20
+    note: "decode round 6 serves: decode Instance 5 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 21
+    note: "decode round 7: the new pod of decode Instance 6 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 22
+    note: "decode round 7 serves: decode Instance 6 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 23
+    note: "decode round 8: the new pod of decode Instance 7 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 24
+    note: "decode round 8 serves: decode Instance 7 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 25
+    note: the decode converges, so the prefill takes its turn in the same pass with no wait between them
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: decoder}
+  - tick: 26
+    note: "prefill round 1: the new pod of prefill Instance 0 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 27
+    note: "prefill round 1 serves: prefill Instance 0 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 28
+    note: "prefill round 2: the new pod of prefill Instance 1 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 29
+    note: "prefill round 2 serves: prefill Instance 1 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 30
+    note: "prefill round 3: the new pod of prefill Instance 2 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 31
+    note: "prefill round 3 serves: prefill Instance 2 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 32
+    note: "prefill round 4: the new pod of prefill Instance 3 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 33
+    note: "prefill round 4 serves: prefill Instance 3 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 34
+    note: "prefill round 5: the new pod of prefill Instance 4 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 35
+    note: "prefill round 5 serves: prefill Instance 4 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 36
+    note: "prefill round 6: the new pod of prefill Instance 5 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 37
+    note: "prefill round 6 serves: prefill Instance 5 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 38
+    note: "prefill round 7: the new pod of prefill Instance 6 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 39
+    note: "prefill round 7 serves: prefill Instance 6 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 40
+    note: "prefill round 8: the new pod of prefill Instance 7 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 41
+    note: "prefill round 8 serves: prefill Instance 7 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 42
+    note: the prefill converges; the chain is complete, the group reads Idle and the run closes Completed
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 43
+    note: a quiet pass after the close changes nothing
+    events:
+      - clock.advance: 5s

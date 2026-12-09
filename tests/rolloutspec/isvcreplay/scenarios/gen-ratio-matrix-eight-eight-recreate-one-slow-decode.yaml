@@ -1,0 +1,421 @@
+scenario: gen-ratio-matrix-eight-eight-recreate-one-slow-decode
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/ScalingDown/member.readyOnTarget/before
+  - coordination/ScalingDown/member.surgePodCreated/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+intentional: >-
+  a push of version 2 on 8 prefill beside 8 decode: the prefill side rolls under
+  RecreatePod, 1 old pod down at a time, and the decode side rolls under
+  RecreatePod, 1 old pod down at a time, in one rollingUpdate group over engine
+  and decoder that names no budget (the 25 percent default) and maintainRatio at
+  tolerance 10, with both halves of a batch starting together and the next batch
+  starting once both halves serve; the times are illustrative
+initial:
+  service:
+    components:
+      engine:
+        replicas: 8
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+      decoder:
+        replicas: 8
+        image: registry.example.com/decode:v1
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 10}
+  config: {requeue: 10s, parkedRequeue: 1m, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: "a settled service; 8 prefill pods and 8 decode pods serve version 1"
+  - tick: 2
+    note: "version 2 is pushed on both templates by annotation alone"
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2}, decoder: {perm.test/rev: v2}}}
+  - tick: 3
+    note: "the run opens and records the plan; no replacement starts before the record"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "batch 1: prefill Instance 0 and decode Instance 0 are taken down, replacements starting on version 2"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.recreateStarted: {component: decoder, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the new pod is Ready on prefill Instance 0, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 8
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "the new pod is Ready on decode Instance 0, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 13
+    note: "batch 2: prefill Instance 1 and decode Instance 1 are taken down, replacements starting on version 2"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.recreateStarted: {component: decoder, index: 1}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 14
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "the new pod is Ready on prefill Instance 1, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 17
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: "the new pod is Ready on decode Instance 1, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 22
+    note: "batch 3: prefill Instance 2 and decode Instance 2 are taken down, replacements starting on version 2"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.recreateStarted: {component: decoder, index: 2}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 23
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: "the new pod is Ready on prefill Instance 2, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 26
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 29
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 30
+    note: "the new pod is Ready on decode Instance 2, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 31
+    note: "batch 4: prefill Instance 3 and decode Instance 3 are taken down, replacements starting on version 2"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.recreateStarted: {component: decoder, index: 3}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 32
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 33
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 34
+    note: "the new pod is Ready on prefill Instance 3, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 35
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 36
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 37
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 38
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 39
+    note: "the new pod is Ready on decode Instance 3, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 40
+    note: "batch 5: prefill Instance 4 and decode Instance 4 are taken down, replacements starting on version 2"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.recreateStarted: {component: decoder, index: 4}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 4, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 41
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 42
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 43
+    note: "the new pod is Ready on prefill Instance 4, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 44
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 45
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 46
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 47
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 48
+    note: "the new pod is Ready on decode Instance 4, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 49
+    note: "batch 6: prefill Instance 5 and decode Instance 5 are taken down, replacements starting on version 2"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 5}
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.recreateStarted: {component: decoder, index: 5}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 5, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 50
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 51
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 52
+    note: "the new pod is Ready on prefill Instance 5, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 53
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 54
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 55
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 56
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 57
+    note: "the new pod is Ready on decode Instance 5, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 58
+    note: "batch 7: prefill Instance 6 and decode Instance 6 are taken down, replacements starting on version 2"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 6}
+      - member.capacityLost[oldRevision]: {component: engine, index: 6, gone: true}
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.recreateStarted: {component: decoder, index: 6}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 6, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 59
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 60
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 61
+    note: "the new pod is Ready on prefill Instance 6, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 62
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 63
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 64
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 65
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 66
+    note: "the new pod is Ready on decode Instance 6, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 67
+    note: "batch 8: prefill Instance 7 and decode Instance 7 are taken down, replacements starting on version 2"
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 7}
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.recreateStarted: {component: decoder, index: 7}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 7, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 68
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 69
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 70
+    note: "the new pod is Ready on prefill Instance 7, now on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 71
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 72
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 73
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 74
+    note: "a quiet pass while the replacements start"
+    events:
+      - clock.advance: 5s
+  - tick: 75
+    note: "the new pod is Ready on decode Instance 7, now on version 2; both sides converge"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 76
+    note: "a quiet pass on the settled service"
+    events:
+      - clock.advance: 5s

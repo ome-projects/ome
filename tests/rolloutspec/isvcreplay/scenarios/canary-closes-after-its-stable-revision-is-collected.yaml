@@ -1,0 +1,68 @@
+scenario: canary-closes-after-its-stable-revision-is-collected
+cells:
+  - revision/Pinned/Stable/cr.collected/before
+  - revision/Pinned/Disagrees/write.canaryPromoted/before
+  - revision/Pinned/Disagrees/canary.cutoverCleared/before
+  - revision/Pinned/Disagrees/run.close[completed]/before
+intentional: >-
+  Two engines roll to version 2 under a manual canary. The replica promotes
+  version 2 after the last instance rolls. The retention sweep can then remove
+  version 1 before the canary records it as the previous revision. OME closes
+  the run on the next pass.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with version 1 as the stable revision and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10 percent under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes; the record advances to the final step
+    events:
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: 100 percent shifts onto version 2; the held stable Instance drains through the window
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the window elapsed; partition 0 is projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 8
+    note: The last instance rolls to version 2. The sweep removes version 1 before the canary records the promoted and previous revisions.
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - member.converged: {component: engine}
+      - cr.collected: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 9
+    note: OME reads the stable canary and closes the run as Completed.
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: OME publishes the closed run and the engine stays on version 2.
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: a resync changes nothing
+    events:
+      - ctrl.resync

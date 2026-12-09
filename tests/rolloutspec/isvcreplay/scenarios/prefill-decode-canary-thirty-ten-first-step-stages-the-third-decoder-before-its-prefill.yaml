@@ -1,0 +1,154 @@
+scenario: prefill-decode-canary-thirty-ten-first-step-stages-the-third-decoder-before-its-prefill
+cells:
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  the reference shape of 30 prefill beside 10 decode, both sides RecreatePod at
+  maxUnavailable 10 percent, in one canary group of two steps held for a promote
+  (25 percent of each side with 25 percent of the traffic, then everything),
+  with the ratio rule on and the decoder named as the side that moves first. The
+  first step stages 8 engines and 3 decoders, which the gate plans as three
+  batches, 3 engines and 1 decoder, 2 and 1, 3 and 1, each batch's decoder
+  before its engines, so the Instances on version 2 read 0:1, 3:1, 3:2, 5:2, 5:3
+  and 8:3 in turn. The 5:3 picture, which stands for the third decoder's whole
+  start, is 1.3 decode Instances past the fleet's 3:1 line, more than the one
+  decode Instance the per-version reading allows the decode side at this size;
+  the gate record beside this trace shows every start admitted in that order and
+  the engines' third batch held until the third decoder serves. The operator
+  then promotes, the final step stages everything but one Instance per side, the
+  cutover releases those and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 30, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 10, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "25%", traffic: 25, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; thirty prefill pods and ten decode pods serve version 1 and the unit reads Stable with no run
+  - tick: 2
+    note: version 2 is pushed on both templates
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the unit's record starts at the 25 percent step and its partitions, 22 engines and 7 decoders held, are projected; the gate admits the decoder's first start and holds the engines' until that decoder serves
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "the first batch's decoder: old decode pod 9 stops serving and its replacement is created; the engines still wait"
+    events:
+      - member.surgePodCreated: {component: decoder, index: 9}
+  - tick: 5
+    note: new decode pod 9 is Ready and the old one gone; version 2 reads 0 prefill beside 1 decode and the gate admits the engines' first batch of three
+    events:
+      - member.readyOnTarget: {component: decoder, index: 9}
+      - member.oldPodsGone: {component: decoder, index: 9}
+  - tick: 6
+    note: "the first batch's engines: old prefill pods 27, 28 and 29 stop serving and their replacements are created"
+    events:
+      - member.surgePodCreated: {component: engine, index: 27}
+      - member.surgePodCreated: {component: engine, index: 28}
+      - member.surgePodCreated: {component: engine, index: 29}
+  - tick: 7
+    note: the three new prefill pods are Ready and the old ones gone; version 2 reads 3 prefill beside 1 decode and the gate admits the second batch's decoder while the engines wait on it
+    events:
+      - member.readyOnTarget: {component: engine, index: 27}
+      - member.readyOnTarget: {component: engine, index: 28}
+      - member.readyOnTarget: {component: engine, index: 29}
+      - member.oldPodsGone: {component: engine, index: 27}
+      - member.oldPodsGone: {component: engine, index: 28}
+      - member.oldPodsGone: {component: engine, index: 29}
+  - tick: 8
+    note: "the second batch's decoder: old decode pod 8 stops serving and its replacement is created"
+    events:
+      - member.surgePodCreated: {component: decoder, index: 8}
+  - tick: 9
+    note: new decode pod 8 is Ready and the old one gone; version 2 reads 3 prefill beside 2 decode and the gate admits the second batch's two engines
+    events:
+      - member.readyOnTarget: {component: decoder, index: 8}
+      - member.oldPodsGone: {component: decoder, index: 8}
+  - tick: 10
+    note: "the second batch's engines: old prefill pods 25 and 26 stop serving and their replacements are created"
+    events:
+      - member.surgePodCreated: {component: engine, index: 25}
+      - member.surgePodCreated: {component: engine, index: 26}
+  - tick: 11
+    note: the two new prefill pods are Ready and the old ones gone; version 2 reads 5 prefill beside 2 decode and the gate admits the third batch's decoder while the engines wait on it
+    events:
+      - member.readyOnTarget: {component: engine, index: 25}
+      - member.readyOnTarget: {component: engine, index: 26}
+      - member.oldPodsGone: {component: engine, index: 25}
+      - member.oldPodsGone: {component: engine, index: 26}
+  - tick: 12
+    note: "the third batch's decoder: old decode pod 7 stops serving and its replacement is created; version 2 now reads 5 prefill beside 3 decode, 1.3 decode Instances past the 3:1 line, and the engines' third batch still waits"
+    events:
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 13
+    note: the third decoder is still coming up; the picture stands a second pass
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: new decode pod 7 is Ready and the old one gone; the gate admits the engines' third batch of three
+    events:
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 15
+    note: "the third batch's engines: old prefill pods 22, 23 and 24 stop serving and their replacements are created"
+    events:
+      - member.surgePodCreated: {component: engine, index: 22}
+      - member.surgePodCreated: {component: engine, index: 23}
+      - member.surgePodCreated: {component: engine, index: 24}
+  - tick: 16
+    note: the three new prefill pods are Ready and the old ones gone; the step's capacity stands at 8 engines beside 3 decoders and the split serves at 25 percent under the manual pause
+    events:
+      - member.readyOnTarget: {component: engine, index: 22}
+      - member.readyOnTarget: {component: engine, index: 23}
+      - member.readyOnTarget: {component: engine, index: 24}
+      - member.oldPodsGone: {component: engine, index: 22}
+      - member.oldPodsGone: {component: engine, index: 23}
+      - member.oldPodsGone: {component: engine, index: 24}
+  - tick: 17
+    note: the operator promotes; the record advances to the final step, which keeps one Instance of each side on version 1, and waits on its capacity
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 18
+    note: the final step's partitions, one Instance held per side, are projected
+    events:
+      - ctrl.resync
+  - tick: 19
+    note: 29 engines and 9 decoders serve version 2; 100 percent shifts onto version 2 on both members and the drain window opens
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 20
+    note: the window elapsed with the capacity standing; the held Instances are released and partition 0 projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 21
+    note: the released Instances rolled; every Instance of both members stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 22
+    note: both replicas promote their current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 23
+    note: the run closes Completed on the Stable unit and the converged replicas
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

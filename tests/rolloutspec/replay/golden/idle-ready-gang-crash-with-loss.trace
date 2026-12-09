@@ -1,0 +1,16 @@
+tick=1 note the Ready gang is steady on its two serving members
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note a minute of steady serving, so the restart that follows is unambiguously after Ready
+tick=2 apply clock.advance by=1m0s now=t+1m0s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 pass result=none
+tick=3 note the leader's runner dies and comes back under the same pod as the worker is deleted, and one Restart rebuilds the gang around both losses
+tick=3 apply pod.containerRestart pod=svc-a-engine-0-leader-0 container=ome-container reason=OOMKilled now=t+1m0s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+1m0s
+tick=3 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-b1562ef4 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-0-leader-0 container ome-container restarted after Ready: OOMKilled (exit 1) started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=OOMKilled container=ome-container exitCode=1} precondition=ok
+tick=3 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod svc-a-engine-0-leader-0 container ome-container restarted after Ready: OOMKilled (exit 1) (incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=3 pass result=after:5s

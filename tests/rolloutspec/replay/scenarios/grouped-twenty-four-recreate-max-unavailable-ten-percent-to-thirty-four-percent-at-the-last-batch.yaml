@@ -1,0 +1,346 @@
+# Twenty-four single-pod Instances roll to version 2 under RecreatePod,
+# 3 out of rotation at a time (maxUnavailable 10%).
+# The Component rolls in a group that names no budget, so the group's fill of
+# 25 percent stands in for its unavailability gate. The gate reads the pods
+# themselves: an Instance counts as down from the pass that starts its rebuild or
+# patch until the pass after its pod serves in rotation again, so where the
+# Component's own drain budget exceeds the fill the roll runs at the fill, and
+# each batch waits one pass for the Instances just back to count as serving.
+# The operator raises the Component's own maxUnavailable from 10% to 34% with the last batch's attempts open and nothing left to start.
+# The engine reads the budget from the spec on every pass: 3 Instance(s) before the
+# edit, 6 after it. The attempts open at the edit finish as they are, no new start
+# opens while the attempts in flight reach the new budget, and once those attempts have
+# landed the roll keeps within the new budget to the end.
+# No Instance starts twice, and the walk ends with every Instance settled on version 2
+# and nothing held.
+scenario: grouped-twenty-four-recreate-max-unavailable-ten-percent-to-thirty-four-percent-at-the-last-batch
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+  - instance/Update/Drain/spec.strategy/before
+intentional: >-
+  the budget is read from the spec on every pass, so the 3 attempt(s) open
+  at the edit finish under the budget they were admitted under while every
+  later start answers to the new one: a raise fills the new budget beside
+  the open attempts in the pass that reads it, a lowering opens nothing
+  until the attempts in flight fit the new budget. Here the raise to 34
+  percent names 9 Instances down at once, and the group's fill of 25
+  percent caps the budget at 6, with the last batch's 3 attempts the only
+  ones left to land.
+initial:
+  spec:
+    replicas: 24
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "10%"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "25%"
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 16, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 17, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 18, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 19, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 20, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 21, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 22, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 23, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+    - {index: 8, ready: true, serving: true, routed: true}
+    - {index: 9, ready: true, serving: true, routed: true}
+    - {index: 10, ready: true, serving: true, routed: true}
+    - {index: 11, ready: true, serving: true, routed: true}
+    - {index: 12, ready: true, serving: true, routed: true}
+    - {index: 13, ready: true, serving: true, routed: true}
+    - {index: 14, ready: true, serving: true, routed: true}
+    - {index: 15, ready: true, serving: true, routed: true}
+    - {index: 16, ready: true, serving: true, routed: true}
+    - {index: 17, ready: true, serving: true, routed: true}
+    - {index: 18, ready: true, serving: true, routed: true}
+    - {index: 19, ready: true, serving: true, routed: true}
+    - {index: 20, ready: true, serving: true, routed: true}
+    - {index: 21, ready: true, serving: true, routed: true}
+    - {index: 22, ready: true, serving: true, routed: true}
+    - {index: 23, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all 24 Instances serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the drain budget of 3 takes Instances 0 to 2 out of the serving gate for a rebuild and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the old pods of Instances 0 to 2 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 4
+    note: the old pods of Instances 0 to 2 are gone and their version 2 pods are created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 5
+    note: the version 2 pods of Instances 0 to 2 report Ready and enter rotation, so Instances 0 to 2 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 6
+    note: The replica starts updates on instances 3, 4 and 5.
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: No new update starts.
+  - tick: 8
+    note: the old pods of Instances 3 to 5 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 9
+    note: the old pods of Instances 3 to 5 are gone and their version 2 pods are created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+      - pod.deleted[source]: {pod: {index: 4}}
+      - pod.deleted[source]: {pod: {index: 5}}
+  - tick: 10
+    note: the version 2 pods of Instances 3 to 5 report Ready and enter rotation, so Instances 3 to 5 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 11
+    note: The replica starts updates on instances 6, 7 and 8.
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: No new update starts.
+  - tick: 13
+    note: the old pods of Instances 6 to 8 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+      - endpoint.rotationOut[source]: {pod: {index: 8}}
+  - tick: 14
+    note: the old pods of Instances 6 to 8 are gone and their version 2 pods are created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6}}
+      - pod.deleted[source]: {pod: {index: 7}}
+      - pod.deleted[source]: {pod: {index: 8}}
+  - tick: 15
+    note: the version 2 pods of Instances 6 to 8 report Ready and enter rotation, so Instances 6 to 8 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+      - pod.ready[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+      - pod.ready[source]: {pod: {index: 8}}
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+  - tick: 16
+    note: The replica starts updates on instances 9, 10 and 11.
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: No new update starts.
+  - tick: 18
+    note: the old pods of Instances 9 to 11 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 9}}
+      - endpoint.rotationOut[source]: {pod: {index: 10}}
+      - endpoint.rotationOut[source]: {pod: {index: 11}}
+  - tick: 19
+    note: the old pods of Instances 9 to 11 are gone and their version 2 pods are created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 9}}
+      - pod.deleted[source]: {pod: {index: 10}}
+      - pod.deleted[source]: {pod: {index: 11}}
+  - tick: 20
+    note: the version 2 pods of Instances 9 to 11 report Ready and enter rotation, so Instances 9 to 11 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 9}}
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+      - pod.ready[source]: {pod: {index: 10}}
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+      - pod.ready[source]: {pod: {index: 11}}
+      - endpoint.rotationIn[source]: {pod: {index: 11}}
+  - tick: 21
+    note: The replica starts updates on instances 12, 13 and 14.
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    note: No new update starts.
+  - tick: 23
+    note: the old pods of Instances 12 to 14 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 12}}
+      - endpoint.rotationOut[source]: {pod: {index: 13}}
+      - endpoint.rotationOut[source]: {pod: {index: 14}}
+  - tick: 24
+    note: the old pods of Instances 12 to 14 are gone and their version 2 pods are created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 12}}
+      - pod.deleted[source]: {pod: {index: 13}}
+      - pod.deleted[source]: {pod: {index: 14}}
+  - tick: 25
+    note: the version 2 pods of Instances 12 to 14 report Ready and enter rotation, so Instances 12 to 14 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 12}}
+      - endpoint.rotationIn[source]: {pod: {index: 12}}
+      - pod.ready[source]: {pod: {index: 13}}
+      - endpoint.rotationIn[source]: {pod: {index: 13}}
+      - pod.ready[source]: {pod: {index: 14}}
+      - endpoint.rotationIn[source]: {pod: {index: 14}}
+  - tick: 26
+    note: The replica starts updates on instances 15, 16 and 17.
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: No new update starts.
+  - tick: 28
+    note: the old pods of Instances 15 to 17 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 15}}
+      - endpoint.rotationOut[source]: {pod: {index: 16}}
+      - endpoint.rotationOut[source]: {pod: {index: 17}}
+  - tick: 29
+    note: the old pods of Instances 15 to 17 are gone and their version 2 pods are created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 15}}
+      - pod.deleted[source]: {pod: {index: 16}}
+      - pod.deleted[source]: {pod: {index: 17}}
+  - tick: 30
+    note: the version 2 pods of Instances 15 to 17 report Ready and enter rotation, so Instances 15 to 17 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 15}}
+      - endpoint.rotationIn[source]: {pod: {index: 15}}
+      - pod.ready[source]: {pod: {index: 16}}
+      - endpoint.rotationIn[source]: {pod: {index: 16}}
+      - pod.ready[source]: {pod: {index: 17}}
+      - endpoint.rotationIn[source]: {pod: {index: 17}}
+  - tick: 31
+    note: The replica starts updates on instances 18, 19 and 20.
+    events:
+      - clock.advance: 5s
+  - tick: 32
+    note: No new update starts.
+  - tick: 33
+    note: the old pods of Instances 18 to 20 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 18}}
+      - endpoint.rotationOut[source]: {pod: {index: 19}}
+      - endpoint.rotationOut[source]: {pod: {index: 20}}
+  - tick: 34
+    note: the old pods of Instances 18 to 20 are gone and their version 2 pods are created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 18}}
+      - pod.deleted[source]: {pod: {index: 19}}
+      - pod.deleted[source]: {pod: {index: 20}}
+  - tick: 35
+    note: the version 2 pods of Instances 18 to 20 report Ready and enter rotation, so Instances 18 to 20 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 18}}
+      - endpoint.rotationIn[source]: {pod: {index: 18}}
+      - pod.ready[source]: {pod: {index: 19}}
+      - endpoint.rotationIn[source]: {pod: {index: 19}}
+      - pod.ready[source]: {pod: {index: 20}}
+      - endpoint.rotationIn[source]: {pod: {index: 20}}
+  - tick: 36
+    note: The replica starts updates on instances 21, 22 and 23.
+    events:
+      - clock.advance: 5s
+  - tick: 37
+    note: No new update starts.
+  - tick: 38
+    note: the operator raises maxUnavailable from 10% to 34% with the last batch's attempts open and nothing left to start; the engine reads 9 Instance(s) where it read 3; the 3 attempt(s) already open finish as they are; nothing new starts this pass
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {maxUnavailable: "34%"}
+  - tick: 39
+    note: the old pods of Instances 21 to 23 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 21}}
+      - endpoint.rotationOut[source]: {pod: {index: 22}}
+      - endpoint.rotationOut[source]: {pod: {index: 23}}
+  - tick: 40
+    note: the old pods of Instances 21 to 23 are gone and their version 2 pods are created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 21}}
+      - pod.deleted[source]: {pod: {index: 22}}
+      - pod.deleted[source]: {pod: {index: 23}}
+  - tick: 41
+    note: the version 2 pods of Instances 21 to 23 report Ready and enter rotation, so Instances 21 to 23 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 21}}
+      - endpoint.rotationIn[source]: {pod: {index: 21}}
+      - pod.ready[source]: {pod: {index: 22}}
+      - endpoint.rotationIn[source]: {pod: {index: 22}}
+      - pod.ready[source]: {pod: {index: 23}}
+      - endpoint.rotationIn[source]: {pod: {index: 23}}
+  - tick: 42
+    note: a quiet pass; every Instance serves version 2 and nothing is held
+    events:
+      - clock.advance: 5s

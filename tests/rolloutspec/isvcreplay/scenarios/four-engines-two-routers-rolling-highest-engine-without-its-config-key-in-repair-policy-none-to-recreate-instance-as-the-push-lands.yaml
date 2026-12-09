@@ -1,0 +1,75 @@
+scenario: four-engines-two-routers-rolling-highest-engine-without-its-config-key-in-repair-policy-none-to-recreate-instance-as-the-push-lands
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  4 engine single-pod Instances behind 2 routers serve version 1 under one
+  rollingUpdate group that lists the engine alone. The engine rolls under
+  SurgeThenDrain with maxSurge 1 and maxUnavailable 0 and the restart policy
+  None. The routers are not pushed. On the settled service the ConfigMap key the
+  engine's runner reads is removed and the runner of the highest Instance
+  restarted, so the pod waits on the key and serves nothing. The pod is older
+  than the grace of one minute that a pod gets to come up, so the engine has
+  opened a repair and deleted it. The pod is gone as the push lands. Version 2
+  is pushed on the engine five seconds after the break shows, and the operator
+  sets the engine's restart policy to RecreateInstanceOnPodRestart right after
+  the push. The edit is read one pass after the push. Intent: the pass carries
+  the policy to the engine's replica and to no other, and the edit changes no
+  step of the roll. The repair builds Instance 3 again on version 2, and its pod
+  waits on the same key. At the Instance ready timeout Instance 3 reads Failed.
+  The group reads Failed and the run stays open. Nothing of version 2 serves,
+  and the live spec carries RecreateInstanceOnPodRestart. The routers hold the
+  pods they started with. The rows follow the Instance walks named
+  four-instances-broken-<break>-in-repair-policy-none-to-recreate-instance-as-the-push-lands.
+  The stand-in cannot build a pod on the running version. So it has no walk of
+  the order in which the repair has already built the pod again on version 1:
+  from the push on, the rows of that order read as this walk's. A cluster can
+  read six orders of this break, the push and the edit, and two for a pod that
+  only fails its readiness probe. The Instance lane walks each, and this lane
+  walks four: the push with no repair open or with the broken pod deleted by the
+  repair, with the edit read a pass later or in the pass of the push. A cluster
+  reads this order when the broken pod is older than its grace of one minute, as
+  on a service that has run for a while.
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1, restartPolicy: None, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      router: {replicas: 2, image: registry.example.com/router:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 4 engine Instances and 2 routers serve version 1 and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The ConfigMap key the engine's runner reads is removed and the runner of the highest Instance restarted. The pod waits on the key and serves nothing."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3}
+  - tick: 3
+    note: "The repair has deleted the broken pods of Instance 3, and they are gone as version 2 is pushed, five seconds after the break showed."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "The operator sets the engine's restart policy from None to RecreateInstanceOnPodRestart right after the push. The pass carries the policy to the engine's replica and to no other. The repair builds Instance 3 again on version 2."
+    events:
+      - clock.advance: 5s
+      - spec.restartPolicy: {component: engine, policy: RecreateInstanceOnPodRestart}
+      - member.surgePodCreated: {component: engine, index: 3, ordinal: 0}
+  - tick: 5
+    note: "The rebuilt pod waits on the missing key. At the Instance ready timeout Instance 3 reads Failed with the reason CreateContainerConfigError."
+    events:
+      - clock.advance: 1m21s
+      - member.failed: {component: engine, index: 3, reason: CreateContainerConfigError}
+  - tick: 6
+    note: "A pass after the failure: nothing starts."
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "A quiet pass. Nothing of version 2 serves."
+    events:
+      - clock.advance: 5s

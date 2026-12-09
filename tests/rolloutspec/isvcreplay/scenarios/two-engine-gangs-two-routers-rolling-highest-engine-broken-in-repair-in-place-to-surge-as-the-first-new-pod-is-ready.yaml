@@ -1,0 +1,96 @@
+scenario: two-engine-gangs-two-routers-rolling-highest-engine-broken-in-repair-in-place-to-surge-as-the-first-new-pod-is-ready
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 engine gangs of a leader and one worker behind 2 routers serve version 1
+  under one rollingUpdate group that lists the engine alone. The engine rolls
+  under InPlaceIfPossible with maxSurge 1 and maxUnavailable 1, and no restart
+  policy is set. The routers are not pushed. On the settled service the pod of
+  the engine's highest gang breaks and serves nothing. The engine has opened a
+  repair and deleted the broken pod, and the pod is gone as the push lands.
+  Version 2 is pushed on the engine five seconds after the break shows, and the
+  operator switches the engine's update strategy to SurgeThenDrain once the
+  first pod of version 2 exists. The switch is read in the pass that sees that
+  pod Ready. Intent: the pass carries the strategy to the engine's replica and
+  to no other, and the run stays open on its plan. The repair builds gang 1
+  again on version 2, and no surge starts while it is open. Once that pod is
+  Ready gang 0 surges. The run closes Completed and the group returns to Idle.
+  The routers hold the pods they started with. The stand-in holds one pod for
+  each gang. The stand-in holds no strategy of its own, so the pods after the
+  switch are the ones this walk stages, as the Instance walks record them. The
+  rows follow the Instance walks named
+  two-gangs-broken-<break>-in-repair-in-place-to-surge-as-the-first-new-pod-is-ready.
+  The stand-in cannot build a pod on the running version. So it has no walk of
+  the order in which the repair has already built the pod again on version 1:
+  from the push on, the rows of that order read as this walk's. Under the group
+  a cluster can read six orders of this break, the push and the switch: no
+  repair open at the push, a repair waiting for the broken pod to go, or the pod
+  built again on version 1, each with the switch read while the first pod of
+  version 2 starts or in the pass that sees it Ready. The operator writes the
+  switch when that pod first shows, and the group holds the next step until the
+  pod has been Ready for a minute, so no pass reads the switch later. The
+  Instance lane walks each, and this lane walks four: the push with no repair
+  open or with the broken pod deleted by the repair, with both reads. A cluster
+  reads this order when the pod is Ready by the time the operator writes the
+  switch.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: InPlaceIfPossible, rollingUpdate: {maxSurge: 1, maxUnavailable: 1}}}
+      router: {replicas: 2, image: registry.example.com/router:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 2 engine gangs and 2 routers serve version 1 and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The pod of the engine's highest gang breaks and serves nothing."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1}
+  - tick: 3
+    note: "The repair has deleted the broken pods of gang 1, and they are gone as version 2 is pushed, five seconds after the break showed."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "The repair builds gang 1 again on version 2."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1, ordinal: 0}
+  - tick: 5
+    note: "The rebuilt gang 1 reports Ready and serves version 2. The operator switches the engine's update strategy from InPlaceIfPossible to SurgeThenDrain in the same moment, and one pass reads both. The pass carries the strategy to the engine's replica and to no other."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - spec.strategy: {component: engine, strategy: SurgeThenDrain}
+  - tick: 6
+    note: "The engine surges a replacement for gang 0 under SurgeThenDrain."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 2}
+  - tick: 7
+    note: "The replacement of gang 0 reports Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 8
+    note: "The old pods of gang 0 leave."
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 9
+    note: "The engine's replica promotes version 2."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 10
+    note: "A quiet pass: every engine gang serves version 2 and nothing is held."
+    events:
+      - clock.advance: 5s

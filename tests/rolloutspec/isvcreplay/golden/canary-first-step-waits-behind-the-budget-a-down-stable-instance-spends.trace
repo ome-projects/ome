@@ -1,0 +1,117 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=1 note All eight engines serve version 1 before the push.
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=disabled
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-engine-rev-f332566b stage=dispatch
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=1 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=engine nil
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=none
+tick=1 pass result=none
+tick=2 note Engine 0 loses its ConfigMap key and stops serving.
+tick=2 apply member.capacityLost component=engine instance=0 revision=registry.example.com/runtime:v1 pods=1 now=t+0s
+tick=2 apply member.failed component=engine index=0 phase=Failed reason=CreateContainerConfigError now=t+0s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=8 ready=7 serving=7 updated=8 updatedReady=7 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=2 pass cache=live generation=1
+tick=2 run outcome=none policies=disabled
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=2 traffic component=engine nil
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note The operator pushes version 2 while seven engines serve version 1.
+tick=3 apply spec.templateAnnotations components=engine generation=2 now=t+0s
+tick=3 pass cache=live generation=2
+tick=3 run outcome=none requeueAfter=10s policies=disabled
+tick=3 run active=nil
+tick=3 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=3 ir patch name=svc-a-engine stage=project parentGen=1→2 generation=1→2
+tick=3 dispatch unit=engine state=Idle phase=Stable record=nil requeue=after:10s
+tick=3 traffic component=engine nil
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=after:10s
+tick=4 note The service opens the run that lets the replica evaluate the new revision.
+tick=4 apply ctrl.resync now=t+0s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-c20387eb observedGeneration=2 replicas=8 ready=7 serving=7 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b] hold=Plan
+tick=4 replica hold component=engine gate=Plan target=svc-a-engine-c20387eb since=t+0s reason=rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)
+tick=4 pass cache=live generation=2
+tick=4 event Normal RolloutRunOpened run svc-a-ec37dc1106d6 opened (rp1:10c8cd97ef1c)
+tick=4 run outcome=opened stateChanged=true requeueAfter=10s policies=disabled
+tick=4 run active id=svc-a-ec37dc1106d6 openedAt=t+0s pinnedAt=t+0s targets=[engine=c20387eb/stable=f332566b] digests=[Inline:rp1:227bb74169a0]
+tick=4 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=4 bind unit=engine record={targetID=ct1:e23b6fc0ae7e canary=c20387eb stable=f332566b step=0 weight=0 entered=t+0s} phase=Pending
+tick=4 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=4 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:e23b6fc0ae7e canary=c20387eb stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} requeue=after:10s
+tick=4 traffic component=engine nil
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Pending
+tick=4 flush which=final result=written statusWrites=1 run=same groups=none
+tick=4 pass result=after:10s
+tick=5 note The replica reports which engine prevents another start.
+tick=5 apply clock.advance by=10s now=t+10s
+tick=5 apply ctrl.resync now=t+10s
+tick=5 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-c20387eb observedGeneration=2 replicas=8 ready=7 serving=7 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b] hold=Budget
+tick=5 replica hold component=engine gate=Budget target=svc-a-engine-c20387eb since=t+10s reason=per-Component unavailability budget 1 exhausted (would become 2); Instance 0 not serving (no routed pod in rotation)
+tick=5 pass cache=live generation=2
+tick=5 run outcome=none policies=disabled
+tick=5 run active id=svc-a-ec37dc1106d6 openedAt=t+0s pinnedAt=t+0s targets=[engine=c20387eb/stable=f332566b] digests=[Inline:rp1:227bb74169a0]
+tick=5 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=5 event Warning CanaryStepHeld engine canary step 0 waits. The engine replica reports per-Component unavailability budget 1 exhausted (would become 2); Instance 0 not serving (no routed pod in rotation). engine Instance 0 is down (Failed: CreateContainerConfigError). The step fails with CapacityTimeout at the ready timeout of 1m30s.
+tick=5 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:e23b6fc0ae7e canary=c20387eb stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s stepHold={gate=Budget since=t+10s reason="engine canary step 0 waits. The engine replica reports per-Component unavailability budget 1 exhausted (would become 2); Instance 0 not serving (no routed pod in rotation). engine Instance 0 is down (Failed: CreateContainerConfigError). The step fails with CapacityTimeout at the ready timeout of 1m30s."}} requeue=after:10s
+tick=5 traffic component=engine nil
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Pending
+tick=5 flush which=final result=written statusWrites=1 run=same groups=none
+tick=5 pass result=after:10s
+tick=6 note The same wait keeps its start time and emits no second warning.
+tick=6 apply clock.advance by=10s now=t+20s
+tick=6 apply ctrl.resync now=t+20s
+tick=6 replica hold component=engine gate=Budget target=svc-a-engine-c20387eb since=t+10s reason=per-Component unavailability budget 1 exhausted (would become 2); Instance 0 not serving (no routed pod in rotation)
+tick=6 pass cache=live generation=2
+tick=6 run outcome=none policies=disabled
+tick=6 run active id=svc-a-ec37dc1106d6 openedAt=t+0s pinnedAt=t+0s targets=[engine=c20387eb/stable=f332566b] digests=[Inline:rp1:227bb74169a0]
+tick=6 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=6 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:e23b6fc0ae7e canary=c20387eb stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s stepHold={gate=Budget since=t+10s reason="engine canary step 0 waits. The engine replica reports per-Component unavailability budget 1 exhausted (would become 2); Instance 0 not serving (no routed pod in rotation). engine Instance 0 is down (Failed: CreateContainerConfigError). The step fails with CapacityTimeout at the ready timeout of 1m30s."}} requeue=after:10s
+tick=6 traffic component=engine nil
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Pending
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=after:10s
+tick=7 note The 90-second readiness timeout stops the step with its explanation.
+tick=7 apply timer.readyTimeout deadline=t+1m30s now=t+1m31s now=t+1m31s
+tick=7 replica hold component=engine gate=Budget target=svc-a-engine-c20387eb since=t+10s reason=per-Component unavailability budget 1 exhausted (would become 2); Instance 0 not serving (no routed pod in rotation)
+tick=7 pass cache=live generation=2
+tick=7 run outcome=none policies=disabled
+tick=7 run active id=svc-a-ec37dc1106d6 openedAt=t+0s pinnedAt=t+0s targets=[engine=c20387eb/stable=f332566b] digests=[Inline:rp1:227bb74169a0]
+tick=7 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=7 event Warning CanaryRollHeld engine canary stopped at step 0 (CapacityTimeout): the roll is held where it stands, engine 0 of 8 Instances on revision c20387eb, and the traffic split stays as written; a rollback (ome.io/rollout-rollback), a resume (ome.io/rollout-resume) or a new revision ends the hold
+tick=7 dispatch unit=engine state=Failed phase=Failed record={targetID=ct1:e23b6fc0ae7e canary=c20387eb stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s failed=CapacityTimeout@t+1m31s stepHold={gate=Budget since=t+10s reason="engine canary step 0 waits. The engine replica reports per-Component unavailability budget 1 exhausted (would become 2); Instance 0 not serving (no routed pod in rotation). engine Instance 0 is down (Failed: CreateContainerConfigError). The step fails with CapacityTimeout at the ready timeout of 1m30s."}} requeue=after:1m0s
+tick=7 traffic component=engine nil
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Failed
+tick=7 flush which=final result=written statusWrites=1 run=same groups=none
+tick=7 pass result=after:1m0s
+tick=8 note The stopped step keeps traffic on version 1.
+tick=8 apply clock.advance by=1m0s now=t+2m31s
+tick=8 apply ctrl.resync now=t+2m31s
+tick=8 replica hold component=engine gate=Budget target=svc-a-engine-c20387eb since=t+10s reason=per-Component unavailability budget 1 exhausted (would become 2); Instance 0 not serving (no routed pod in rotation)
+tick=8 pass cache=live generation=2
+tick=8 run outcome=none policies=disabled
+tick=8 run active id=svc-a-ec37dc1106d6 openedAt=t+0s pinnedAt=t+0s targets=[engine=c20387eb/stable=f332566b] digests=[Inline:rp1:227bb74169a0]
+tick=8 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=8 ir patch name=svc-a-engine stage=project partition=7→8 generation=2→3
+tick=8 dispatch unit=engine state=Failed phase=Failed record={targetID=ct1:e23b6fc0ae7e canary=c20387eb stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s failed=CapacityTimeout@t+1m31s stepHold={gate=Budget since=t+10s reason="engine canary step 0 waits. The engine replica reports per-Component unavailability budget 1 exhausted (would become 2); Instance 0 not serving (no routed pod in rotation). engine Instance 0 is down (Failed: CreateContainerConfigError). The step fails with CapacityTimeout at the ready timeout of 1m30s."}} requeue=after:1m0s
+tick=8 traffic component=engine nil
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Failed
+tick=8 flush which=final result=short-circuit
+tick=8 pass result=after:1m0s

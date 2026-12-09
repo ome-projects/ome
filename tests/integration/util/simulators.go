@@ -81,6 +81,7 @@ type PodKubeletSimulator struct {
 	// kubelet; opt in via SetImageStatusMirror when a run needs in-place
 	// rollouts to actually converge.
 	mirrorImageStatus bool
+	waitForImage      func(context.Context, *corev1.Pod) bool
 }
 
 // SimNodeNames is the pool the simulator round-robins over for pods
@@ -97,6 +98,12 @@ func NewPodKubeletSimulator(c client.Client, binder *PodBinder) *PodKubeletSimul
 		pollEvery: SimulatorPollInterval,
 		nodeOf:    map[string]string{},
 	}
+}
+
+// SetImagePullWait installs a pull simulator before Start. It returns true
+// while the pod waits for an image and the kubelet must delay readiness.
+func (s *PodKubeletSimulator) SetImagePullWait(wait func(context.Context, *corev1.Pod) bool) {
+	s.waitForImage = wait
 }
 
 // SetImageStatusMirror toggles the Spec.Containers→Status.ContainerStatuses
@@ -167,23 +174,12 @@ func (s *PodKubeletSimulator) step(ctx context.Context) {
 // that wait for the pod to actually disappear would hang otherwise).
 // Idempotent on re-entry.
 func (s *PodKubeletSimulator) advance(ctx context.Context, pod *corev1.Pod) {
-	// Deletion ack: pod is marked for deletion → finish the job by
-	// force-removing via GracePeriodSeconds=0. Mimics what a real
-	// kubelet does after draining containers.
-	//
-	// Exception: an explicit long grace (>30s, above the standard
-	// pod-template default) signals a test that wants to observe the
-	// terminating window — e.g., a drain spec asserting AvailableReplicas
-	// excludes terminating pods. Skip the force-delete in that case so
-	// the EndpointSlice simulator gets a chance to publish
-	// Terminating=true and the status counter can react. The pod stays
-	// in the apiserver until namespace cleanup at AfterEach.
 	if pod.DeletionTimestamp != nil {
-		if pod.DeletionGracePeriodSeconds != nil && *pod.DeletionGracePeriodSeconds > 30 {
+		// A test can request a longer grace period to observe the terminating pod and its endpoints.
+		if pod.DeletionGracePeriodSeconds != nil && *pod.DeletionGracePeriodSeconds > corev1.DefaultTerminationGracePeriodSeconds {
 			return
 		}
-		zero := int64(0)
-		_ = s.c.Delete(ctx, pod, &client.DeleteOptions{GracePeriodSeconds: &zero})
+		_ = FinishPodDeletion(ctx, s.c, pod)
 		return
 	}
 
@@ -211,8 +207,15 @@ func (s *PodKubeletSimulator) advance(ctx context.Context, pod *corev1.Pod) {
 		return
 	}
 
+	if s.waitForImage != nil && s.waitForImage(ctx, pod) {
+		return
+	}
+	waiting := podContainerWaiting(pod)
 	if s.mirrorImageStatus {
-		s.syncContainerStatuses(ctx, pod)
+		waiting = s.syncContainerStatuses(ctx, pod) || waiting
+	}
+	if waiting {
+		return
 	}
 
 	if HasCondition(pod.Status.Conditions, corev1.ContainersReady, corev1.ConditionTrue) {
@@ -225,6 +228,16 @@ func (s *PodKubeletSimulator) advance(ctx context.Context, pod *corev1.Pod) {
 	})
 }
 
+// FinishPodDeletion sends the kubelet's final delete for the UID it observed.
+// A replacement can already occupy the same name when the request arrives.
+func FinishPodDeletion(ctx context.Context, c client.Client, pod *corev1.Pod) error {
+	err := c.Delete(ctx, pod, client.GracePeriodSeconds(0), client.Preconditions{UID: &pod.UID})
+	if apierrors.IsConflict(err) {
+		return nil
+	}
+	return client.IgnoreNotFound(err)
+}
+
 // syncContainerStatuses mirrors Spec.Containers[*].Image into
 // Status.ContainerStatuses so envtest can satisfy
 // podRuntimeImagesMatch — the gate in-place updates wait on before
@@ -234,11 +247,12 @@ func (s *PodKubeletSimulator) advance(ctx context.Context, pod *corev1.Pod) {
 // (30m default) trips the recreate fallback.
 //
 // Best-effort: a conflict on the next tick retries naturally because
-// the status will still be stale.
-func (s *PodKubeletSimulator) syncContainerStatuses(ctx context.Context, pod *corev1.Pod) {
+// the status will still be stale. It reports whether a container waits:
+// a waiting container is not ready, whatever its image reads.
+func (s *PodKubeletSimulator) syncContainerStatuses(ctx context.Context, pod *corev1.Pod) bool {
 	fresh := &corev1.Pod{}
 	if err := s.c.Get(ctx, client.ObjectKeyFromObject(pod), fresh); err != nil {
-		return
+		return podContainerWaiting(pod)
 	}
 	desired := make([]corev1.ContainerStatus, 0, len(fresh.Spec.Containers))
 	existingByName := make(map[string]corev1.ContainerStatus, len(fresh.Status.ContainerStatuses))
@@ -260,10 +274,22 @@ func (s *PodKubeletSimulator) syncContainerStatuses(ctx context.Context, pod *co
 		desired = append(desired, cs)
 	}
 	if !changed {
-		return
+		return podContainerWaiting(fresh)
 	}
 	fresh.Status.ContainerStatuses = desired
 	_ = s.c.Status().Update(ctx, fresh)
+	return podContainerWaiting(fresh)
+}
+
+// podContainerWaiting reports whether a container waits or has finished:
+// the kubelet keeps ContainersReady false for such a pod.
+func podContainerWaiting(pod *corev1.Pod) bool {
+	for _, cs := range pod.Status.ContainerStatuses {
+		if cs.State.Waiting != nil || cs.State.Terminated != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // nodeFor returns a deterministic node name for podName. The same pod

@@ -115,6 +115,8 @@ func surgePlan() workload.ComponentPlan {
 // compatibility read: Step=SurgeDrainSettle means the row's drain is
 // confirmed, so the pass that observes it deletes the source. The step
 // is read only, never written.
+//
+// Cells: instance/Update/SurgeDrain/pod.servingOff[source]/before
 func TestSurgeUpdate_PersistedSettleStepDeletesTheSource(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := surgeISVCReady("llama-70b", "prod", 1)
@@ -797,6 +799,8 @@ func TestSurgeUpdate_SupersededSurge_AbandonsAndKeepsSource(t *testing.T) {
 // bound; a replacement that has carried the gate, and an unconfigured
 // bound, keep the pod's own grace. One still in rotation leaves it a pass
 // ahead of its deletion.
+//
+// Cells: instance/Update/Surge/spec.revision/before
 func TestSurgeUpdate_SupersededSurge_AbandonGraceBoundsUnservedReplacement(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -900,6 +904,8 @@ func TestSurgeUpdate_SupersededSurge_AbandonGraceBoundsUnservedReplacement(t *te
 // observes it gone resets the row to Ready on its running revision with
 // the source untouched and names the abandon in an event. A roll-back to
 // the running revision and a move to a newer revision take the same path.
+//
+// Cells: instance/Update/Surge/spec.revision/before, instance/Update/Surge/pod.ready[target]/boundary@T-surge-abandon-superseded
 func TestSurgeUpdate_WithdrawnTargetAbandonsReadyReplacement(t *testing.T) {
 	const running, pinned, newer = "llama-70b-engine-rev-v1hash", "llama-70b-engine-rev-v2hash", "llama-70b-engine-rev-v3hash"
 	cases := []struct {
@@ -1037,6 +1043,8 @@ func TestSurgeUpdate_WithdrawnTargetAbandonsReadyReplacement(t *testing.T) {
 // the Ready replacement is the Instance's only pod set. It promotes on its
 // pinned revision with ActiveOrdinal advanced to its slot, and the restored
 // target rolls from Ready afterwards.
+//
+// Cells: instance/Update/Surge/spec.revision/before
 func TestSurgeUpdate_WithdrawnTargetKeepsReadyReplacementWhoseSourceIsGone(t *testing.T) {
 	const running, pinned = "llama-70b-engine-rev-v1hash", "llama-70b-engine-rev-v2hash"
 	legacyResetExpectations(t)
@@ -1092,6 +1100,8 @@ func TestSurgeUpdate_WithdrawnTargetKeepsReadyReplacementWhoseSourceIsGone(t *te
 // when the gate admits it, the row moves to SurgeDrain still pinned to that
 // revision, an event names the choice, and once the source is gone the row
 // promotes on the pinned revision, from where the newer target rolls.
+//
+// Cells: instance/Update/Surge/spec.revision/before, instance/Update/Surge/gate.deny[Pairing]/before
 func TestSurgeUpdate_SupersededSurge_PairingHoldKeepsTheReplacementAndHandsOver(t *testing.T) {
 	const running, pinned, newer = "llama-70b-engine-rev-v1hash", "llama-70b-engine-rev-v2hash", "llama-70b-engine-rev-v3hash"
 	legacyResetExpectations(t)
@@ -1219,6 +1229,8 @@ func TestSurgeUpdate_SupersededSurge_PairingHoldKeepsTheReplacementAndHandsOver(
 // the gate is never asked about the source. The source keeps serving beside
 // the kept replacement, and the row stays at the surge step with the
 // replaced target version, until the pause ends.
+//
+// Cells: coordination/Paused/pairing.drainHeld[belowMinimum]/before, coordination/Paused/pairing.drainHeld[lastPair]/before
 func TestSurgeUpdate_PausedReplacedSurge_PairingHoldStillKeepsTheReplacement(t *testing.T) {
 	const running, recorded, newer = "llama-70b-engine-rev-v1hash", "llama-70b-engine-rev-v2hash", "llama-70b-engine-rev-v3hash"
 	legacyResetExpectations(t)
@@ -1292,6 +1304,8 @@ func TestSurgeUpdate_PausedReplacedSurge_PairingHoldStillKeepsTheReplacement(t *
 // does not keep them: it takes the replacement members out of rotation,
 // deletes them, and on the pass that observes them gone drops the surge
 // index and resets the source to Ready on its running revision.
+//
+// Cells: instance/Update/Surge/spec.revision/before
 func TestGangSurgeUpdate_WithdrawnTargetAbandonsReadyReplacementGang(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, _ := surgeISVCReady("llama-70b", "prod", 1)
@@ -2148,6 +2162,8 @@ func TestGangSurgeUpdate_DrainsSourceFromRotationBeforeDelete(t *testing.T) {
 // kube-proxy is still sending it requests. Deleting on the gate write sheds
 // those requests. The gang waits on the same per-revision routed Service the
 // single-pod surge waits on, so neither path sheds traffic.
+//
+// Cells: instance/Update/GangSurgeTarget/endpoint.rotationOut[source]/before
 func TestGangSurgeUpdate_HoldsSourceDeleteUntilEndpointsDrop(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, _ := surgeISVCReady("llama-70b", "prod", 1)
@@ -2478,6 +2494,8 @@ func surgeConfigChangeCases() []configChange {
 // the requeue cadence only paces how soon the row is looked at again. An
 // edited pass must therefore leave the row and both ordinal slots exactly
 // where the unedited one does.
+//
+// Cells: instance/Update/Surge/config.changed[updateRetry]/before, instance/Update/Surge/config.changed[forceDelete]/before, instance/Update/Surge/config.changed[teardownDeadline]/before, instance/Update/Surge/config.changed[scaleDownInterval]/before, instance/Update/Surge/config.changed[autoMigrateBudget]/before, instance/Update/Surge/config.changed[requeue]/before, instance/Update/Surge/config.changed[gangScheduleTimeout]/before, instance/Update/Surge/config.changed[audit]/before, instance/Update/Surge/config.changed[retryBlockHistoryLimit]/before, instance/Update/SurgeDrain/config.changed[updateRetry]/before, instance/Update/SurgeDrain/config.changed[forceDelete]/before, instance/Update/SurgeDrain/config.changed[teardownDeadline]/before, instance/Update/SurgeDrain/config.changed[scaleDownInterval]/before, instance/Update/SurgeDrain/config.changed[autoMigrateBudget]/before, instance/Update/SurgeDrain/config.changed[requeue]/before, instance/Update/SurgeDrain/config.changed[gangScheduleTimeout]/before, instance/Update/SurgeDrain/config.changed[audit]/before, instance/Update/SurgeDrain/config.changed[retryBlockHistoryLimit]/before
 func TestSurge_OperatorConfigChangesDoNotChangeWhatItDecides(t *testing.T) {
 	for _, step := range []struct {
 		name          string
@@ -2509,6 +2527,8 @@ func TestSurge_OperatorConfigChangesDoNotChangeWhatItDecides(t *testing.T) {
 // about either slot is a wait: none of them ends the attempt, recreates
 // the occupied slot, or moves the step. The operation deadline is what
 // bounds them.
+//
+// Cells: instance/Update/Surge/pod.containerRestart/before, instance/Update/Surge/pod.stuckTerminating/before, instance/Update/Surge/pod.terminating[target]/before, instance/Update/SurgeDrain/pod.stuckTerminating/before, instance/Update/SurgeDrain/pod.nodeLost[NodeGone]/before, instance/Update/SurgeDrain/pod.terminating[target]/before
 func TestSurge_PodObservationsThatHoldTheStep(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
@@ -2633,6 +2653,8 @@ func patchPodStatus(t *testing.T, f *midSurgeFixture, pod *corev1.Pod, mutate fu
 //
 // The delete is held open with a finalizer, which is what keeps the row
 // on SurgeDrain for the second observation instead of promoting past it.
+//
+// Cells: instance/Update/SurgeDrain/pod.servingOff[source]/boundary@T-surgedrain-promote, instance/Update/SurgeDrain/pod.servingOff[source]/after@T-surgedrain-promote, instance/Update/SurgeDrain/endpoint.rotationOut[source]/boundary@T-surgedrain-promote, instance/Update/SurgeDrain/endpoint.rotationOut[source]/after@T-surgedrain-promote
 func TestSurgeDrain_RepeatedUnrouteAfterTheDeleteWritesNothing(t *testing.T) {
 	f := newMidSurgeFixture(t, workload.UpdateStepSurgeDrain, true /* surgeReady */, false /* sourceServing */)
 	terminatingPod(t, f.client, f.sourcePod)
@@ -2661,6 +2683,8 @@ func TestSurgeDrain_RepeatedUnrouteAfterTheDeleteWritesNothing(t *testing.T) {
 // the promote bar. The replacement is promoted onto the pinned revision
 // with ActiveOrdinal advanced to its slot, and the restart trigger never
 // claims the loss because the row is not Ready.
+//
+// Cells: instance/Update/Surge/pod.deleted[source]/before
 func TestSurgeUpdate_SourceLostBeforeTheDrainPromotesTheReplacement(t *testing.T) {
 	f := newMidSurgeFixture(t, workload.UpdateStepSurge, true /* surgeReady */, true /* sourceServing */)
 	if err := f.client.Delete(context.Background(), f.sourcePod); err != nil {
@@ -2689,6 +2713,8 @@ func TestSurgeUpdate_SourceLostBeforeTheDrainPromotesTheReplacement(t *testing.T
 // stamp refuses to resurrect a Failed row at the same target, so the row
 // stays Failed and recovery stays where it belongs — a corrective
 // revision or the retry gate.
+//
+// Cells: instance/Update/Surge/pod.ready[target]/after@T-surge-stuck
 func TestSurgeUpdate_LateReadyReplacementDoesNotUnfailAStuckSurge(t *testing.T) {
 	f := newMidSurgeFixture(t, workload.UpdateStepSurge, true /* surgeReady */, true /* sourceServing */)
 	failInstanceRow(t, f, "StuckPod")
@@ -2730,6 +2756,8 @@ func failInstanceRow(t *testing.T, f *midSurgeFixture, reason string) {
 // new to act on. The hash check is half the claim — without it a pass
 // that decided the same thing would only mean the edit never reached the
 // renderer.
+//
+// Cells: instance/Update/Surge/spec.annotationOnly/before, instance/Update/SurgeDrain/spec.annotationOnly/before
 func TestSurge_ExcludedAnnotationEditLeavesTheCycleAlone(t *testing.T) {
 	before := &metav1.ObjectMeta{Annotations: map[string]string{"ome.io/base-model-name": "llama-7b"}}
 	after := &metav1.ObjectMeta{Annotations: map[string]string{
@@ -2780,6 +2808,8 @@ func TestSurge_ExcludedAnnotationEditLeavesTheCycleAlone(t *testing.T) {
 // finishes under nor the write in flight. The pass that advances the step
 // under an edited strategy is the same pass, ordinal for ordinal, as the
 // one that advances it under the pinned one.
+//
+// Cells: instance/Update/Surge/spec.strategy/boundary@T-surge-target-ready, instance/Update/Surge/spec.strategy/after@T-surge-target-ready
 func TestSurge_StrategyEditBesideAnotherWriteChangesNothing(t *testing.T) {
 	// The fixture sits exactly at the step boundary: the replacement has
 	// cleared the promote bar, so this pass writes SurgeDrain.
@@ -2822,6 +2852,8 @@ func TestSurge_StrategyEditBesideAnotherWriteChangesNothing(t *testing.T) {
 // writer on the same pod therefore rejects the patch. The row is not a
 // casualty of that: it keeps its phase, its step and its pin, no revision
 // is blamed, and the pass simply has to run again.
+//
+// Cells: instance/Update/Surge/api.conflict/before, instance/Update/SurgeDrain/api.conflict/before
 func TestSurgeUpdate_ConflictOnTheServingFlipCostsAPassNotTheAttempt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -2918,6 +2950,8 @@ func conflictOnPodStatusPatch(t *testing.T, c client.Client) client.Client {
 // a 422 is permanent and blames the pinned revision, a terminating
 // namespace is permanent and blames nothing, a quota refusal is a wait
 // that parks the clock, and a 429 is pacing that writes nothing at all.
+//
+// Cells: instance/Update/SurgeDrain/api.invalid/before, instance/Update/SurgeDrain/api.namespaceTerminating/before, instance/Update/SurgeDrain/api.quotaDenied/before, instance/Update/SurgeDrain/api.throttled[TooManyRequests]/before
 func TestSurgeDrainRecreate_RejectionDispositions(t *testing.T) {
 	for _, tc := range surgeRejectionCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2937,6 +2971,8 @@ func TestSurgeDrainRecreate_RejectionDispositions(t *testing.T) {
 // every one of them. A 422 ends the attempt with the pinned revision
 // blamed, a terminating namespace ends it with nothing blamed, a quota
 // refusal waits with the clock parked, and a 429 writes nothing.
+//
+// Cells: instance/Update/Surge/api.invalid/before, instance/Update/Surge/api.namespaceTerminating/before, instance/Update/Surge/api.throttled[TooManyRequests]/before
 func TestSurgeCreate_RejectionDispositions(t *testing.T) {
 	for _, tc := range surgeRejectionCases() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3055,6 +3091,8 @@ func assertSurgeRejection(t *testing.T, f *midSurgeFixture, tc surgeRejection) {
 // the write has landed the question belongs to the other row: the source
 // is gone, the replacement carries no operation, and nothing in the
 // surge machine is left to claim a pod it loses.
+//
+// Cells: instance/Update/SurgeDrain/pod.deleted[target]/boundary@T-surgedrain-gang-complete, instance/Update/SurgeDrain/pod.deleted[target]/after@T-surgedrain-gang-complete
 func TestGangSurge_ReplacementPodsLostAroundThePromote(t *testing.T) {
 	const isvcName, ns, targetRev = "gang-handoff", "test-ns", "gang-handoff-engine-newrev"
 	surgeIdx := int32(2)
@@ -3681,6 +3719,8 @@ func TestUpdateWithPods_StrategyFlipAtStepSurge_ConvergesToOnePod(t *testing.T) 
 // that mid-flight is how a mode that never learned the slot exists ends up
 // stranding a pod. The attempt therefore finishes on SurgeThenDrain, and the
 // edited strategy is what the Instance's next roll resolves against.
+//
+// Cells: instance/Update/Surge/spec.strategy/before
 func TestUpdateWithPods_StrategyFlipAtUncommittedSurge_FinishesOnItsPin(t *testing.T) {
 	f := newMidSurgeFixture(t, workload.UpdateStepSurge,
 		false /* surgeReady */, true /* sourceServing */)
@@ -3807,6 +3847,8 @@ func TestUpdateWithPods_StrategyFlipAtStepSurgeDrain_FinishesSurgeCycle(t *testi
 // rotation and the Operation at Step=Surge (budget slot held); once the
 // window elapses — inclusive at the exact boundary — the same pass drains
 // and deletes the source.
+//
+// Cells: instance/Update/Surge/pod.ready[target]/boundary@T-surge-target-ready
 func TestSurgeUpdate_HoldsSourceDrainForMinReadySeconds(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := surgeISVCReady("llama-70b", "prod", 1)
@@ -3944,6 +3986,8 @@ func pausedSurgeFixture(t *testing.T) (*v1beta1.InferenceService, client.Client,
 // already under way — but the drain is a new step and does not start, so
 // the source keeps serving for the length of the hold. Clearing the
 // pause runs the drain.
+//
+// Cells: instance/Update/Surge/spec.pauseTrue/before, instance/Update/Surge/spec.pauseFreeze/before, instance/Update/Surge/spec.unpause/before
 func TestSurgeUpdate_PausedHoldsAtTheSurgeStepBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -4001,6 +4045,8 @@ func TestSurgeUpdate_PausedHoldsAtTheSurgeStepBoundary(t *testing.T) {
 // starts no NEW one. The drain runs to completion: the source leaves
 // rotation, is deleted, and the row promotes onto the replacement's
 // slot, which served throughout.
+//
+// Cells: instance/Update/SurgeDrain/spec.pauseTrue/before
 func TestSurgeUpdate_PausedDrainDeletesAndPromotes(t *testing.T) {
 	isvc, c, input, plan, target, oldPod, surgePod := pausedSurgeFixture(t)
 	if err := status.StampSurgeDrainStep(context.Background(), input, 0); err != nil {
@@ -4083,6 +4129,8 @@ func withForceDeletePolicy(in *workload.ReconcileInput, _ *workload.ComponentPla
 // and its node provably gone, the sweep frees the surge ordinal on the
 // pass that reads it and the same attempt rebuilds the replacement there;
 // the source keeps serving throughout and no step moves.
+//
+// Cells: instance/Update/Surge/pod.phaseTerminal[Unknown]/before
 func TestSurgeUpdate_UnknownTargetSweptOnProvenNodeDeath(t *testing.T) {
 	f := newMidSurgeFixture(t, workload.UpdateStepSurge, false, true)
 	quietSurgeTarget(t, f, "node-gone")
@@ -4124,6 +4172,8 @@ func TestSurgeUpdate_UnknownTargetSweptOnProvenNodeDeath(t *testing.T) {
 // force-delete policy nothing can prove the node dead, so the quiet
 // replacement is left where it is and the surge neither creates over its
 // name nor moves; the wait it reports is the hold pass's.
+//
+// Cells: instance/Update/Surge/pod.phaseTerminal[Unknown]/before
 func TestSurgeUpdate_UnknownTargetHeldWithoutForceDeletePolicy(t *testing.T) {
 	f := newMidSurgeFixture(t, workload.UpdateStepSurge, false, true)
 	quietSurgeTarget(t, f, "node-gone")
@@ -4151,6 +4201,8 @@ func TestSurgeUpdate_UnknownTargetHeldWithoutForceDeletePolicy(t *testing.T) {
 // gate: with the replacement past the promote bar, a denying DrainGate keeps
 // the source serving at Step=Surge and records the hold; once the gate allows,
 // the same pass takes the source out of rotation.
+//
+// Cells: instance/Update/Surge/gate.deny[Pairing]/before
 func TestSurgeUpdate_DrainGateHoldsTheSourceUntilAllowed(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := surgeISVCReady("llama-70b", "prod", 1)
@@ -4238,6 +4290,8 @@ func TestSurgeUpdate_DrainGateHoldsTheSourceUntilAllowed(t *testing.T) {
 // meets a source already gone. A pod that is terminating or has vanished
 // is out of rotation by other means, so the flip leaves it alone and the
 // pass runs on without error; the next pass promotes the replacement.
+//
+// Cells: instance/Update/Surge/pod.ready[target]/boundary@T-surge-force-clock
 func TestSurgeUpdate_DrainFlipToleratesASourceTheSweepRemoved(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -4324,6 +4378,8 @@ func TestSurgeUpdate_DrainFlipToleratesASourceTheSweepRemoved(t *testing.T) {
 // the step waits while the object holds its name, the same attempt
 // rebuilds the replacement once it is gone, and the promote lands on the
 // rebuilt pod.
+//
+// Cells: instance/Update/SurgeDrain/pod.terminating[target]/before
 func TestSurgeUpdate_DeletingReplacementIsNotPromotedOnto(t *testing.T) {
 	f := newMidSurgeFixture(t, workload.UpdateStepSurgeDrain, true /* surgeReady */, false /* sourceServing */)
 	if err := f.client.Delete(context.Background(), f.sourcePod); err != nil {
@@ -4371,6 +4427,8 @@ func TestSurgeUpdate_DeletingReplacementIsNotPromotedOnto(t *testing.T) {
 // expectation and is issued once the entry expires; at Step=SurgeDrain the
 // drained source's delete waits behind an outstanding delete expectation
 // the same way. Either pass re-derives its work from the observed pods.
+//
+// Cells: instance/Update/Surge/timer.expectationsTTL/before, instance/Update/SurgeDrain/timer.expectationsTTL/before
 func TestSurgeUpdate_ExpiredExpectationUnblocksTheStep(t *testing.T) {
 	const pastTTL = 3 * time.Minute
 
@@ -4479,6 +4537,8 @@ func holdSourceForDrain(t *testing.T, c client.Client, source *corev1.Pod) {
 // lifted so it serves again, and the row settles Ready on the running
 // revision at its own ordinal, from where the roll target rolls through the
 // ordinary gates.
+//
+// Cells: instance/Update/SurgeDrain/pod.deleted[target]/before, instance/Update/SurgeDrain/spec.revision/before, instance/Update/SurgeDrain/spec.rollbackTarget[set]/before
 func TestSurgeUpdate_WithdrawnTargetEndsTheRollWhenTheReplacementIsLost(t *testing.T) {
 	const running, pinned, newer = "llama-70b-engine-rev-v1hash", "llama-70b-engine-rev-v2hash", "llama-70b-engine-rev-v3hash"
 	wantMessage := "abandoned surge to withdrawn revision " + pinned + ": the replacement was lost after it took over serving and nothing is rebuilt at it; the source returns to rotation on revision " + running
@@ -4549,6 +4609,8 @@ func TestSurgeUpdate_WithdrawnTargetEndsTheRollWhenTheReplacementIsLost(t *testi
 // revision. Nothing is created at the pinned revision; the row takes the
 // fresh-start Failed shape on the revision it ran, which the Create pass
 // rebuilds at the roll target.
+//
+// Cells: instance/Update/SurgeDrain/pod.deleted[target]/before, instance/Update/SurgeDrain/spec.revision/before
 func TestSurgeUpdate_WithdrawnTargetWithNoSourceLeftEndsAsAFreshStart(t *testing.T) {
 	const running, pinned = "llama-70b-engine-rev-v1hash", "llama-70b-engine-rev-v2hash"
 	legacyResetExpectations(t)
@@ -4713,6 +4775,8 @@ func (f *surgeRetryFixture) podExists(t *testing.T, pod *corev1.Pod) (*corev1.Po
 // a fresh replacement. One pod's failure therefore counts once on the
 // retry schedule: the next failure the escalation reads is the fresh
 // pod's, after its own grace.
+//
+// Cells: instance/Failed/timer.retryAt/before
 func TestSurgeUpdate_RetryReplacesTheReplacementThePreviousAttemptFailedOn(t *testing.T) {
 	f := newSurgeRetryFixture(t, 2*time.Minute, nil)
 
@@ -4757,6 +4821,8 @@ func TestSurgeUpdate_RetryReplacesTheReplacementThePreviousAttemptFailedOn(t *te
 // a replacement the previous attempt failed on that has since started a
 // container is coming up on its own, so the retry adopts it and waits
 // instead of building another.
+//
+// Cells: instance/Failed/timer.retryAt/before
 func TestSurgeUpdate_RetryKeepsAReplacementThatHasStarted(t *testing.T) {
 	f := newSurgeRetryFixture(t, 2*time.Minute, func(pod *corev1.Pod) {
 		pod.Status.Phase = corev1.PodRunning
@@ -4784,6 +4850,8 @@ func TestSurgeUpdate_RetryKeepsAReplacementThatHasStarted(t *testing.T) {
 // of the rule: a replacement built after the attempt opened is the
 // attempt's own, and a waiting reason on it is the escalation's to read
 // after its grace, never the roll's to remove.
+//
+// Cells: instance/Update/Surge/pod.waiting[ImagePullBackOff]/before
 func TestSurgeUpdate_AnAttemptKeepsItsOwnWaitingReplacement(t *testing.T) {
 	f := newSurgeRetryFixture(t, 10*time.Second, nil)
 	// The attempt opened half a minute ago and built the replacement.
@@ -4959,6 +5027,7 @@ var surgeHeldWithBothServing = surgeOutcome{
 	targetServing: true,
 }
 
+// Cells: instance/Update/Surge/endpoint.rotationOut[target]/before, instance/Update/Surge/endpoint.rotationIn[target]/before
 func TestSurgeUpdate_SourceServesUntilTheRoutedServiceListsTheReplacement(t *testing.T) {
 	f := newMidSurgeFixture(t, workload.UpdateStepSurge, true /* surgeReady */, true /* sourceServing */)
 	service := createReplacementRoutedService(t, f)
@@ -4990,6 +5059,7 @@ func TestSurgeUpdate_SourceServesUntilTheRoutedServiceListsTheReplacement(t *tes
 	}
 }
 
+// Cells: instance/Update/Surge/endpoint.rotationOut[target]/before
 func TestSurgeUpdate_ATerminatingReplacementEndpointKeepsTheSourceServing(t *testing.T) {
 	f := newMidSurgeFixture(t, workload.UpdateStepSurge, true, true)
 	service := createReplacementRoutedService(t, f)
@@ -5003,6 +5073,7 @@ func TestSurgeUpdate_ATerminatingReplacementEndpointKeepsTheSourceServing(t *tes
 	}
 }
 
+// Cells: instance/Update/Surge/pod.ready[target]/boundary@T-surge-target-ready
 func TestSurgeUpdate_WithNoRoutedServiceTheSourceLeavesRotationOnPodConditions(t *testing.T) {
 	// No Service of the replacement's revision exists, as for a replica no
 	// InferenceService controller fronts: there is nothing to be listed in,
@@ -5015,6 +5086,7 @@ func TestSurgeUpdate_WithNoRoutedServiceTheSourceLeavesRotationOnPodConditions(t
 	}
 }
 
+// Cells: instance/Update/SurgeDrain/endpoint.rotationOut[target]/before, instance/Update/SurgeDrain/endpoint.rotationIn[target]/before
 func TestSurgeDrain_DeletesTheSourceOnlyBehindAListedReplacement(t *testing.T) {
 	f := newMidSurgeFixture(t, workload.UpdateStepSurgeDrain, true /* surgeReady */, false /* sourceServing */)
 	service := createReplacementRoutedService(t, f)

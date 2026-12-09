@@ -1,0 +1,4 @@
+scenario: gen-gang-scheduler-pressure-2-gangs-of-8-worker-lost-while-first-drains-leave-at-once-seated-whole
+room:
+  places: 16
+  gang: whole

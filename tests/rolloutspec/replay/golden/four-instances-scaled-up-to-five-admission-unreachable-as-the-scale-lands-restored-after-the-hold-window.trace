@@ -1,0 +1,102 @@
+tick=1 note all four Instances serve version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator scales from 4 to 5; the apiserver stops reaching the pod admission webhook, so every pod create fails closed with the webhook named in the error; the create at index 4 is refused by admission, so the attempt waits and its row says why; one warning names the unreachable webhook
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.replicasUp replicas=5 generation=1 now=t+2m5s
+tick=2 apply api.admissionUnavailable verb=create resource=pods until=api.admissionRestored now=t+2m5s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 row=3 write no-op precondition=no-change
+tick=2 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal InstanceCreated OMENative component=engine instance=4 materialized; 1 pod(s) requested
+tick=2 pod create-rejected name=svc-a-engine-4-default-0 rejection=api.admissionUnavailable
+tick=2 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b waiting=AdmissionUnavailable started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} lastFailure={pod=svc-a-engine-4-default-0 reason=AdmissionUnavailable message=Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found} precondition=ok
+tick=2 event Warning InstanceAdmissionUnavailable OMENative component=engine instance=4 waiting on admission: Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found
+tick=2 pass result=after:5s
+tick=2 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b waiting=AdmissionUnavailable started=t+2m5s lastProgressAt=t+2m5s deadline=nil} lastFailure={pod=svc-a-engine-4-default-0 reason=AdmissionUnavailable message=Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found} precondition=ok
+tick=3 note the create at index 4 is refused by admission, so the attempt waits and its row says why
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 row=4 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 row=3 write no-op precondition=no-change
+tick=3 row=4 write no-op precondition=no-change
+tick=3 pod create-rejected name=svc-a-engine-4-default-0 rejection=api.admissionUnavailable
+tick=3 row=4 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note the create at index 4 is refused by admission, so the attempt waits and its row says why
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 row=4 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 pod create-rejected name=svc-a-engine-4-default-0 rejection=api.admissionUnavailable
+tick=4 row=4 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note the webhook answers again, so the next pod create goes through admission; the engine creates the pod of Instance 4
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply api.admissionRestored cleared=1 now=t+2m20s
+tick=5 row=4 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 row=4 write no-op precondition=no-change
+tick=5 pod create name=svc-a-engine-4-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=5 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+2m5s lastProgressAt=t+2m5s deadline=nil} lastFailure={pod=svc-a-engine-4-default-0 reason=AdmissionUnavailable message=Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found} precondition=ok
+tick=5 pass result=after:5s
+tick=5 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m20s} lastFailure={pod=svc-a-engine-4-default-0 reason=AdmissionUnavailable message=Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found} precondition=ok
+tick=6 note the pod of the new Instance 4 reports Ready and enters rotation; Instance 4 promotes
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 apply pod.ready[source] pod=svc-a-engine-4-default-0 now=t+2m25s
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-4-default-0 now=t+2m25s
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=3 write no-op precondition=no-change
+tick=6 pod status-patch name=svc-a-engine-4-default-0 serving=absent→True
+tick=6 row=4 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+2m25s op=nil lastFailure={pod=svc-a-engine-4-default-0 reason=AdmissionUnavailable message=Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found} precondition=ok
+tick=6 event Normal InstanceReady OMENative component=engine instance=4 is Ready (1 pod(s) serving)
+tick=6 pass result=none
+tick=7 note a pass that writes nothing
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 row=4 write no-op precondition=no-change
+tick=7 pass result=none
+tick=8 note a quiet pass: every row Ready with no operation open, nothing held and no pod of the roll left over
+tick=8 apply clock.advance by=5s now=t+2m35s
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 row=3 write no-op precondition=no-change
+tick=8 row=4 write no-op precondition=no-change
+tick=8 pass result=none
+tick=9 note a further pass changes nothing: every row Ready with no operation open and no hold
+tick=9 apply clock.advance by=5s now=t+2m40s
+tick=9 hold cleared
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=1 write no-op precondition=no-change
+tick=9 row=2 write no-op precondition=no-change
+tick=9 row=3 write no-op precondition=no-change
+tick=9 row=4 write no-op precondition=no-change
+tick=9 pass result=none

@@ -1,0 +1,136 @@
+# Four single-pod Instances serve version 1. The operator asks Instance 0
+# off its node and pushes version 2 before the next pass. The pass admits
+# the move first and surges its replacement at a free index, built on
+# version 2, the roll's target; the roll waits while the move is in
+# flight. The replacement serves off the node it left, the source drains
+# and is deleted, and the move closes Completed with the Instance at its
+# new index already on version 2. The roll then takes the other three
+# Instances two surges at a time, the last batch a single Instance, and
+# ends with every Instance on version 2, one move recorded and nothing held.
+scenario: four-instances-surge-two-at-a-time-pushed-as-the-move-is-accepted
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migratetarget-promote
+  - T-migrate-complete
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Ready/spec.migrateRequest/before
+  - instance/Migrate/CreateSurge/spec.revision/before
+  - instance/Migrate/SurgeTarget/spec.revision/before
+  - instance/Migrate/CreateSurge/endpoint.rotationIn[target]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationIn[target]/before
+  - instance/Migrate/CreateSurge/endpoint.rotationOut[source]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationOut[source]/before
+  - instance/Migrate/CreateSurge/pod.deleted[source]/boundary@T-migrate-complete
+  - instance/Migrate/SurgeTarget/pod.deleted[source]/boundary@T-migratetarget-promote
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/pod.ready[target]/boundary@T-surge-target-ready
+  - instance/Update/SurgeDrain/endpoint.rotationOut[source]/before
+  - instance/Update/SurgeDrain/pod.deleted[source]/boundary@T-surgedrain-promote
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "2"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, node: node-0, ready: true, serving: true, routed: true}
+    - {index: 1, node: node-1, ready: true, serving: true, routed: true}
+    - {index: 2, node: node-2, ready: true, serving: true, routed: true}
+    - {index: 3, node: node-3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all four Instances serve version 1; nothing moves and nothing rolls
+  - tick: 2
+    note: the operator asks Instance 0 off node-0 and pushes version 2 before the next pass; the move is admitted first and surges a replacement at index 4 on version 2, the roll's target, and the roll waits while the move is in flight
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replacement is bound off the node it left, reports Ready and enters rotation; the pass writes its serving gate and waits for the publication to count it available
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 4}, message: node-4}
+      - pod.ready[target]: {pod: {index: 4}}
+      - endpoint.rotationIn[target]: {pod: {index: 4}}
+  - tick: 4
+    note: the pass reads the replacement available, so the record advances to Draining and the source leaves the serving gate; the roll still waits
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: the source leaves rotation, so the drain has converged and the source is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 6
+    note: the source is gone, so the Instance is promoted Ready at index 4 on version 2, the roll's target, the source row is removed and the move closes Completed
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 7
+    note: nothing paces the pass any more, so the roll opens over the three Instances still on version 1 and Instance 1 and Instance 2 surge a replacement under the surge budget of two
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: the replacements of Instance 1 and Instance 2 report Ready and enter rotation, so the sources leave the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 1, ordinal: 1}, message: node-1}
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+      - pod.scheduled[target]: {pod: {index: 2, ordinal: 1}, message: node-2}
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 9
+    note: the sources of Instance 1 and Instance 2 leave rotation, so they are deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 10
+    note: the sources of Instance 1 and Instance 2 are gone, so Instance 1 and Instance 2 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 11
+    note: the budget is free again, so Instance 3 surges a replacement; Instance 4 was built on version 2 by the move and is not rolled
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: the replacement of Instance 3 reports Ready and enters rotation, so the source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 3, ordinal: 1}, message: node-3}
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 13
+    note: the source of Instance 3 leaves rotation, so it is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 14
+    note: the source of Instance 3 is gone, so Instance 3 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 15
+    note: a quiet pass; every Instance serves version 2, the one move stays Completed and nothing is held
+    events:
+      - clock.advance: 5s

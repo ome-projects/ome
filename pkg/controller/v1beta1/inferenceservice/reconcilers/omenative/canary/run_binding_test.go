@@ -506,6 +506,8 @@ func runOverBothUnits(groups []v1beta1.RolloutGroup) *v1beta1.InferenceService {
 // bind reads the kept step into the new list the way a plan verb's clamp
 // does: the index stays inside the list, a finished unit stays finished,
 // and a kept step above the traffic on record sets the pre-step hold.
+//
+// Cells: canary/Serving/Manual/target.new[otherGroupRaise]/before, canary/Serving/Manual/target.new[otherGroupHoldOrTighten]/before, canary/Done/Rolling/target.new[otherGroupPastDone]/before
 func TestBindRunReadsAKeptRecordIntoAnEditedStepList(t *testing.T) {
 	engine, decoder := v1beta1.EngineComponent, v1beta1.DecoderComponent
 	four := stepsAt(10, 30, 60, 100)

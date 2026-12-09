@@ -1,0 +1,84 @@
+scenario: two-engines-timed-canary-scaled-up-to-four-during-the-drain-window-releases-at-the-new-count
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/spec.replicas[up]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  two engines under a two-step timed canary with a sixty-second drain
+  window: the operator scales the engine to four while the held Instance
+  drains; the held Instance and the full capacity the release waits for are
+  recomputed from the new count, the new Instances come up on version 2, and
+  once the window has elapsed with the capacity Ready the held Instance is
+  released and the canary completes on four Instances
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          scaleDownDelaySeconds: 60
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds one engine Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready; the split serves at 50 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the pause elapsed; the record advances to the final step, which keeps one Instance of each member on the stable revision
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the final step's capacity stands on every member; 100 percent shifts onto version 2 and the held Instances drain through the window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 7
+    note: the operator scales the engine to four during the drain; the held Instance and the release's full capacity are recomputed from the new count
+    events:
+      - clock.advance: 5s
+      - spec.replicas[up]: {component: engine, to: 4}
+  - tick: 8
+    note: the new Instances are Ready on version 2; the drain runs on through its window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 9
+    note: the window elapsed with the capacity Ready; the done mark is set
+    events:
+      - clock.advance: 56s
+      - ctrl.resync
+  - tick: 10
+    note: partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 11
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 13
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

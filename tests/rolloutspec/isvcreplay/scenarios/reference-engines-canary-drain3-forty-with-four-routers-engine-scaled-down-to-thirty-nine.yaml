@@ -1,0 +1,54 @@
+scenario: reference-engines-canary-drain3-forty-with-four-routers-engine-scaled-down-to-thirty-nine
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  a reference shape seen whole: 40 engine Instances drain-first at
+  maxUnavailable 3%, 4 router Instances surging at maxSurge 10%; the router
+  and the engine units each have a canary plan declared in a RolloutPolicy the
+  group names, and no push starts either plan; the engine side is scaled from
+  40 to 39 at steady state; the highest Instance goes and the survivors keep
+  their pods and keep serving; the idle engine plan keeps a partition on the
+  engine's replica, the number of Instances held on the old version, and the
+  scale moves it from 36 to 35; no rollout run opens; no side falls below its
+  serving minimum and no side runs more pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 40, image: registry.example.com/runtime:v1}
+      router: {replicas: 4, image: registry.example.com/router:v1}
+    groups:
+      - components: [router]
+        policyRef: {name: router-canary-policy, progression: canary}
+      - components: [engine]
+        policyRef: {name: engine-canary-policy, progression: canary}
+  policies:
+    - name: router-canary-policy
+      spec:
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "70%", traffic: 70, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+    - name: engine-canary-policy
+      spec:
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; 40 engine, 4 router pods serve version 1; both canary plans stand idle
+  - tick: 2
+    note: the operator scales the engine side from 40 to 39 at steady state; the highest Instance goes
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 39}
+  - tick: 3
+    note: a pass on the settled service
+    events:
+      - clock.advance: 5s

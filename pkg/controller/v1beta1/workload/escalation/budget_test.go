@@ -767,6 +767,8 @@ func TestReconcile_FailedRestart_RecreateBypassesCoordGate(t *testing.T) {
 // the dead Instance's recreate nor the serving peer's start opens, the
 // capacity gate is never asked, the pass records the Plan hold and
 // requeues at the gate cadence.
+//
+// Cells: instance/Failed/gate.deny[Plan]/before, instance/Ready/gate.deny[Plan]/before
 func TestReconcile_FailedRestart_RecreateAnswersThePlanGate(t *testing.T) {
 	scheme := makeScheme(t)
 	c := fake.NewClientBuilder().WithScheme(scheme).Build()
@@ -1082,6 +1084,8 @@ func gangPods(idx, n int32, deadline time.Time) []*corev1.Pod {
 // pod's grace, so a pod past it stops counting however long its kubelet
 // takes to reap it. A live extra pod is attributed to its Instance, whose
 // next start replaces it.
+//
+// Cells: instance/Ready/pod.terminating[source]/before, instance/Failed/gate.deny[Budget]/before
 func TestTerminatingSurgeInFlight(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	within := now.Add(30 * time.Second)
@@ -1283,6 +1287,8 @@ func TestTerminatingSurgeInFlight(t *testing.T) {
 // An attempt parked after its disposition holds no unavailability slot: the
 // next attempt on its own Instance is a fresh start the budget must be
 // free to admit, in whichever phase the parked row's pods give it.
+//
+// Cells: instance/Failed/gate.deny[Budget]/before, instance/Update/Parked/gate.deny[Budget]/before
 func TestCurrentUnavailableInFlight_ParkedAttemptHoldsNoSlot(t *testing.T) {
 	parked := func(phase types.InstancePhase, waiting string) types.InstanceStatus {
 		return types.InstanceStatus{Index: 0, Phase: phase, Operation: &types.InstanceOperation{

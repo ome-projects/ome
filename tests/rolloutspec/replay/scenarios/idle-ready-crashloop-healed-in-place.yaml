@@ -1,0 +1,74 @@
+# A Ready Instance with no roll in flight crash-loops on its own revision
+# inside the crash window, under restart policy None, and the kubelet
+# brings the same pod back serving before the stuck-pod grace ever runs.
+# The retry record counts only the attempts the engine makes, and nothing
+# rebuilds a set that serves: the loop spends no attempt and no block is
+# ever written. The row remembers the crash, the pod's in-place restart
+# leaves the row's ReadySince where it was, and the set is read as a
+# comeback: in rotation, unproven until it has held Ready for the proven
+# window since it re-entered Ready, which the pass comes back for on its
+# own.
+scenario: idle-ready-crashloop-healed-in-place
+arrows:
+  - T-empty-create
+  - T-create-ready
+cells:
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/pod.waiting[CrashLoopBackOff]/before
+  - instance/Ready/pod.ready[source]/before
+intentional: >-
+  a crash loop the kubelet heals in place costs the running revision
+  nothing, since no repair ever opens for it: the row remembers the crash,
+  the healed set is unproven until it has held Ready for the proven
+  window, the stuck-pod grace here, measured from the pod's return to
+  Ready, and no retry record is written or pruned
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start opens the attempt on the Component's current revision
+  - tick: 2
+    note: the pod becomes Ready and enters rotation, so the Instance promotes and ReadySince is stamped
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: twenty seconds of steady serving, inside the crash window
+    events:
+      - clock.advance: 20s
+  - tick: 4
+    note: the runner dies and the kubelet starts it again under the same pod; one restart is not a crash of the revision, so the ladder records nothing, and the set is merely unproven for the window
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 5
+    note: the restarted runner dies again and the kubelet backs off; the policy rebuilds nothing and the pod is younger than the grace, so no repair opens, the row remembers the crash and the retry record stays empty
+    events:
+      - pod.containersNotReady: {pod: {index: 0}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0}, message: "back-off restarting failed container"}
+  - tick: 6
+    note: ten seconds later the kubelet starts the runner again and the same pod serves, its status carrying the restart that brought it back; the set is in rotation and unproven for the window
+    events:
+      - clock.advance: 10s
+      - pod.ready[source]: {pod: {index: 0}}
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 7
+    note: fifty seconds later the healed set is still inside the window it must hold Ready for, and no rebuild is owed to a serving set
+    events:
+      - clock.advance: 50s
+  - tick: 8
+    note: the healed set has held Ready for the window since it came back, so it is proven; no record was ever written, so there is none to prune
+    events:
+      - clock.advance: 11s

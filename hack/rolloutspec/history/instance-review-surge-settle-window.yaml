@@ -1,0 +1,15 @@
+# Rule for the instance-machine cells below: a surge has no settle window.
+# A drained source is deleted on the pass its drain converges, and the
+# pod's own terminationGracePeriodSeconds and preStop carry the in-flight
+# work.
+#
+# Selectors match the cells files exactly: an empty variants, windows or
+# transition matches all of them.
+history:
+
+  # --- cells-update-surge.yaml ---
+  - {state: Update/SurgeDrain, event: pod.servingOff, variants: [source], windows: [before], transition: "", decision: "A surge deletes the old pod on the pass that sees it out of rotation, with no extra settle wait. The pod's own termination grace period and preStop hook cover requests in flight."}
+  - {state: Update/SurgeDrain, event: pod.servingOff, variants: [source], windows: [boundary, after], transition: "", decision: "A surge deletes the old pod on the pass that sees it out of rotation, with no extra settle wait. The pod's own termination grace period and preStop hook cover requests in flight."}
+  - {state: Update/SurgeDrain, event: endpoint.rotationOut, variants: [source], windows: [before], transition: "", decision: "A surge deletes the old pod on the pass that sees it out of rotation, with no extra settle wait. The pod's own termination grace period and preStop hook cover requests in flight."}
+  - {state: Update/SurgeDrain, event: endpoint.rotationOut, variants: [source], windows: [boundary, after], transition: "", decision: "A surge deletes the old pod on the pass that sees it out of rotation, with no extra settle wait. The pod's own termination grace period and preStop hook cover requests in flight."}
+  - {state: Update/SurgeDrain, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "A surge deletes the old pod on the pass that sees it out of rotation, with no extra settle wait. The pod's own termination grace period and preStop hook cover requests in flight."}

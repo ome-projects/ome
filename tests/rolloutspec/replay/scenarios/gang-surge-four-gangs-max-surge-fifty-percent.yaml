@@ -1,0 +1,126 @@
+scenario: gang-surge-four-gangs-max-surge-fifty-percent
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-surgedrain-gang-complete
+  - T-gangtarget-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/SurgeDrain/pod.deleted[source]/before
+  - instance/Update/GangSurgeTarget/pod.deleted[source]/before
+  - instance/Update/GangSurgeTarget/endpoint.rotationOut[source]/before
+intentional: >-
+  four gangs of a leader and one worker roll under SurgeThenDrain with maxSurge
+  50 percent and maxUnavailable 0; 4 x 50 / 100 is 2 exactly and nothing is
+  rounded, so a push builds two replacement whole gangs at a time and holds the
+  rest, each source draining once its replacement serves; the fleet never
+  exceeds 6 gangs' worth of live pods and never drops below 4 serving; every
+  gang ends on version 2 serving and nothing is held
+initial:
+  spec:
+    replicas: 4
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "50%"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3-0}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3-1}
+timeline:
+  - tick: 1
+    note: "four gangs serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; a gang cannot surge inside its own index, so gangs 0 and 1 claim the lowest free indexes (4, 5)"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the members of the replacement gangs at indexes 4, 5 are created on the pass after the claim"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "the replacement gangs at 4, 5 report Ready and the leaders enter rotation, so gangs 0 and 1 advance to the drain and leave the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 4, runner: leader}}
+      - pod.ready[target]: {pod: {index: 4, runner: worker}}
+      - pod.ready[target]: {pod: {index: 5, runner: leader}}
+      - pod.ready[target]: {pod: {index: 5, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 4, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 5, runner: leader}}
+  - tick: 5
+    note: "the leaders of gangs 0 and 1 leave rotation, which is the guard the drain waits on, so the whole source gangs are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: "the source pods of gangs 0 and 1 are gone, so the source rows are removed and the replacement indexes 4, 5 are the Instances"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 7
+    note: "the budget is free again; a gang cannot surge inside its own index, so gangs 2 and 3 claim the lowest free indexes (0, 1)"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "the members of the replacement gangs at indexes 0, 1 are created on the pass after the claim"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "the replacement gangs at 0, 1 report Ready and the leaders enter rotation, so gangs 2 and 3 advance to the drain and leave the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, runner: leader}}
+      - pod.ready[target]: {pod: {index: 0, runner: worker}}
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+  - tick: 10
+    note: "the leaders of gangs 2 and 3 leave rotation, which is the guard the drain waits on, so the whole source gangs are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 3, runner: leader}}
+  - tick: 11
+    note: "the source pods of gangs 2 and 3 are gone, so the source rows are removed and the replacement indexes 0, 1 are the Instances"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 3, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 3, runner: worker}}
+  - tick: 12
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: "a quiet pass; every gang serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

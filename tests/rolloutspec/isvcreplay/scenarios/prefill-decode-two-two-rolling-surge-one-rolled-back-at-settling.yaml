@@ -1,0 +1,55 @@
+scenario: prefill-decode-two-two-rolling-surge-one-rolled-back-at-settling
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - run/Open/spec.revision[revert]/before
+  - revision/Pinned/Stable/replica.targetBumped[spec]/before
+  - coordination/Surging/member.rollback[settled]/before
+intentional: >-
+  2 prefill and 2 decode behind 2 routers under one rollingUpdate group over
+  engine and decoder, every member SurgeThenDrain at maxSurge 1: version 2 is
+  pushed and version 1 is set back before any Instance moved. The group reads
+  Idle at once and the run that targeted version 2 closes; nothing trails by the
+  replica's counters, so no fresh run opens; every Instance ends on version 1
+  serving, no pod of version 2 remains and the group reads Idle
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 4 prefill and 2 decode pods serve version 1 and the group is first observed Idle"
+  - tick: 2
+    note: version 2 is pushed on the engine and decoder templates; the run opens on the next pass, once the projection carried it
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens on the live replica pair and the group reads Surging
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the operator sets the templates back to version 1 before any Instance moved; the pass that first sees the new generation waits for the projection; the group reads Idle at once, the roll no longer in flight
+    events:
+      - clock.advance: 5s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+      - spec.revision[revert]: {component: decoder, image: registry.example.com/runtime:v1}
+  - tick: 5
+    note: the run that targeted version 2 closes as replaced by a newer target; the replica reads version 1 as its target with nothing trailing, so no fresh run opens
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s

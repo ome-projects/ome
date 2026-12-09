@@ -1,0 +1,111 @@
+# One side of a prefill/decode service, rolled on its own: twelve prefill
+# Instances on version 1 under RecreatePod at 10 percent, two at a time.
+# The node under one Instance stops as the roll begins, the roll rebuilds
+# that Instance on another node, and a move request for it arrives while
+# the rebuild runs. The rebuild already did what the request asked, so
+# the move is complete without a second build: its record closes
+# Completed naming the node it asked to leave and the node the Instance
+# runs on, and the roll goes on.
+scenario: move-of-an-instance-the-roll-rebuilt-elsewhere-is-complete
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.migrateRequest/before
+  - instance/Update/Drain/spec.migrateRequest/before
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/pod.ready[source]/boundary@T-drain-ready
+intentional: >-
+  a pending move whose Instance has already left the node the request
+  named is complete, so no replacement is built for a request the
+  rebuild satisfied
+initial:
+  spec:
+    replicas: 12
+    strategy: RecreatePod
+    maxUnavailable: "10%"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 4, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 5, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 6, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-7}
+    - {index: 8, ready: true, serving: true, routed: true, node: node-8}
+    - {index: 9, ready: true, serving: true, routed: true, node: node-9}
+    - {index: 10, ready: true, serving: true, routed: true, node: node-10}
+    - {index: 11, ready: true, serving: true, routed: true, node: node-11}
+timeline:
+  - tick: 1
+    note: all twelve prefill Instances serve version 1 on their own nodes; nothing rolls
+  - tick: 2
+    note: the node under prefill Instance 0 stops reporting, so its pod is no longer Ready; under restart policy None nothing rebuilds it yet
+    events:
+      - clock.advance: 5s
+      - pod.nodeLost[NodeNotReady]: {pod: {index: 0}}
+  - tick: 3
+    note: version 2 is pushed; the budget of two takes prefill Instances 0 and 1 out of rotation and holds the other ten
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the operator asks prefill Instance 0 off node-0 while the roll is rebuilding it; the request is not steady, so the move waits without taking the Instance and the roll goes on
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 5
+    note: the two old pods are gone (the stopped node's pod freed), and new prefill pods 0 and 1 are created on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 6
+    note: new prefill pod 0 binds to node-12, away from the stopped node, and both new pods are Ready and in rotation; Instances 0 and 1 are Ready on version 2
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-12}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 7
+    note: the move is picked against a steady Instance that already left node-0 and runs on node-12, so the request is complete without a move; the record closes Completed naming both nodes, no replacement is built, and the pass ends on the closed record
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: the roll goes on and takes old prefill pods 2 and 3, already out of the routed Service, so the engine deletes them; the closed record drives nothing
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 9
+    note: the old pods are gone and new prefill pods 2 and 3 are created on version 2; Instance 0 keeps its one build on node-12
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+      - pod.deleted[source]: {pod: {index: 3}}

@@ -33,6 +33,8 @@ type phaseTimesCase struct {
 // transition time of the same phase, the earlier of two finish records for
 // the same member, and the readiness condition's time while the condition is
 // the same apart from it. Everything else the pass computed stands.
+//
+// Cells: coordination/Idle/ctrl.staleRead[phaseRegressed]/before, coordination/Surging/ctrl.staleRead[phaseRegressed]/before, coordination/SeqAwaiting/ctrl.staleRead[phaseRegressed]/before
 func TestKeepPhaseTimes(t *testing.T) {
 	t.Parallel()
 	for _, tc := range phaseTimesCases() {

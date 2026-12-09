@@ -1,0 +1,161 @@
+scenario: old-partner-loses-readiness-at-each-phase-of-a-prefill-decode-roll
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/ctrl.resync/before
+  - coordination/Surging/member.capacityLost[oldRevision]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Waiting/member.capacityLost[oldRevision]/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/Shifting/member.capacityLost[oldRevision]/before
+  - coordination/Shifting/member.surgePodCreated/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/ScalingDown/member.capacityLost[oldRevision]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/Surging/spec.pause/before
+  - coordination/Paused/member.surgePodCreated/before
+  - coordination/Paused/member.capacityLost[newRevision]/before
+  - coordination/Paused/member.capacityLost[oldRevision]/before
+  - coordination/Paused/spec.unpause/before
+  - coordination/Surging/member.failed/before
+  - coordination/Failed/member.capacityLost[newRevision]/before
+  - coordination/Failed/member.capacityLost[oldRevision]/before
+  - coordination/Failed/member.recovered/before
+  - coordination/Surging/member.readyOnTarget/before
+intentional: >-
+  the old pods' readiness never picks the phase: two prefill beside two
+  decode in one blueGreen group roll one Instance of each side at a time;
+  an old prefill pod leaving readiness while the group reads Surging, an
+  old decode pod while it reads Waiting, the old prefill pod of the last
+  round while it reads Shifting and the old decode pods when none remain
+  at ScalingDown all leave the phase where the rows put it; under a pause
+  and beside a Failed decode row the new and the old pods of either side
+  leaving readiness change nothing
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service of two prefill and two decode; the group is first observed Idle
+  - tick: 2
+    note: both templates are edited at once; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens; nothing changes for the group
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: decode Instance 1 is rebuilt on the new revision with its pod not Ready; the prefill side has no new pod yet, so the group keeps Surging
+    events:
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 5
+    note: the old prefill pods leave readiness while the group reads Surging; old-side capacity does not pick the phase and the group keeps Surging
+    events:
+      - member.capacityLost[oldRevision]: {component: engine}
+  - tick: 6
+    note: prefill Instance 1 is rebuilt on the new revision with its pod not Ready; both sides have a new pod and the group reads Waiting
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 7
+    note: the old decode pod leaves readiness while the group reads Waiting; the group keeps Waiting
+    events:
+      - member.capacityLost[oldRevision]: {component: decoder}
+  - tick: 8
+    note: both new pods are Ready while an old pod of each side remains; the group reads Shifting
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+  - tick: 9
+    note: the last old prefill pod, the partner of the last old decode Instance, leaves readiness while the group reads Shifting; the group keeps Shifting
+    events:
+      - member.capacityLost[oldRevision]: {component: engine}
+  - tick: 10
+    note: decode Instance 0 is rebuilt on the new revision with its pod not Ready; the group reads Waiting
+    events:
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 11
+    note: the new decode pod is Ready while prefill Instance 0 still has its old pod; the group reads Shifting
+    events:
+      - member.readyOnTarget: {component: decoder}
+  - tick: 12
+    note: the decoder's replica promotes its current revision; prefill Instance 0 stands Ready on the new revision and no old pod remains, so the group reads ScalingDown
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 13
+    note: the decode side's old pods are read again as the engine's replica promotes its current revision; none remains, the pair agrees, the group reads Idle and the run closes Completed
+    events:
+      - member.capacityLost[oldRevision]: {component: decoder}
+  - tick: 14
+    note: the converged readings after the close change nothing
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 15
+    note: a third revision lands on both templates; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v3}
+  - tick: 16
+    note: the operator pauses the service; the group reads Paused
+    events:
+      - spec.pause
+  - tick: 17
+    note: prefill Instance 1 is rebuilt on the third revision under the pause with its pod not Ready; the group keeps Paused
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 18
+    note: the new prefill pod is read as out of readiness under the pause; the group keeps Paused
+    events:
+      - member.capacityLost[newRevision]: {component: engine}
+  - tick: 19
+    note: the old decode pods leave readiness under the pause; the group keeps Paused
+    events:
+      - member.capacityLost[oldRevision]: {component: decoder}
+  - tick: 20
+    note: the pause is removed; the decode side has no new pod yet, so the group reads Surging
+    events:
+      - spec.unpause
+  - tick: 21
+    note: decode Instance 1 reads Failed; the group reads Failed
+    events:
+      - member.failed: {component: decoder, index: 1}
+  - tick: 22
+    note: the new prefill pod is read as out of readiness beside the Failed row; the group keeps Failed
+    events:
+      - member.capacityLost[newRevision]: {component: engine}
+  - tick: 23
+    note: the old decode pods are read as out of readiness beside the Failed row; the group keeps Failed
+    events:
+      - member.capacityLost[oldRevision]: {component: decoder}
+  - tick: 24
+    note: the decode row reads Ready again; the decode side has no new pod, so the group reads Surging
+    events:
+      - member.recovered: {component: decoder, index: 1}
+  - tick: 25
+    note: every Instance of both sides stands Ready on the third revision with no old pod left; the group reads ScalingDown
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.surgePodCreated: {component: decoder}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+  - tick: 26
+    note: both replicas promote their current revision; the group reads Idle
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

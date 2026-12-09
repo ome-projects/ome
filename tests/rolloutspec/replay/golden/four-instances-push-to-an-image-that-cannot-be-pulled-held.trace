@@ -1,0 +1,101 @@
+tick=1 note four Instances have served version 1 for two minutes; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed and carries an image that cannot be pulled; the roll takes Instance 0 first and surges its replacement
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+2m0s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the replacement cannot pull its image and sits in ImagePullBackOff
+tick=3 apply clock.advance by=5s now=t+2m5s
+tick=3 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-default-1 reason=ImagePullBackOff now=t+2m5s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the wait has held past the grace a pod gets to come up: the attempt ends and the row is written Failed with the reason; the old pod keeps serving
+tick=4 apply timer.stuckPodGrace to=t+3m1s now=t+3m1s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 retryblock target=svc-a-engine-c500c9bc persist nil→{state=Backoff attempts=1 nextRetryAt=t+4m1s reason=ImagePullBackOff}
+tick=4 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=ImagePullBackOff container=ome-container message=manifest unknown} precondition=ok
+tick=4 warn instanceFailed index=0 pod=svc-a-engine-0-default-1 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-c500c9bc held for retry — fix the image/config and publish a corrected revision
+tick=4 pass result=after:5s
+tick=5 note the retry comes due, so the roll starts Instance 0 again toward version 2 and the broken replacement is deleted
+tick=5 apply timer.retryAt to=t+4m2s now=t+4m2s
+tick=5 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=5 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+4m2s lastProgressAt=t+4m2s deadline=t+34m2s} lastFailure={pod=svc-a-engine-0-default-1 reason=ImagePullBackOff container=ome-container message=manifest unknown} precondition=ok
+tick=5 retryblock target=svc-a-engine-c500c9bc persist {state=Backoff attempts=1 nextRetryAt=t+4m1s reason=ImagePullBackOff}→{state=RetryInProgress attempts=1 nextRetryAt=t+4m1s reason=ImagePullBackOff}
+tick=5 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=5 pod delete name=svc-a-engine-0-default-1 grace=default
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the broken replacement is gone, so a fresh one is created
+tick=6 apply clock.advance by=5s now=t+4m7s
+tick=6 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+4m7s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the replacement cannot pull its image and sits in ImagePullBackOff
+tick=7 apply clock.advance by=5s now=t+4m12s
+tick=7 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-default-1 reason=ImagePullBackOff now=t+4m12s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the wait has held past the grace a pod gets to come up: the attempt ends and the row is written Failed with the reason; the old pod keeps serving
+tick=8 apply timer.stuckPodGrace to=t+5m8s now=t+5m8s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 retryblock target=svc-a-engine-c500c9bc persist {state=RetryInProgress attempts=1 nextRetryAt=t+4m1s reason=ImagePullBackOff}→{state=Backoff attempts=2 nextRetryAt=t+7m8s reason=ImagePullBackOff}
+tick=8 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=ImagePullBackOff container=ome-container message=manifest unknown} precondition=ok
+tick=8 warn instanceFailed index=0 pod=svc-a-engine-0-default-1 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-c500c9bc held for retry — fix the image/config and publish a corrected revision
+tick=8 pass result=after:5s
+tick=9 note the retry comes due, so the roll starts Instance 0 again toward version 2 and the broken replacement is deleted
+tick=9 apply timer.retryAt to=t+7m9s now=t+7m9s
+tick=9 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=9 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#3{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+7m9s lastProgressAt=t+7m9s deadline=t+37m9s} lastFailure={pod=svc-a-engine-0-default-1 reason=ImagePullBackOff container=ome-container message=manifest unknown} precondition=ok
+tick=9 retryblock target=svc-a-engine-c500c9bc persist {state=Backoff attempts=2 nextRetryAt=t+7m8s reason=ImagePullBackOff}→{state=RetryInProgress attempts=2 nextRetryAt=t+7m8s reason=ImagePullBackOff}
+tick=9 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=9 pod delete name=svc-a-engine-0-default-1 grace=default
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note the broken replacement is gone, so a fresh one is created
+tick=10 apply clock.advance by=5s now=t+7m14s
+tick=10 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+7m14s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note the replacement cannot pull its image and sits in ImagePullBackOff
+tick=11 apply clock.advance by=5s now=t+7m19s
+tick=11 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-default-1 reason=ImagePullBackOff now=t+7m19s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note the wait has held past the grace a pod gets to come up: the attempt ends and the row is written Failed with the reason; the old pod keeps serving
+tick=12 apply timer.stuckPodGrace to=t+8m15s now=t+8m15s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 hold cleared
+tick=12 row=0 write no-op precondition=no-change
+tick=12 retryblock target=svc-a-engine-c500c9bc persist {state=RetryInProgress attempts=2 nextRetryAt=t+7m8s reason=ImagePullBackOff}→{state=Held attempts=3 reason=ImagePullBackOff}
+tick=12 warn retryHeld target=svc-a-engine-c500c9bc attempts=3 reason=ImagePullBackOff
+tick=12 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=ImagePullBackOff container=ome-container message=manifest unknown} precondition=ok
+tick=12 warn instanceFailed index=0 pod=svc-a-engine-0-default-1 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-c500c9bc held for retry — fix the image/config and publish a corrected revision
+tick=12 pass result=after:5s
+tick=13 note the third attempt spent the retry record: the revision is held, the row reads Failed on its serving pod and the status says why the roll has not landed
+tick=13 apply clock.advance by=5s now=t+8m20s
+tick=13 hold gate=Held target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc held after 3 failed attempt(s): ImagePullBackOff
+tick=13 row=1 write no-op precondition=no-change
+tick=13 row=2 write no-op precondition=no-change
+tick=13 row=3 write no-op precondition=no-change
+tick=13 pass result=after:5s

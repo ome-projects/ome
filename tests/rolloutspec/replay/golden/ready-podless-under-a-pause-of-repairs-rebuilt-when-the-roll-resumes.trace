@@ -1,0 +1,95 @@
+tick=1 note eight decode pods serve version 1; nothing rolls
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed; the budget of one admits the first Instance, whose pod leaves the serving gate, and holds the rest
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+5s
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc strategy=RecreatePod started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the first Instance's old pod leaves rotation, so it is deleted
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the old pod is gone, so the first Instance is rebuilt on version 2
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+15s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-default-0 revision=c500c9bc incarnation=2 ordinal=0
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the rebuilt pod reports Ready and enters rotation, so the first Instance promotes on version 2
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+20s
+tick=5 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+20s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=5 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-c500c9bc readySince=t+20s op=nil precondition=ok
+tick=5 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-c500c9bc complete
+tick=5 hold cleared
+tick=5 pass result=after:3s
+tick=6 note the operator pauses the roll before the next start; nothing is in flight
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 apply spec.pauseFreeze paused=true freeze=true generation=2 now=t+25s
+tick=6 pass result=none
+tick=7 note Instance 5's only pod is deleted by hand; the pause holds the repair too, so the truth pass writes the row Pending with its revision kept
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 apply pod.deleted[source] pod=svc-a-engine-5-default-0 now=t+30s
+tick=7 row=5 write incarnation=1 phase=Pending runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=nil precondition=ok
+tick=7 event Warning InstanceDemoted Instance 5 (component=engine) demoted Ready→Pending: no live pods back the Ready phase
+tick=7 pass result=none
+tick=8 note a further paused pass writes nothing; the service runs seven of eight
+tick=8 apply clock.advance by=5s now=t+35s
+tick=8 pass result=none
+tick=9 note the operator clears the pause: Instance 5 is down outside the roll, so the per-Component budget of one holds the next start on a serving Instance and the hold stands, while the Create pass rebuilds Instance 5 straight onto version 2 in the same pass, under the slot its own outage holds
+tick=9 apply clock.advance by=5s now=t+40s
+tick=9 apply spec.unpause paused=false freeze=false generation=3 now=t+40s
+tick=9 hold gate=Budget target=svc-a-engine-c500c9bc reason=per-Component unavailability budget 1 exhausted (would become 2); Instance 5 not serving (no routed pod in rotation)
+tick=9 row=5 write incarnation=1 phase=Creating runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#2{type=Create step=CreatePods target=svc-a-engine-c500c9bc started=t+40s lastProgressAt=t+40s deadline=t+30m40s} precondition=ok
+tick=9 pod create name=svc-a-engine-5-default-0 revision=c500c9bc incarnation=1 ordinal=0
+tick=9 pass result=after:3s
+tick=10 note Instance 5's rebuilt pod is still coming up, so the budget's hold stands and names it; its Create attempt is driven on regardless
+tick=10 apply clock.advance by=5s now=t+45s
+tick=10 hold gate=Budget target=svc-a-engine-c500c9bc reason=per-Component unavailability budget 1 exhausted (would become 2); Instance 5 not serving (no routed pod in rotation)
+tick=10 pass result=after:3s
+tick=11 note the rebuilt pod reports Ready and enters rotation, so Instance 5 promotes on version 2
+tick=11 apply clock.advance by=5s now=t+50s
+tick=11 apply pod.ready[source] pod=svc-a-engine-5-default-0 now=t+50s
+tick=11 apply endpoint.rotationIn[source] pod=svc-a-engine-5-default-0 now=t+50s
+tick=11 hold gate=Budget target=svc-a-engine-c500c9bc reason=per-Component unavailability budget 1 exhausted (would become 2); Instance 5 not serving (no routed pod in rotation)
+tick=11 pod status-patch name=svc-a-engine-5-default-0 serving=absent→True
+tick=11 row=5 write incarnation=1 phase=Ready runningRevision=svc-a-engine-c500c9bc readySince=t+50s op=nil precondition=ok
+tick=11 event Normal InstanceReady OMENative component=engine instance=5 is Ready (1 pod(s) serving)
+tick=11 pass result=after:3s
+tick=12 note the counters the last pass published still count Instance 5 as not serving, so the group gate holds the next start for one pass
+tick=12 apply clock.advance by=5s now=t+55s
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=12 hold gate=Budget target=svc-a-engine-c500c9bc reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=12 pass result=after:3s
+tick=13 note the counters catch up, so the second Instance's recreate opens and the roll goes on in plan order
+tick=13 apply clock.advance by=5s now=t+1m0s
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=13 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc strategy=RecreatePod started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=13 event Normal RecreateUpdateStarted OMENative component=engine instance=1 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc, incarnation=2)
+tick=13 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=13 hold cleared
+tick=13 pass result=after:5s

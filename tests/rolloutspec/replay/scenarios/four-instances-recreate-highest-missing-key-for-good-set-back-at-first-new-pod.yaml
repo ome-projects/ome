@@ -1,0 +1,88 @@
+scenario: four-instances-recreate-highest-missing-key-for-good-set-back-at-first-new-pod
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/pod.containerRestart/before
+  - instance/Restart/Drain/timer.stuckPodGrace/before
+intentional: >-
+  four single-pod Instances under RecreatePod, maxSurge 0, maxUnavailable 1:
+  on the settled service the ConfigMap key the runner of the pod of Instance 3
+  reads is removed and the runner restarted: its next start waits in
+  CreateContainerConfigError, out of rotation and serving nothing, and the
+  engine opens a repair of the Instance; version 2 is pushed over the broken
+  fleet: the repair under way builds the pod of Instance 3 on version 2, and
+  the roll opens no update before the set-back; version 1 is set back as the
+  first pod of version 2 is scheduled, and the engine points the repair back
+  at version 1 and replaces what it built on version 2; the key never comes
+  back: the repair's rebuilt pod waits on it again and its attempt ends Failed
+  naming CreateContainerConfigError, with the repair kept open; every other
+  Instance ends Ready and serving on version 1, no pod of version 2 remains
+  and the live pods never exceed the ceiling
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "all four Instances serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the ConfigMap key the runner of the pod of Instance 3 reads is removed and the runner restarted: its next start waits in CreateContainerConfigError, out of rotation and serving nothing"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 3}, message: "couldn't find key in ConfigMap"}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 3
+    note: "the pod of Instance 3 on version 1 is gone; version 2 is pushed over the broken fleet"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the first pod of version 2 is bound; version 1 is set back as the first pod of version 2 is scheduled"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 3}}
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 5
+    note: "the pod of Instance 3 on version 2 is gone"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 6
+    note: "the rebuilt pod of Instance 3 waits on the key again"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 3}, message: "couldn't find key in ConfigMap"}
+  - tick: 7
+    note: "the rebuilt pod has held CreateContainerConfigError past the grace a waiting pod gets to come up, so the repair's attempt ends and the row is written Failed with the reason"
+    events:
+      - clock.advance: 5s
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 8
+    note: "no event: the engine records that the repair waits at Failed on the pod of Instance 3, which still lacks its key, and it looks again every five seconds; the walk ends with the break kept"
+    events:
+      - clock.advance: 5s

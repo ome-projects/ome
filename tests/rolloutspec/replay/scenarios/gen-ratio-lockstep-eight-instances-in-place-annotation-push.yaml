@@ -1,0 +1,171 @@
+scenario: gen-ratio-lockstep-eight-instances-in-place-annotation-push
+intentional: >-
+  The operator changes the annotation on 8 single-pod Instances.
+  OME takes each original pod out of rotation and patches it when its endpoint leaves.
+  The endpoints controller lists that pod again after OME restores its serving condition.
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+  - instance/Ready/spec.revision/before
+  - instance/Update/InPlace/endpoint.rotationOut[source]/before
+  - instance/Update/InPlace/pod.ready[source]/boundary@T-inplace-ready
+initial:
+  spec:
+    replicas: 8
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "25%"
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: All 8 pods serve version 1.
+  - tick: 2
+    note: Both revisions use the same image. The operator changes the annotation.
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: "v2"}}
+  - tick: 3
+    note: The endpoint for Instance 0 leaves its Service.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: OME observes the patch on Instance 0 and restores its serving condition.
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: The endpoint for Instance 0 returns to its Service.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 6
+    note: The endpoint for Instance 1 leaves its Service.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 7
+    note: OME observes the patch on Instance 1 and restores its serving condition.
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: The endpoint for Instance 1 returns to its Service.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 9
+    note: The endpoint for Instance 2 leaves its Service.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 10
+    note: OME observes the patch on Instance 2 and restores its serving condition.
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: The endpoint for Instance 2 returns to its Service.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 12
+    note: The endpoint for Instance 3 leaves its Service.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 13
+    note: OME observes the patch on Instance 3 and restores its serving condition.
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: The endpoint for Instance 3 returns to its Service.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 15
+    note: The endpoint for Instance 4 leaves its Service.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+  - tick: 16
+    note: OME observes the patch on Instance 4 and restores its serving condition.
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: The endpoint for Instance 4 returns to its Service.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+  - tick: 18
+    note: The endpoint for Instance 5 leaves its Service.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 19
+    note: OME observes the patch on Instance 5 and restores its serving condition.
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: The endpoint for Instance 5 returns to its Service.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 21
+    note: The endpoint for Instance 6 leaves its Service.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+  - tick: 22
+    note: OME observes the patch on Instance 6 and restores its serving condition.
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: The endpoint for Instance 6 returns to its Service.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+  - tick: 24
+    note: The endpoint for Instance 7 leaves its Service.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 25
+    note: OME observes the patch on Instance 7 and restores its serving condition.
+    events:
+      - clock.advance: 5s
+  - tick: 26
+    note: The endpoint for Instance 7 returns to its Service.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}

@@ -1,0 +1,60 @@
+tick=1 now=t+0s
+tick=1 engine current=f332566b update=f332566b generation=1 observedGeneration=1 parentGeneration=1 ready=True(AllInstancesReady,t+0s) rows=Ready@f332566b:4 partition=0
+tick=1 decoder current=f332566b update=f332566b generation=1 observedGeneration=1 parentGeneration=1 ready=True(AllInstancesReady,t+0s) rows=Ready@f332566b:4 partition=0
+tick=1 group phase=Idle composite=Idle current=nil previous=nil run=none
+tick=1 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 now=t+5s
+tick=2 engine current=f332566b update=46e64ada generation=2 observedGeneration=1 parentGeneration=3 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:4 partition=0
+tick=2 decoder current=f332566b update=46e64ada generation=2 observedGeneration=1 parentGeneration=3 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:4 partition=0
+tick=2 group phase=Surging composite=decoder.Surging current=decoder previous=nil run=none
+tick=2 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=3 now=t+10s
+tick=3 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:3,Restarting@f332566b:1 partition=0
+tick=3 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:4 partition=0
+tick=3 group phase=Surging composite=decoder.Surging current=decoder previous=nil run=active
+tick=3 gate engine recreate-start deny gate=Budget reason="unavailable budget 1 exhausted (current 1, in-flight 0, would become 2); counted as unavailable: Instance 3 restarting"
+tick=3 gate decoder recreate-start allow reason=""
+tick=4 now=t+15s
+tick=4 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:3,Restarting@f332566b:1 partition=0
+tick=4 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:3,Updating@f332566b:1 partition=0
+tick=4 group phase=Surging composite=decoder.Surging current=decoder previous=nil run=active
+tick=4 gate engine recreate-start deny gate=Budget reason="unavailable budget 1 exhausted (current 1, in-flight 0, would become 2); counted as unavailable: Instance 3 restarting"
+tick=4 gate decoder recreate-start deny gate=Budget reason="unavailable budget 1 exhausted (current 1, in-flight 0, would become 2); counted as unavailable: Instance 0 being updated"
+tick=5 now=t+20s
+tick=5 engine current=f332566b update=f332566b generation=3 observedGeneration=2 parentGeneration=5 ready=False(ReplicaCountMismatch,t+20s) rows=Ready@f332566b:3,Restarting@f332566b:1 partition=0
+tick=5 decoder current=f332566b update=f332566b generation=3 observedGeneration=2 parentGeneration=5 ready=False(ReplicaCountMismatch,t+20s) rows=Ready@f332566b:3,Restarting@f332566b:1 partition=0
+tick=5 group phase=Idle composite=Idle current=nil previous=nil run=active
+tick=5 gate engine recreate-start deny gate=Budget reason="unavailable budget 1 exhausted (current 1, in-flight 0, would become 2); counted as unavailable: Instance 3 restarting"
+tick=5 gate decoder recreate-start deny gate=Budget reason="unavailable budget 1 exhausted (current 1, in-flight 0, would become 2); counted as unavailable: Instance 0 restarting"
+tick=6 now=t+25s
+tick=6 engine current=f332566b update=f332566b generation=3 observedGeneration=3 parentGeneration=5 ready=True(AllInstancesReady,t+25s) rows=Ready@f332566b:4 partition=0
+tick=6 decoder current=f332566b update=f332566b generation=3 observedGeneration=3 parentGeneration=5 ready=False(ReplicaCountMismatch,t+20s) rows=Ready@f332566b:3,Restarting@f332566b:1 partition=0
+tick=6 group phase=Idle composite=Idle current=nil previous=nil run=none
+tick=6 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=6 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=7 now=t+30s
+tick=7 engine current=f332566b update=f332566b generation=3 observedGeneration=3 parentGeneration=5 ready=True(AllInstancesReady,t+25s) rows=Ready@f332566b:4 partition=0
+tick=7 decoder current=f332566b update=f332566b generation=3 observedGeneration=3 parentGeneration=5 ready=False(ReplicaCountMismatch,t+20s) rows=Ready@f332566b:3,Updating@f332566b:1 partition=0
+tick=7 group phase=Idle composite=Idle current=nil previous=nil run=none
+tick=7 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=7 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=8 now=t+1m10s
+tick=8 engine current=f332566b update=f332566b generation=3 observedGeneration=3 parentGeneration=5 ready=True(AllInstancesReady,t+25s) rows=Ready@f332566b:4 partition=0
+tick=8 decoder current=f332566b update=f332566b generation=3 observedGeneration=3 parentGeneration=5 ready=True(AllInstancesReady,t+1m10s) rows=Ready@f332566b:4 partition=0
+tick=8 group phase=Idle composite=Idle current=nil previous=nil run=none
+tick=8 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=8 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 now=t+1m15s
+tick=9 engine current=f332566b update=f332566b generation=3 observedGeneration=3 parentGeneration=5 ready=True(AllInstancesReady,t+25s) rows=Ready@f332566b:4 partition=0
+tick=9 decoder current=f332566b update=f332566b generation=3 observedGeneration=3 parentGeneration=5 ready=True(AllInstancesReady,t+1m10s) rows=Ready@f332566b:4 partition=0
+tick=9 group phase=Idle composite=Idle current=nil previous=nil run=none
+tick=9 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=10 now=t+1m20s
+tick=10 engine current=f332566b update=f332566b generation=3 observedGeneration=3 parentGeneration=5 ready=True(AllInstancesReady,t+25s) rows=Ready@f332566b:4 partition=0
+tick=10 decoder current=f332566b update=f332566b generation=3 observedGeneration=3 parentGeneration=5 ready=True(AllInstancesReady,t+1m10s) rows=Ready@f332566b:4 partition=0
+tick=10 group phase=Idle composite=Idle current=nil previous=nil run=none
+tick=10 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=10 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"

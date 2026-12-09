@@ -1,0 +1,437 @@
+scenario: gen-pd-group-edits-twenty-ten-remove-ratio-group-at-rotating-named-scheduler
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/spec.planEdit[allGroupsRemoved]/before
+intentional: >-
+  The operator pushes version 2 to both sides of the settled 20 prefill and 10 decode Instances
+  in a rollingUpdate group with maintainRatio tolerance 20.
+  Both sides start their first batch; at the first pods of version 2 the operator removes the group.
+  Batch 1 finishes and the sides roll the rest on their own budgets while the run keeps its recorded revisions.
+  A replacement passes its probe two ticks before the kubelet reports it Ready.
+  Both sides start at the fixture pace.
+initial:
+  service:
+    components:
+      engine: {replicas: 20, annotations: {ome.io/deploymentMode: OMENative}, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 10%}}}
+      decoder: {replicas: 10, annotations: {ome.io/deploymentMode: OMENative}, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 10%}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+    runtime: {image: registry.example.com/runtime:v1, schedulerName: example-scheduler}
+  config: {requeue: 5s, parkedRequeue: 1m, ratioTolerancePercent: 5}
+  replicas:
+    engine: {nodeName: node-a, terminationGracePeriodSeconds: 60}
+    decoder: {nodeName: node-b, terminationGracePeriodSeconds: 60}
+timeline:
+  - tick: 1
+  - tick: 2
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2, ome.io/deploymentMode: OMENative}, decoder: {perm.test/rev: v2, ome.io/deploymentMode: OMENative}}}
+  - tick: 3
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    events:
+      - ctrl.resync
+  - tick: 5
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: decoder, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.recreateStarted: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.recreateStarted: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+  - tick: 6
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 7
+    events:
+      - clock.advance: 5s
+      - spec.planEdit[allGroupsRemoved]: {groups: []}
+  - tick: 8
+    events:
+      - clock.advance: 5s
+      - pod.containersReady: {component: engine, index: 0, ordinal: 0}
+      - pod.containersReady: {component: engine, index: 1, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 0, ordinal: 0}
+  - tick: 9
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: engine, index: 1, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: decoder, index: 0, ordinal: 0, listedAfter: 2s}
+  - tick: 11
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 12
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.recreateStarted: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.recreateStarted: {component: decoder, index: 1}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+  - tick: 13
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 14
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    events:
+      - clock.advance: 5s
+      - pod.containersReady: {component: engine, index: 2, ordinal: 0}
+      - pod.containersReady: {component: engine, index: 3, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 1, ordinal: 0}
+  - tick: 16
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: engine, index: 3, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: decoder, index: 1, ordinal: 0, listedAfter: 2s}
+  - tick: 18
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 19
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.recreateStarted: {component: engine, index: 5}
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.recreateStarted: {component: decoder, index: 2}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+  - tick: 20
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 21
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    events:
+      - clock.advance: 5s
+      - pod.containersReady: {component: engine, index: 4, ordinal: 0}
+      - pod.containersReady: {component: engine, index: 5, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 2, ordinal: 0}
+  - tick: 23
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: engine, index: 5, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: decoder, index: 2, ordinal: 0, listedAfter: 2s}
+  - tick: 25
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 26
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 6}
+      - member.capacityLost[oldRevision]: {component: engine, index: 6, gone: true}
+      - member.recreateStarted: {component: engine, index: 7}
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+      - member.recreateStarted: {component: decoder, index: 3}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+  - tick: 27
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 28
+    events:
+      - clock.advance: 5s
+  - tick: 29
+    events:
+      - clock.advance: 5s
+      - pod.containersReady: {component: engine, index: 6, ordinal: 0}
+      - pod.containersReady: {component: engine, index: 7, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 3, ordinal: 0}
+  - tick: 30
+    events:
+      - clock.advance: 5s
+  - tick: 31
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: engine, index: 7, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: decoder, index: 3, ordinal: 0, listedAfter: 2s}
+  - tick: 32
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 33
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 8}
+      - member.capacityLost[oldRevision]: {component: engine, index: 8, gone: true}
+      - member.recreateStarted: {component: engine, index: 9}
+      - member.capacityLost[oldRevision]: {component: engine, index: 9, gone: true}
+      - member.recreateStarted: {component: decoder, index: 4}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 4, gone: true}
+  - tick: 34
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 8}
+      - member.surgePodCreated: {component: engine, index: 9}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 35
+    events:
+      - clock.advance: 5s
+  - tick: 36
+    events:
+      - clock.advance: 5s
+      - pod.containersReady: {component: engine, index: 8, ordinal: 0}
+      - pod.containersReady: {component: engine, index: 9, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 4, ordinal: 0}
+  - tick: 37
+    events:
+      - clock.advance: 5s
+  - tick: 38
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 8, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: engine, index: 9, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: decoder, index: 4, ordinal: 0, listedAfter: 2s}
+  - tick: 39
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 40
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 10}
+      - member.capacityLost[oldRevision]: {component: engine, index: 10, gone: true}
+      - member.recreateStarted: {component: engine, index: 11}
+      - member.capacityLost[oldRevision]: {component: engine, index: 11, gone: true}
+      - member.recreateStarted: {component: decoder, index: 5}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 5, gone: true}
+  - tick: 41
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.surgePodCreated: {component: engine, index: 11}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 42
+    events:
+      - clock.advance: 5s
+  - tick: 43
+    events:
+      - clock.advance: 5s
+      - pod.containersReady: {component: engine, index: 10, ordinal: 0}
+      - pod.containersReady: {component: engine, index: 11, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 5, ordinal: 0}
+  - tick: 44
+    events:
+      - clock.advance: 5s
+  - tick: 45
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 10, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: engine, index: 11, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: decoder, index: 5, ordinal: 0, listedAfter: 2s}
+  - tick: 46
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 11}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 47
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 12}
+      - member.capacityLost[oldRevision]: {component: engine, index: 12, gone: true}
+      - member.recreateStarted: {component: engine, index: 13}
+      - member.capacityLost[oldRevision]: {component: engine, index: 13, gone: true}
+      - member.recreateStarted: {component: decoder, index: 6}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 6, gone: true}
+  - tick: 48
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 12}
+      - member.surgePodCreated: {component: engine, index: 13}
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 49
+    events:
+      - clock.advance: 5s
+  - tick: 50
+    events:
+      - clock.advance: 5s
+      - pod.containersReady: {component: engine, index: 12, ordinal: 0}
+      - pod.containersReady: {component: engine, index: 13, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 6, ordinal: 0}
+  - tick: 51
+    events:
+      - clock.advance: 5s
+  - tick: 52
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 12, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: engine, index: 13, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: decoder, index: 6, ordinal: 0, listedAfter: 2s}
+  - tick: 53
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 13}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 54
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 14}
+      - member.capacityLost[oldRevision]: {component: engine, index: 14, gone: true}
+      - member.recreateStarted: {component: engine, index: 15}
+      - member.capacityLost[oldRevision]: {component: engine, index: 15, gone: true}
+      - member.recreateStarted: {component: decoder, index: 7}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 7, gone: true}
+  - tick: 55
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 14}
+      - member.surgePodCreated: {component: engine, index: 15}
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 56
+    events:
+      - clock.advance: 5s
+  - tick: 57
+    events:
+      - clock.advance: 5s
+      - pod.containersReady: {component: engine, index: 14, ordinal: 0}
+      - pod.containersReady: {component: engine, index: 15, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 7, ordinal: 0}
+  - tick: 58
+    events:
+      - clock.advance: 5s
+  - tick: 59
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 14, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: engine, index: 15, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: decoder, index: 7, ordinal: 0, listedAfter: 2s}
+  - tick: 60
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 15}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 61
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 16}
+      - member.capacityLost[oldRevision]: {component: engine, index: 16, gone: true}
+      - member.recreateStarted: {component: engine, index: 17}
+      - member.capacityLost[oldRevision]: {component: engine, index: 17, gone: true}
+      - member.recreateStarted: {component: decoder, index: 8}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 8, gone: true}
+  - tick: 62
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 16}
+      - member.surgePodCreated: {component: engine, index: 17}
+      - member.surgePodCreated: {component: decoder, index: 8}
+  - tick: 63
+    events:
+      - clock.advance: 5s
+  - tick: 64
+    events:
+      - clock.advance: 5s
+      - pod.containersReady: {component: engine, index: 16, ordinal: 0}
+      - pod.containersReady: {component: engine, index: 17, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 8, ordinal: 0}
+  - tick: 65
+    events:
+      - clock.advance: 5s
+  - tick: 66
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 16, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: engine, index: 17, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: decoder, index: 8, ordinal: 0, listedAfter: 2s}
+  - tick: 67
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 16}
+      - member.oldPodsGone: {component: engine, index: 17}
+      - member.oldPodsGone: {component: decoder, index: 8}
+  - tick: 68
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 18}
+      - member.capacityLost[oldRevision]: {component: engine, index: 18, gone: true}
+      - member.recreateStarted: {component: engine, index: 19}
+      - member.capacityLost[oldRevision]: {component: engine, index: 19, gone: true}
+      - member.recreateStarted: {component: decoder, index: 9}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 9, gone: true}
+  - tick: 69
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 18}
+      - member.surgePodCreated: {component: engine, index: 19}
+      - member.surgePodCreated: {component: decoder, index: 9}
+  - tick: 70
+    events:
+      - clock.advance: 5s
+  - tick: 71
+    events:
+      - clock.advance: 5s
+      - pod.containersReady: {component: engine, index: 18, ordinal: 0}
+      - pod.containersReady: {component: engine, index: 19, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 9, ordinal: 0}
+  - tick: 72
+    events:
+      - clock.advance: 5s
+  - tick: 73
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 18, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: engine, index: 19, ordinal: 0, listedAfter: 2s}
+      - member.readyOnTarget: {component: decoder, index: 9, ordinal: 0, listedAfter: 2s}
+  - tick: 74
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 18}
+      - member.oldPodsGone: {component: engine, index: 19}
+      - member.oldPodsGone: {component: decoder, index: 9}
+  - tick: 75
+    events:
+      - clock.advance: 5s
+  - tick: 76
+    events:
+      - clock.advance: 5s
+  - tick: 77
+    events:
+      - clock.advance: 5s

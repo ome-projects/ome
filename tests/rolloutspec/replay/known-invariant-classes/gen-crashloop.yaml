@@ -1,0 +1,99 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+classes:
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/Surge]"
+    means: "a surging gang source whose leader was lost while its replacement gang comes up; the loss, not the surge, took the set below the serving minimum, and the source is replaced whole once the replacement serves"
+    scenarios:
+      - two-gangs-of-two-surge-one-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-surge-one-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - two-gangs-of-two-surge-one-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-surge-one-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+  - class: "I1/below-floor[Update/Surge]"
+    means: "a crashed Instance re-surges toward the fix; its slot served nothing when the surge opened"
+    scenarios:
+      - four-instances-surge-one-at-a-time-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - four-instances-surge-one-at-a-time-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-instances-surge-one-at-a-time-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - four-instances-surge-one-at-a-time-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - eight-instances-recreate-a-quarter-at-a-time-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - eight-instances-recreate-a-quarter-at-a-time-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - eight-instances-recreate-a-quarter-at-a-time-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - eight-instances-recreate-a-quarter-at-a-time-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-gangs-of-two-in-place-a-quarter-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - four-gangs-of-two-in-place-a-quarter-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-gangs-of-two-in-place-a-quarter-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - four-gangs-of-two-in-place-a-quarter-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-gangs-of-two-in-place-only-a-quarter-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - four-gangs-of-two-in-place-only-a-quarter-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-gangs-of-two-in-place-only-a-quarter-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - four-gangs-of-two-in-place-only-a-quarter-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-gangs-of-two-recreate-a-quarter-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - four-gangs-of-two-recreate-a-quarter-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-gangs-of-two-recreate-a-quarter-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - four-gangs-of-two-recreate-a-quarter-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-instances-recreate-one-at-a-time-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - four-instances-recreate-one-at-a-time-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-instances-recreate-one-at-a-time-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - four-instances-recreate-one-at-a-time-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+      - two-gangs-of-two-in-place-one-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-in-place-one-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - two-gangs-of-two-in-place-one-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-in-place-one-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+      - two-gangs-of-two-in-place-only-one-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-in-place-only-one-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - two-gangs-of-two-in-place-only-one-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-in-place-only-one-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+      - two-gangs-of-two-recreate-one-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-recreate-one-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - two-gangs-of-two-recreate-one-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-recreate-one-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - four-gangs-of-two-surge-one-with-a-quarter-unavailable-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - four-gangs-of-two-surge-one-with-a-quarter-unavailable-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-gangs-of-two-surge-one-with-a-quarter-unavailable-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - four-gangs-of-two-surge-one-with-a-quarter-unavailable-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+      - two-gangs-of-two-surge-one-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-surge-one-at-a-time-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - two-gangs-of-two-surge-one-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-surge-one-at-a-time-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+      - two-gangs-of-two-surge-one-with-one-unavailable-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-surge-one-with-one-unavailable-the-highest-gangs-leader-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - two-gangs-of-two-surge-one-with-one-unavailable-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - two-gangs-of-two-surge-one-with-one-unavailable-the-highest-gangs-leader-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - eight-instances-surge-one-with-a-quarter-unavailable-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - eight-instances-surge-one-with-a-quarter-unavailable-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - eight-instances-surge-one-with-a-quarter-unavailable-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - eight-instances-surge-one-with-a-quarter-unavailable-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-instances-surge-one-at-a-time-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - four-instances-surge-one-at-a-time-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-instances-surge-one-at-a-time-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - four-instances-surge-one-at-a-time-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-instances-surge-one-with-one-unavailable-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-none
+      - four-instances-surge-one-with-one-unavailable-the-highest-instance-crashing-after-load-as-the-push-lands-under-restart-policy-recreate-instance
+      - four-instances-surge-one-with-one-unavailable-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-none
+      - four-instances-surge-one-with-one-unavailable-the-highest-instance-crashing-at-start-as-the-push-lands-under-restart-policy-recreate-instance

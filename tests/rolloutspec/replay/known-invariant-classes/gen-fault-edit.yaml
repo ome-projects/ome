@@ -1,0 +1,292 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+  - reading: "I4/ready-row-dark"
+    means: "a Ready row keeps its phase until the restart policy or the terminating-pod grace moves it off Ready"
+classes:
+  - class: "I1/below-floor[Failed]"
+    means: "an Instance whose promoted pod crashed on a held revision stays Failed until the retry schedule or the operator moves it"
+    scenarios:
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-still-away
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-still-away
+      - four-instances-runtime-edit-surge-carrying-a-runner-that-exits-after-ready-then-fixed
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-still-away
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-still-away
+      - two-gangs-runtime-edit-surge-carrying-a-runner-that-exits-after-ready-then-fixed
+  - class: "I1/below-floor[Ready,Update/Drain]"
+    means: "a Ready Instance whose pod crashed out of rotation on its own, serving between crashes on a held revision, beside the corrected roll's recreate of an Instance that served nothing; the crashes, not the roll, took the set below the serving minimum"
+    scenarios:
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+      - two-gangs-runtime-edit-recreate-last-gang-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - two-gangs-runtime-edit-recreate-last-gang-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - two-gangs-runtime-edit-recreate-last-gang-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+  - class: "I1/below-floor[Ready,Update/GangSurgeTarget]"
+    means: "a Ready Instance whose pod crashed out of rotation beside a replacement gang still coming up"
+    scenarios:
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+  - class: "I1/below-floor[Ready,Update/SurgeDrain]"
+    means: "a Ready Instance whose pod left on its own, by a crash out of rotation or with its node, beside the roll's first surge draining its source behind a replacement already serving; the loss, not the drain, took the set below the serving minimum"
+    scenarios:
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+  - class: "I1/below-floor[Ready]"
+    means: "a promoted pod crashed under load and left rotation on its own, and the Instance reads Ready until the restart trigger or the retry schedule acts; or an in-place roll promoted its patched pods on the pass that read them Ready, one tick before the routed rotation lists them again, with the drain budget lowered meanwhile so no open attempt widens the serving minimum"
+    scenarios:
+      - four-instances-last-instance-not-ready-then-a-runtime-edit-the-probe-passes-again
+      - four-instances-last-instance-not-ready-then-a-runtime-edit-until-the-roll-rebuilds-it
+      - four-instances-runtime-edit-surge-carrying-a-runner-that-exits-after-ready-then-fixed
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-whose-first-pod-exits-once-after-ready
+      - two-gangs-last-gang-not-ready-then-a-runtime-edit-the-probe-passes-again
+      - two-gangs-last-gang-not-ready-then-a-runtime-edit-until-the-roll-rebuilds-it
+      - two-gangs-runtime-edit-surge-carrying-a-runner-that-exits-after-ready-then-fixed
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-whose-first-pod-exits-once-after-ready
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - two-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+  - class: "I1/below-floor[Restart/Drain]"
+    means: "a restart drains a pod that had already crashed out of rotation or could not start again, and the shortfall predates the drain; or under RecreateInstanceOnPodRestart the restart rebuilds an Instance whose restarted runner serves again, and that rebuild itself takes the serving pod out of rotation; or the restart rebuilds an Instance that lost a pod to a deletion from outside the engine, and what is left of a gang, its leader included, leaves rotation with the drain; when the deleted pod is the gang's leader, the gang already serves nothing before the drain; or a restart rebuilds an Instance whose pod the force-delete policy freed on a lost node, which on a gang also takes the members that are left, a serving leader among them, out of rotation until the rebuilt gang serves; or a restart rebuilds a gang that a stopped pass left partly created, and that gang served nothing before the drain"
+    scenarios:
+      - four-instances-last-instance-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-put-back
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-still-away
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-put-back
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-still-away
+      - two-gangs-last-gang-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-put-back
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-still-away
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-put-back
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-still-away
+      - two-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-pod-terminates
+      - two-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-rebuilt-pod-starts
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/Surge]"
+    means: "a surging gang source whose leader was lost while its replacement gang comes up; the loss, not the surge, took the set below the serving minimum, and the source is replaced whole once the replacement serves"
+    scenarios:
+      - two-gangs-last-gang-not-ready-then-a-runtime-edit-the-probe-passes-again
+      - two-gangs-last-gang-not-ready-then-a-runtime-edit-until-the-roll-rebuilds-it
+      - two-gangs-runtime-edit-surge-carrying-a-runner-that-exits-after-ready-then-fixed
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-crash-at-every-start-as-the-edit-lands
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-an-image-that-cannot-be-pulled-as-the-edit-lands
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+  - class: "I1/below-floor[Update/Surge]"
+    means: "a crashed Instance re-surges toward the fix; its slot served nothing when the surge opened"
+    scenarios:
+      - four-instances-last-instance-not-ready-then-a-runtime-edit-the-probe-passes-again
+      - four-instances-last-instance-not-ready-then-a-runtime-edit-until-the-roll-rebuilds-it
+      - four-instances-runtime-edit-surge-carrying-a-runner-that-exits-after-ready-then-fixed
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-as-the-edit-lands
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-as-the-edit-lands
+      - four-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-as-the-edit-lands
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - two-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-as-the-edit-lands
+      - two-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+  - class: "I4/podcount-differs[Restart/Drain]"
+    means: "the restart deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-last-instance-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-put-back
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-still-away
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-put-back
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-still-away
+      - two-gangs-last-gang-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-put-back
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-still-away
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-put-back
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-still-away
+      - two-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-pod-terminates
+      - two-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-rebuilt-pod-starts
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-a-crash-at-every-start-as-the-edit-lands
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands-under-recreate-on-restart
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started-under-recreate-on-restart
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-an-image-that-cannot-be-pulled-as-the-edit-lands
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+      - four-instances-runtime-edit-recreate-rolls-every-instance
+      - four-instances-runtime-edit-recreate-to-a-pod-that-never-reports-ready-then-fixed
+      - four-instances-runtime-edit-recreate-to-an-image-that-cannot-be-pulled-fixed-before-the-attempt-stops
+      - four-instances-runtime-edit-recreate-to-an-image-that-cannot-be-pulled-then-fixed
+      - two-gangs-runtime-edit-recreate-last-gang-broken-by-a-crash-at-every-start-as-the-edit-lands
+      - two-gangs-runtime-edit-recreate-last-gang-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - two-gangs-runtime-edit-recreate-last-gang-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands
+      - two-gangs-runtime-edit-recreate-last-gang-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands-under-recreate-on-restart
+      - two-gangs-runtime-edit-recreate-last-gang-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - two-gangs-runtime-edit-recreate-last-gang-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started-under-recreate-on-restart
+      - two-gangs-runtime-edit-recreate-last-gang-broken-by-an-image-that-cannot-be-pulled-as-the-edit-lands
+      - two-gangs-runtime-edit-recreate-last-gang-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+      - two-gangs-runtime-edit-recreate-rolls-every-gang
+      - two-gangs-runtime-edit-recreate-to-a-pod-that-never-reports-ready-then-fixed
+      - two-gangs-runtime-edit-recreate-to-an-image-that-cannot-be-pulled-fixed-before-the-attempt-stops
+      - two-gangs-runtime-edit-recreate-to-an-image-that-cannot-be-pulled-then-fixed
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - two-gangs-last-gang-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-pod-terminates
+      - two-gangs-last-gang-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-gangs-last-gang-not-ready-then-a-runtime-edit-the-probe-passes-again
+      - two-gangs-last-gang-not-ready-then-a-runtime-edit-until-the-roll-rebuilds-it
+      - two-gangs-last-gang-runner-exits-after-ready-then-a-runtime-edit
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-put-back
+      - two-gangs-last-gang-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-put-back
+      - two-gangs-runtime-edit-surge-carrying-a-crash-at-every-start-then-fixed
+      - two-gangs-runtime-edit-surge-carrying-a-missing-config-key-then-fixed
+      - two-gangs-runtime-edit-surge-carrying-a-runner-that-exits-after-ready-then-fixed
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-crash-at-every-start-as-the-edit-lands
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands-under-recreate-on-restart
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started-under-recreate-on-restart
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-an-image-that-cannot-be-pulled-as-the-edit-lands
+      - two-gangs-runtime-edit-surge-last-gang-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+      - two-gangs-runtime-edit-surge-rolls-every-gang
+      - two-gangs-runtime-edit-surge-to-a-pod-that-never-reports-ready-then-fixed
+      - two-gangs-runtime-edit-surge-to-an-image-that-cannot-be-pulled-fixed-before-the-attempt-stops
+      - two-gangs-runtime-edit-surge-to-an-image-that-cannot-be-pulled-then-fixed
+      - two-gangs-runtime-edit-surge-whose-first-pod-cannot-pull-until-the-image-is-put-back
+      - two-gangs-runtime-edit-surge-whose-first-pod-exits-once-after-ready
+      - two-gangs-runtime-edit-surge-whose-first-pod-exits-once-at-start
+      - two-gangs-runtime-edit-surge-whose-first-pod-reports-ready-late
+      - two-gangs-runtime-edit-surge-whose-first-pod-waits-until-the-config-key-is-added
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-last-instance-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-a-crash-at-every-start-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-pod-terminates
+      - four-instances-last-instance-broken-by-an-image-that-cannot-be-pulled-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - four-instances-last-instance-not-ready-then-a-runtime-edit-the-probe-passes-again
+      - four-instances-last-instance-not-ready-then-a-runtime-edit-until-the-roll-rebuilds-it
+      - four-instances-last-instance-runner-exits-after-ready-then-a-runtime-edit
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-pod-terminates-the-key-put-back
+      - four-instances-last-instance-waiting-on-a-missing-config-key-then-a-runtime-edit-while-its-rebuilt-pod-starts-the-key-put-back
+      - four-instances-runtime-edit-surge-carrying-a-crash-at-every-start-then-fixed
+      - four-instances-runtime-edit-surge-carrying-a-missing-config-key-then-fixed
+      - four-instances-runtime-edit-surge-carrying-a-runner-that-exits-after-ready-then-fixed
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-as-the-edit-lands
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands-under-recreate-on-restart
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started-under-recreate-on-restart
+      - four-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-as-the-edit-lands
+      - four-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-rolls-every-instance
+      - four-instances-runtime-edit-surge-to-a-pod-that-never-reports-ready-then-fixed
+      - four-instances-runtime-edit-surge-to-an-image-that-cannot-be-pulled-fixed-before-the-attempt-stops
+      - four-instances-runtime-edit-surge-to-an-image-that-cannot-be-pulled-then-fixed
+      - four-instances-runtime-edit-surge-whose-first-pod-cannot-pull-until-the-image-is-put-back
+      - four-instances-runtime-edit-surge-whose-first-pod-exits-once-after-ready
+      - four-instances-runtime-edit-surge-whose-first-pod-exits-once-at-start
+      - four-instances-runtime-edit-surge-whose-first-pod-reports-ready-late
+      - four-instances-runtime-edit-surge-whose-first-pod-waits-until-the-config-key-is-added
+      - two-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-pod-terminates
+      - two-instances-last-instance-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-rebuilt-pod-starts
+      - two-instances-last-instance-runner-exits-after-ready-then-a-runtime-edit
+      - two-instances-runtime-edit-surge-carrying-a-crash-at-every-start-then-fixed
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-as-the-edit-lands
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-as-the-edit-lands-under-recreate-on-restart
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started-under-recreate-on-restart
+      - two-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-as-the-edit-lands
+      - two-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+      - two-instances-runtime-edit-surge-rolls-every-instance
+      - two-instances-runtime-edit-surge-to-a-pod-that-never-reports-ready-then-fixed
+      - two-instances-runtime-edit-surge-to-an-image-that-cannot-be-pulled-fixed-before-the-attempt-stops
+      - two-instances-runtime-edit-surge-to-an-image-that-cannot-be-pulled-then-fixed
+      - two-instances-runtime-edit-surge-whose-first-pod-exits-once-at-start
+  - class: "I4/ready-row-dark[pods-not-serving]"
+    means: "a Ready row whose pod lost readiness, went Unknown, came back under a new UID or left rotation; a Ready row leaves Ready only when the restart policy or the terminating-pod grace says so"
+    scenarios:
+      - four-instances-last-instance-not-ready-then-a-runtime-edit-the-probe-passes-again
+      - four-instances-last-instance-not-ready-then-a-runtime-edit-until-the-roll-rebuilds-it
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - four-instances-runtime-edit-recreate-last-instance-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-carrying-a-runner-that-exits-after-ready-then-fixed
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started
+      - four-instances-runtime-edit-surge-whose-first-pod-exits-once-after-ready
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-crash-at-every-start-once-the-roll-has-started
+      - two-instances-runtime-edit-surge-last-instance-broken-by-a-runner-that-exits-after-ready-once-the-roll-has-started
+      - two-instances-runtime-edit-surge-last-instance-broken-by-an-image-that-cannot-be-pulled-once-the-roll-has-started

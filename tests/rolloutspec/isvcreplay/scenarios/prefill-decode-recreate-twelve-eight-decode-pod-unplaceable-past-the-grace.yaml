@@ -1,0 +1,231 @@
+scenario: prefill-decode-recreate-twelve-eight-decode-pod-unplaceable-past-the-grace
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/member.failed/before
+  - coordination/Failed/ratio.batchWait[previousBatch]/before
+  - coordination/Failed/member.surgePodCreated/before
+  - coordination/ScalingDown/member.converged/before
+intentional: >-
+  the reference shape of 12 prefill beside 8 decode, both sides RecreatePod at
+  maxUnavailable 10 percent (steps of 2 and 1), in one rollingUpdate group at a
+  20 percent budget with maintainRatio at tolerance 20; the first batch takes
+  prefill 0 and 1 and decode 0 down together, the two prefill replacements serve
+  5 seconds later, and the decode replacement finds no node: the scheduler
+  reports it Unschedulable, the row's attempt carries that token, and the
+  prefill side's second batch waits for decode batch 1 with the token named; 15
+  minutes after the create the placement grace ends the attempt, the row reads
+  Failed with nothing counted on the decoder's retry record, and the decoder's
+  next pass starts the attempt again; the batch step reads such an Instance as
+  still to start, so the prefill side keeps waiting on decode batch 1 through
+  two grace cycles (version 2 stays at 2 prefill and 0 decode), the hold names
+  the Instance ('engine batch 2 waits for decoder batch 1 to serve (0 of 1
+  serving; decoder Instance 0 Unschedulable, starts again)'), and the decoder's
+  own next start, that attempt, is admitted; once a node frees and the decode
+  replacement serves, the roll walks its 2:1 batches to the end and both sides
+  finish on version 2 with the run closed; the member stand-in has no event that
+  deletes one old pod before its replacement exists, so each rebuilt Instance is
+  staged as its old pod gone beside a new pod that is not yet Ready, the shape a
+  RecreatePod step leaves
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: "20%"}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 12 prefill pods and 8 decode pods serve version 1 and the group is first observed Idle with its ratio anchor at 12:8
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan; no replacement starts before the record
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "batch 1: prefill Instances 0 and 1 and decode Instance 0 go down for their rebuilds and their replacements are created; the decode replacement finds no node and the scheduler reports it Unschedulable"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 0, waiting: Unschedulable}
+  - tick: 5
+    note: 5 seconds after their create the new prefill pods are Ready; prefill Instances 0 and 1 serve version 2 (2 of 12 beside 0 of 8); the prefill side's second batch waits for decode batch 1, and the hold names the decode Instance the scheduler cannot place
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 6
+    note: five minutes on, the decode pod still has no node; nothing moves and the wait stands
+    events:
+      - clock.advance: 5m
+  - tick: 7
+    note: 15 minutes after the create the placement grace ends the decode attempt; the row reads Failed, its last failure Unschedulable, and nothing is counted on the decoder's retry record; the batch step reads decode Instance 0 as still to start, so the prefill side's second batch keeps waiting and the hold says the Instance starts again; the group reads Failed for the row
+    events:
+      - clock.advance: 10m
+      - member.failed: {component: decoder, index: 0, reason: Unschedulable}
+  - tick: 8
+    note: the decoder's next pass starts the attempt again at once; the pod still has no node; the prefill side waits as before
+    events:
+      - clock.advance: 10s
+      - member.surgePodCreated: {component: decoder, index: 0, waiting: Unschedulable}
+  - tick: 9
+    note: the second grace cycle ends the attempt the same way; version 2 still runs 2 prefill and 0 decode
+    events:
+      - clock.advance: 15m
+      - member.failed: {component: decoder, index: 0, reason: Unschedulable}
+  - tick: 10
+    note: started again; the pod still has no node
+    events:
+      - clock.advance: 10s
+      - member.surgePodCreated: {component: decoder, index: 0, waiting: Unschedulable}
+  - tick: 11
+    note: a node frees two minutes later; the decode pod is placed and Ready, and decode Instance 0 serves version 2 (2 of 12 beside 1 of 8); batch 2 opens on both sides
+    events:
+      - clock.advance: 2m
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 12
+    note: "batch 2: prefill Instances 2 and 3 and decode Instance 1 go down for their rebuilds and their replacements are created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 13
+    note: the new pods are Ready; version 2 runs 4 prefill beside 2 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 14
+    note: "batch 3: prefill Instances 4 and 5 and decode Instance 2"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 15
+    note: the new pods are Ready; version 2 runs 6 prefill beside 3 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 16
+    note: "batch 4: prefill Instances 6 and 7 and decode Instance 3"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 6, gone: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 17
+    note: the new pods are Ready; version 2 runs 8 prefill beside 4 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 18
+    note: "batch 5: prefill Instances 8 and 9 and decode Instance 4"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 8, gone: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 9, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 4, gone: true}
+      - member.surgePodCreated: {component: engine, index: 8}
+      - member.surgePodCreated: {component: engine, index: 9}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 19
+    note: the new pods are Ready; version 2 runs 10 prefill beside 5 decode, the 2:1 steps' 21 points off the 3:2 line
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 20
+    note: "batch 6: prefill Instances 10 and 11 and decode Instance 5"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 10, gone: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 11, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 5, gone: true}
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.surgePodCreated: {component: engine, index: 11}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 21
+    note: the new pods are Ready; every prefill Instance is on version 2 beside 6 decode, and the prefill replica promotes its current revision
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 11}
+      - member.oldPodsGone: {component: decoder, index: 5}
+      - member.converged: {component: engine}
+  - tick: 22
+    note: "batch 7: decode Instance 6 goes down for its rebuild"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 6, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 23
+    note: the new decode pod is Ready; version 2 runs 12 prefill beside 7 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 24
+    note: "batch 8: decode Instance 7 goes down for its rebuild"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 7, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 25
+    note: the last decode pod is Ready; every Instance of both sides is on version 2, the decode replica promotes its current revision and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+      - member.converged: {component: decoder}
+  - tick: 26
+    note: a quiet pass on the settled service; the run closed Completed
+    events:
+      - clock.advance: 5s

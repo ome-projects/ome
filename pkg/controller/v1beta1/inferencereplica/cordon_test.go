@@ -60,6 +60,8 @@ func admittedVictims(t *testing.T, c client.Client, ir *v1beta1.InferenceReplica
 // A replica scaled from three Instances to two admits the Instance whose
 // pod sits on a cordoned node, even the healthy lowest index, and admits
 // the highest index when no node is cordoned.
+//
+// Cells: instance/Ready/spec.replicasDown/before
 func TestReconcile_ScaleDownAdmitsTheInstanceOnACordonedNodeFirst(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -90,6 +92,8 @@ func TestReconcile_ScaleDownAdmitsTheInstanceOnACordonedNodeFirst(t *testing.T) 
 // The cordon is read only while the replica holds more Instances than it
 // wants: a replica at its count lists no Nodes on any pass, so a cordon
 // landing in any state writes nothing by itself.
+//
+// Cells: instance/Pending/pod.nodeCordoned/before, instance/Ready/pod.nodeCordoned/before, instance/Failed/pod.nodeCordoned/before, instance/Create/CreatePods/pod.nodeCordoned/before, instance/Update/Surge/pod.nodeCordoned/before, instance/Update/SurgeDrain/pod.nodeCordoned/before, instance/Update/GangSurgeTarget/pod.nodeCordoned/before, instance/Update/GangSurgeTargetCleanup/pod.nodeCordoned/before, instance/Update/InPlace/pod.nodeCordoned/before, instance/Update/Drain/pod.nodeCordoned/before, instance/Update/Parked/pod.nodeCordoned/before, instance/Restart/Drain/pod.nodeCordoned/before, instance/Migrate/CreateSurge/pod.nodeCordoned/before, instance/Migrate/SurgeTarget/pod.nodeCordoned/before, instance/Delete/Drain/pod.nodeCordoned/before, instance/Failed/Parked/pod.nodeCordoned/before, instance/Failed/Repair/pod.nodeCordoned/before, instance/Failed/GangSurge/pod.nodeCordoned/before, instance/Failed/GangSurgeDrain/pod.nodeCordoned/before, instance/Failed/GangSurgeTarget/pod.nodeCordoned/before, instance/Failed/GangSurgeTargetCleanup/pod.nodeCordoned/before, instance/Failed/Create/pod.nodeCordoned/before, instance/Failed/Drain/pod.nodeCordoned/before, instance/Failed/MigrateTarget/pod.nodeCordoned/before, instance/Creating/pod.nodeCordoned/before
 func TestReconcile_CordonedNodesReadOnlyWhileScalingDown(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

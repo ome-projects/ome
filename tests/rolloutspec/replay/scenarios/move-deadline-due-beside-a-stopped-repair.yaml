@@ -1,0 +1,112 @@
+# Three Instances serve under RecreateInstanceOnPodRestart and the chart's
+# retry schedule. The first Instance's runner restarts after a minute of
+# serving; the operator has shortened the ready timeout to five minutes, so
+# the repair opens with that deadline, rebuilds the pod, and stops when the
+# rebuilt pod has not come up in time, waiting for its next retry. The
+# operator then shortens the timeout to thirty seconds and asks the third
+# Instance off its node: that Instance is steady, so the move is admitted
+# beside the stopped repair and surges a replacement that never comes up.
+# Thirty seconds later the move's deadline closes it Failed, while the stopped
+# repair and the Ready row are left as they are; the released index is
+# retired, and the repair's retry then starts it again.
+scenario: move-deadline-due-beside-a-stopped-repair
+arrows:
+  - T-ready-restart-crash
+  - T-restart-deadline
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-deadline-restore
+  - T-restart-ready
+cells:
+  - instance/Failed/Repair/timer.migrationDeadline/before
+  - instance/Failed/Repair/spec.migrateRequest/before
+  - instance/Ready/timer.migrationDeadline/before
+  - instance/Ready/spec.migrateRequest/before
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2.0}
+timeline:
+  - tick: 1
+    note: "cold start materializes the three Instances on the starting revision"
+  - tick: 2
+    note: "every pod is bound, becomes Ready and enters rotation"
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 3
+    note: "a minute later the first Instance's runner restarts and leaves rotation; the operator has shortened the ready timeout to five minutes, so the restart policy opens a repair with that deadline and takes the crashed pod out"
+    events:
+      - clock.advance: 1m
+      - spec.policyTuning[instanceReadyTimeout]: {value: 5m}
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "the crashed pod is gone, so the repair rebuilds the set on the revision it ran"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the rebuilt pod has not come up when the repair's deadline elapses, so the repair stops with its operation kept and waits for its next retry"
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 6
+    note: "the operator shortens the ready timeout to thirty seconds and asks the third Instance off node-2; that Instance is steady, so the move is admitted beside the stopped repair and a replacement is surged for it"
+    events:
+      - clock.advance: 5s
+      - spec.policyTuning[instanceReadyTimeout]: {value: 30s}
+      - spec.migrateRequest: {instance: 2, fromNode: node-2, reason: NodeDrain}
+  - tick: 7
+    note: "a further pass is paced by the move; the replacement has not come up and the stopped repair's retry is not due"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "the move's deadline comes due with its replacement never Ready, so the record is closed Failed, its source is restored and the surge index is released; the stopped repair and the Ready row are left as they are"
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 9
+    note: "the released index is an extra, so the scale-down wave retires it and ends the pass"
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "the wave deletes the leftover replacement pod and ends the pass again"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the leftover pod is gone, so the retired row is removed; the pass does nothing else"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 12
+    note: "the repair's retry comes due, so the repair starts again and drains the crashed pod"
+    events:
+      - timer.repairRetry: {slack: 1s}
+  - tick: 13
+    note: "the crashed pod is gone, so the repair rebuilds the set once more"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 14
+    note: "the rebuilt pod reports Ready and enters rotation, so the repair completes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

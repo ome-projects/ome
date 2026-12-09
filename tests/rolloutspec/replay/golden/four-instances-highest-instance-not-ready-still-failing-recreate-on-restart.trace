@@ -1,0 +1,31 @@
+tick=1 note four Instances have served version 1 for two minutes; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the pod of Instance 3 stops passing its readiness probe while it keeps running, so it leaves the endpoints; the policy reads no restart, so nothing is rebuilt; its row stays Ready and publishes the set as serving nothing
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply pod.containersNotReady[source] pod=svc-a-engine-3-default-0 now=t+2m5s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+2m5s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=3 note a minute past the readiness grace the pod still runs without passing readiness: the set counts as serving nothing for every budget and gate, the row stays Ready over it and no repair opens
+tick=3 apply pod.runningNotReady[source] pod=svc-a-engine-3-default-0 unreadySince=t+2m5s to=t+4m5s now=t+4m5s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note a pass that writes nothing; the other Instances serve version 1 and nothing is held
+tick=4 apply clock.advance by=5s now=t+4m10s
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 pass result=after:5s

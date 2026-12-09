@@ -1,0 +1,420 @@
+scenario: thirty-ten-surge-ten-percent-both-rules-prefill-scaled-up-at-batch-two
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/budget.surgeExhausted/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/ScalingDown/member.readyOnTarget/before
+  - coordination/ScalingDown/member.surgePodCreated/before
+  - coordination/ScalingDown/ratio.batchWait[firstSide]/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/ScalingDown/spec.replicas[up]/before
+  - coordination/Surging/budget.surgeExhausted/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/ratio.batchWait[firstSide]/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+intentional: >-
+  30 prefill and 10 decode single pods roll to a new version under
+  SurgeThenDrain maxSurge 10% on both sides (3 prefill and 1 decode surge at a
+  time, the old pod of each leaving once its replacement serves) in one
+  rollingUpdate group over engine and decoder that names maxSurge and
+  maxUnavailable 10% and maintainRatio tolerance 20; the ratio rule on and the
+  decoder named to move first inside every batch; the rule plans the two sides'
+  batches to tolerance 20 from steps 3 and 1: prefill batches of 3 each beside
+  decode batches of 1 each, the started picture 3:1 6:2 9:3 12:4 15:5 18:6 21:7
+  24:8 27:9 30:10 (10 batches, never more than 0.00 decode Instance off the 3:1
+  line); inside every batch the decoder's Instances go first and the engine's of
+  that batch start once they serve (the engine's hold reads 'engine batch k
+  waits for decoder batch k to serve first'); read round by round the newest
+  version's picture is 0:1 3:1 3:2 6:2 6:3 9:3 9:4 12:4 12:5 15:5 15:6 18:6 18:7
+  21:7 21:8 24:8 24:9 27:9 27:10 30:10, and once the decode side is done the 3
+  old prefill Instance(s) left stand with no old decode for 1 round; once batch
+  2 of the walk has served on both sides (6:2 on the new version) the prefill
+  side is scaled up a quarter, to 38 beside 10 decode: the created Instances
+  come up on the new version at once with no consult, so it reads 14:2 the
+  moment they exist and the fleet line moves to 38:10 under both versions; the
+  plan is made again over 38:10 with steps 4 and 1 (4:1 8:2 12:3 16:4 20:5 24:6
+  28:7 32:8 36:9 38:10) and the walk is read against it from then on, round by
+  round 16:4 16:5 20:5 20:6 24:6 24:7 28:7 28:8 32:8 32:9 36:9 36:10 38:10; the
+  stand-in stages what the gates admit: a surge start creates the replacement
+  beside its old pod, Ready the next tick, and the old pod leaves as the
+  replacement serves; the gate probe asks the engine's own update gate about
+  each side's next start on every tick under the walk's rules, and the record
+  shows every staged start admitted on the picture the previous tick left and
+  every side left still held; the created Instances come up on version 2 at once
+  with no consult (Instances created during an update count toward that update
+  at once), and version 2 reads 14:2 on a fleet of 38:10 the moment they exist;
+  after the scale the walk stages each start on the tick the gate admits it
+  under the plan made again, the created Instances counted among the started
+initial:
+  service:
+    components:
+      engine: {replicas: 30, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 10, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: "10%", maxUnavailable: "10%"}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m, ratioTolerancePercent: 20}
+timeline:
+  - tick: 1
+    note: a settled service; 30 prefill pods and 10 decode pods serve version 1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan; no replacement starts before the record
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Decoder 0 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "Decoder 0 has a Ready replacement. Decoder 0 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: "Prefill Instances 0, 1 start replacements."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 7
+    note: "Prefill Instances 0, 1 have Ready replacements. Prefill Instances 0, 1 release their old pods. Prefill 2 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 8
+    note: "Prefill 2 has a Ready replacement. Prefill 2 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 9
+    note: "Decoder 1 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 10
+    note: "Decoder 1 has a Ready replacement. Decoder 1 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 11
+    note: "Prefill Instances 3, 4 start replacements."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 12
+    note: "Prefill Instances 3, 4 have Ready replacements. Prefill Instances 3, 4 release their old pods. Prefill 5 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 13
+    note: "Both second batches serve on version 2 with 6 prefills and 2 decoders. The operator increases the requested replica count."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - spec.replicas[up]: {component: engine, to: 38}
+      - member.surgePodCreated: {component: engine, index: 30}
+      - member.surgePodCreated: {component: engine, index: 31}
+      - member.surgePodCreated: {component: engine, index: 32}
+      - member.surgePodCreated: {component: engine, index: 33}
+      - member.surgePodCreated: {component: engine, index: 34}
+      - member.surgePodCreated: {component: engine, index: 35}
+      - member.surgePodCreated: {component: engine, index: 36}
+      - member.surgePodCreated: {component: engine, index: 37}
+  - tick: 14
+    note: "Prefill Instances 30, 31, 32, 33, 34, 35, 36, 37 have Ready replacements. Prefill Instances 30, 31, 32, 33, 34, 35, 36, 37 release their old pods. Prefill Instances 6, 7 start replacements."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 30}
+      - member.oldPodsGone: {component: engine, index: 30}
+      - member.readyOnTarget: {component: engine, index: 31}
+      - member.oldPodsGone: {component: engine, index: 31}
+      - member.readyOnTarget: {component: engine, index: 32}
+      - member.oldPodsGone: {component: engine, index: 32}
+      - member.readyOnTarget: {component: engine, index: 33}
+      - member.oldPodsGone: {component: engine, index: 33}
+      - member.readyOnTarget: {component: engine, index: 34}
+      - member.oldPodsGone: {component: engine, index: 34}
+      - member.readyOnTarget: {component: engine, index: 35}
+      - member.oldPodsGone: {component: engine, index: 35}
+      - member.readyOnTarget: {component: engine, index: 36}
+      - member.oldPodsGone: {component: engine, index: 36}
+      - member.readyOnTarget: {component: engine, index: 37}
+      - member.oldPodsGone: {component: engine, index: 37}
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 15
+    note: "Prefill Instances 6, 7 have Ready replacements. Prefill Instances 6, 7 release their old pods. Decoder 2 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 16
+    note: "Decoder 2 has a Ready replacement. Decoder 2 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 17
+    note: "Decoder 3 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 18
+    note: "Decoder 3 has a Ready replacement. Decoder 3 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 19
+    note: "Decoder 4 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 20
+    note: "Decoder 4 has a Ready replacement. Decoder 4 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 21
+    note: "Prefill Instances 8, 9 start replacements."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 8}
+      - member.surgePodCreated: {component: engine, index: 9}
+  - tick: 22
+    note: "Prefill Instances 8, 9 have Ready replacements. Prefill Instances 8, 9 release their old pods. Prefill 10 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.surgePodCreated: {component: engine, index: 10}
+  - tick: 23
+    note: "Prefill 10 has a Ready replacement. Prefill 10 releases its old pod. Prefill 11 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 24
+    note: "Prefill 11 has a Ready replacement. Prefill 11 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 25
+    note: "Decoder 5 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 26
+    note: "Decoder 5 has a Ready replacement. Decoder 5 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 27
+    note: "Prefill Instances 12, 13 start replacements."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 12}
+      - member.surgePodCreated: {component: engine, index: 13}
+  - tick: 28
+    note: "Prefill Instances 12, 13 have Ready replacements. Prefill Instances 12, 13 release their old pods. Prefill 14 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 12}
+      - member.readyOnTarget: {component: engine, index: 13}
+      - member.oldPodsGone: {component: engine, index: 13}
+      - member.surgePodCreated: {component: engine, index: 14}
+  - tick: 29
+    note: "Prefill 14 has a Ready replacement. Prefill 14 releases its old pod. Prefill 15 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 14}
+      - member.surgePodCreated: {component: engine, index: 15}
+  - tick: 30
+    note: "Prefill 15 has a Ready replacement. Prefill 15 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 15}
+      - member.oldPodsGone: {component: engine, index: 15}
+  - tick: 31
+    note: "Decoder 6 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 32
+    note: "Decoder 6 has a Ready replacement. Decoder 6 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 33
+    note: "Prefill Instances 16, 17 start replacements."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 16}
+      - member.surgePodCreated: {component: engine, index: 17}
+  - tick: 34
+    note: "Prefill Instances 16, 17 have Ready replacements. Prefill Instances 16, 17 release their old pods. Prefill 18 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 16}
+      - member.oldPodsGone: {component: engine, index: 16}
+      - member.readyOnTarget: {component: engine, index: 17}
+      - member.oldPodsGone: {component: engine, index: 17}
+      - member.surgePodCreated: {component: engine, index: 18}
+  - tick: 35
+    note: "Prefill 18 has a Ready replacement. Prefill 18 releases its old pod. Prefill 19 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 18}
+      - member.oldPodsGone: {component: engine, index: 18}
+      - member.surgePodCreated: {component: engine, index: 19}
+  - tick: 36
+    note: "Prefill 19 has a Ready replacement. Prefill 19 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 19}
+      - member.oldPodsGone: {component: engine, index: 19}
+  - tick: 37
+    note: "Decoder 7 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 38
+    note: "Decoder 7 has a Ready replacement. Decoder 7 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 39
+    note: "Prefill Instances 20, 21 start replacements."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 20}
+      - member.surgePodCreated: {component: engine, index: 21}
+  - tick: 40
+    note: "Prefill Instances 20, 21 have Ready replacements. Prefill Instances 20, 21 release their old pods. Prefill 22 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 20}
+      - member.oldPodsGone: {component: engine, index: 20}
+      - member.readyOnTarget: {component: engine, index: 21}
+      - member.oldPodsGone: {component: engine, index: 21}
+      - member.surgePodCreated: {component: engine, index: 22}
+  - tick: 41
+    note: "Prefill 22 has a Ready replacement. Prefill 22 releases its old pod. Prefill 23 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 22}
+      - member.oldPodsGone: {component: engine, index: 22}
+      - member.surgePodCreated: {component: engine, index: 23}
+  - tick: 42
+    note: "Prefill 23 has a Ready replacement. Prefill 23 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 23}
+      - member.oldPodsGone: {component: engine, index: 23}
+  - tick: 43
+    note: "Decoder 8 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 8}
+  - tick: 44
+    note: "Decoder 8 has a Ready replacement. Decoder 8 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 8}
+      - member.oldPodsGone: {component: decoder, index: 8}
+  - tick: 45
+    note: "Prefill Instances 24, 25 start replacements."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 24}
+      - member.surgePodCreated: {component: engine, index: 25}
+  - tick: 46
+    note: "Prefill Instances 24, 25 have Ready replacements. Prefill Instances 24, 25 release their old pods. Prefill 26 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 24}
+      - member.oldPodsGone: {component: engine, index: 24}
+      - member.readyOnTarget: {component: engine, index: 25}
+      - member.oldPodsGone: {component: engine, index: 25}
+      - member.surgePodCreated: {component: engine, index: 26}
+  - tick: 47
+    note: "Prefill 26 has a Ready replacement. Prefill 26 releases its old pod. Prefill 27 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 26}
+      - member.oldPodsGone: {component: engine, index: 26}
+      - member.surgePodCreated: {component: engine, index: 27}
+  - tick: 48
+    note: "Prefill 27 has a Ready replacement. Prefill 27 releases its old pod."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 27}
+      - member.oldPodsGone: {component: engine, index: 27}
+  - tick: 49
+    note: "Decoder 9 starts a replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 9}
+  - tick: 50
+    note: "Decoder 9 has a Ready replacement. Decoder 9 releases its old pod. The decoder replica publishes its completed rollout."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 9}
+      - member.oldPodsGone: {component: decoder, index: 9}
+      - member.converged: {component: decoder}
+  - tick: 51
+    note: "Prefill Instances 28, 29 start replacements."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 28}
+      - member.surgePodCreated: {component: engine, index: 29}
+  - tick: 52
+    note: "Prefill Instances 28, 29 have Ready replacements. Prefill Instances 28, 29 release their old pods. The engine replica publishes its completed rollout."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 28}
+      - member.oldPodsGone: {component: engine, index: 28}
+      - member.readyOnTarget: {component: engine, index: 29}
+      - member.oldPodsGone: {component: engine, index: 29}
+      - member.converged: {component: engine}
+  - tick: 53
+    note: "Both replicas serve their requested counts and the rollout stays closed."
+    events:
+      - clock.advance: 5s

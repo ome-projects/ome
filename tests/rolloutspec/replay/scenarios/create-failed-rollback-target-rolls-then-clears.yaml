@@ -1,0 +1,62 @@
+# A gang's Create attempt was ended by the PodGroup ownership check and rests at Failed
+# with its Create kept. Under a pause the template moves twice, so two newer
+# revisions are stored. The pause is cleared as the foreign group is deleted
+# and the roll is pointed at the first of them: the target names a revision the
+# kept Create never built, so the row rolls through a recreate at that
+# revision. The target is released the tick after; the release is the
+# recreate's own and retargets it at the rendered template.
+scenario: create-failed-rollback-target-rolls-then-clears
+arrows:
+  - T-failedcreate-corrective
+  - T-drain-retarget
+cells:
+  - instance/Failed/Create/spec.rollbackTarget[set]/before
+  - instance/Failed/Create/spec.rollbackTarget[clear]/after@T-failedcreate-corrective
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: the group's controller reference is rewritten to another owner; the PodGroup ownership check ends the attempt, Failed with its Create operation kept
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 3
+    note: the Component is paused; the row rests, as it would without the pause
+    events:
+      - spec.pauseTrue: {}
+  - tick: 4
+    note: the pod template moves to a second revision under the pause; the row rests
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the pod template moves to a third revision under the pause; the row rests
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: the pause is cleared as the foreign group is deleted and the roll is pointed at the stored second revision, which the kept Create never built; the roll replaces the kept Create with a recreate at the revision it was pointed at, Phase A deletes the ended attempt's members, and the group is announced again under this owner
+    events:
+      - gang.podGroup[Deleted]: {instance: 0}
+      - spec.rollbackTarget[set]: {image: registry.example.com/runtime:v2}
+      - spec.unpause: {}
+  - tick: 7
+    note: the rollback target is released, so the roll target is the rendered third revision again; the release lands on the recreate in flight, which is retargeted at a bumped incarnation, and the Failed row it replaced reads nothing
+    events:
+      - spec.rollbackTarget[clear]: {}
+  - tick: 8
+    note: the ended attempt's members are gone, so Phase B rebuilds the gang at the rendered revision behind the re-announced group
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}

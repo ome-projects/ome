@@ -1,0 +1,149 @@
+scenario: scale-up-mid-roll-counts-on-no-revision-until-ready-from-each-phase
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/spec.replicas[up]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/ctrl.resync/before
+  - coordination/Surging/spec.replicas[down]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Waiting/spec.replicas[up]/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/Shifting/spec.replicas[up]/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/ScalingDown/spec.replicas[up]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/Idle/spec.pause/before
+  - coordination/Paused/spec.replicas[down]/before
+  - coordination/Paused/spec.replicas[up]/before
+  - coordination/Paused/spec.unpause/before
+  - coordination/Idle/member.failed/before
+  - coordination/Failed/spec.replicas[down]/before
+  - coordination/Failed/spec.replicas[up]/before
+  - coordination/Failed/member.recovered/before
+intentional: >-
+  the desired count picks the group phase only through the Instances counted
+  on the target, and an Instance a scale-up adds counts on no revision until
+  its pod is Ready: two engines scaled to three while Idle stay Idle; a
+  scale-down while Surging that removes an Instance still on the old revision
+  keeps Surging; a scale-up while Waiting, while Shifting and while
+  ScalingDown adds a Create attempt toward the target that moves the phase
+  nowhere, the new Instance joining the count once its pod is Ready; a scale
+  in either direction under a pause changes nothing; beside two Failed rows a
+  scale-down removes a Failed Instance before a serving one, as the replica
+  controller's planner orders it, and the group keeps Failed while the other
+  row still reads Failed; a scale-up beside a Failed row changes nothing
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service of two Instances; the group is first observed Idle
+  - tick: 2
+    note: the operator scales to three while nothing rolls; the group stays Idle
+    events:
+      - spec.replicas[up]: {component: engine, to: 3}
+  - tick: 3
+    note: the new Instance comes up Ready on the running revision; still Idle
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 4
+    note: the template edit lands; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the run opens; nothing changes for the group
+    events:
+      - ctrl.resync
+  - tick: 6
+    note: the operator scales to two; the removed Instance still ran the old revision, so the group keeps Surging
+    events:
+      - spec.replicas[down]: {component: engine, to: 2}
+  - tick: 7
+    note: Instance 1 is rebuilt on the new revision with its pod not Ready; the group reads Waiting
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 8
+    note: the operator scales to three; the new Instance is a Create attempt toward the target that counts on no revision until its pod is Ready, and the group keeps Waiting for Instance 1
+    events:
+      - spec.replicas[up]: {component: engine, to: 3}
+  - tick: 9
+    note: Instance 1 is Ready and the new Instance 2 comes up Ready on the new revision while Instance 0 still serves the old one; the group reads Shifting
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 10
+    note: the operator scales to four while the group reads Shifting; the new Instance counts on no revision until its pod is Ready, so the group keeps Shifting
+    events:
+      - spec.replicas[up]: {component: engine, to: 4}
+  - tick: 11
+    note: the new Instance 3 comes up Ready on the target; the group keeps Shifting while Instance 0 serves the old revision
+    events:
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 12
+    note: Instance 0 stands Ready on the new revision and no old pod remains; the group reads ScalingDown
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 13
+    note: the operator scales to five while the group reads ScalingDown, as the replica promotes the revision every Instance is Ready on; the new Instance counts on no revision until its pod is Ready and the roll is complete, so the group reads Idle and the run closes on the next pass
+    events:
+      - spec.replicas[up]: {component: engine, to: 5}
+      - member.converged: {component: engine}
+  - tick: 14
+    note: the new Instance 4 comes up Ready on the promoted revision; the group keeps Idle
+    events:
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 15
+    note: the operator pauses the service; the group reads Paused
+    events:
+      - spec.pause
+  - tick: 16
+    note: the operator scales to four under the pause; the group keeps Paused
+    events:
+      - spec.replicas[down]: {component: engine, to: 4}
+  - tick: 17
+    note: the operator scales to five under the pause; the group keeps Paused
+    events:
+      - spec.replicas[up]: {component: engine, to: 5}
+  - tick: 18
+    note: the pause is removed; nothing rolls and the group reads Idle
+    events:
+      - spec.unpause
+  - tick: 19
+    note: the new Instance 4 comes up Ready and Instances 0 and 1 read Failed in the same pass; the group reads Failed
+    events:
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.failed: {component: engine, index: 0}
+      - member.failed: {component: engine, index: 1}
+  - tick: 20
+    note: the operator scales to four; the planner removes a Failed Instance before a serving one, Instance 1, the higher of the two; Instance 0 still reads Failed and the group keeps Failed
+    events:
+      - spec.replicas[down]: {component: engine, to: 4}
+  - tick: 21
+    note: the operator scales to five; the new Instance takes index 1, the lowest free one, and counts on no revision until its pod is Ready; the group keeps Failed
+    events:
+      - spec.replicas[up]: {component: engine, to: 5}
+  - tick: 22
+    note: Instance 0 reads Ready again and the new Instance 1 comes up Ready; the group reads Idle
+    events:
+      - member.recovered: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}

@@ -1,0 +1,101 @@
+scenario: prefill-decode-four-four-rolling-surge-one-rolled-back-at-the-first-old-pod-draining
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - run/Open/spec.revision[revert]/before
+  - revision/Pinned/Stable/replica.targetBumped[spec]/before
+  - coordination/ScalingDown/member.rollback[inFlight]/before
+  - revision/Pinned/Stable/run.retarget[moved]/before
+  - run/Open/ir.converged/before
+intentional: >-
+  4 prefill and 4 decode behind 2 routers under one rollingUpdate group over
+  engine and decoder, every member SurgeThenDrain at maxSurge 1: version 2 is
+  pushed and version 1 is set back as the first old pod leaves. The first Instance
+  already serves version 2, so the replica names no current revision and
+  the rolling group keeps reading ScalingDown, the three Instances on
+  version 1 beside the version 2 pod; the run that targeted version 2 closes
+  as replaced by a newer target and a fresh run brings the Instances still
+  on version 2 back; every
+  Instance ends on version 1 serving, no pod of version 2 remains and the group
+  reads Idle
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 4 prefill and 4 decode pods serve version 1 and the group is first observed Idle"
+  - tick: 2
+    note: version 2 is pushed on the engine and decoder templates; the run opens on the next pass, once the projection carried it
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens on the live replica pair and the group reads Surging
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "batch 1 opens: engine Instance 0 surges a pod on version 2; decoder Instance 0 surges a pod on version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: the version 2 pod of engine Instance 0 is Ready; the version 2 pod of decoder Instance 0 is Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 6
+    note: the old pod of engine Instance 0 is gone and the Instance serves version 2; the old pod of decoder Instance 0 is gone and the Instance serves version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 7
+    note: the operator sets the templates back to version 1 as the first old pod has left; the pass that first sees the new generation waits for the projection; the first Instance already serves version 2, so the replica names no current revision and the roll reads in flight toward version 1; the three Instances on version 1 count as its new ones and the version 2 pod is an old pod, so the rolling group keeps reading ScalingDown
+    events:
+      - clock.advance: 5s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+      - spec.revision[revert]: {component: decoder, image: registry.example.com/runtime:v1}
+  - tick: 8
+    note: the run that targeted version 2 closes as replaced by a newer target and a fresh run opens toward version 1 for the Instance still on version 2; the three Instances on version 1 count on the target, so the group reads ScalingDown until Instance 0 returns
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "batch 1 of the way back opens: engine Instance 0 surges a pod on version 1; decoder Instance 0 surges a pod on version 1"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, ordinal: 0}
+      - member.surgePodCreated: {component: decoder, index: 0, ordinal: 0}
+  - tick: 10
+    note: the version 1 pod of engine Instance 0 is Ready; the version 1 pod of decoder Instance 0 is Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 11
+    note: the version 2 pod of engine Instance 0 is gone and the Instance serves version 1 again; the version 2 pod of decoder Instance 0 is gone and the Instance serves version 1 again
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 12
+    note: every Instance is back on version 1 and the fresh run has closed Completed; the group reads Idle
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s

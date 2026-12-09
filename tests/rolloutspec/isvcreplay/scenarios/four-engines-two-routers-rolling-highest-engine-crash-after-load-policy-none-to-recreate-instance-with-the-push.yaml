@@ -1,0 +1,131 @@
+scenario: four-engines-two-routers-rolling-highest-engine-crash-after-load-policy-none-to-recreate-instance-with-the-push
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  4 engine single-pod Instances behind 2 routers serve version 1 under one
+  rollingUpdate group that lists the engine alone. The engine rolls under
+  SurgeThenDrain with maxSurge 1 and maxUnavailable 0 and the restart policy
+  None. The routers are not pushed. On the settled service the runner of the
+  engine's highest Instance crashes every few seconds once it is up. The pod is
+  younger than the grace of one minute that a pod gets to come up, so no repair
+  is open when the push lands. Version 2 is pushed on the engine five seconds
+  after the break shows, and the operator sets the engine's restart policy to
+  RecreateInstanceOnPodRestart right after the push. One pass reads both writes.
+  Intent: the pass carries the new template and the policy to the engine's
+  replica and to no other, and the edit changes no step of the roll. The runner
+  is up again between two crashes when the push lands, so the pod serves and the
+  engine starts at Instance 0. The next crash leaves the pod in
+  CrashLoopBackOff, and the engine takes the broken Instance next. The run
+  closes Completed and the group returns to Idle. The routers hold the pods they
+  started with. The rows follow the Instance walk named
+  four-instances-broken-crash-after-load-policy-none-to-recreate-instance-with-the-push.
+  A cluster can read six orders of this break, the push and the edit, and two
+  for a pod that only fails its readiness probe. The Instance lane walks each,
+  and this lane walks four: the push with no repair open or with the broken pod
+  deleted by the repair, with the edit read a pass later or in the pass of the
+  push. A cluster reads this order when the manager is busy with other replicas
+  or restarts, so that one pass reads what two passes read otherwise.
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1, restartPolicy: None, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      router: {replicas: 2, image: registry.example.com/router:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 4 engine Instances and 2 routers serve version 1 and nothing rolls."
+    events:
+      - clock.advance: 20s
+  - tick: 2
+    note: "The runner of the engine's highest Instance crashes once it is up, and the pod serves nothing."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3}
+  - tick: 3
+    note: "The runner is up again, so the pod serves again. Version 2 is pushed on the engine five seconds after the break showed, and the operator sets its restart policy to RecreateInstanceOnPodRestart right after it. One pass reads both writes and carries them to the engine's replica and to no other."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.restartPolicy: {component: engine, policy: RecreateInstanceOnPodRestart}
+  - tick: 4
+    note: "The run opens and records the plan."
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "The engine surges a replacement for Instance 0. Every Instance serves, so the roll starts as on a healthy fleet."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 6
+    note: "The runner of Instance 3 crashes again and the kubelet backs the pod off. The pod serves nothing."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3}
+  - tick: 7
+    note: "The replacement of Instance 0 reports Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 8
+    note: "The old pods of Instance 0 leave."
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 9
+    note: "The engine surges a replacement for Instance 3. The broken Instance serves nothing, so it is taken next."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 10
+    note: "The replacement of Instance 3 reports Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 11
+    note: "The old pods of Instance 3 leave."
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 12
+    note: "The engine surges a replacement for Instance 1."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 13
+    note: "The replacement of Instance 1 reports Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 14
+    note: "The old pods of Instance 1 leave."
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 15
+    note: "The engine surges a replacement for Instance 2."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 16
+    note: "The replacement of Instance 2 reports Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 17
+    note: "The old pods of Instance 2 leave."
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 18
+    note: "The engine's replica promotes version 2."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 19
+    note: "A quiet pass: every engine Instance serves version 2 and nothing is held."
+    events:
+      - clock.advance: 5s

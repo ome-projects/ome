@@ -1,0 +1,64 @@
+scenario: two-engine-gangs-no-group-recreate-quota-one-pod-short-of-a-gang-each-rebuilt-gang-fits
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 engine gangs serve version 1 with no rollout group. The engine side rolls
+  under RecreatePod with maxSurge 0 and maxUnavailable 1. A quota admits one
+  pod more than the pods that run, one pod short of a gang. The operator pushes
+  version 2. The engine side takes gang 0 down first, and with its pods gone
+  the quota has room for the rebuilt gang. Gang 0 serves version 2, and gang 1
+  follows the same way, so the roll never waits. Intent: one gang serves at
+  every tick, and a share of traffic names version 2 only once a gang serves
+  it. The stand-in holds one pod for each gang, so this walk stands for gangs
+  of two pods and of three. The lane has no cordon and no quota of its own: the
+  walk stages what the engine side's rows show. The Instance walk
+  two-gangs-of-two-recreate-quota-one-pod-short-of-a-gang-each-rebuilt-gang-fits-default-scheduler
+  records what the engine writes on its rows.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 2 engine gangs serve version 1 and nothing rolls."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The operator pushes version 2 under a quota one pod short of a gang. The pass carries the new template to the engine replica."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "Gang 0 leaves service, is deleted and is rebuilt on version 2. Gang 1 serves version 1 alone."
+    events:
+      - clock.advance: 3s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0, ordinal: 0}
+  - tick: 4
+    note: "The rebuilt gang 0 reports Ready and serves version 2."
+    events:
+      - clock.advance: 16s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 5
+    note: "Gang 1 leaves service, is deleted and is rebuilt on version 2. Gang 0 serves version 2 alone."
+    events:
+      - clock.advance: 3s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1, ordinal: 0}
+  - tick: 6
+    note: "The rebuilt gang 1 reports Ready and serves version 2."
+    events:
+      - clock.advance: 16s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 7
+    note: "The engine replica promotes version 2. Nothing is held."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 8
+    note: "A quiet pass: both gangs serve version 2."
+    events:
+      - clock.advance: 5s

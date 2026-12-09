@@ -1,0 +1,119 @@
+tick=1 note four Instances have served version 1 for two minutes; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed and carries a readiness probe that never passes, so its pods run and never become Ready; the roll takes Instance 0 first and surges its replacement
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+2m0s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+2m0s lastProgressAt=t+2m0s deadline=t+3m30s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the replacement runs and never reports Ready; past the grace nothing escalates a running pod
+tick=3 apply clock.advance by=5s now=t+2m5s
+tick=3 apply pod.runningNotReady[target] pod=svc-a-engine-0-default-1 unreadySince=t+2m0s to=t+3m1s now=t+3m1s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the ready timeout comes due on a replacement that never served: the attempt ends and the row is written Failed with the reason; the old pod keeps serving
+tick=4 apply timer.operationDeadline to=t+3m31s now=t+3m31s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 retryblock target=svc-a-engine-c500c9bc persist nil→{state=Backoff attempts=1 nextRetryAt=t+4m31s reason=ContainersNotReady}
+tick=4 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=ContainersNotReady container=ome-container message=pod is Running but its containers never became ready; not ready: ome-container; ContainersReady=False (ContainersNotReady): containers with unready status: [ome-container]} precondition=ok
+tick=4 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/Surge exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=4 pass result=after:5s
+tick=5 note the retry comes due, so the roll starts Instance 0 again toward version 2 and the broken replacement is deleted
+tick=5 apply timer.retryAt to=t+4m32s now=t+4m32s
+tick=5 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=5 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+4m32s lastProgressAt=t+4m32s deadline=t+6m2s} lastFailure={pod=svc-a-engine-0-default-1 reason=ContainersNotReady container=ome-container message=pod is Running but its containers never became ready; not ready: ome-container; ContainersReady=False (ContainersNotReady): containers with unready status: [ome-container]} precondition=ok
+tick=5 retryblock target=svc-a-engine-c500c9bc persist {state=Backoff attempts=1 nextRetryAt=t+4m31s reason=ContainersNotReady}→{state=RetryInProgress attempts=1 nextRetryAt=t+4m31s reason=ContainersNotReady}
+tick=5 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the broken replacement is gone, so a fresh one is created
+tick=6 apply clock.advance by=5s now=t+4m37s
+tick=6 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+4m37s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the replacement runs and never reports Ready; past the grace nothing escalates a running pod
+tick=7 apply clock.advance by=5s now=t+4m42s
+tick=7 apply pod.runningNotReady[target] pod=svc-a-engine-0-default-1 unreadySince=t+4m37s to=t+5m38s now=t+5m38s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the ready timeout comes due on a replacement that never served: the attempt ends and the row is written Failed with the reason; the old pod keeps serving
+tick=8 apply timer.operationDeadline to=t+6m3s now=t+6m3s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 retryblock target=svc-a-engine-c500c9bc persist {state=RetryInProgress attempts=1 nextRetryAt=t+4m31s reason=ContainersNotReady}→{state=Backoff attempts=2 nextRetryAt=t+8m3s reason=ContainersNotReady}
+tick=8 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=ContainersNotReady container=ome-container message=pod is Running but its containers never became ready; not ready: ome-container; ContainersReady=False (ContainersNotReady): containers with unready status: [ome-container]} precondition=ok
+tick=8 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/Surge exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=8 pass result=after:5s
+tick=9 note the retry comes due, so the roll starts Instance 0 again toward version 2 and the broken replacement is deleted
+tick=9 apply timer.retryAt to=t+8m4s now=t+8m4s
+tick=9 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=9 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#3{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+8m4s lastProgressAt=t+8m4s deadline=t+9m34s} lastFailure={pod=svc-a-engine-0-default-1 reason=ContainersNotReady container=ome-container message=pod is Running but its containers never became ready; not ready: ome-container; ContainersReady=False (ContainersNotReady): containers with unready status: [ome-container]} precondition=ok
+tick=9 retryblock target=svc-a-engine-c500c9bc persist {state=Backoff attempts=2 nextRetryAt=t+8m3s reason=ContainersNotReady}→{state=RetryInProgress attempts=2 nextRetryAt=t+8m3s reason=ContainersNotReady}
+tick=9 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note the broken replacement is gone, so a fresh one is created
+tick=10 apply clock.advance by=5s now=t+8m9s
+tick=10 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+8m9s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note the replacement runs and never reports Ready; past the grace nothing escalates a running pod
+tick=11 apply clock.advance by=5s now=t+8m14s
+tick=11 apply pod.runningNotReady[target] pod=svc-a-engine-0-default-1 unreadySince=t+8m9s to=t+9m10s now=t+9m10s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note the ready timeout comes due on a replacement that never served: the attempt ends and the row is written Failed with the reason; the old pod keeps serving
+tick=12 apply timer.operationDeadline to=t+9m35s now=t+9m35s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 hold cleared
+tick=12 row=0 write no-op precondition=no-change
+tick=12 retryblock target=svc-a-engine-c500c9bc persist {state=RetryInProgress attempts=2 nextRetryAt=t+8m3s reason=ContainersNotReady}→{state=Held attempts=3 reason=ContainersNotReady}
+tick=12 warn retryHeld target=svc-a-engine-c500c9bc attempts=3 reason=ContainersNotReady
+tick=12 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=ContainersNotReady container=ome-container message=pod is Running but its containers never became ready; not ready: ome-container; ContainersReady=False (ContainersNotReady): containers with unready status: [ome-container]} precondition=ok
+tick=12 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/Surge exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=12 pass result=after:5s
+tick=13 note the third attempt spent the retry record: the revision is held, the row reads Failed on its serving pod and the status says why the roll has not landed
+tick=13 apply clock.advance by=5s now=t+9m40s
+tick=13 hold gate=Held target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc held after 3 failed attempt(s): ContainersNotReady
+tick=13 row=1 write no-op precondition=no-change
+tick=13 row=2 write no-op precondition=no-change
+tick=13 row=3 write no-op precondition=no-change
+tick=13 pass result=after:5s
+tick=14 note the operator asks Instance 0 off its node while the push stands held: the source row is Failed on the held revision, which never started, so the move is rejected naming that revision; the request is consumed and the pod set the request found keeps serving
+tick=14 apply clock.advance by=5s now=t+9m45s
+tick=14 apply spec.migrateRequest uuid=uid#8 instance=0 fromNode=node-0 now=t+9m45s
+tick=14 migration uuid=uid#8 write phase=Accepted→Failed message=nil→source component=engine instance=0 is Failed on revision svc-a-engine-c500c9bc, which has not started (retry block Held after 3 failed attempt(s): ContainersNotReady); correct or release the revision, then request the move again completedAt=nil→t+9m45s
+tick=14 event Warning MigrationRequestRejected OMENative migration uuid=uid#8 rejected: source component=engine instance=0 is Failed on revision svc-a-engine-c500c9bc, which has not started (retry block Held after 3 failed attempt(s): ContainersNotReady); correct or release the revision, then request the move again
+tick=14 pass result=requeue
+tick=15 note a further pass changes nothing; the hold stands
+tick=15 apply clock.advance by=5s now=t+9m50s
+tick=15 hold gate=Held target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc held after 3 failed attempt(s): ContainersNotReady
+tick=15 row=1 write no-op precondition=no-change
+tick=15 row=2 write no-op precondition=no-change
+tick=15 row=3 write no-op precondition=no-change
+tick=15 pass result=after:5s
+tick=16 note twenty seconds on, nothing moves and the status keeps reporting the push that has not landed
+tick=16 apply clock.advance by=20s now=t+10m10s
+tick=16 hold gate=Held target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc held after 3 failed attempt(s): ContainersNotReady
+tick=16 row=1 write no-op precondition=no-change
+tick=16 row=2 write no-op precondition=no-change
+tick=16 row=3 write no-op precondition=no-change
+tick=16 pass result=after:5s

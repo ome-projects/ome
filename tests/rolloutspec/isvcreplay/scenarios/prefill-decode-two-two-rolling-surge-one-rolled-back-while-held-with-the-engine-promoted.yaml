@@ -1,0 +1,128 @@
+scenario: prefill-decode-two-two-rolling-surge-one-rolled-back-while-held-with-the-engine-promoted
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - run/Open/spec.revision[revert]/before
+  - revision/Pinned/Stable/replica.targetBumped[spec]/before
+  - coordination/Surging/member.rollback[inFlight]/before
+  - revision/Pinned/Stable/run.retarget[moved]/before
+  - run/Open/ir.converged/before
+intentional: >-
+  Two prefill and two decode servers move to version 2. The first new decoder
+  exits before it can serve. Its version 1 pod keeps serving, and the new
+  prefill pod takes over from its version 1 pod. The operator restores both
+  templates when the decoder reports the failed attempt. A fresh run returns
+  the prefill server to version 1.
+initial:
+  service:
+    containerName: ome-container
+    components:
+      engine:
+        replicas: 2
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+      decoder:
+        replicas: 2
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+      router:
+        replicas: 2
+        image: registry.example.com/router:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  replicas:
+    engine: {nodeName: node-a}
+    decoder: {nodeName: node-a}
+    router: {nodeName: node-a}
+  config:
+    requeue: 10s
+    podFailureGrace: 1m
+    updateRetry: {maxAttempts: 1, initialDelay: 1m, maxDelay: 1m, multiplier: 1}
+timeline:
+  - tick: 1
+    note: All six servers serve version 1.
+  - tick: 2
+    note: The operator sets both templates to version 2.
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: The group opens a run for the new versions of both components.
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: One extra pod starts on each side beside its serving version 1 pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: The new prefill pod serves. The decoder process exits before becoming ready.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - pod.canaryRestarted[primary]: {component: decoder, index: 0, ordinal: 1, waiting: CrashLoopBackOff, reason: Error}
+  - tick: 6
+    note: The prefill controller takes the old pod out of service. The decoder process restarts on the same pod.
+    events:
+      - clock.advance: 5s
+      - member.surgeSourceDraining: {component: engine, index: 0}
+      - pod.canaryRestarted[primary]: {component: decoder, index: 0, ordinal: 1, ready: false}
+  - tick: 7
+    note: The prefill server now runs version 2. The decoder process exits again before it serves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - pod.canaryRestarted[primary]: {component: decoder, index: 0, ordinal: 1, waiting: CrashLoopBackOff, reason: Error}
+  - tick: 8
+    note: The decoder has waited a minute. Its retry record names the failure and the version it holds.
+    events:
+      - clock.advance: 1m
+      - member.surgeFailed: {component: decoder, index: 0, reason: CrashLoopBackOff}
+      - member.held[set]: {component: decoder, attempts: 1}
+  - tick: 9
+    note: The operator sees the decoder failure and restores version 1 on both sides.
+    events:
+      - clock.advance: 5s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+      - spec.revision[revert]: {component: decoder, image: registry.example.com/runtime:v1}
+  - tick: 10
+    note: The version 2 run closes and a fresh run opens for version 1.
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: The failed decoder pod leaves. Its original pod still serves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 12
+    note: The prefill controller starts a version 1 replacement beside the version 2 pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, ordinal: 0}
+  - tick: 13
+    note: The prefill replacement can serve version 1.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 14
+    note: The prefill controller takes the version 2 pod out of service.
+    events:
+      - clock.advance: 5s
+      - member.surgeSourceDraining: {component: engine, index: 0}
+  - tick: 15
+    note: The last version 2 pod leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 16
+    note: All six servers serve version 1 and the group finishes the return.
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: The group stays idle.
+    events:
+      - clock.advance: 5s

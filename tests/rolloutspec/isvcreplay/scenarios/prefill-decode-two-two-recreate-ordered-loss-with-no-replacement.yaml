@@ -1,0 +1,63 @@
+scenario: prefill-decode-two-two-recreate-ordered-loss-with-no-replacement
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  Two prefill and two decode pods roll to version 2. OME orders decoder 0 to
+  rebuild, and its old pod leaves. No replacement arrives. Engine 0 can finish
+  its rebuild. The other two instances still serve version 1.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  replicas:
+    engine: {nodeName: node-a}
+    decoder: {nodeName: node-b}
+  config:
+    requeue: 5s
+timeline:
+  - tick: 1
+    note: "Both sides serve version 1."
+  - tick: 2
+    note: "The operator pushes version 2 to both sides."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - ir.stale: {component: engine, lag: status}
+      - ir.stale: {component: decoder, lag: status}
+  - tick: 3
+    note: "OME records the rollout plan."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Decoder 0 starts its rebuild and its old pod leaves."
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: decoder, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+  - tick: 5
+    note: "Engine 0 starts its rebuild and its old pod leaves."
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 6
+    note: "Engine 0 gets its replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 7
+    note: "Engine 0 serves version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 8
+    note: "Decoder 0 still has no pod. The remaining engine and decoder serve version 1."
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,81 @@
+scenario: done-stale-record-and-lost-policy
+cells:
+  - canary/Done/pass.staleRecord/before
+  - canary/Done/plan.unresolved/before
+  - run/Closed/policy.unresolved[notFound]/before
+intentional: >-
+  OME records the promoted revisions and the canary as stable. A pass reads
+  a copy from before completion and repeats the decision. Its status write
+  keeps the live canary record. The next pass closes the run as Completed.
+  When the policy disappears, OME keeps the finished canary and reports
+  NoActiveRun.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: canary-policy, progression: canary}
+  policies:
+    - name: canary-policy
+      spec:
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; the policy resolves and the unit reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens from the live policy and the unit arms at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes; the record advances to the final step and waits on its capacity
+    events:
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: the final step's capacity already stands, so 100% shifts onto it; the held stable Instance drains through the window
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the window elapsed with the capacity Ready; the sentinel is set and partition 0 projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 8
+    note: Every instance serves its target. OME records the promoted revisions and completes the canary.
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 9
+    note: The pass reads the canary record from before completion. OME keeps the live record and retries.
+    events:
+      - pass.staleRecord
+  - tick: 10
+    note: OME reads the live canary record and closes the run as Completed.
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: The replica confirms its current revision. OME publishes the closed run.
+    events:
+      - member.converged: {component: engine}
+  - tick: 12
+    note: the policy is deleted after the run closed; nothing is left to roll and the finished unit is not in flight, so no open is attempted and nothing is held; the unit is not dispatched, which a finished unit does not notice
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: canary-policy}
+  - tick: 13
+    note: a later pass finds the same closed service; nothing moves the unit
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -1,0 +1,40 @@
+tick=1 note the gang is parked at Failed with both members present, and its PodGroup is announced
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 pass result=after:5s
+tick=2 note the PodGroup is deleted out from under the gang, and the ensure pass re-creates it from the plan with the row untouched
+tick=2 apply gang.podGroup[Deleted] podGroup=svc-a-engine-0 state=Deleted now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 podgroup create name=svc-a-engine-0
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the gang is widened by one worker, which mints a new revision; the Failed row re-triggers toward it and claims a replacement gang at index 1
+tick=3 apply spec.gangWidth[grow] workers=2 generation=1 now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9e849dab readySince=nil op=op#1{type=Update step=Surge target=svc-a-engine-9e849dab strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9e849dab readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-9e849dab started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=0 gang surge to revision svc-a-engine-9e849dab (surge-index=1)
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the gang is widened again a pass later, which mints a further revision; the pinned surge is superseded while the source stands, so it is abandoned before any member exists and the row is reset
+tick=4 apply spec.gangWidth[grow] workers=3 generation=2 now=t+0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 podgroup create name=svc-a-engine-1
+tick=4 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9e849dab readySince=nil op=op#1{type=Update step=Surge target=svc-a-engine-9e849dab waiting=SourceUnrouted strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=SourceUnrouted message=SourceUnrouted: source pod svc-a-engine-0-leader-0 is out of the routed Service while its surge replacement is not serving yet; the surge did not take it out} precondition=ok
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9e849dab readySince=nil op=op#2{type=Update step=GangSurgeTargetCleanup target=svc-a-engine-9e849dab started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-72a34684 readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-leader-0 reason=SourceUnrouted message=SourceUnrouted: source pod svc-a-engine-0-leader-0 is out of the routed Service while its surge replacement is not serving yet; the surge did not take it out} precondition=ok
+tick=4 row=1 remove incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9e849dab readySince=nil op=op#2{type=Update step=GangSurgeTargetCleanup target=svc-a-engine-9e849dab started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=4 event Normal GangSurgeAbandoned OMENative component=engine instance=0 abandoned superseded gang surge (surge-index=1); resetting to revision svc-a-engine-72a34684 for a fresh rollout
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the row is off the newest target, so it claims a replacement gang of the newest width
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=5 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-1515c0c6 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-1515c0c6 strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=SourceUnrouted message=SourceUnrouted: source pod svc-a-engine-0-leader-0 is out of the routed Service while its surge replacement is not serving yet; the surge did not take it out} precondition=ok
+tick=5 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-1515c0c6 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-1515c0c6 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=5 event Normal RecreateUpdateStarted OMENative component=engine instance=0 gang surge to revision svc-a-engine-1515c0c6 (surge-index=1)
+tick=5 hold cleared
+tick=5 pass result=after:5s

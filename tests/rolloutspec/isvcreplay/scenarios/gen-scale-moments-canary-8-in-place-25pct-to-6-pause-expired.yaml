@@ -1,0 +1,171 @@
+scenario: gen-scale-moments-canary-8-in-place-25pct-to-6-pause-expired
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - canary/Serving/Timed/spec.replicas[down]/before
+intentional: >-
+  The walk supplies pod changes for 8 single-pod engines using InPlaceIfPossible
+  with maxUnavailable 25%. OME sets traffic to 10, 30, 60 and 100 percent. The
+  first three steps have a 20-second pause. The operator scales from 8 to 6 when
+  the second pause expires, with 30 percent of traffic on version 2. The service
+  ends with 6 engines serving version 2. OME removes version 1 engines first, so
+  a scale-down during a canary step can remove the whole version 1 side.
+initial:
+  service:
+    components:
+      engine:
+        image: registry.example.com/runtime:v1
+        replicas: 8
+        updateStrategy: {rollingUpdate: {maxSurge: 0, maxUnavailable: 25%}, type: InPlaceIfPossible}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: 10%, traffic: 10, pause: {duration: 20s}}
+            - {capacity: 30%, traffic: 30, pause: {duration: 20s}}
+            - {capacity: 60%, traffic: 60, pause: {duration: 20s}}
+            - {capacity: 100%, traffic: 100}
+  config:
+    defaultReadyTimeout: 10m
+    parkedRequeue: 1m
+    requeue: 10s
+timeline:
+  - tick: 1
+    note: 8 engines serve version 1.
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: The operator pushes version 2.
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: 'registry.example.com/runtime:v2'}
+  - tick: 3
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 7}
+  - tick: 5
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    events:
+      - clock.advance: 5s
+      - capacity.reached: {component: engine}
+  - tick: 7
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 5}
+      - member.capacityLost[oldRevision]: {component: engine, index: 6}
+  - tick: 13
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    events:
+      - clock.advance: 5s
+      - capacity.reached: {component: engine}
+  - tick: 15
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: The operator scales the engine from 8 to 6.
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 6}
+  - tick: 19
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2}
+  - tick: 24
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    events:
+      - clock.advance: 5s
+      - capacity.reached: {component: engine}
+  - tick: 26
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    events:
+      - clock.advance: 5s
+  - tick: 29
+    events:
+      - clock.advance: 5s
+  - tick: 30
+    events:
+      - clock.advance: 5s
+  - tick: 31
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1}
+  - tick: 32
+    events:
+      - clock.advance: 5s
+  - tick: 33
+    events:
+      - clock.advance: 5s
+      - capacity.reached: {component: engine}
+  - tick: 34
+    events:
+      - clock.advance: 5s
+  - tick: 35
+    events:
+      - clock.advance: 5s
+  - tick: 36
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0}
+  - tick: 37
+    events:
+      - clock.advance: 5s
+  - tick: 38
+    events:
+      - clock.advance: 5s
+      - pod.lastStableRolled: {component: engine}
+  - tick: 39
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 40
+    events:
+      - clock.advance: 5s
+  - tick: 41
+    events:
+      - clock.advance: 5s

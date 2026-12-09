@@ -1,0 +1,61 @@
+tick=1 note the gang's PodGroup is announced before its first member, and the Create pass materializes both
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 2 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note both members report Ready and the leader enters rotation, so the Instance promotes as one
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-72a34684 readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (2 pod(s) serving)
+tick=2 pass result=none
+tick=3 note the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-9af65970 strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#3{type=Update step=GangSurgeTarget target=svc-a-engine-9af65970 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=0 gang surge to revision svc-a-engine-9af65970 (surge-index=1)
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the replacement's PodGroup is announced before its first member, and both members are created
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 podgroup create name=svc-a-engine-1
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-1-leader-0 revision=9af65970 incarnation=1 ordinal=0
+tick=4 pod create name=svc-a-engine-1-worker-0 revision=9af65970 incarnation=1 ordinal=0
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note quota refuses every delete of the retired members, so the template change claims the cleanup marker without removing its pods
+tick=5 apply spec.revision image=registry.example.com/runtime:v3 generation=2 now=t+0s
+tick=5 apply api.quotaDenied verb=delete resource=pods count=8 now=t+0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#3{type=Update step=GangSurgeTargetCleanup target=svc-a-engine-9af65970 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=5 pod delete-rejected name=svc-a-engine-1-leader-0 rejection=api.quotaDenied
+tick=5 pass result=none err:workload.Reconcile: update instance 0: delete failed surge pod ns-a/svc-a-engine-1-leader-0: pods "svc-a" is forbidden: exceeded quota: compute-resources, requested: pods=1, used: pods=4, limited: pods=4
+tick=6 note the retired members are still alive two minutes on, so they are older than the grace
+tick=6 apply clock.advance by=2m0s now=t+2m0s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pod delete-rejected name=svc-a-engine-1-leader-0 rejection=api.quotaDenied
+tick=6 pass result=none err:workload.Reconcile: update instance 0: delete failed surge pod ns-a/svc-a-engine-1-leader-0: pods "svc-a" is forbidden: exceeded quota: compute-resources, requested: pods=1, used: pods=4, limited: pods=4
+tick=7 note a member of the retired gang holds a terminal pull failure while its delete is still refused
+tick=7 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-1-worker-0 reason=ImagePullBackOff now=t+2m0s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pod delete-rejected name=svc-a-engine-1-leader-0 rejection=api.quotaDenied
+tick=7 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-9af65970 strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-worker-0 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=7 row=1 write incarnation=1 phase=Failed runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#3{type=Update step=GangSurgeTargetCleanup target=svc-a-engine-9af65970 started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-worker-0 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=7 warn instanceFailed index=0 pod=svc-a-engine-1-worker-0 reason=ImagePullBackOff
+tick=7 warn instanceFailed index=1 pod=svc-a-engine-1-worker-0 reason=ImagePullBackOff
+tick=7 pass result=none err:workload.Reconcile: update instance 0: delete failed surge pod ns-a/svc-a-engine-1-leader-0: pods "svc-a" is forbidden: exceeded quota: compute-resources, requested: pods=1, used: pods=4, limited: pods=4

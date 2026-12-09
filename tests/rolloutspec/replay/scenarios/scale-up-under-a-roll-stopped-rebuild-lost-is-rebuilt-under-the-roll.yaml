@@ -1,0 +1,137 @@
+# The fourth instance times out twice during a rollout. Its second pod disappears
+# after OME stops the update. When the retry is due, Create can replace it.
+scenario: scale-up-under-a-roll-stopped-rebuild-lost-is-rebuilt-under-the-roll
+arrows:
+  - T-empty-create
+  - T-create-deadline
+  - T-failed-retry-recreate
+  - T-drain-deadline
+  - T-failedparked-retry-create
+  - T-create-ready
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.replicasUp/before
+  - instance/Ready/gate.deny[RetryBlock]/before
+  - instance/Create/CreatePods/timer.operationDeadline/before
+  - instance/Failed/timer.retryAt/before
+  - instance/Update/Drain/timer.operationDeadline/before
+  - instance/Failed/Parked/pod.deleted[source]/before
+  - instance/Failed/Parked/timer.retryAt/before
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v2
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+  currentRevision: registry.example.com/runtime:v1
+  rows:
+    - {index: 0, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: registry.example.com/runtime:v2, readySince: 0s}
+  pods:
+    - {index: 0, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true}
+    - {index: 1, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: Two instances still serve version 1. The operator scales from three to four, and OME creates instance 3 on version 2.
+    events:
+      - spec.replicasUp: {to: 4}
+  - tick: 2
+    note: The scheduler binds the new pod. Its container never starts.
+    events:
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-0}
+  - tick: 3
+    note: The first attempt times out. The instance records no running version and the retry enters backoff.
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 4
+    note: The retry is due while the pod still exists. OME starts replacing it.
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 5
+    note: OME waits for the pod to disappear.
+  - tick: 6
+    note: OME replaces the pod of instance 3 on version 2.
+    events:
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 7
+    note: The scheduler binds the new pod. Its container never starts.
+    events:
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-0}
+  - tick: 8
+    note: The second attempt times out. Instance 3 keeps its stopped update.
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 9
+    note: Instance 3 loses its pod during backoff.
+    events:
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 10
+    note: OME retries the drain of instance 0 and starts the replacement for instance 3.
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 11
+    note: The scheduler binds the replacement pod while instance 0 continues draining.
+    events:
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-0}
+  - tick: 12
+    note: Instance 3 reports Ready.
+    events:
+      - pod.ready[source]: {pod: {index: 3}}
+  - tick: 13
+    note: Instance 3 enters rotation while instance 0 drains.
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 14
+    note: OME waits for instance 0 to leave rotation.
+  - tick: 15
+    note: Instance 0 leaves rotation.
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 16
+    note: OME rebuilds instance 0 on version 2.
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 17
+    note: The scheduler binds the replacement for instance 0.
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+  - tick: 18
+    note: Instance 0 reports Ready.
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 19
+    note: Instance 0 enters rotation. OME starts draining instance 1.
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 20
+    note: OME waits for instance 1 to leave rotation.
+  - tick: 21
+    note: Instance 1 leaves rotation.
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 22
+    note: OME rebuilds instance 1 on version 2.
+    events:
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 23
+    note: The scheduler binds the replacement for instance 1.
+    events:
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-0}
+  - tick: 24
+    note: Instance 1 reports Ready.
+    events:
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 25
+    note: Instance 1 enters rotation.
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 26
+    note: All four instances serve version 2.

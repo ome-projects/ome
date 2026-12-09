@@ -852,6 +852,113 @@ func TestInferenceReplicaStatusReadInventory(t *testing.T) {
 	// The same driver's run check reads the dense rows its stand-in published,
 	// on the replica it built itself.
 	approve("pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/replay/invariants.go", "CheckRunOpensOnChange", read(1), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/replay/closed_run_stays_closed_test.go", "runStandIn.publish", accessCounts{writes: 1}, replicaControllerStandIn, rows)
+	// The lane test that holds every publication's current revision to the
+	// engine's rule reads the rows the stand-in published to recompute it.
+	approve("tests/rolloutspec/isvcreplay/current_revision_test.go", "checkPublishedCurrent", read(1), replicaControllerStandIn, rows)
+	// The gate probe of the whole-service replay lane reads the dense rows
+	// the stand-in published to tell which Instances a side has started.
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_recreate_probe_test.go", "probeTickOf", read(1), replicaControllerStandIn, rows)
+	// The retry probe asks about the instance whose update failed on this version.
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_recreate_probe_test.go", "probeShape.retryIndex", read(1), replicaControllerStandIn, rows)
+	// The protocol-change probe reads the same rows to tell which Instances
+	// of a side are promoted onto the target and which are being rebuilt.
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_protocol_change_pairable_minimum_probe_test.go", "pairableMinimumTickOf", read(1), replicaControllerStandIn, rows)
+	// The rebuilt-prefill probe reads the same rows to tell an Instance
+	// promoted onto the target whose pod is not yet counted as serving.
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_rebuilt_prefill_probe_test.go", "TestPrefillDecodeRebuiltPrefillGateProbe", read(1), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/engine_gang_surge_probe_test.go", "TestEngineGangSurgeGateProbe", read(2), replicaControllerStandIn, rows)
+	// The scaled-up roll's probe reads the rows to count, per side, the
+	// Instances the push found that serve the new version.
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_surge_scaled_up_probe_test.go", "TestPrefillDecodeSurgeScaledUpGateProbe", read(1), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/sequential_gate_probe_test.go", "rowsByPhaseAndVersion", read(1), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/sequential_partition_probe_test.go", "describeSequentialPartitionTick", read(1), replicaControllerStandIn, rows)
+	// The one-by-one probe reads the rows to tell an in-place Instance whose
+	// patch is open, whose old pod it then reads as out of rotation.
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_protocol_change_one_by_one_in_place_probe_test.go", "oneByOneTickOf", read(1), replicaControllerStandIn, rows)
+	// The reference-shape probe of the same lane reads the dense rows the
+	// stand-in published to tell which Instances a side has started, which
+	// serve, and which run the target.
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_reference_shape_probe_test.go", "readSideRows", read(1), replicaControllerStandIn, rows)
+	// The canary pair probe of the same lane reads the dense rows at the last
+	// tick to check that every Instance of both sides rests on the target.
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_canary_pair_walks_probe_test.go", "assertCanaryPairEnd", read(1), replicaControllerStandIn, rows)
+	// The unplaceable-decode probe of the same lane reads the dense rows to
+	// tell an attempt the placement grace ended from one the scheduler holds.
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_unplaceable_probe_test.go", "readUnplaceableDecodeTick", read(1), replicaControllerStandIn, rows)
+	// The canary end probe of the same lane reads each row's revision and
+	// phase at the last tick of a rolled-back or held canary.
+	approve("tests/rolloutspec/isvcreplay/canary_end_probe_test.go", "memberOnStable", read(2), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/canary_end_probe_test.go", "checkUnplacedCanaryMember", read(1), replicaControllerStandIn, rows)
+	// The broken-stable gate probe of the same lane reads the rows the
+	// stand-in published to check that a returning engine serves the kept
+	// revision with one Ready pod before cleanup.
+	approve("tests/rolloutspec/isvcreplay/gen_canary_broken_stable_gate_probe_test.go", "checkReturningEngine", read(1), replicaControllerStandIn, rows)
+	// The push-back probe of the same lane reads the rows the stand-in
+	// published at the last tick to check that every Instance is Ready on the
+	// starting revision with no operation and no target left on it.
+	approve("tests/rolloutspec/isvcreplay/rollback_probe_test.go", "rowsOffTheStart", read(1), replicaControllerStandIn, rows)
+	// The set-back test reads the stand-in's rows for the revision each
+	// Instance runs and is headed for, and for a replica whose Instances
+	// are all Ready on one revision.
+	approve("tests/rolloutspec/isvcreplay/stale_record_probe_test.go", "setBackReading.followed", read(1), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/stale_record_probe_test.go", "wholeOnOneRevision", read(1), replicaControllerStandIn, rows)
+	// The ratio readings read the rows to count, per side, the Instances
+	// that serve each version, which readings N, P and T compare.
+	approve("tests/rolloutspec/isvcreplay/ratio_readings_test.go", "ratioWatch.readSide", read(1), replicaControllerStandIn, rows)
+	// The same readings tell a settled service (every row on one version)
+	// from one mid-roll before they compare the sides.
+	approve("tests/rolloutspec/isvcreplay/ratio_readings_test.go", "settled", read(1), replicaControllerStandIn, rows)
+	// The two-sides readings of the same lane read the rows to tell a side
+	// that holds an Instance Failed after failed attempts. Reading P stands
+	// aside while a side holds its push.
+	approve("tests/rolloutspec/isvcreplay/two_sides_ratio_readings_test.go", "holdsThePush", read(1), replicaControllerStandIn, rows)
+	// The table-state readers of the same lane read the rows to tell whether
+	// an Instance runs the revision the Component records and whether a
+	// member carries a Failed row.
+	approve("tests/rolloutspec/isvcreplay/table_states_test.go", "recordRevisionState", read(1), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/table_states_test.go", "publicationOf", read(1), replicaControllerStandIn, rows)
+	// The plain-operation probe of the same lane reads the rows to count the
+	// Instances that target the update revision and do not run it yet, the
+	// replacements a side holds open against its declared budget.
+	approve("tests/rolloutspec/isvcreplay/plain_operation_probe_test.go", "openReplacementsOf", read(1), replicaControllerStandIn, rows)
+	// The second-surge audit of the same lane reads the rows the stand-in
+	// published at every tick to compare each Instance's pod count with the
+	// pods the cluster lists for it.
+	approve("tests/rolloutspec/isvcreplay/surge_ordinal_test.go", "lostPods", read(1), replicaControllerStandIn, rows)
+	// The held-reading controls of the same lane hand an assertion a broken
+	// picture: on a deep copy of a replica the stand-in published, every row
+	// is set to run the update revision. The copy is never written back.
+	approve("tests/rolloutspec/isvcreplay/held_readings_test.go", "withEveryRowMoved", accessCounts{reads: 1, readWrites: 1}, replicaControllerStandIn, rows)
+	// The count of lost Instances of the same lane reads the dense rows the
+	// stand-in published for the row of an Instance a loss took and for the
+	// rows that name an operation. Its control shows the count a copy of a
+	// tick's rows with an operation on one of them.
+	approve("tests/rolloutspec/isvcreplay/lost_instance_charged_once_test.go", "memberRow", read(1), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/lost_instance_charged_once_test.go", "chargedBy", read(1), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/lost_instance_charged_once_controls_test.go", "withOperationOn", accessCounts{reads: 1, readWrites: 1}, replicaControllerStandIn, rows)
+	// The batch-order reading of the same lane asks the update gate about a
+	// start once an earlier start of the same pass stands on its row. On a
+	// deep copy of the replica one tick published, it sets the rows of the
+	// earlier starts as the next tick shows them. Its control marks rows as
+	// started on such a copy. Neither copy is written back.
+	approve("tests/rolloutspec/isvcreplay/batch_order_case_test.go", "batchOrderWithStartsWritten", accessCounts{reads: 2, writes: 1}, replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/batch_order_controls_test.go", "batchOrderRowsStarted", accessCounts{reads: 1, readWrites: 1}, replicaControllerStandIn, rows)
+	// The pairing matrix probe reads the rows to tell which Instances of a
+	// side are fresh starts the pass would open, which old Instances a drain
+	// may take out of rotation, and which replacements still have no pod.
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_pairing_matrix_probe_test.go", "freshStartCandidates", read(1), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_pairing_matrix_probe_test.go", "askPairingMatrixDrains", read(1), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_pairing_matrix_probe_test.go", "leftoverReplacements", read(1), replicaControllerStandIn, rows)
+	// The pairing matrix probe reads the rows of a rebuilding side in its
+	// tick reader to learn which Instances an open rebuild still owes a
+	// replacement, with the target revision each one moves to.
+	approve("tests/rolloutspec/isvcreplay/prefill_decode_pairing_matrix_probe_test.go", "readPairingMatrixTick", read(1), replicaControllerStandIn, rows)
+	// The surge check reads the source revision and projects accepted starts onto a copy.
+	approve("tests/rolloutspec/isvcreplay/surge_start_live_budget_test.go", "surgeSource", read(1), replicaControllerStandIn, rows)
+	approve("tests/rolloutspec/isvcreplay/surge_start_live_budget_test.go", "withPassStarts", accessCounts{reads: 1, writes: 1}, replicaControllerStandIn, rows)
+	// The service walk reads each Instance's running and target revisions to check when it starts.
+	approve("tests/rolloutspec/isvcreplay/one_component_start_gate_probe_test.go", "describeOneComponentStartTick", read(1), replicaControllerStandIn, rows)
 	// Integration tests: specs consume decoded rows and install dense fixtures
 	// through the shared helper, so no spec reads the stored field directly.
 	approve("tests/integration/util/instancestatus.go", "InstallDenseInstanceStatuses", accessCounts{writes: 1}, integrationTestBoundary, rows, "InstanceStatusEncoding", "InstanceStatusColumns")
@@ -860,6 +967,7 @@ func TestInferenceReplicaStatusReadInventory(t *testing.T) {
 	approve("tests/integration/singlecluster/controller/inferencereplica_status_encoding/status_encoding_test.go", "<package>", read(11), representationQualification, rows)
 	approve("tests/integration/singlecluster/controller/inferencereplica_status_encoding/status_encoding_test.go", "<package>", read(4), representationQualification, "InstanceStatusEncoding", "InstanceStatusColumns")
 	approve("tests/integration/singlecluster/controller/inferencereplica_status_encoding/status_encoding_test.go", "expectStatusOutsideRowsEqual", accessCounts{writes: 2}, representationQualification, rows, "InstanceStatusEncoding", "InstanceStatusColumns")
+	approve("tests/integration/singlecluster/controller/omenative_coordination_kind/status_encoding_kind_test.go", "<package>", accessCounts{writes: 1}, representationQualification, rows, "InstanceStatusEncoding", "InstanceStatusColumns")
 
 	inv := loadStatusInventory(t)
 	actual := map[fieldUse]accessCounts{}

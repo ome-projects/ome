@@ -35,29 +35,50 @@ func (d *driver) observeSchedulingWait(ctx context.Context, m *member, ev Timeli
 	if err != nil {
 		return "", err
 	}
-	for _, row := range pass.rows {
-		if row.Index == index && row.TargetRevision == target && row.Incarnation == 1+staged.rebuilds &&
-			row.Operation != nil && row.Operation.Waiting == types.WaitingReasonUnschedulable &&
-			row.LastFailure != nil && row.LastFailure.Reason == types.WaitingReasonUnschedulable {
-			staged.placementFailure = row.LastFailure.DeepCopy()
-			return fmt.Sprintf("component=%s index=%d pod=%s reason=%s", m.component, index, row.LastFailure.PodName, row.LastFailure.Reason), nil
-		}
+	failure := schedulingRefusal(pass.rows, index, target, 1+staged.rebuilds)
+	if failure == nil {
+		return "", fmt.Errorf("replay: the replica has no scheduling refusal for %s Instance %d", m.component, index)
 	}
-	return "", fmt.Errorf("replay: the replica has no scheduling refusal for %s Instance %d", m.component, index)
+	staged.placementFailure = failure.DeepCopy()
+	return fmt.Sprintf("component=%s index=%d pod=%s reason=%s", m.component, index, failure.PodName, failure.Reason), nil
 }
 
+// The failure must belong to this Instance's current attempt and explain why its operation is waiting.
+func schedulingRefusal(rows []v1beta1.OMENativeInstanceStatus, index int32, target string, incarnation int64) *v1beta1.InstanceTermination {
+	for i := range rows {
+		row := &rows[i]
+		if row.Index != index || row.TargetRevision != target || row.Incarnation != incarnation {
+			continue
+		}
+		if row.Operation == nil || row.Operation.Waiting != types.WaitingReasonUnschedulable {
+			continue
+		}
+		if failure := row.LastFailure; failure != nil && failure.Reason == types.WaitingReasonUnschedulable {
+			return failure
+		}
+	}
+	return nil
+}
+
+// Only an admitted single-pod rebuild can report an unassigned pod before its first container report.
 func (m *member) validateUnassignedPod(ir *v1beta1.InferenceReplica, ev TimelineEvent) error {
 	if !ev.Args.Unassigned {
 		return nil
 	}
-	if !recreatesPods(ir) || m.workers != 0 || ev.Args.ContainerWaiting != "" || ev.Args.Index == nil {
+	singlePodRebuild := recreatesPods(ir) && m.workers == 0
+	if !singlePodRebuild || ev.Args.ContainerWaiting != "" || ev.Args.Index == nil {
 		return fmt.Errorf("replay: %s needs one single-pod rebuild before the kubelet reports a container", ev.Key())
 	}
-	row := m.row(*ev.Args.Index)
-	if row == nil || row.recreate == nil || row.target != m.target {
-		return fmt.Errorf("replay: %s needs an admitted rebuild for Instance %d", ev.Key(), *ev.Args.Index)
+	index := *ev.Args.Index
+	if !m.hasAdmittedRebuild(index) {
+		return fmt.Errorf("replay: %s needs an admitted rebuild for Instance %d", ev.Key(), index)
 	}
 	return nil
+}
+
+func (m *member) hasAdmittedRebuild(index int32) bool {
+	row := m.row(index)
+	return row != nil && row.recreate != nil && row.target == m.target
 }
 
 // Observe the pod that the replica creates after the old pod releases its name.
@@ -97,62 +118,92 @@ func applyPodScheduled(ctx context.Context, d *driver, ev TimelineEvent) (string
 	if ev.Args.Runner != nil {
 		return d.bindGangMember(ctx, m, ev)
 	}
-	p, err := m.podAtOrdinal(ev)
+	state, err := m.podAtOrdinal(ev)
 	if err != nil {
 		return "", err
 	}
-	name := d.podName(m.component, *p)
-	pod := &corev1.Pod{}
-	if err := d.cluster.cli.Get(ctx, client.ObjectKey{Namespace: d.opts.Namespace, Name: name}, pod); err != nil {
+	name := d.podName(m.component, *state)
+	pod, err := d.readSchedulingPod(ctx, name)
+	if err != nil {
 		return "", err
 	}
-	if !p.waitsForKubelet() || pod.Spec.NodeName != "" || pod.DeletionTimestamp != nil || m.nodeName == "" || ev.Args.ContainerWaiting == "" {
+	pending := state.waitsForKubelet() && podAwaitsNode(pod)
+	if !pending || m.nodeName == "" || ev.Args.ContainerWaiting == "" {
 		return "", fmt.Errorf("replay: %s needs a pending pod, a node and the kubelet's waiting reason", name)
 	}
-	bound := pod.DeepCopy()
-	bound.Spec.NodeName = m.nodeName
-	if err := d.bindResizePod(ctx, pod, bound); err != nil {
+	if err := d.bindPodToNode(ctx, pod, m.nodeName); err != nil {
 		return "", err
 	}
-	p.awaitingNode = false
-	p.runner.State.Waiting = &corev1.ContainerStateWaiting{Reason: ev.Args.ContainerWaiting}
+	state.awaitingNode = false
+	state.runner.State.Waiting = &corev1.ContainerStateWaiting{Reason: ev.Args.ContainerWaiting}
 	return fmt.Sprintf("pod=%s node=%s", name, m.nodeName), nil
 }
 
 // A waiting gang member takes its declared node before its container can pass a probe.
 func (d *driver) bindGangMember(ctx context.Context, m *member, ev TimelineEvent) (string, error) {
-	i, err := m.gangPodOnRevision(ev, m.target)
+	position, err := m.gangPodOnRevision(ev, m.target)
 	if err != nil {
 		return "", err
 	}
-	p := &m.pods[i]
-	key := client.ObjectKey{Namespace: d.opts.Namespace, Name: d.podName(m.component, *p)}
-	pod := &corev1.Pod{}
-	if err := d.cluster.cli.Get(ctx, key, pod); err != nil {
+	state := &m.pods[position]
+	pod, err := d.readSchedulingPod(ctx, d.podName(m.component, *state))
+	if err != nil {
 		return "", err
 	}
 	plan := m.podNodes[pod.Name]
-	_, _, waiting := types.PodUnschedulable(pod)
-	if !waiting || pod.Spec.NodeName != "" || pod.DeletionTimestamp != nil || plan.current != "" || len(plan.next) == 0 || plan.next[0] == "" {
+	node := plan.schedulingDestination(pod)
+	if node == "" {
 		return "", fmt.Errorf("replay: %s needs a scheduling refusal and a destination", pod.Name)
 	}
-	bound := pod.DeepCopy()
-	bound.Spec.NodeName = plan.next[0]
-	if err := d.bindResizePod(ctx, pod, bound); err != nil {
+	if err := d.publishGangBinding(ctx, pod, node); err != nil {
 		return "", err
+	}
+	m.podNodes[pod.Name] = podNodePlan{current: node, next: plan.next[1:]}
+	state.runner.State = corev1.ContainerState{}
+	if ev.Args.ContainerWaiting == "" {
+		state.startRunner(d.clock.Now())
+	} else {
+		state.runner.State.Waiting = &corev1.ContainerStateWaiting{Reason: ev.Args.ContainerWaiting}
+	}
+	return fmt.Sprintf("pod=%s node=%s", pod.Name, node), d.clearPlacedGangWait(ctx, m, state.index)
+}
+
+func (d *driver) readSchedulingPod(ctx context.Context, name string) (*corev1.Pod, error) {
+	pod := &corev1.Pod{}
+	key := client.ObjectKey{Namespace: d.opts.Namespace, Name: name}
+	return pod, d.cluster.cli.Get(ctx, key, pod)
+}
+
+func podAwaitsNode(pod *corev1.Pod) bool {
+	return pod.Spec.NodeName == "" && pod.DeletionTimestamp == nil
+}
+
+// A gang member with a scheduling refusal can take only the first remaining destination.
+func (plan podNodePlan) schedulingDestination(pod *corev1.Pod) string {
+	_, _, refused := types.PodUnschedulable(pod)
+	if !refused || !podAwaitsNode(pod) {
+		return ""
+	}
+	if plan.current != "" || len(plan.next) == 0 {
+		return ""
+	}
+	return plan.next[0]
+}
+
+// The node must exist before the scheduler writes the binding to the stored pod.
+func (d *driver) bindPodToNode(ctx context.Context, pod *corev1.Pod, node string) error {
+	bound := pod.DeepCopy()
+	bound.Spec.NodeName = node
+	return d.bindResizePod(ctx, pod, bound)
+}
+
+// The gang member receives its endpoint address after its node binding succeeds.
+func (d *driver) publishGangBinding(ctx context.Context, pod *corev1.Pod, node string) error {
+	if err := d.bindPodToNode(ctx, pod, node); err != nil {
+		return err
 	}
 	d.assignEndpointAddress(pod)
-	if err := d.cluster.cli.Status().Update(ctx, pod); err != nil {
-		return "", err
-	}
-	m.podNodes[pod.Name] = podNodePlan{current: bound.Spec.NodeName, next: plan.next[1:]}
-	p.runner.State = corev1.ContainerState{}
-	if ev.Args.ContainerWaiting == "" {
-		p.startRunner(d.clock.Now())
-	} else {
-		p.runner.State.Waiting = &corev1.ContainerStateWaiting{Reason: ev.Args.ContainerWaiting}
-	}
-	return fmt.Sprintf("pod=%s node=%s", pod.Name, bound.Spec.NodeName), d.clearPlacedGangWait(ctx, m, p.index)
+	return d.cluster.cli.Status().Update(ctx, pod)
 }
 
 // A partly bound gang still has a scheduling wait until its last pending pod gets a node.

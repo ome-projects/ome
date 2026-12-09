@@ -1,0 +1,60 @@
+scenario: stale-copy-after-the-promotion
+cells:
+  - revision/Behind/read.staleCopy[coordinationOwned]/before
+  - revision/Ahead/read.staleCopy[coordinationOwned]/before
+  - revision/Behind/replica.currentPromoted[roll]/before
+  - coordination/Idle/member.converged/before
+intentional: >-
+  nothing guards a coordination-owned record against a pass that reads a
+  copy of the service from before the record's last write: when the
+  Component has no Ready pod for coordination to re-derive the record from,
+  the flush writes the copy's three revision fields back over the newer live
+  ones. From a record that trails the revision the replica just promoted,
+  the resurrected record names a revision no Instance runs any more; and
+  when the fleet has moved on again under a record already resurrected, a
+  second stale copy writes back the record from before the resurrection,
+  which names a revision no Instance runs any more either
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service records its one revision and no run
+  - tick: 2
+    note: the template moves to a second revision and the replica rolls and promotes it before the run layer reads the pair fresh; no run opens and coordination records the second revision with the first as previous
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 3
+    note: the template moves to a third revision and every Instance stands Ready on it with the old pods gone; the replica's publication names the third revision as current at once, the run layer waits for the projection, and the record moves to the third revision
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 4
+    note: every pod of the third revision drops out of readiness, and the pass reads the copy from before the record moved; the pair is converged so no run opens, coordination has no Ready pod to re-derive the record from, and the flush writes the copy's fields back, so the record names the second revision, which no Instance runs
+    events:
+      - read.staleCopy[coordinationOwned]
+      - member.converged: {component: engine}
+      - member.capacityLost: {component: engine}
+  - tick: 5
+    note: the template moves to a fourth revision and the replica rolls and promotes it with no pod Ready yet, while the pass reads the copy from before the resurrection; the run layer waits for the projection, coordination still has no Ready pod, and the flush writes the copy's fields back, so the record now names the third revision, which no Instance runs either
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v4}
+      - member.surgePodCreated: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+      - read.staleCopy[coordinationOwned]
+  - tick: 6
+    note: the pods are Ready on the fourth revision; coordination records the running revision again with the resurrected one demoted to previous
+    events:
+      - member.readyOnTarget: {component: engine}

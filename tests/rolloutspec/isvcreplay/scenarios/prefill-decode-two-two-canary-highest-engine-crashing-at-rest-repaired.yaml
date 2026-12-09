@@ -1,0 +1,45 @@
+scenario: prefill-decode-two-two-canary-highest-engine-crashing-at-rest-repaired
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  2 engines and 2 decoders behind 2 routers under one two-step timed canary
+  group over engine and decoder and router serve version 1 with nothing
+  rolling; the engine's Instance 1 crashes at every start and its row reads
+  Failed; the canary group has no run open and takes no part; the repair
+  rebuilds that Instance on its running revision, asks no group gate and
+  surges nothing, so its row reads Ready again; a resync after the repair
+  changes nothing: every Instance serves its running revision, no run is open
+  and the routers keep their pods
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 2 engines and 2 decoders behind 2 routers serve version 1; no run is open"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the engine's Instance 1 crashes at every start: its row reads Failed naming CrashLoopBackOff"
+    events:
+      - clock.advance: 5s
+      - member.failed: {component: engine, index: 1, reason: CrashLoopBackOff}
+  - tick: 3
+    note: "the repair rebuilds the engine's Instance 1 on its running revision: the row reads Ready again"
+    events:
+      - clock.advance: 5s
+      - member.recovered: {component: engine, index: 1}
+  - tick: 4
+    note: "a resync after the repair changes nothing: every row Ready with no operation open and no run open"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

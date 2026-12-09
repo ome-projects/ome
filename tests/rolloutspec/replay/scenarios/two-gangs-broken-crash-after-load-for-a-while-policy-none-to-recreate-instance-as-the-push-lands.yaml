@@ -1,0 +1,133 @@
+scenario: two-gangs-broken-crash-after-load-for-a-while-policy-none-to-recreate-instance-as-the-push-lands
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Ready/pod.containerRestart/before
+intentional: >-
+  Two gangs of a leader and one worker serve version 1 under SurgeThenDrain
+  with maxSurge 1 and maxUnavailable 0 and the restart policy None. On the
+  settled service the leader of gang 1 breaks: its runner crashes every few
+  seconds once it is up. The pods are 20 seconds old, younger than the grace
+  of one minute that a pod gets to come up, so the engine opens no repair.
+  Version 2 is pushed five seconds after the break shows, and the operator
+  sets the restart policy to RecreateInstanceOnPodRestart right after the
+  push. The engine reads the edit one pass after the push. The broken pod is
+  up again between two crashes when the push lands and serves for that moment,
+  so the roll starts at gang 0 as on a healthy fleet. The crashes stop once
+  the edit has fired. Intent: the pod serves on and gang 1 rolls in its turn,
+  with no repair opened for it. A second crash before the push leaves the pod
+  in CrashLoopBackOff first, and the engine then reads what the walk of the
+  runner that exits at every start records. Every gang ends Ready and serving
+  on version 2 with nothing held, and the live pods never pass the count plus
+  one gang. A cluster can read six orders of this break, the push and the
+  edit. At the push no repair is open, or a repair waits for the broken pod to
+  go (in-repair), or the repair has built the pod again on version 1
+  (rebuilt). The edit is read one pass after the push (as-the-push-lands) or
+  in the pass of the push (with-the-push).
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "every gang serves version 1 and is 20 seconds old; nothing rolls"
+    events:
+      - clock.advance: 20s
+  - tick: 2
+    note: "the runner of the leader of gang 1 crashes once it is up and the kubelet starts it again; the pod leaves rotation serving nothing"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+      - pod.servingOff[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: "version 2 is pushed five seconds after the break showed; the runner of the leader of gang 1 is up again and the pod is back in rotation"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the operator sets the restart policy from None to RecreateInstanceOnPodRestart right after the push"
+    events:
+      - clock.advance: 5s
+      - spec.policyTuning[restartPolicy]: {value: RecreateInstanceOnPodRestart}
+  - tick: 5
+    note: "the crashes stop once the edit has fired, so the runner of the leader of gang 1 stays up and the pod serves on"
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: "the replacement of gang 0 reports Ready and enters rotation"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 2, runner: leader}, message: node-2-0}
+      - pod.scheduled[target]: {pod: {index: 2, runner: worker}, message: node-2-1}
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 7
+    note: "the source of gang 0 leaves rotation"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 8
+    note: "the source of gang 0 is gone"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 9
+    note: "the budget is free again, so gang 1 surges a replacement"
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "both members of the replacement gang are created"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the replacement of gang 1 reports Ready and enters rotation"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[target]: {pod: {index: 0, runner: worker}, message: node-0-1}
+      - pod.ready[target]: {pod: {index: 0, runner: leader}}
+      - pod.ready[target]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, runner: leader}}
+  - tick: 12
+    note: "the source of gang 1 leaves rotation"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 13
+    note: "the source of gang 1 is gone"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 14
+    note: "a quiet pass; every gang serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

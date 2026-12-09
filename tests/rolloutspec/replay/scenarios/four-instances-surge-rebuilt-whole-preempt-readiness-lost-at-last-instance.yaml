@@ -1,0 +1,180 @@
+scenario: four-instances-surge-rebuilt-whole-preempt-readiness-lost-at-last-instance
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/pod.ready[target]/boundary@T-surge-target-ready
+  - instance/Update/Surge/pod.unschedulable[target]/before
+  - instance/Update/SurgeDrain/pod.deleted[source]/boundary@T-surgedrain-promote
+  - instance/Ready/pod.containersNotReady[source]/before
+intentional: >-
+  four single-pod Instances serve version 1 and roll by surge, one Instance at
+  a time (maxSurge 1, maxUnavailable 0) under restart policy
+  RecreateInstanceOnPodRestart, which rebuilds an Instance whole when a pod of
+  it restarts or is gone; a higher-priority filler presses on the node of the
+  first pod of version 2 as it serves, so the scheduler preempts it and the
+  roll waits with reason Unschedulable until the fillers are dropped; a
+  serving pod of another Instance on version 1 stops passing readiness as the
+  roll reaches its last Instance on version 1 and never passes again, so the
+  roll replaces it; every Instance ends Ready and serving version 2, no row is
+  left mid-operation, nothing is held, each pod slot is created once and the
+  live pods never exceed the ceiling
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "all four Instances serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; the roll takes Instance 0 by surge and surges its replacement"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the replacement of Instance 0 is placed and its containers come up"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 4
+    note: "the replacement of Instance 0 reports Ready and enters rotation; the engine takes Instance 0 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: "a higher-priority filler presses on the node of the replacement of Instance 0: the scheduler preempts it, so it terminates and leaves rotation, and the fillers take its room"
+    events:
+      - clock.advance: 5s
+      - pod.terminating[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 6
+    note: "the replacement of Instance 0 is gone; the engine creates it again"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 7
+    note: "the scheduler cannot place the new pod while the fillers hold the room, so the roll waits with reason Unschedulable; no row reads Failed and nothing settled is taken down to make room"
+    events:
+      - clock.advance: 5s
+      - pod.unschedulable[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 8
+    note: "the fillers are dropped once the wait has held for the settle window: the new pod is placed, reports Ready and enters rotation"
+    events:
+      - clock.advance: 1m
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}, message: node-r0}
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 9
+    note: "the pod of Instance 0 leaves rotation; the engine deletes the old pod of Instance 0"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 10
+    note: "the old pod of Instance 0 is gone; Instance 0 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 11
+    note: "the roll takes Instance 1 by surge; the engine surges a replacement for Instance 1"
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "the replacement of Instance 1 is placed and its containers come up"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 13
+    note: "the replacement of Instance 1 reports Ready and enters rotation; the engine takes Instance 1 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 14
+    note: "the pod of Instance 1 leaves rotation; the engine deletes the old pod of Instance 1"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 15
+    note: "the old pod of Instance 1 is gone; Instance 1 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 16
+    note: "the roll takes Instance 2 by surge; the engine surges a replacement for Instance 2"
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: "the replacement of Instance 2 is placed and its containers come up"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 18
+    note: "the replacement of Instance 2 reports Ready and enters rotation; the engine takes Instance 2 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 19
+    note: "the pod of Instance 2 leaves rotation; the engine deletes the old pod of Instance 2"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 20
+    note: "the old pod of Instance 2 is gone; Instance 2 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 21
+    note: "the readiness switch is set in the pod of Instance 3: it keeps running and stops passing readiness, so it leaves rotation; a running pod is rebuilt by no restart policy; Instance 3 serves nothing, so the roll takes it next and surges its replacement"
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 22
+    note: "the replacement of Instance 3 is placed and its containers come up"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 23
+    note: "the replacement of Instance 3 reports Ready and enters rotation; the old pod is already out of rotation, so the engine deletes it at once"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 24
+    note: "the old pod of Instance 3 is gone; Instance 3 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 25
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 26
+    note: "a quiet pass; every Instance serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

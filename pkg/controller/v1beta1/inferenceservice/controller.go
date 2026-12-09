@@ -56,6 +56,7 @@ import (
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/autoscaler"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/external_service"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/ingress"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/ingress/strategies"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
 	multimodelconfig "sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/modelconfig"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary"
@@ -332,6 +333,10 @@ type servicePass struct {
 	// applied; they are removed once the status write that carries their
 	// effect has landed.
 	canaryConsume []string
+	// The replica status write can precede the route check. It reads the service's ingress settings from the controller's ConfigMap.
+	serviceConfigMap *v1.ConfigMap
+	// The pass keeps the successful replica write until it can report the readiness change.
+	replicaChange *replicaReadinessChange
 	// resolvedIngressConfig is the ingress config with the service's
 	// annotation overrides applied; set by the route render.
 	resolvedIngressConfig *controllerconfig.IngressConfig
@@ -346,6 +351,12 @@ type servicePass struct {
 	componentWriteErr error
 }
 
+// A replica status write has already saved this readiness change on the service.
+type replicaReadinessChange struct {
+	service *v1beta1.InferenceService
+	before  *knapis.Condition
+}
+
 // passStep is one step of a pass. It reports whether the pass goes on; a
 // step that ends the pass has recorded the result on the pass first.
 type passStep func(context.Context) (bool, error)
@@ -354,6 +365,7 @@ type passStep func(context.Context) (bool, error)
 // that ends it. The list is the whole order of a pass. The result the pass
 // recorded, capped by the TTL, is what the controller returns.
 func (p *servicePass) run(ctx context.Context) (ctrl.Result, error) {
+	defer p.reportRemainingReplicaChange(ctx)
 	_, err := runPassSteps(ctx, []passStep{
 		p.deleteWhenExpired,
 		p.checkPlacementIntent,
@@ -421,19 +433,38 @@ func (p *servicePass) saveStatusDuringPortWait(ctx context.Context) error {
 	if condition == nil || condition.Status != v1.ConditionFalse {
 		return nil
 	}
+	return p.saveIngressCondition(ctx, condition, false)
+}
+
+func (p *servicePass) saveIngressCondition(ctx context.Context, condition *knapis.Condition, publishAddresses bool) error {
 	live := &v1beta1.InferenceService{}
 	if err := p.reconciler.APIReader.Get(ctx, client.ObjectKeyFromObject(p.isvc), live); err != nil {
 		return client.IgnoreNotFound(err)
 	}
-	if live.UID != p.isvc.UID || live.Generation != p.isvc.Generation {
+	// A hostname can depend on service labels and ingress annotations as well as the spec.
+	if live.UID != p.isvc.UID || metaOrSpecChanged(p.isvc, live) {
 		return nil
 	}
 	before := live.DeepCopy()
 	live.Status.SetCondition(v1beta1.IngressReady, condition)
-	if equality.Semantic.DeepEqual(before.Status.Conditions, live.Status.Conditions) {
+	if publishAddresses {
+		live.Status.URL = p.isvc.Status.URL
+		live.Status.Address = p.isvc.Status.Address
+		live.Status.Addresses = p.isvc.Status.Addresses
+	}
+	if equality.Semantic.DeepEqual(before.Status.Conditions, live.Status.Conditions) && sameIngressAddresses(&before.Status, &live.Status) {
 		return nil
 	}
-	return p.reconciler.Status().Patch(ctx, live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{}))
+	if err := p.reconciler.Status().Patch(ctx, live, client.MergeFromWithOptions(before, client.MergeFromWithOptimisticLock{})); err != nil {
+		return err
+	}
+	p.reportSavedReadiness(ctx, live, before.Status.GetCondition(knapis.ConditionReady), nil)
+	return nil
+}
+
+func sameIngressAddresses(a, b *v1beta1.InferenceServiceStatus) bool {
+	return equality.Semantic.DeepEqual(a.URL, b.URL) && equality.Semantic.DeepEqual(a.Address, b.Address) &&
+		equality.Semantic.DeepEqual(a.Addresses, b.Addresses)
 }
 
 // unlessAComponentWriteFailed runs step only on a pass in which every
@@ -623,11 +654,12 @@ func (p *servicePass) prepareStatus(context.Context) (bool, error) {
 // config, with the model cache provider's settings attached.
 func (p *servicePass) loadServiceConfig(context.Context) (bool, error) {
 	p.log.V(1).Info("Reconciling inference service")
-	isvcConfig, err := controllerconfig.NewInferenceServicesConfigCached(p.reconciler.ConfigCache, p.reconciler.Clientset)
+	isvcConfig, configMap, err := controllerconfig.ReadInferenceServicesConfig(p.reconciler.ConfigCache, p.reconciler.Clientset)
 	if err != nil {
 		return false, errors.Wrapf(err, "fails to create InferenceServicesConfig")
 	}
 	p.isvcConfig = isvcConfig
+	p.serviceConfigMap = configMap
 	return true, nil
 }
 
@@ -1280,7 +1312,7 @@ func (p *servicePass) reconcileCoordination(ctx context.Context) (bool, error) {
 // this path too, after the flush: a rollout moves its targets on requeueing
 // passes, and the flush is what decides whether this pass's targets stand or
 // the live record is kept, so the routes read status once that is settled.
-// The conditions the render sets ride the next pass that reaches the tail.
+// A service with a dedicated hostname publishes route readiness before the retry.
 func (p *servicePass) flushRequeueingPass(ctx context.Context) (bool, error) {
 	requeueing := p.pendingRequeue.Requeue || p.pendingRequeue.RequeueAfter > 0
 	if !requeueing {
@@ -1289,7 +1321,7 @@ func (p *servicePass) flushRequeueingPass(ctx context.Context) (bool, error) {
 	if next, err := p.aggregateReplicaStatus(ctx); !next || err != nil {
 		return false, err
 	}
-	if err := p.reconciler.FlushStatusThenConsume(ctx, p.isvc, p.deploymentMode, p.canaryConsume, p.base); err != nil {
+	if err := p.flushStatusThenConsume(ctx); err != nil {
 		p.reconciler.Recorder.Event(p.isvc, v1.EventTypeWarning, "InternalError", err.Error())
 		return false, err
 	}
@@ -1318,10 +1350,53 @@ func (p *servicePass) reconcileIngress(ctx context.Context) (bool, error) {
 	p.resolvedIngressConfig = isvcutils.ResolveIngressConfig(ingressConfig, p.isvc.Annotations)
 	ingressReconciler := ingress.NewIngressReconciler(p.reconciler.Client, p.reconciler.Clientset, p.reconciler.Scheme, p.resolvedIngressConfig, p.isvcConfig)
 	p.log.V(1).Info("Reconciling ingress for inference service")
-	if err := ingressReconciler.(*ingress.IngressReconciler).ReconcileWithDeploymentMode(ctx, p.isvc, p.ingressDeploymentMode); err != nil {
+	before := p.isvc.Status
+	err = ingressReconciler.(*ingress.IngressReconciler).ReconcileWithDeploymentMode(ctx, p.isvc, p.ingressDeploymentMode)
+	if writeErr := p.saveEarlyRouteCondition(ctx, before, err); writeErr != nil {
+		if err != nil {
+			return false, fmt.Errorf("%w (could not save IngressReady: %w)", err, writeErr)
+		}
+		return false, writeErr
+	}
+	if err != nil {
 		return false, errors.Wrapf(err, "fails to reconcile ingress")
 	}
 	return true, nil
+}
+
+func (p *servicePass) usesDedicatedGatewayRoute() bool {
+	config := p.resolvedIngressConfig
+	if config == nil && p.serviceConfigMap != nil {
+		ingress, err := controllerconfig.ParseIngressConfig(p.serviceConfigMap)
+		if err != nil {
+			// The route check reports invalid settings. The service still needs its replica status.
+			return false
+		}
+		config = isvcutils.ResolveIngressConfig(ingress, p.isvc.Annotations)
+	}
+	return config != nil && config.EnableGatewayAPI && config.PerISVCSubdomain && !config.DisableIngressCreation
+}
+
+// A refused route ends the pass before its status write. A rollout that schedules a retry
+// writes status before checking the route, including when a replacement route becomes ready.
+func (p *servicePass) saveEarlyRouteCondition(ctx context.Context, before v1beta1.InferenceServiceStatus, ingressErr error) error {
+	current := p.isvc.Status.GetCondition(v1beta1.IngressReady)
+	if current == nil {
+		return nil
+	}
+	var refused *strategies.RouteOwnershipError
+	retrying := ingressErr == nil && !p.pendingRequeue.IsZero() && p.usesDedicatedGatewayRoute()
+	// Readiness describes the addresses produced by this render.
+	publishAddresses := retrying && current.IsTrue()
+	if equality.Semantic.DeepEqual(current, before.GetCondition(v1beta1.IngressReady)) &&
+		(!publishAddresses || sameIngressAddresses(&before, &p.isvc.Status)) {
+		return nil
+	}
+	blocked := current.IsFalse() && current.Reason == strategies.HTTPRouteBlocked
+	if errors.As(ingressErr, &refused) || blocked || retrying {
+		return p.saveIngressCondition(ctx, current, publishAddresses)
+	}
+	return nil
 }
 
 // reconcileExternalService keeps the Service named after the
@@ -1437,7 +1512,14 @@ func (p *servicePass) flushSettledPass(ctx context.Context) (bool, error) {
 }
 
 func (p *servicePass) aggregateReplicaStatus(ctx context.Context) (bool, error) {
-	if err := irprojector.AggregateIRStatus(ctx, p.reconciler.Client, p.reconciler.APIReader, p.isvc, p.resolved.Modes); err != nil {
+	// A service with a dedicated gateway route reports changes from the write that saved them.
+	report := func(saved *v1beta1.InferenceService, before *knapis.Condition) {
+		p.replicaChange = &replicaReadinessChange{service: saved, before: before}
+	}
+	if p.usesDedicatedGatewayRoute() {
+		report = p.reconciler.recordReadinessEvent
+	}
+	if err := irprojector.AggregateIRStatusAndReport(ctx, p.reconciler.Client, p.reconciler.APIReader, p.isvc, p.resolved.Modes, report); err != nil {
 		if apierrors.IsConflict(err) {
 			return p.end(ctrl.Result{Requeue: true}, nil)
 		}
@@ -1448,7 +1530,7 @@ func (p *servicePass) aggregateReplicaStatus(ctx context.Context) (bool, error) 
 }
 
 func (p *servicePass) flushSettledStatus(ctx context.Context) (bool, error) {
-	if err := p.reconciler.FlushStatusThenConsume(ctx, p.isvc, p.deploymentMode, p.canaryConsume, p.base); err != nil {
+	if err := p.flushStatusThenConsume(ctx); err != nil {
 		if apierrors.IsConflict(err) {
 			return p.end(ctrl.Result{Requeue: true}, nil)
 		}
@@ -1684,17 +1766,23 @@ func (r *InferenceServiceReconciler) clearRuntimeUnresolved(isvc *v1beta1.Infere
 // rather than re-applied. It is the pass's flush; the replay driver enters
 // it with the pass's own base and verbs.
 func (r *InferenceServiceReconciler) FlushStatusThenConsume(ctx context.Context, isvc *v1beta1.InferenceService, deploymentMode constants.DeploymentModeType, consume []string, base *canary.Base) error {
-	if err := r.updateStatus(isvc, deploymentMode, base, groupEntriesComputed); err != nil {
+	p := &servicePass{reconciler: r, isvc: isvc, deploymentMode: deploymentMode, canaryConsume: consume, base: base}
+	return p.flushStatusThenConsume(ctx)
+}
+
+func (p *servicePass) flushStatusThenConsume(ctx context.Context) error {
+	if err := p.writeStatus(p.isvc, p.deploymentMode, p.base, groupEntriesComputed); err != nil {
+		p.reportRemainingReplicaChange(ctx)
 		return err
 	}
 	// Decisions made from a stale record were not written, so the verbs they
 	// took stay in place for the pass that decides from the current record.
-	if len(consume) == 0 || base.Stale() {
+	if len(p.canaryConsume) == 0 || p.base.Stale() {
 		return nil
 	}
-	if err := canary.ConsumeAnnotations(ctx, r.Client, isvc, consume); err != nil {
-		r.Log.V(1).Info("operator annotation removal after the status write failed; a later pass retries it",
-			"InferenceService", isvc.Name, "annotations", consume, "error", err.Error())
+	if err := canary.ConsumeAnnotations(ctx, p.reconciler.Client, p.isvc, p.canaryConsume); err != nil {
+		p.reconciler.Log.V(1).Info("operator annotation removal after the status write failed; a later pass retries it",
+			"InferenceService", p.isvc.Name, "annotations", p.canaryConsume, "error", err.Error())
 	}
 	return nil
 }
@@ -1719,9 +1807,14 @@ const (
 )
 
 func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.InferenceService, deploymentMode constants.DeploymentModeType, base *canary.Base, entries groupEntries, traffic ...rolloutrun.ComponentTraffic) error {
+	p := servicePass{reconciler: r}
+	return p.writeStatus(desiredService, deploymentMode, base, entries, traffic...)
+}
+
+func (p *servicePass) writeStatus(desiredService *v1beta1.InferenceService, deploymentMode constants.DeploymentModeType, base *canary.Base, entries groupEntries, traffic ...rolloutrun.ComponentTraffic) error {
+	r := p.reconciler
 	namespacedName := types.NamespacedName{Name: desiredService.Name, Namespace: desiredService.Namespace}
 
-	// Readiness events compare this pass's initial reading with the status it saves.
 	existingService := &v1beta1.InferenceService{}
 	if err := r.Get(context.TODO(), namespacedName, existingService); err != nil {
 		if apierrors.IsNotFound(err) {
@@ -1730,7 +1823,6 @@ func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.Infere
 		}
 		return err
 	}
-	wasReady := inferenceServiceReadiness(existingService.Status)
 	var waitingStatus func(*v1beta1.InferenceService) *v1beta1.InferenceServiceStatus
 	if entries == groupEntriesComputed {
 		waitingStatus = base.WaitingStatusForWrite(existingService, desiredService)
@@ -1742,7 +1834,7 @@ func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.Infere
 	}
 
 	// Each retry reads the latest service so it keeps concurrent replica and rollout updates.
-	// The time-to-ready metric uses the readiness read from the write that succeeds.
+	// Readiness events and timing use the condition read for the write that succeeds.
 	var preWriteReady *knapis.Condition
 	var keptLiveStatus bool
 	// A retry can replace the pass's status with the live copy. Keep its original decision for every attempt.
@@ -1789,7 +1881,7 @@ func (r *InferenceServiceReconciler) updateStatus(desiredService *v1beta1.Infere
 	// Saving the run keeps the service's live readiness. The final status
 	// write reports any readiness change.
 	if entries != groupEntriesRunBoundary {
-		r.recordReadinessChange(desiredService, wasReady, preWriteReady)
+		p.reportSavedReadiness(context.TODO(), desiredService, preWriteReady, existingService)
 	}
 	return nil
 }
@@ -2024,19 +2116,68 @@ func (r *InferenceServiceReconciler) recordStatusWriteFailure(desiredService *v1
 	return errors.Wrapf(err, "fails to update InferenceService status")
 }
 
+// An interrupted pass can still report the readiness that its replica wrote.
+func (p *servicePass) reportRemainingReplicaChange(ctx context.Context) {
+	if change := p.replicaChange; change != nil {
+		p.reportReplicaChange(ctx, change.service, nil)
+	}
+}
+
+// A replica can save readiness before the final service write. Report that change once
+// if the cache still shows the earlier condition when this pass saves the rest of status.
+func (p *servicePass) reportSavedReadiness(ctx context.Context, saved *v1beta1.InferenceService, before *knapis.Condition, cached *v1beta1.InferenceService) {
+	if inferenceServiceReadiness(saved.Status) != before.IsTrue() {
+		p.replicaChange = nil
+		p.reconciler.recordReadinessChange(saved, before)
+		return
+	}
+	p.reportReplicaChange(ctx, saved, cached)
+}
+
+func (p *servicePass) reportReplicaChange(ctx context.Context, saved, cached *v1beta1.InferenceService) {
+	change := p.replicaChange
+	p.replicaChange = nil
+	ready := inferenceServiceReadiness(saved.Status)
+	if change == nil || inferenceServiceReadiness(change.service.Status) != ready {
+		return
+	}
+	if cached == nil {
+		cached = &v1beta1.InferenceService{}
+		if err := p.reconciler.Get(ctx, client.ObjectKeyFromObject(saved), cached); err != nil {
+			// A successful replica write supplies both conditions when the cache cannot answer.
+			if !apierrors.IsNotFound(err) {
+				p.reconciler.recordReadinessEvent(change.service, change.before)
+			}
+			return
+		}
+	}
+	if cached.UID == saved.UID && cached.Generation == saved.Generation && inferenceServiceReadiness(cached.Status) != ready {
+		p.reconciler.recordReadinessEvent(saved, cached.Status.GetCondition(knapis.ConditionReady))
+	}
+}
+
 // recordReadinessChange fires the Ready and NotReady events and the
 // time-to-ready sample after a status write that flipped readiness.
-func (r *InferenceServiceReconciler) recordReadinessChange(desiredService *v1beta1.InferenceService, wasReady bool, preWriteReady *knapis.Condition) {
-	// Ready / NotReady transition events fire only after a successful
-	// status write that actually flipped readiness.
-	isReady := inferenceServiceReadiness(desiredService.Status)
-	if isReady && (preWriteReady == nil || preWriteReady.Status != v1.ConditionTrue) {
+func (r *InferenceServiceReconciler) recordReadinessChange(desiredService *v1beta1.InferenceService, preWriteReady *knapis.Condition) {
+	ready := inferenceServiceReadiness(desiredService.Status)
+	if ready == preWriteReady.IsTrue() {
+		return
+	}
+	if ready {
 		isvcstatus.ObserveTimeToReady(desiredService, preWriteReady)
 	}
-	if wasReady && !isReady {
+	r.recordReadinessEvent(desiredService, preWriteReady)
+}
+
+// Both status writers call this after saving a change in readiness.
+func (r *InferenceServiceReconciler) recordReadinessEvent(desiredService *v1beta1.InferenceService, preWriteReady *knapis.Condition) {
+	if r.Recorder == nil {
+		return
+	}
+	if preWriteReady.IsTrue() {
 		r.Recorder.Eventf(desiredService, v1.EventTypeWarning, string(InferenceServiceNotReadyState),
 			"InferenceService [%v] is no longer Ready", desiredService.GetName())
-	} else if !wasReady && isReady {
+	} else {
 		r.Recorder.Eventf(desiredService, v1.EventTypeNormal, string(InferenceServiceReadyState),
 			"InferenceService [%v] is Ready", desiredService.GetName())
 	}
@@ -2340,7 +2481,8 @@ func (r *InferenceServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			return err
 		}
 		if httpRouteFound {
-			ctrlBuilder = ctrlBuilder.Owns(&gatewayapiv1.HTTPRoute{})
+			ctrlBuilder = ctrlBuilder.Owns(&gatewayapiv1.HTTPRoute{}).
+				Watches(&gatewayapiv1.HTTPRoute{}, handler.EnqueueRequestsFromMapFunc(componentRouteToISVC))
 		} else {
 			r.Log.Info("The InferenceService controller won't watch gateway.networking.k8s.io/v1/HTTPRoute resources because the CRD is not available.")
 		}

@@ -37,6 +37,8 @@ import (
 // marker's own retirement — so the request waits for the pair to
 // resolve rather than stacking a second lot of extra capacity, and the
 // plan selects it as waiting for the roll so the pass names the wait.
+//
+// Cells: instance/Update/GangSurgeTarget/spec.migrateRequest/before, instance/Update/GangSurgeTargetCleanup/spec.migrateRequest/before
 func TestPlan_MigrationRequestWaitsForAGangSurgeToResolve(t *testing.T) {
 	for _, step := range []string{
 		types.UpdateStepGangSurgeTarget,
@@ -95,6 +97,8 @@ func TestPlan_MigrationRequestWaitsForAGangSurgeToResolve(t *testing.T) {
 // request waits in its record rather than stacking a second lot of extra
 // capacity on the Component, selected as waiting for the roll so the
 // pass names the wait on it.
+//
+// Cells: instance/Update/Surge/spec.migrateRequest/before, instance/Update/SurgeDrain/spec.migrateRequest/before
 func TestPlan_MigrationRequestWaitsForASurgeCycleToResolve(t *testing.T) {
 	for _, step := range []string{types.UpdateStepSurge, types.UpdateStepSurgeDrain} {
 		t.Run(step, func(t *testing.T) {
@@ -135,6 +139,8 @@ func TestPlan_MigrationRequestWaitsForASurgeCycleToResolve(t *testing.T) {
 // running revision's row would land the push by attrition and leave the
 // Component on a revision the ladder has given up on. Within each class
 // the serving rows are kept first, then the lowest index.
+//
+// Cells: instance/Ready/spec.replicasDown/before, instance/Restart/Drain/spec.replicasDown/before, instance/Failed/spec.replicasDown/before
 func TestBuildPlan_ScaleDownKeepsARunningRevisionRowOverAFailingRevisionOne(t *testing.T) {
 	const running, pushed = "svc-engine-aaaaaaaa", "svc-engine-bbbbbbbb"
 	now := metav1.Now()
@@ -203,6 +209,8 @@ func TestBuildPlan_ScaleDownKeepsARunningRevisionRowOverAFailingRevisionOne(t *t
 // Instance with a pod on a cordoned node leaves first even when it is the
 // healthiest and lowest index, and the extras are exactly the rows the
 // plan dropped.
+//
+// Cells: instance/Ready/spec.replicasDown/before
 func TestBuildPlan_ScaleDownRemovesTheCordonedInstanceFirst(t *testing.T) {
 	healthy := func(idx int32) types.InstanceStatus {
 		return types.InstanceStatus{Index: idx, Phase: types.InstancePhaseReady, PodCount: 1, ServingPodCount: 1}
@@ -243,6 +251,8 @@ func TestBuildPlan_ScaleDownRemovesTheCordonedInstanceFirst(t *testing.T) {
 // follows reads the released row as the one extra to retire, whatever
 // else stands beside it: a Failed attempt on a revision in backoff keeps
 // its place in the count, and with it the pod that could serve again.
+//
+// Cells: instance/Failed/timer.migrationDeadline/before, instance/Update/Drain/timer.migrationDeadline/before
 func TestBuildPlan_ExpiredMoveReleasesTheExtraBesideAFailedAttempt(t *testing.T) {
 	const running, pushed = "comp-rev-v1aaaaaa", "comp-rev-v2bbbbbb"
 	serving := func(idx int32) types.InstanceStatus {
@@ -274,6 +284,8 @@ func TestBuildPlan_ExpiredMoveReleasesTheExtraBesideAFailedAttempt(t *testing.T)
 // leave instead, and the source stays until its surge finishes. A source
 // whose target revision the retry schedule holds has no replacement
 // coming up and ranks as any other row.
+//
+// Cells: instance/Update/Surge/spec.replicasDown/before, instance/Update/SurgeDrain/spec.replicasDown/before, instance/Ready/spec.replicasDown/before
 func TestBuildPlan_ScaleDownKeepsTheSourceWhoseReplacementIsComingUp(t *testing.T) {
 	const running, pushed = "svc-engine-aaaaaaaa", "svc-engine-bbbbbbbb"
 	ready := func(idx int32, rev string) types.InstanceStatus {

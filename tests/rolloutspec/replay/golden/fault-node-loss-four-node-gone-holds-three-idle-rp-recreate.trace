@@ -1,0 +1,96 @@
+tick=1 note Four single-pod Instances serve version 1, and nothing rolls. The engine writes nothing.
+tick=1 apply clock.advance by=15s now=t+15s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The kubelet of node worker-b is stopped and the Node is deleted from the API, the way a cloud provider removes a failed machine. The node held the pods of Instances 1, 2 and 3. The engine starts to rebuild Instance 1 whole. The engine starts to rebuild Instance 2 whole. The engine starts to rebuild Instance 3 whole. The engine deletes the pod of Instance 1 at once, with no grace. The engine deletes the pod of Instance 2 at once, with no grace. The engine deletes the pod of Instance 3 at once, with no grace. The engine creates the new pod of Instance 1 on version 1. The engine creates the new pod of Instance 2 on version 1. The engine creates the new pod of Instance 3 on version 1. It records the events PodForceDeleted and RestartTriggered.
+tick=2 apply clock.advance by=5s now=t+20s
+tick=2 apply pod.nodeLost[NodeGone] pod=svc-a-engine-3-default-0 node=worker-b evidence=gone now=t+20s
+tick=2 pod delete name=svc-a-engine-1-default-0 grace=0 uidPrecondition=set
+tick=2 event Warning PodForceDeleted OMENative component=engine instance=1: force-deleted pod svc-a-engine-1-default-0 bound to node worker-b, which no longer exists
+tick=2 pod delete name=svc-a-engine-2-default-0 grace=0 uidPrecondition=set
+tick=2 event Warning PodForceDeleted OMENative component=engine instance=2: force-deleted pod svc-a-engine-2-default-0 bound to node worker-b, which no longer exists
+tick=2 pod delete name=svc-a-engine-3-default-0 grace=0 uidPrecondition=set
+tick=2 event Warning PodForceDeleted OMENative component=engine instance=3: force-deleted pod svc-a-engine-3-default-0 bound to node worker-b, which no longer exists
+tick=2 row=1 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 0 below desired 1 started=t+20s lastProgressAt=t+20s deadline=t+30m20s} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=1 restart triggered: pod count 0 below desired 1 (incarnation=2)
+tick=2 pod create name=svc-a-engine-1-default-0 revision=8aa14b8b incarnation=2 ordinal=0
+tick=2 row=2 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#2{type=Restart step=Drain reason=pod count 0 below desired 1 started=t+20s lastProgressAt=t+20s deadline=t+30m20s} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=2 restart triggered: pod count 0 below desired 1 (incarnation=2)
+tick=2 pod create name=svc-a-engine-2-default-0 revision=8aa14b8b incarnation=2 ordinal=0
+tick=2 row=3 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#3{type=Restart step=Drain reason=pod count 0 below desired 1 started=t+20s lastProgressAt=t+20s deadline=t+30m20s} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=3 restart triggered: pod count 0 below desired 1 (incarnation=2)
+tick=2 pod create name=svc-a-engine-3-default-0 revision=8aa14b8b incarnation=2 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note The scheduler places the new pod of Instance 1. The scheduler places the new pod of Instance 2. The scheduler places the new pod of Instance 3. The engine writes nothing.
+tick=3 apply clock.advance by=5s now=t+25s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-1-default-0 node=worker-a now=t+25s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-2-default-0 node=worker-a now=t+25s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-3-default-0 node=worker-a now=t+25s
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 row=3 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note The engine writes nothing.
+tick=4 apply clock.advance by=5s now=t+30s
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note The containers of the new pod of Instance 1 are ready. The containers of the new pod of Instance 2 are ready. The containers of the new pod of Instance 3 are ready. The engine opens the serving gate of the new pod of Instance 1. The engine opens the serving gate of the new pod of Instance 2. The engine opens the serving gate of the new pod of Instance 3.
+tick=5 apply clock.advance by=10s now=t+40s
+tick=5 apply pod.containersReady[source] pod=svc-a-engine-1-default-0 now=t+40s
+tick=5 apply pod.containersReady[source] pod=svc-a-engine-2-default-0 now=t+40s
+tick=5 apply pod.containersReady[source] pod=svc-a-engine-3-default-0 now=t+40s
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=5 row=2 write no-op precondition=no-change
+tick=5 pod status-patch name=svc-a-engine-2-default-0 serving=absent→True
+tick=5 row=3 write no-op precondition=no-change
+tick=5 pod status-patch name=svc-a-engine-3-default-0 serving=absent→True
+tick=5 pass result=after:5s
+tick=6 note The new pod of Instance 1 reports Ready and enters the endpoints. The new pod of Instance 2 reports Ready and enters the endpoints. The new pod of Instance 3 reports Ready and enters the endpoints. The engine marks Instance 1 Ready. The engine marks Instance 2 Ready. The engine marks Instance 3 Ready. It records the events RestartCompleted and InstanceReady.
+tick=6 apply clock.advance by=5s now=t+45s
+tick=6 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+45s
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+45s
+tick=6 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+45s
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+45s
+tick=6 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+45s
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+45s
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+45s op=nil precondition=ok
+tick=6 event Normal RestartCompleted OMENative component=engine instance=1 restart complete (incarnation=2)
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=2 write incarnation=2 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+45s op=nil precondition=ok
+tick=6 event Normal RestartCompleted OMENative component=engine instance=2 restart complete (incarnation=2)
+tick=6 row=3 write no-op precondition=no-change
+tick=6 row=3 write incarnation=2 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+45s op=nil precondition=ok
+tick=6 event Normal RestartCompleted OMENative component=engine instance=3 restart complete (incarnation=2)
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=3 write no-op precondition=no-change
+tick=6 event Normal InstanceReady OMENative component=engine instance=1 is Ready (1 pod(s) serving)
+tick=6 event Normal InstanceReady OMENative component=engine instance=2 is Ready (1 pod(s) serving)
+tick=6 event Normal InstanceReady OMENative component=engine instance=3 is Ready (1 pod(s) serving)
+tick=6 pass result=none
+tick=7 note The engine writes nothing.
+tick=7 apply clock.advance by=5s now=t+50s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 pass result=none
+tick=8 note A last pass changes nothing: four Instances serve version 1 and no operation is open.
+tick=8 apply clock.advance by=5s now=t+55s
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 row=3 write no-op precondition=no-change
+tick=8 pass result=none

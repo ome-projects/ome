@@ -1,0 +1,7 @@
+scenario: two-gangs-of-four-surge-push-tight-room-leave-in-turn-seated-whole
+room:
+  # Every node's spare CPU is filled, so the cluster holds exactly 12 pods: 3
+  # gangs of 4. No other workload takes or frees room during the walk. The
+  # gang scheduler places a gang whole or not at all.
+  places: 12
+  gang: whole

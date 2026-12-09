@@ -1,0 +1,129 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I1/below-floor[Create/CreatePods,Ready]"
+    scenarios:
+      - four-instances-scale-to-five-pod-preempted-nodes-reopen
+      - two-gangs-scale-to-three-leader-preempted-nodes-reopen
+  - class: "I1/below-floor[Create/CreatePods,Restart/Drain]"
+    means: "an Instance rebuilt after losing its pod beside a scale-up still coming up; the loss took the set below the serving minimum"
+    scenarios:
+      - two-gangs-scale-to-three-leader-preempted-nodes-reopen
+  - class: "I1/below-floor[Create/CreatePods]"
+    scenarios:
+      - four-instances-pod-preempted-at-rest-nodes-reopen-policy-none
+      - four-instances-pod-preempted-at-rest-nodes-stay-closed-policy-none
+      - four-instances-rollback-old-pod-preempted-nodes-reopen
+      - four-instances-scale-to-five-pod-preempted-nodes-reopen
+      - four-instances-scale-to-three-pod-preempted-nodes-reopen
+      - two-gangs-leader-preempted-at-rest-nodes-reopen-policy-none
+      - two-gangs-leader-preempted-at-rest-nodes-stay-closed-policy-none
+      - two-gangs-scale-to-three-leader-preempted-nodes-reopen
+  - class: "I1/below-floor[Ready]"
+    scenarios:
+      - four-instances-pod-preempted-at-rest-nodes-reopen-policy-none
+      - four-instances-pod-preempted-at-rest-nodes-reopen-policy-recreate
+      - four-instances-pod-preempted-at-rest-nodes-stay-closed-policy-none
+      - four-instances-pod-preempted-at-rest-nodes-stay-closed-policy-recreate
+      - four-instances-rollback-old-pod-preempted-nodes-reopen
+      - four-instances-scale-to-three-pod-preempted-nodes-reopen
+      - two-gangs-leader-preempted-at-rest-nodes-reopen-policy-none
+      - two-gangs-leader-preempted-at-rest-nodes-reopen-policy-recreate
+      - two-gangs-leader-preempted-at-rest-nodes-stay-closed-policy-none
+      - two-gangs-leader-preempted-at-rest-nodes-stay-closed-policy-recreate
+      - two-gangs-rollback-old-leader-preempted-nodes-reopen
+      - two-gangs-scale-to-one-leader-preempted-nodes-reopen
+  - class: "I1/below-floor[Restart/Drain]"
+    scenarios:
+      - four-instances-pod-preempted-at-rest-nodes-reopen-policy-recreate
+      - four-instances-pod-preempted-at-rest-nodes-stay-closed-policy-recreate
+      - two-gangs-leader-preempted-at-rest-nodes-reopen-policy-recreate
+      - two-gangs-leader-preempted-at-rest-nodes-stay-closed-policy-recreate
+      - two-gangs-rollback-old-leader-preempted-nodes-reopen
+      - two-gangs-scale-to-one-leader-preempted-nodes-reopen
+      - two-gangs-scale-to-three-leader-preempted-nodes-reopen
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/Surge]"
+    scenarios:
+      - two-gangs-surge-push-old-leader-preempted-nodes-reopen-policy-none
+      - two-gangs-surge-push-old-leader-preempted-nodes-reopen-policy-recreate
+      - two-gangs-surge-push-old-leader-preempted-nodes-stay-closed-policy-none
+      - two-gangs-surge-push-old-leader-preempted-nodes-stay-closed-policy-recreate
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    scenarios:
+      - four-instances-pod-preempted-at-rest-nodes-reopen-policy-none
+      - four-instances-pod-preempted-at-rest-nodes-stay-closed-policy-none
+      - four-instances-rollback-old-pod-preempted-nodes-reopen
+      - four-instances-scale-to-five-pod-preempted-nodes-reopen
+      - four-instances-scale-to-three-pod-preempted-nodes-reopen
+      - two-gangs-leader-preempted-at-rest-nodes-reopen-policy-none
+      - two-gangs-leader-preempted-at-rest-nodes-stay-closed-policy-none
+      - two-gangs-scale-to-three-leader-preempted-nodes-reopen
+  - class: "I4/podcount-differs[Restart/Drain]"
+    scenarios:
+      - four-instances-pod-preempted-at-rest-nodes-reopen-policy-recreate
+      - four-instances-pod-preempted-at-rest-nodes-stay-closed-policy-recreate
+      - two-gangs-leader-preempted-at-rest-nodes-reopen-policy-recreate
+      - two-gangs-leader-preempted-at-rest-nodes-stay-closed-policy-recreate
+      - two-gangs-rollback-old-leader-preempted-nodes-reopen
+      - two-gangs-scale-to-one-leader-preempted-nodes-reopen
+      - two-gangs-scale-to-three-leader-preempted-nodes-reopen
+  - class: "I4/podcount-differs[Update/Drain]"
+    scenarios:
+      - four-instances-recreate-push-new-pod-preempted-nodes-reopen-policy-none
+      - four-instances-recreate-push-new-pod-preempted-nodes-reopen-policy-recreate
+      - four-instances-recreate-push-new-pod-preempted-nodes-stay-closed-policy-none
+      - four-instances-recreate-push-new-pod-preempted-nodes-stay-closed-policy-recreate
+      - four-instances-recreate-push-new-pod-preempted-seen-stopped-policy-none
+      - four-instances-recreate-push-new-pod-preempted-seen-stopped-policy-recreate
+      - four-instances-switch-to-recreate-new-pod-preempted-nodes-reopen
+      - four-instances-switch-to-recreate-new-pod-preempted-seen-stopped
+      - two-gangs-recreate-push-new-leader-preempted-nodes-reopen-policy-none
+      - two-gangs-recreate-push-new-leader-preempted-nodes-reopen-policy-recreate
+      - two-gangs-recreate-push-new-leader-preempted-nodes-stay-closed-policy-none
+      - two-gangs-recreate-push-new-leader-preempted-nodes-stay-closed-policy-recreate
+      - two-gangs-recreate-push-new-leader-preempted-seen-stopped-policy-none
+      - two-gangs-recreate-push-new-leader-preempted-seen-stopped-policy-recreate
+      - two-gangs-recreate-push-nodes-close-mid-roll-reopen-policy-none
+      - two-gangs-recreate-push-nodes-close-mid-roll-reopen-policy-recreate
+      - two-gangs-recreate-push-nodes-close-mid-roll-stay-closed-policy-none
+      - two-gangs-recreate-push-nodes-close-mid-roll-stay-closed-policy-recreate
+      - two-gangs-switch-to-recreate-new-leader-preempted-nodes-reopen
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    scenarios:
+      - two-gangs-rollback-old-leader-preempted-nodes-reopen
+      - two-gangs-runtime-edit-new-leader-preempted-nodes-reopen
+      - two-gangs-surge-push-nodes-close-mid-roll-reopen-policy-none
+      - two-gangs-surge-push-nodes-close-mid-roll-reopen-policy-recreate
+      - two-gangs-surge-push-nodes-close-mid-roll-stay-closed-policy-none
+      - two-gangs-surge-push-nodes-close-mid-roll-stay-closed-policy-recreate
+      - two-gangs-surge-push-old-leader-preempted-nodes-reopen-policy-none
+      - two-gangs-surge-push-old-leader-preempted-nodes-reopen-policy-recreate
+      - two-gangs-surge-push-old-leader-preempted-nodes-stay-closed-policy-none
+      - two-gangs-surge-push-old-leader-preempted-nodes-stay-closed-policy-recreate
+      - two-gangs-switch-to-recreate-new-leader-preempted-nodes-reopen
+  - class: "I4/podcount-differs[Update/Surge]"
+    scenarios:
+      - four-instances-rollback-old-pod-preempted-nodes-reopen
+      - four-instances-runtime-edit-new-pod-preempted-nodes-reopen
+      - four-instances-surge-push-new-pod-preempted-nodes-reopen-policy-none
+      - four-instances-surge-push-new-pod-preempted-nodes-reopen-policy-recreate
+      - four-instances-surge-push-new-pod-preempted-nodes-stay-closed-policy-none
+      - four-instances-surge-push-new-pod-preempted-nodes-stay-closed-policy-recreate
+      - four-instances-surge-push-new-pod-preempted-seen-stopped-policy-none
+      - four-instances-surge-push-new-pod-preempted-seen-stopped-policy-recreate
+      - four-instances-switch-to-recreate-new-pod-preempted-nodes-reopen
+      - four-instances-switch-to-recreate-new-pod-preempted-seen-stopped

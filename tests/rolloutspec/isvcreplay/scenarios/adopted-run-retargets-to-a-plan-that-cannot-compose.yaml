@@ -1,0 +1,69 @@
+scenario: adopted-run-retargets-to-a-plan-that-cannot-compose
+cells:
+  - run/NoRun/ctrl.runLost/before
+  - run/Adopted/policy.unresolved[notFound]/before
+  - run/Adopted/spec.revision[new]/before
+  - run/Parked/ctrl.resync/before
+intentional: >-
+  two engines under a canary policy, one serving version 2 at the first
+  step, when the run's record is lost: the pass takes the canary over in
+  place. The policy is then deleted, which the taken-over run reports as
+  drift and keeps executing. Version 3 is pushed: the taken-over run closes
+  because its target moved on, and the open that should follow cannot be
+  planned, so the push is held with RolloutPlanReady False PolicyNotFound
+  and version 1 keeps serving
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: canary-policy, progression: canary}
+  policies:
+    - name: canary-policy
+      spec:
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; the policy resolves and the unit reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens from the live policy and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the run's record is lost while the unit serves its step; the same pass takes the canary over in place under a new run id
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 6
+    note: the policy is deleted; the taken-over run reports drift and keeps executing its recorded plan
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: canary-policy}
+  - tick: 7
+    note: the third template edit lands; the projection catches up one pass later
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 8
+    note: the taken-over run closes because its target moved on, and the open that follows cannot be planned; the push is held with RolloutPlanReady False PolicyNotFound
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: a minute later the pass finds the same hold and writes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

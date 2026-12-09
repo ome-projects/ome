@@ -1,0 +1,86 @@
+# Under a recreate roll, the manager restarts while the first Instance's old
+# pod, already deleted, is still Terminating. The new manager waits for it
+# to go, as the stopped manager would have; the roll finishes from there.
+# The scenario names the Lease wait of 60s, a leader-election lease
+# duration; the driver invents no number.
+scenario: manager-restart-recreate-draining
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Update/Drain/ctrl.crash/before
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: "cold start materializes the three Instances on the starting revision"
+  - tick: 2
+    note: "every pod becomes Ready and enters rotation"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 3
+    note: "version 2 is pushed; Instance 0 leaves the serving gate to be rebuilt in place of a surge, and Instances 1 and 2 wait on the unavailable budget of one"
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the old pod of Instance 0 leaves rotation, so it is deleted"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the manager restarts while the deleted old pod of Instance 0 is still Terminating; the new manager waits 60s for the Lease and finds the deletion already issued"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 6
+    note: "the old pod of Instance 0 is gone, so the rebuild creates its pod at the next generation"
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "the rebuilt pod of Instance 0 is Ready and enters rotation, so the Instance promotes onto version 2"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 8
+    note: "the unavailable budget is free again, so Instance 1 leaves the serving gate for its rebuild"
+  - tick: 9
+    note: "the old pod of Instance 1 leaves rotation, so it is deleted"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 10
+    note: "the old pod of Instance 1 is gone, so the rebuild creates its pod at the next generation"
+    events:
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 11
+    note: "the rebuilt pod of Instance 1 is Ready and enters rotation, so the Instance promotes onto version 2"
+    events:
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 12
+    note: "the unavailable budget is free again, so Instance 2 leaves the serving gate for its rebuild"
+  - tick: 13
+    note: "the old pod of the last Instance leaves rotation, so it is deleted"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 14
+    note: "the old pod of the last Instance is gone, so the rebuild creates its pod at the next generation"
+    events:
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 15
+    note: "the rebuilt pod of the last Instance is Ready and enters rotation, so the Instance promotes onto version 2; every Instance runs version 2"
+    events:
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 16
+    note: "a later pass finds nothing to do"

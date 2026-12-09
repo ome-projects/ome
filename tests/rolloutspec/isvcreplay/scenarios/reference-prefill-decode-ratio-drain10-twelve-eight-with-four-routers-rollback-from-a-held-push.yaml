@@ -1,0 +1,100 @@
+scenario: reference-prefill-decode-ratio-drain10-twelve-eight-with-four-routers-rollback-from-a-held-push
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - run/Open/spec.revision[revert]/before
+  - coordination/Surging/member.failed/before
+intentional: >-
+  a reference shape seen whole: 12 prefill Instances drain-first at
+  maxUnavailable 10%, 8 decode Instances drain-first at maxUnavailable 10%, 4
+  router Instances surging at maxSurge 10%; the prefill and decode sides roll
+  in one rollingUpdate group with its own maxUnavailable of 10% that keeps
+  their ratio within 20 percent; version 2 is pushed to a revision whose first
+  pod cannot pull its image; once the row reads Failed and the roll is held on
+  it, the starting revision is re-applied and every Instance ends on version 1
+  serving; no side falls below its serving minimum and no side runs more pods
+  than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+      router: {replicas: 4, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: "10%"}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 12 prefill, 8 decode, 4 router pods serve version 1; the group reads Idle
+  - tick: 2
+    note: version 2 is pushed on the prefill and decode templates; the prefill side's first pod will point at an image that cannot be pulled; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: a pass with nothing new to stage; the run opens and records the plan; the group reads Surging
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: prefill Instances 0 and 1 are taken down, their replacements starting; decode Instance 0 is taken down, its replacement starting; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 0, waiting: ImagePullBackOff}
+      - member.capacityLost[newRevision]: {component: engine, index: 1, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[newRevision]: {component: decoder, index: 0, gone: true, image: registry.example.com/decode:v1}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: the new pod of decode Instance 0 is Ready and its old one is gone; it stands on the new revision; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: "the pull failure has outlasted the readiness window: the row reads Failed with ImagePullBackOff as its reason and the roll is held on it; the group reads Failed"
+    events:
+      - clock.advance: 1m
+      - member.failed: {component: engine, index: 0, reason: ImagePullBackOff}
+  - tick: 7
+    note: the operator re-applies the starting revision on every template; every Instance is to end on version 1; the group reads ScalingDown
+    events:
+      - clock.advance: 5s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+      - spec.revision[revert]: {component: decoder, image: registry.example.com/decode:v1}
+  - tick: 8
+    note: "the pods of prefill Instances 0 and 1 on the revision the operator took back are torn down and Instances 0 and 1 rebuilt on the starting revision; the decode side waits: Ratio: decoder batch 8 waits for engine batch 7 to serve (0 of 12 serving); the run opens and records the plan; the group reads ScalingDown"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[newRevision]: {component: engine, index: 1, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 9
+    note: the new pods of prefill Instances 0 and 1 are Ready and the old ones are gone; each stands on the restored revision; decode Instance 0 is taken down, its replacement starting; the group reads ScalingDown
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.capacityLost[newRevision]: {component: decoder, index: 0, gone: true, image: registry.example.com/decode:v2}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 10
+    note: the new pod of decode Instance 0 is Ready and its old one is gone; it stands on the restored revision; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 11
+    note: every decode Instance is on the restored revision and the decode side converges; the run closes Completed; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: decoder}
+  - tick: 12
+    note: a quiet pass on the settled service; the group reads Idle
+    events:
+      - clock.advance: 5s

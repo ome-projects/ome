@@ -1,0 +1,60 @@
+# Four instances serve a 50 percent canary. The fifth loses its only pod
+# after its first attempt exhausts the retry limit for the stable version.
+scenario: scale-up-under-a-canary-step-first-attempt-lost-waits-on-the-held-stable-record
+arrows:
+  - T-empty-create
+  - T-create-deadline
+cells:
+  - instance/Ready/spec.replicasUp/before
+  - instance/Ready/spec.partition/before
+  - instance/Create/CreatePods/timer.operationDeadline/before
+  - instance/Failed/pod.deleted[source]/before
+  - instance/Failed/ctrl.resync/before
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    canaryPartition: 2
+    image: registry.example.com/runtime:v2
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+    updateRetry: {maxAttempts: 1, initialDelay: 2h, maxDelay: 4h, multiplier: 2}
+  currentRevision: registry.example.com/runtime:v1
+  rows:
+    - {index: 0, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: registry.example.com/runtime:v2, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: registry.example.com/runtime:v2, readySince: 0s}
+  pods:
+    - {index: 0, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true}
+    - {index: 1, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: Two instances serve version 1 and two serve version 2.
+  - tick: 2
+    note: The operator scales to five. The canary keeps three instances on version 1, including the new instance.
+    events:
+      - spec.replicasUp: {to: 5}
+      - spec.partition: {to: 3, canary: true}
+  - tick: 3
+    note: The scheduler binds the new pod. Its container never starts.
+    events:
+      - pod.scheduled[source]: {pod: {index: 4}, message: node-0}
+  - tick: 4
+    note: The first attempt times out. The record for version 1 reaches its retry limit.
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 5
+    note: Instance 4 loses its pod. The Held record for version 1 prevents another attempt.
+    events:
+      - pod.deleted[source]: {pod: {index: 4}}
+  - tick: 6
+    note: OME leaves instance 4 Failed.
+  - tick: 7
+    note: The two instances on each version keep serving.

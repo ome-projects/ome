@@ -1,0 +1,110 @@
+scenario: twelve-eight-canary-pod-crash-looping-during-the-timed-wait
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - run/Open/canary.failed/before
+  - canary/Serving/Timed/pod.canaryCrashed[secondary]/before
+  - canary/Failed/pass.resync/before
+intentional: >-
+  Twelve engines and eight decoders are pushed from version 1 to version 2 in
+  one canary group. The plan has four steps at 10, 30, 60 and 100 percent, with
+  a 20s wait at each step but the cutover. One version 2 pod that served enters
+  a crash loop inside the 20s wait of the second step. The kubelet backs its
+  restarts off. The pass reads the crash loop and stops the unit Failed at its
+  step, with CanaryPodCrashed and CanaryRollHeld recorded. The split returns to
+  version 1 on both sides. The stop stands and the run stays open. The member
+  stand-in stages capacity by count, so the walk reads the same under
+  SurgeThenDrain and under RecreatePod.
+initial:
+  service:
+    containerName: ome-container
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of twelve engines and eight decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit to version 2; the pass that first sees the new generation projects the replicas and waits
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with the pushed members recorded at version 2; the bind writes the record at step 0, which stages two engines and one decoder and holds the rest on the version they run
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: The decoder runner on Instance 7 starts on version 2 and waits for its readiness probe.
+    events:
+      - capacity.reached: {component: decoder}
+      - capacity.dropped: {component: decoder, index: 7}
+  - tick: 5
+    note: The new runner passes its first probe after 15 seconds.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: decoder, index: 7}
+  - tick: 6
+    note: the engine's staged Instances are Ready on version 2 (two engines); the step's capacity stands and the split serves at 10 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 7
+    note: the timed wait of 20s elapses since the split first served; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 8
+    note: step 1's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the decoder's staged Instances are Ready on version 2 (three decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 10
+    note: the engine's staged Instances are Ready on version 2 (four engines); the step's capacity stands and the split serves at 30 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: The runner exits after serving version 2. The kubelet starts its next run on the same pod.
+    events:
+      - clock.advance: 1s
+      - pod.canaryRestarted[secondary]: {component: decoder, index: 7, ready: false}
+  - tick: 12
+    note: The runner is still starting ten seconds after its first exit.
+    events:
+      - clock.advance: 10s
+  - tick: 13
+    note: The restarted runner passes its probe after 15 seconds.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+  - tick: 14
+    note: inside the 20s wait of the second step, the version 2 pod of decode Instance 7 dies a second time since it served and the kubelet backs its restarts off; the pass reads the crash loop, stops the unit Failed at its step and returns the split to version 1 on both members
+    events:
+      - clock.advance: 5s
+      - pod.canaryCrashed[secondary]: {component: decoder, index: 7}
+  - tick: 15
+    note: "a minute later the stop holds the roll where it stands: every Instance keeps the version it runs and the dispatch waits for the replicas' status to follow"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 16
+    note: a minute later the stop stands, the crash-looping pod still named by its Instance row, and the run stays open
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 17
+    note: five minutes later nothing has changed; the stop stands and no run closes
+    events:
+      - clock.advance: 5m
+      - ctrl.resync

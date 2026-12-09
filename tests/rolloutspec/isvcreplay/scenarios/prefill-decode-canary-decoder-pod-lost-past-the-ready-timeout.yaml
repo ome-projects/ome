@@ -1,0 +1,72 @@
+scenario: prefill-decode-canary-decoder-pod-lost-past-the-ready-timeout
+cells:
+  - canary/Serving/Manual/timer.readyTimeout[clocked]/before
+  - canary/Failed/capacity.reached[secondary]/before
+  - canary/Failed/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+intentional: >-
+  a prefill/decode unit canaried on both members loses its decoder's canary
+  pod under the manual hold and the pod stays lost past the ready timeout: the
+  unit stops Failed with both members' splits on version 1, the pod serving
+  again does not end the hold, and the operator's rollback drains version 2
+  from both members and settles the hold
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the canary starts at step 0 and stages one Instance of each
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: both staged Instances are Ready; the split serves at 10 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the decoder's canary pod leaves readiness; the wait is clocked and both members' splits rest on version 1
+    events:
+      - capacity.dropped: {component: decoder, index: 1}
+  - tick: 6
+    note: the pod stays lost past the ready timeout; the unit stops Failed with the reason CapacityTimeout and both splits on version 1
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 7
+    note: the decoder's canary pod serves again; the Failed hold stands, since capacity coming back does not end it
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 8
+    note: the operator rolls back; the rejection is recorded and both replicas are pointed at their version 1 revision
+    events:
+      - verb.rollback
+  - tick: 9
+    note: the version 2 pods of both members are gone; the pass projects partition 0 onto both replicas, and the revert's completion waits for their status to catch up with that write
+    events:
+      - pod.rejectedGone: {component: engine}
+      - pod.rejectedGone: {component: decoder}
+  - tick: 10
+    note: both replicas' status is fresh again; the revert is recorded complete and the unit reads RolledBack
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: the run layer reads the settled revert and closes the run RolledBack; the rejected revision is held out
+    events:
+      - ctrl.resync

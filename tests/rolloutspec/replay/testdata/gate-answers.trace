@@ -1,0 +1,22 @@
+tick=1 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=a tick the reader is not asked about
+tick=4 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+30s
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2); Instance 3 not serving
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2); Instance 3 not serving
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2); Instance 3 not serving
+tick=4 pass result=after:3s
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=5 hold gate=Budget target=svc-a-engine-6f8b1e6c reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=5 pass result=after:3s
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)
+tick=6 pass result=after:3s
+tick=7 gate consult drain pods=[svc-a-engine-0-default-1] verdict=deny gate=Pairing reason=the replacement is the only partner of the serving pods on the other side
+tick=7 gate consult drain pods=[svc-a-engine-0-default-0] verdict=allow
+tick=7 pass result=after:5s
+tick=8 gate consult strategy=SurgeThenDrain surge=1 unavail=0 verdict=deny gate=Budget reason=surge budget 1 exhausted (in-flight 1, would become 2)
+tick=8 hold gate=Pairing target=svc-a-engine-6f8b1e6c reason=the other side serves no pod of the new protocol yet
+tick=8 pass result=after:3s
+tick=9 event Warning InPlaceUpdateNotPossible OMENative component=engine instance=0 the diff exceeds container images
+tick=9 gate consult drain pods=[svc-a-engine-0-default-0] verdict=allow
+tick=9 pass result=after:5s

@@ -1,0 +1,142 @@
+tick=1 note All 2 decode Instances serve the starting revision.
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The operator pushes version 2 by changing one template annotation.
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision annotations=[perm.test/rev:v2] generation=1 now=t+5s
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-decoder-fcdc8125 targetRevision=svc-a-decoder-fb19a8f4 readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-decoder-fb19a8f4 reason=revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4 strategy=RecreatePod started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=decoder instance=0 recreate (revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4, incarnation=2)
+tick=2 pod status-patch name=svc-a-decoder-0-default-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-decoder-0-default-0 now=t+10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod delete name=svc-a-decoder-0-default-0 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply pod.deleted[source] pod=svc-a-decoder-0-default-0 now=t+15s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-decoder-0-default-0 revision=fb19a8f4 incarnation=2 ordinal=0
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 apply pod.scheduled[source] pod=svc-a-decoder-0-default-0 node=node-0 now=t+20s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 apply clock.advance by=5s now=t+35s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 apply clock.advance by=5s now=t+40s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 apply clock.advance by=5s now=t+45s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 apply clock.advance by=5s now=t+50s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 apply clock.advance by=5s now=t+55s
+tick=12 apply pod.containersReady[source] pod=svc-a-decoder-0-default-0 now=t+55s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 pod status-patch name=svc-a-decoder-0-default-0 serving=absent→True
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 apply clock.advance by=5s now=t+1m0s
+tick=13 apply pod.ready[source] pod=svc-a-decoder-0-default-0 now=t+1m0s
+tick=13 row=0 write no-op precondition=no-change
+tick=13 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-decoder-fb19a8f4 readySince=t+1m0s op=nil precondition=ok
+tick=13 event Normal RecreateUpdateCompleted OMENative component=decoder instance=0 recreate to revision svc-a-decoder-fb19a8f4 complete
+tick=13 hold cleared
+tick=13 pass result=after:3s
+tick=14 apply clock.advance by=5s now=t+1m5s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-decoder-0-default-0 now=t+1m5s
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=14 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-decoder-fcdc8125 targetRevision=svc-a-decoder-fb19a8f4 readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-decoder-fb19a8f4 reason=revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4 strategy=RecreatePod started=t+1m5s lastProgressAt=t+1m5s deadline=t+31m5s} precondition=ok
+tick=14 event Normal RecreateUpdateStarted OMENative component=decoder instance=1 recreate (revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4, incarnation=2)
+tick=14 pod status-patch name=svc-a-decoder-1-default-0 serving=True→False
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 apply clock.advance by=5s now=t+1m10s
+tick=15 apply endpoint.rotationOut[source] pod=svc-a-decoder-1-default-0 now=t+1m10s
+tick=15 row=1 write no-op precondition=no-change
+tick=15 pod delete name=svc-a-decoder-1-default-0 grace=default
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 apply clock.advance by=5s now=t+1m15s
+tick=16 apply pod.deleted[source] pod=svc-a-decoder-1-default-0 now=t+1m15s
+tick=16 row=1 write no-op precondition=no-change
+tick=16 pod create name=svc-a-decoder-1-default-0 revision=fb19a8f4 incarnation=2 ordinal=0
+tick=16 hold cleared
+tick=16 pass result=after:5s
+tick=17 apply clock.advance by=5s now=t+1m20s
+tick=17 apply pod.scheduled[source] pod=svc-a-decoder-1-default-0 node=node-1 now=t+1m20s
+tick=17 row=1 write no-op precondition=no-change
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 apply clock.advance by=5s now=t+1m25s
+tick=18 row=1 write no-op precondition=no-change
+tick=18 hold cleared
+tick=18 pass result=after:5s
+tick=19 apply clock.advance by=5s now=t+1m30s
+tick=19 row=1 write no-op precondition=no-change
+tick=19 hold cleared
+tick=19 pass result=after:5s
+tick=20 apply clock.advance by=5s now=t+1m35s
+tick=20 row=1 write no-op precondition=no-change
+tick=20 hold cleared
+tick=20 pass result=after:5s
+tick=21 apply clock.advance by=5s now=t+1m40s
+tick=21 row=1 write no-op precondition=no-change
+tick=21 hold cleared
+tick=21 pass result=after:5s
+tick=22 apply clock.advance by=5s now=t+1m45s
+tick=22 row=1 write no-op precondition=no-change
+tick=22 hold cleared
+tick=22 pass result=after:5s
+tick=23 apply clock.advance by=5s now=t+1m50s
+tick=23 row=1 write no-op precondition=no-change
+tick=23 hold cleared
+tick=23 pass result=after:5s
+tick=24 apply clock.advance by=5s now=t+1m55s
+tick=24 apply pod.containersReady[source] pod=svc-a-decoder-1-default-0 now=t+1m55s
+tick=24 row=1 write no-op precondition=no-change
+tick=24 pod status-patch name=svc-a-decoder-1-default-0 serving=absent→True
+tick=24 hold cleared
+tick=24 pass result=after:5s
+tick=25 apply clock.advance by=5s now=t+2m0s
+tick=25 apply pod.ready[source] pod=svc-a-decoder-1-default-0 now=t+2m0s
+tick=25 row=1 write no-op precondition=no-change
+tick=25 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-decoder-fb19a8f4 readySince=t+2m0s op=nil precondition=ok
+tick=25 event Normal RecreateUpdateCompleted OMENative component=decoder instance=1 recreate to revision svc-a-decoder-fb19a8f4 complete
+tick=25 hold cleared
+tick=25 pass result=requeue
+tick=26 apply clock.advance by=5s now=t+2m5s
+tick=26 apply endpoint.rotationIn[source] pod=svc-a-decoder-1-default-0 now=t+2m5s
+tick=26 hold cleared
+tick=26 row=0 write no-op precondition=no-change
+tick=26 row=1 write no-op precondition=no-change
+tick=26 pass result=none
+tick=27 note Every Instance serves the pushed revision.
+tick=27 apply clock.advance by=5s now=t+2m10s
+tick=27 hold cleared
+tick=27 row=0 write no-op precondition=no-change
+tick=27 row=1 write no-op precondition=no-change
+tick=27 pass result=none

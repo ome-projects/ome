@@ -1,0 +1,821 @@
+tick=1 note all 24 Instances serve version 1; nothing rolls
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 row=8 write no-op precondition=no-change
+tick=1 row=9 write no-op precondition=no-change
+tick=1 row=10 write no-op precondition=no-change
+tick=1 row=11 write no-op precondition=no-change
+tick=1 row=12 write no-op precondition=no-change
+tick=1 row=13 write no-op precondition=no-change
+tick=1 row=14 write no-op precondition=no-change
+tick=1 row=15 write no-op precondition=no-change
+tick=1 row=16 write no-op precondition=no-change
+tick=1 row=17 write no-op precondition=no-change
+tick=1 row=18 write no-op precondition=no-change
+tick=1 row=19 write no-op precondition=no-change
+tick=1 row=20 write no-op precondition=no-change
+tick=1 row=21 write no-op precondition=no-change
+tick=1 row=22 write no-op precondition=no-change
+tick=1 row=23 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed; the drain budget of 3 takes Instances 0 to 2 out of the serving gate for a rebuild and holds the rest
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+5s
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=allow
+tick=2 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=1 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=2 verdict=allow
+tick=2 row=2 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=2 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-2-default-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note The operator raises maxUnavailable to 34%. The replica starts updates on instances 3, 4 and 5.
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply spec.strategy maxUnavailable=34% generation=2 now=t+10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=3 row=3 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#4{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+10s lastProgressAt=t+10s deadline=t+30m10s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=3 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=allow
+tick=3 row=4 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#5{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+10s lastProgressAt=t+10s deadline=t+30m10s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=4 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-4-default-0 serving=True→False
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=2 verdict=allow
+tick=3 row=5 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#6{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+10s lastProgressAt=t+10s deadline=t+30m10s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=5 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-5-default-0 serving=True→False
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 3, in-flight 3, would become 7); Instance 0 not serving (an update attempt in flight takes its pods out of rotation); Instance 1 not serving (an update attempt in flight takes its pods out of rotation); Instance 2 not serving (an update attempt in flight takes its pods out of rotation)
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note No new update starts.
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 row=5 write no-op precondition=no-change
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 3 not serving (an update attempt in flight takes its pods out of rotation); Instance 4 not serving (an update attempt in flight takes its pods out of rotation); Instance 5 not serving (an update attempt in flight takes its pods out of rotation)
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the old pods of Instances 0 to 5 are out of the routed Service, so the engine deletes them; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=5 apply clock.advance by=5s now=t+15s
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+15s
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+15s
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+15s
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+15s
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-4-default-0 now=t+15s
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-5-default-0 now=t+15s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-1-default-0 grace=default
+tick=5 row=2 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-2-default-0 grace=default
+tick=5 row=3 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-3-default-0 grace=default
+tick=5 row=4 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-4-default-0 grace=default
+tick=5 row=5 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-5-default-0 grace=default
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the old pods of Instances 0 to 5 are gone and their version 2 pods are created; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=6 apply clock.advance by=5s now=t+20s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+20s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-1-default-0 now=t+20s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-2-default-0 now=t+20s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-3-default-0 now=t+20s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-4-default-0 now=t+20s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-5-default-0 now=t+20s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-0-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-1-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=6 row=2 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-2-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=6 row=3 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-3-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=6 row=4 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-4-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=6 row=5 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-5-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the version 2 pods of Instances 0 to 5 report Ready and enter rotation, so Instances 0 to 5 promote onto version 2; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=7 apply clock.advance by=5s now=t+25s
+tick=7 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+25s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+25s
+tick=7 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+25s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+25s
+tick=7 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+25s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+25s
+tick=7 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+25s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+25s
+tick=7 apply pod.ready[source] pod=svc-a-engine-4-default-0 now=t+25s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-4-default-0 now=t+25s
+tick=7 apply pod.ready[source] pod=svc-a-engine-5-default-0 now=t+25s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-5-default-0 now=t+25s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=7 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+25s op=nil precondition=ok
+tick=7 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=7 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+25s op=nil precondition=ok
+tick=7 event Normal RecreateUpdateCompleted OMENative component=engine instance=1 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=7 row=2 write no-op precondition=no-change
+tick=7 pod status-patch name=svc-a-engine-2-default-0 serving=absent→True
+tick=7 row=2 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+25s op=nil precondition=ok
+tick=7 event Normal RecreateUpdateCompleted OMENative component=engine instance=2 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=7 row=3 write no-op precondition=no-change
+tick=7 pod status-patch name=svc-a-engine-3-default-0 serving=absent→True
+tick=7 row=3 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+25s op=nil precondition=ok
+tick=7 event Normal RecreateUpdateCompleted OMENative component=engine instance=3 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=7 row=4 write no-op precondition=no-change
+tick=7 pod status-patch name=svc-a-engine-4-default-0 serving=absent→True
+tick=7 row=4 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+25s op=nil precondition=ok
+tick=7 event Normal RecreateUpdateCompleted OMENative component=engine instance=4 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=7 row=5 write no-op precondition=no-change
+tick=7 pod status-patch name=svc-a-engine-5-default-0 serving=absent→True
+tick=7 row=5 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+25s op=nil precondition=ok
+tick=7 event Normal RecreateUpdateCompleted OMENative component=engine instance=5 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=7 hold cleared
+tick=7 pass result=after:3s
+tick=8 note the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=8 apply clock.advance by=5s now=t+30s
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 hold gate=Budget target=svc-a-engine-6f8b1e6c reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=8 pass result=after:3s
+tick=9 note The replica starts updates on instances 6, 7, 8, 9, 10 and 11.
+tick=9 apply clock.advance by=5s now=t+35s
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=9 row=6 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#7{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+35s lastProgressAt=t+35s deadline=t+30m35s} precondition=ok
+tick=9 event Normal RecreateUpdateStarted OMENative component=engine instance=6 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=9 pod status-patch name=svc-a-engine-6-default-0 serving=True→False
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=allow
+tick=9 row=7 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#8{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+35s lastProgressAt=t+35s deadline=t+30m35s} precondition=ok
+tick=9 event Normal RecreateUpdateStarted OMENative component=engine instance=7 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=9 pod status-patch name=svc-a-engine-7-default-0 serving=True→False
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=2 verdict=allow
+tick=9 row=8 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#9{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+35s lastProgressAt=t+35s deadline=t+30m35s} precondition=ok
+tick=9 event Normal RecreateUpdateStarted OMENative component=engine instance=8 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=9 pod status-patch name=svc-a-engine-8-default-0 serving=True→False
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=allow
+tick=9 row=9 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#10{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+35s lastProgressAt=t+35s deadline=t+30m35s} precondition=ok
+tick=9 event Normal RecreateUpdateStarted OMENative component=engine instance=9 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=9 pod status-patch name=svc-a-engine-9-default-0 serving=True→False
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=4 verdict=allow
+tick=9 row=10 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#11{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+35s lastProgressAt=t+35s deadline=t+30m35s} precondition=ok
+tick=9 event Normal RecreateUpdateStarted OMENative component=engine instance=10 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=9 pod status-patch name=svc-a-engine-10-default-0 serving=True→False
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=5 verdict=allow
+tick=9 row=11 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#12{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+35s lastProgressAt=t+35s deadline=t+30m35s} precondition=ok
+tick=9 event Normal RecreateUpdateStarted OMENative component=engine instance=11 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=9 pod status-patch name=svc-a-engine-11-default-0 serving=True→False
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note No new update starts.
+tick=10 row=6 write no-op precondition=no-change
+tick=10 row=7 write no-op precondition=no-change
+tick=10 row=8 write no-op precondition=no-change
+tick=10 row=9 write no-op precondition=no-change
+tick=10 row=10 write no-op precondition=no-change
+tick=10 row=11 write no-op precondition=no-change
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 6 not serving (an update attempt in flight takes its pods out of rotation); Instance 7 not serving (an update attempt in flight takes its pods out of rotation); Instance 8 not serving (an update attempt in flight takes its pods out of rotation); Instance 9 not serving (an update attempt in flight takes its pods out of rotation); Instance 10 not serving (an update attempt in flight takes its pods out of rotation); Instance 11 not serving (an update attempt in flight takes its pods out of rotation)
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note No new update starts.
+tick=11 row=6 write no-op precondition=no-change
+tick=11 row=7 write no-op precondition=no-change
+tick=11 row=8 write no-op precondition=no-change
+tick=11 row=9 write no-op precondition=no-change
+tick=11 row=10 write no-op precondition=no-change
+tick=11 row=11 write no-op precondition=no-change
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note the old pods of Instances 6 to 11 are out of the routed Service, so the engine deletes them; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=12 apply clock.advance by=5s now=t+40s
+tick=12 apply endpoint.rotationOut[source] pod=svc-a-engine-6-default-0 now=t+40s
+tick=12 apply endpoint.rotationOut[source] pod=svc-a-engine-7-default-0 now=t+40s
+tick=12 apply endpoint.rotationOut[source] pod=svc-a-engine-8-default-0 now=t+40s
+tick=12 apply endpoint.rotationOut[source] pod=svc-a-engine-9-default-0 now=t+40s
+tick=12 apply endpoint.rotationOut[source] pod=svc-a-engine-10-default-0 now=t+40s
+tick=12 apply endpoint.rotationOut[source] pod=svc-a-engine-11-default-0 now=t+40s
+tick=12 row=6 write no-op precondition=no-change
+tick=12 pod delete name=svc-a-engine-6-default-0 grace=default
+tick=12 row=7 write no-op precondition=no-change
+tick=12 pod delete name=svc-a-engine-7-default-0 grace=default
+tick=12 row=8 write no-op precondition=no-change
+tick=12 pod delete name=svc-a-engine-8-default-0 grace=default
+tick=12 row=9 write no-op precondition=no-change
+tick=12 pod delete name=svc-a-engine-9-default-0 grace=default
+tick=12 row=10 write no-op precondition=no-change
+tick=12 pod delete name=svc-a-engine-10-default-0 grace=default
+tick=12 row=11 write no-op precondition=no-change
+tick=12 pod delete name=svc-a-engine-11-default-0 grace=default
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note the old pods of Instances 6 to 11 are gone and their version 2 pods are created; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=13 apply clock.advance by=5s now=t+45s
+tick=13 apply pod.deleted[source] pod=svc-a-engine-6-default-0 now=t+45s
+tick=13 apply pod.deleted[source] pod=svc-a-engine-7-default-0 now=t+45s
+tick=13 apply pod.deleted[source] pod=svc-a-engine-8-default-0 now=t+45s
+tick=13 apply pod.deleted[source] pod=svc-a-engine-9-default-0 now=t+45s
+tick=13 apply pod.deleted[source] pod=svc-a-engine-10-default-0 now=t+45s
+tick=13 apply pod.deleted[source] pod=svc-a-engine-11-default-0 now=t+45s
+tick=13 row=6 write no-op precondition=no-change
+tick=13 pod create name=svc-a-engine-6-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=13 row=7 write no-op precondition=no-change
+tick=13 pod create name=svc-a-engine-7-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=13 row=8 write no-op precondition=no-change
+tick=13 pod create name=svc-a-engine-8-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=13 row=9 write no-op precondition=no-change
+tick=13 pod create name=svc-a-engine-9-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=13 row=10 write no-op precondition=no-change
+tick=13 pod create name=svc-a-engine-10-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=13 row=11 write no-op precondition=no-change
+tick=13 pod create name=svc-a-engine-11-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note the version 2 pods of Instances 6 to 11 report Ready and enter rotation, so Instances 6 to 11 promote onto version 2; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=14 apply clock.advance by=5s now=t+50s
+tick=14 apply pod.ready[source] pod=svc-a-engine-6-default-0 now=t+50s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-6-default-0 now=t+50s
+tick=14 apply pod.ready[source] pod=svc-a-engine-7-default-0 now=t+50s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-7-default-0 now=t+50s
+tick=14 apply pod.ready[source] pod=svc-a-engine-8-default-0 now=t+50s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-8-default-0 now=t+50s
+tick=14 apply pod.ready[source] pod=svc-a-engine-9-default-0 now=t+50s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-9-default-0 now=t+50s
+tick=14 apply pod.ready[source] pod=svc-a-engine-10-default-0 now=t+50s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-10-default-0 now=t+50s
+tick=14 apply pod.ready[source] pod=svc-a-engine-11-default-0 now=t+50s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-11-default-0 now=t+50s
+tick=14 row=6 write no-op precondition=no-change
+tick=14 pod status-patch name=svc-a-engine-6-default-0 serving=absent→True
+tick=14 row=6 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+50s op=nil precondition=ok
+tick=14 event Normal RecreateUpdateCompleted OMENative component=engine instance=6 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=14 row=7 write no-op precondition=no-change
+tick=14 pod status-patch name=svc-a-engine-7-default-0 serving=absent→True
+tick=14 row=7 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+50s op=nil precondition=ok
+tick=14 event Normal RecreateUpdateCompleted OMENative component=engine instance=7 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=14 row=8 write no-op precondition=no-change
+tick=14 pod status-patch name=svc-a-engine-8-default-0 serving=absent→True
+tick=14 row=8 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+50s op=nil precondition=ok
+tick=14 event Normal RecreateUpdateCompleted OMENative component=engine instance=8 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=14 row=9 write no-op precondition=no-change
+tick=14 pod status-patch name=svc-a-engine-9-default-0 serving=absent→True
+tick=14 row=9 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+50s op=nil precondition=ok
+tick=14 event Normal RecreateUpdateCompleted OMENative component=engine instance=9 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=14 row=10 write no-op precondition=no-change
+tick=14 pod status-patch name=svc-a-engine-10-default-0 serving=absent→True
+tick=14 row=10 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+50s op=nil precondition=ok
+tick=14 event Normal RecreateUpdateCompleted OMENative component=engine instance=10 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=14 row=11 write no-op precondition=no-change
+tick=14 pod status-patch name=svc-a-engine-11-default-0 serving=absent→True
+tick=14 row=11 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+50s op=nil precondition=ok
+tick=14 event Normal RecreateUpdateCompleted OMENative component=engine instance=11 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=14 hold cleared
+tick=14 pass result=after:3s
+tick=15 note the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=15 apply clock.advance by=5s now=t+55s
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 hold gate=Budget target=svc-a-engine-6f8b1e6c reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=15 pass result=after:3s
+tick=16 note The replica starts updates on instances 12, 13, 14, 15, 16 and 17.
+tick=16 apply clock.advance by=5s now=t+1m0s
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=16 row=12 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#13{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=16 event Normal RecreateUpdateStarted OMENative component=engine instance=12 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=16 pod status-patch name=svc-a-engine-12-default-0 serving=True→False
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=allow
+tick=16 row=13 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#14{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=16 event Normal RecreateUpdateStarted OMENative component=engine instance=13 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=16 pod status-patch name=svc-a-engine-13-default-0 serving=True→False
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=2 verdict=allow
+tick=16 row=14 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#15{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=16 event Normal RecreateUpdateStarted OMENative component=engine instance=14 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=16 pod status-patch name=svc-a-engine-14-default-0 serving=True→False
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=allow
+tick=16 row=15 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#16{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=16 event Normal RecreateUpdateStarted OMENative component=engine instance=15 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=16 pod status-patch name=svc-a-engine-15-default-0 serving=True→False
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=4 verdict=allow
+tick=16 row=16 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#17{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=16 event Normal RecreateUpdateStarted OMENative component=engine instance=16 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=16 pod status-patch name=svc-a-engine-16-default-0 serving=True→False
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=5 verdict=allow
+tick=16 row=17 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#18{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=16 event Normal RecreateUpdateStarted OMENative component=engine instance=17 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=16 pod status-patch name=svc-a-engine-17-default-0 serving=True→False
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=16 gate consult strategy=RecreatePod surge=0 unavail=6 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 0, in-flight 6, would become 7)
+tick=16 hold cleared
+tick=16 pass result=after:5s
+tick=17 note No new update starts.
+tick=17 row=12 write no-op precondition=no-change
+tick=17 row=13 write no-op precondition=no-change
+tick=17 row=14 write no-op precondition=no-change
+tick=17 row=15 write no-op precondition=no-change
+tick=17 row=16 write no-op precondition=no-change
+tick=17 row=17 write no-op precondition=no-change
+tick=17 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 12 not serving (an update attempt in flight takes its pods out of rotation); Instance 13 not serving (an update attempt in flight takes its pods out of rotation); Instance 14 not serving (an update attempt in flight takes its pods out of rotation); Instance 15 not serving (an update attempt in flight takes its pods out of rotation); Instance 16 not serving (an update attempt in flight takes its pods out of rotation); Instance 17 not serving (an update attempt in flight takes its pods out of rotation)
+tick=17 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 12 not serving (an update attempt in flight takes its pods out of rotation); Instance 13 not serving (an update attempt in flight takes its pods out of rotation); Instance 14 not serving (an update attempt in flight takes its pods out of rotation); Instance 15 not serving (an update attempt in flight takes its pods out of rotation); Instance 16 not serving (an update attempt in flight takes its pods out of rotation); Instance 17 not serving (an update attempt in flight takes its pods out of rotation)
+tick=17 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 12 not serving (an update attempt in flight takes its pods out of rotation); Instance 13 not serving (an update attempt in flight takes its pods out of rotation); Instance 14 not serving (an update attempt in flight takes its pods out of rotation); Instance 15 not serving (an update attempt in flight takes its pods out of rotation); Instance 16 not serving (an update attempt in flight takes its pods out of rotation); Instance 17 not serving (an update attempt in flight takes its pods out of rotation)
+tick=17 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 12 not serving (an update attempt in flight takes its pods out of rotation); Instance 13 not serving (an update attempt in flight takes its pods out of rotation); Instance 14 not serving (an update attempt in flight takes its pods out of rotation); Instance 15 not serving (an update attempt in flight takes its pods out of rotation); Instance 16 not serving (an update attempt in flight takes its pods out of rotation); Instance 17 not serving (an update attempt in flight takes its pods out of rotation)
+tick=17 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 12 not serving (an update attempt in flight takes its pods out of rotation); Instance 13 not serving (an update attempt in flight takes its pods out of rotation); Instance 14 not serving (an update attempt in flight takes its pods out of rotation); Instance 15 not serving (an update attempt in flight takes its pods out of rotation); Instance 16 not serving (an update attempt in flight takes its pods out of rotation); Instance 17 not serving (an update attempt in flight takes its pods out of rotation)
+tick=17 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7); Instance 12 not serving (an update attempt in flight takes its pods out of rotation); Instance 13 not serving (an update attempt in flight takes its pods out of rotation); Instance 14 not serving (an update attempt in flight takes its pods out of rotation); Instance 15 not serving (an update attempt in flight takes its pods out of rotation); Instance 16 not serving (an update attempt in flight takes its pods out of rotation); Instance 17 not serving (an update attempt in flight takes its pods out of rotation)
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note No new update starts.
+tick=18 row=12 write no-op precondition=no-change
+tick=18 row=13 write no-op precondition=no-change
+tick=18 row=14 write no-op precondition=no-change
+tick=18 row=15 write no-op precondition=no-change
+tick=18 row=16 write no-op precondition=no-change
+tick=18 row=17 write no-op precondition=no-change
+tick=18 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=18 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=18 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=18 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=18 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=18 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=18 hold cleared
+tick=18 pass result=after:5s
+tick=19 note the old pods of Instances 12 to 17 are out of the routed Service, so the engine deletes them; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=19 apply clock.advance by=5s now=t+1m5s
+tick=19 apply endpoint.rotationOut[source] pod=svc-a-engine-12-default-0 now=t+1m5s
+tick=19 apply endpoint.rotationOut[source] pod=svc-a-engine-13-default-0 now=t+1m5s
+tick=19 apply endpoint.rotationOut[source] pod=svc-a-engine-14-default-0 now=t+1m5s
+tick=19 apply endpoint.rotationOut[source] pod=svc-a-engine-15-default-0 now=t+1m5s
+tick=19 apply endpoint.rotationOut[source] pod=svc-a-engine-16-default-0 now=t+1m5s
+tick=19 apply endpoint.rotationOut[source] pod=svc-a-engine-17-default-0 now=t+1m5s
+tick=19 row=12 write no-op precondition=no-change
+tick=19 pod delete name=svc-a-engine-12-default-0 grace=default
+tick=19 row=13 write no-op precondition=no-change
+tick=19 pod delete name=svc-a-engine-13-default-0 grace=default
+tick=19 row=14 write no-op precondition=no-change
+tick=19 pod delete name=svc-a-engine-14-default-0 grace=default
+tick=19 row=15 write no-op precondition=no-change
+tick=19 pod delete name=svc-a-engine-15-default-0 grace=default
+tick=19 row=16 write no-op precondition=no-change
+tick=19 pod delete name=svc-a-engine-16-default-0 grace=default
+tick=19 row=17 write no-op precondition=no-change
+tick=19 pod delete name=svc-a-engine-17-default-0 grace=default
+tick=19 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=19 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=19 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=19 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=19 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=19 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=19 hold cleared
+tick=19 pass result=after:5s
+tick=20 note the old pods of Instances 12 to 17 are gone and their version 2 pods are created; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=20 apply clock.advance by=5s now=t+1m10s
+tick=20 apply pod.deleted[source] pod=svc-a-engine-12-default-0 now=t+1m10s
+tick=20 apply pod.deleted[source] pod=svc-a-engine-13-default-0 now=t+1m10s
+tick=20 apply pod.deleted[source] pod=svc-a-engine-14-default-0 now=t+1m10s
+tick=20 apply pod.deleted[source] pod=svc-a-engine-15-default-0 now=t+1m10s
+tick=20 apply pod.deleted[source] pod=svc-a-engine-16-default-0 now=t+1m10s
+tick=20 apply pod.deleted[source] pod=svc-a-engine-17-default-0 now=t+1m10s
+tick=20 row=12 write no-op precondition=no-change
+tick=20 pod create name=svc-a-engine-12-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=20 row=13 write no-op precondition=no-change
+tick=20 pod create name=svc-a-engine-13-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=20 row=14 write no-op precondition=no-change
+tick=20 pod create name=svc-a-engine-14-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=20 row=15 write no-op precondition=no-change
+tick=20 pod create name=svc-a-engine-15-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=20 row=16 write no-op precondition=no-change
+tick=20 pod create name=svc-a-engine-16-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=20 row=17 write no-op precondition=no-change
+tick=20 pod create name=svc-a-engine-17-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=20 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=20 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=20 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=20 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=20 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=20 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=20 hold cleared
+tick=20 pass result=after:5s
+tick=21 note the version 2 pods of Instances 12 to 17 report Ready and enter rotation, so Instances 12 to 17 promote onto version 2; the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=21 apply clock.advance by=5s now=t+1m15s
+tick=21 apply pod.ready[source] pod=svc-a-engine-12-default-0 now=t+1m15s
+tick=21 apply endpoint.rotationIn[source] pod=svc-a-engine-12-default-0 now=t+1m15s
+tick=21 apply pod.ready[source] pod=svc-a-engine-13-default-0 now=t+1m15s
+tick=21 apply endpoint.rotationIn[source] pod=svc-a-engine-13-default-0 now=t+1m15s
+tick=21 apply pod.ready[source] pod=svc-a-engine-14-default-0 now=t+1m15s
+tick=21 apply endpoint.rotationIn[source] pod=svc-a-engine-14-default-0 now=t+1m15s
+tick=21 apply pod.ready[source] pod=svc-a-engine-15-default-0 now=t+1m15s
+tick=21 apply endpoint.rotationIn[source] pod=svc-a-engine-15-default-0 now=t+1m15s
+tick=21 apply pod.ready[source] pod=svc-a-engine-16-default-0 now=t+1m15s
+tick=21 apply endpoint.rotationIn[source] pod=svc-a-engine-16-default-0 now=t+1m15s
+tick=21 apply pod.ready[source] pod=svc-a-engine-17-default-0 now=t+1m15s
+tick=21 apply endpoint.rotationIn[source] pod=svc-a-engine-17-default-0 now=t+1m15s
+tick=21 row=12 write no-op precondition=no-change
+tick=21 pod status-patch name=svc-a-engine-12-default-0 serving=absent→True
+tick=21 row=12 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m15s op=nil precondition=ok
+tick=21 event Normal RecreateUpdateCompleted OMENative component=engine instance=12 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=21 row=13 write no-op precondition=no-change
+tick=21 pod status-patch name=svc-a-engine-13-default-0 serving=absent→True
+tick=21 row=13 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m15s op=nil precondition=ok
+tick=21 event Normal RecreateUpdateCompleted OMENative component=engine instance=13 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=21 row=14 write no-op precondition=no-change
+tick=21 pod status-patch name=svc-a-engine-14-default-0 serving=absent→True
+tick=21 row=14 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m15s op=nil precondition=ok
+tick=21 event Normal RecreateUpdateCompleted OMENative component=engine instance=14 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=21 row=15 write no-op precondition=no-change
+tick=21 pod status-patch name=svc-a-engine-15-default-0 serving=absent→True
+tick=21 row=15 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m15s op=nil precondition=ok
+tick=21 event Normal RecreateUpdateCompleted OMENative component=engine instance=15 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=21 row=16 write no-op precondition=no-change
+tick=21 pod status-patch name=svc-a-engine-16-default-0 serving=absent→True
+tick=21 row=16 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m15s op=nil precondition=ok
+tick=21 event Normal RecreateUpdateCompleted OMENative component=engine instance=16 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=21 row=17 write no-op precondition=no-change
+tick=21 pod status-patch name=svc-a-engine-17-default-0 serving=absent→True
+tick=21 row=17 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m15s op=nil precondition=ok
+tick=21 event Normal RecreateUpdateCompleted OMENative component=engine instance=17 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=21 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=21 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=21 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=21 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=21 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=21 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=21 hold cleared
+tick=21 pass result=after:3s
+tick=22 note the group's unavailability gate still counts the Instances just back against the fill until the pass after their pods serve in rotation again, so it holds the next start for a pass
+tick=22 apply clock.advance by=5s now=t+1m20s
+tick=22 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=22 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=22 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=22 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=22 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=22 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=22 hold gate=Budget target=svc-a-engine-6f8b1e6c reason=unavailable budget 6 exhausted (current 6, in-flight 0, would become 7)
+tick=22 pass result=after:3s
+tick=23 note The replica starts updates on instances 18, 19, 20, 21, 22 and 23.
+tick=23 apply clock.advance by=5s now=t+1m25s
+tick=23 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=23 row=18 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#19{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m25s lastProgressAt=t+1m25s deadline=t+31m25s} precondition=ok
+tick=23 event Normal RecreateUpdateStarted OMENative component=engine instance=18 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=23 pod status-patch name=svc-a-engine-18-default-0 serving=True→False
+tick=23 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=allow
+tick=23 row=19 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#20{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m25s lastProgressAt=t+1m25s deadline=t+31m25s} precondition=ok
+tick=23 event Normal RecreateUpdateStarted OMENative component=engine instance=19 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=23 pod status-patch name=svc-a-engine-19-default-0 serving=True→False
+tick=23 gate consult strategy=RecreatePod surge=0 unavail=2 verdict=allow
+tick=23 row=20 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#21{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m25s lastProgressAt=t+1m25s deadline=t+31m25s} precondition=ok
+tick=23 event Normal RecreateUpdateStarted OMENative component=engine instance=20 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=23 pod status-patch name=svc-a-engine-20-default-0 serving=True→False
+tick=23 gate consult strategy=RecreatePod surge=0 unavail=3 verdict=allow
+tick=23 row=21 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#22{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m25s lastProgressAt=t+1m25s deadline=t+31m25s} precondition=ok
+tick=23 event Normal RecreateUpdateStarted OMENative component=engine instance=21 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=23 pod status-patch name=svc-a-engine-21-default-0 serving=True→False
+tick=23 gate consult strategy=RecreatePod surge=0 unavail=4 verdict=allow
+tick=23 row=22 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#23{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m25s lastProgressAt=t+1m25s deadline=t+31m25s} precondition=ok
+tick=23 event Normal RecreateUpdateStarted OMENative component=engine instance=22 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=23 pod status-patch name=svc-a-engine-22-default-0 serving=True→False
+tick=23 gate consult strategy=RecreatePod surge=0 unavail=5 verdict=allow
+tick=23 row=23 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#24{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m25s lastProgressAt=t+1m25s deadline=t+31m25s} precondition=ok
+tick=23 event Normal RecreateUpdateStarted OMENative component=engine instance=23 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=23 pod status-patch name=svc-a-engine-23-default-0 serving=True→False
+tick=23 hold cleared
+tick=23 pass result=after:5s
+tick=24 note No new update starts.
+tick=24 row=18 write no-op precondition=no-change
+tick=24 row=19 write no-op precondition=no-change
+tick=24 row=20 write no-op precondition=no-change
+tick=24 row=21 write no-op precondition=no-change
+tick=24 row=22 write no-op precondition=no-change
+tick=24 row=23 write no-op precondition=no-change
+tick=24 hold cleared
+tick=24 pass result=after:5s
+tick=25 note No new update starts.
+tick=25 row=18 write no-op precondition=no-change
+tick=25 row=19 write no-op precondition=no-change
+tick=25 row=20 write no-op precondition=no-change
+tick=25 row=21 write no-op precondition=no-change
+tick=25 row=22 write no-op precondition=no-change
+tick=25 row=23 write no-op precondition=no-change
+tick=25 hold cleared
+tick=25 pass result=after:5s
+tick=26 note the old pods of Instances 18 to 23 are out of the routed Service, so the engine deletes them
+tick=26 apply clock.advance by=5s now=t+1m30s
+tick=26 apply endpoint.rotationOut[source] pod=svc-a-engine-18-default-0 now=t+1m30s
+tick=26 apply endpoint.rotationOut[source] pod=svc-a-engine-19-default-0 now=t+1m30s
+tick=26 apply endpoint.rotationOut[source] pod=svc-a-engine-20-default-0 now=t+1m30s
+tick=26 apply endpoint.rotationOut[source] pod=svc-a-engine-21-default-0 now=t+1m30s
+tick=26 apply endpoint.rotationOut[source] pod=svc-a-engine-22-default-0 now=t+1m30s
+tick=26 apply endpoint.rotationOut[source] pod=svc-a-engine-23-default-0 now=t+1m30s
+tick=26 row=18 write no-op precondition=no-change
+tick=26 pod delete name=svc-a-engine-18-default-0 grace=default
+tick=26 row=19 write no-op precondition=no-change
+tick=26 pod delete name=svc-a-engine-19-default-0 grace=default
+tick=26 row=20 write no-op precondition=no-change
+tick=26 pod delete name=svc-a-engine-20-default-0 grace=default
+tick=26 row=21 write no-op precondition=no-change
+tick=26 pod delete name=svc-a-engine-21-default-0 grace=default
+tick=26 row=22 write no-op precondition=no-change
+tick=26 pod delete name=svc-a-engine-22-default-0 grace=default
+tick=26 row=23 write no-op precondition=no-change
+tick=26 pod delete name=svc-a-engine-23-default-0 grace=default
+tick=26 hold cleared
+tick=26 pass result=after:5s
+tick=27 note the old pods of Instances 18 to 23 are gone and their version 2 pods are created
+tick=27 apply clock.advance by=5s now=t+1m35s
+tick=27 apply pod.deleted[source] pod=svc-a-engine-18-default-0 now=t+1m35s
+tick=27 apply pod.deleted[source] pod=svc-a-engine-19-default-0 now=t+1m35s
+tick=27 apply pod.deleted[source] pod=svc-a-engine-20-default-0 now=t+1m35s
+tick=27 apply pod.deleted[source] pod=svc-a-engine-21-default-0 now=t+1m35s
+tick=27 apply pod.deleted[source] pod=svc-a-engine-22-default-0 now=t+1m35s
+tick=27 apply pod.deleted[source] pod=svc-a-engine-23-default-0 now=t+1m35s
+tick=27 row=18 write no-op precondition=no-change
+tick=27 pod create name=svc-a-engine-18-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=27 row=19 write no-op precondition=no-change
+tick=27 pod create name=svc-a-engine-19-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=27 row=20 write no-op precondition=no-change
+tick=27 pod create name=svc-a-engine-20-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=27 row=21 write no-op precondition=no-change
+tick=27 pod create name=svc-a-engine-21-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=27 row=22 write no-op precondition=no-change
+tick=27 pod create name=svc-a-engine-22-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=27 row=23 write no-op precondition=no-change
+tick=27 pod create name=svc-a-engine-23-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=27 hold cleared
+tick=27 pass result=after:5s
+tick=28 note the version 2 pods of Instances 18 to 23 report Ready and enter rotation, so Instances 18 to 23 promote onto version 2
+tick=28 apply clock.advance by=5s now=t+1m40s
+tick=28 apply pod.ready[source] pod=svc-a-engine-18-default-0 now=t+1m40s
+tick=28 apply endpoint.rotationIn[source] pod=svc-a-engine-18-default-0 now=t+1m40s
+tick=28 apply pod.ready[source] pod=svc-a-engine-19-default-0 now=t+1m40s
+tick=28 apply endpoint.rotationIn[source] pod=svc-a-engine-19-default-0 now=t+1m40s
+tick=28 apply pod.ready[source] pod=svc-a-engine-20-default-0 now=t+1m40s
+tick=28 apply endpoint.rotationIn[source] pod=svc-a-engine-20-default-0 now=t+1m40s
+tick=28 apply pod.ready[source] pod=svc-a-engine-21-default-0 now=t+1m40s
+tick=28 apply endpoint.rotationIn[source] pod=svc-a-engine-21-default-0 now=t+1m40s
+tick=28 apply pod.ready[source] pod=svc-a-engine-22-default-0 now=t+1m40s
+tick=28 apply endpoint.rotationIn[source] pod=svc-a-engine-22-default-0 now=t+1m40s
+tick=28 apply pod.ready[source] pod=svc-a-engine-23-default-0 now=t+1m40s
+tick=28 apply endpoint.rotationIn[source] pod=svc-a-engine-23-default-0 now=t+1m40s
+tick=28 row=18 write no-op precondition=no-change
+tick=28 pod status-patch name=svc-a-engine-18-default-0 serving=absent→True
+tick=28 row=18 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m40s op=nil precondition=ok
+tick=28 event Normal RecreateUpdateCompleted OMENative component=engine instance=18 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=28 row=19 write no-op precondition=no-change
+tick=28 pod status-patch name=svc-a-engine-19-default-0 serving=absent→True
+tick=28 row=19 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m40s op=nil precondition=ok
+tick=28 event Normal RecreateUpdateCompleted OMENative component=engine instance=19 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=28 row=20 write no-op precondition=no-change
+tick=28 pod status-patch name=svc-a-engine-20-default-0 serving=absent→True
+tick=28 row=20 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m40s op=nil precondition=ok
+tick=28 event Normal RecreateUpdateCompleted OMENative component=engine instance=20 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=28 row=21 write no-op precondition=no-change
+tick=28 pod status-patch name=svc-a-engine-21-default-0 serving=absent→True
+tick=28 row=21 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m40s op=nil precondition=ok
+tick=28 event Normal RecreateUpdateCompleted OMENative component=engine instance=21 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=28 row=22 write no-op precondition=no-change
+tick=28 pod status-patch name=svc-a-engine-22-default-0 serving=absent→True
+tick=28 row=22 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m40s op=nil precondition=ok
+tick=28 event Normal RecreateUpdateCompleted OMENative component=engine instance=22 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=28 row=23 write no-op precondition=no-change
+tick=28 pod status-patch name=svc-a-engine-23-default-0 serving=absent→True
+tick=28 row=23 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m40s op=nil precondition=ok
+tick=28 event Normal RecreateUpdateCompleted OMENative component=engine instance=23 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=28 hold cleared
+tick=28 pass result=requeue
+tick=29 note a quiet pass; every Instance serves version 2 and nothing is held
+tick=29 apply clock.advance by=5s now=t+1m45s
+tick=29 hold cleared
+tick=29 row=0 write no-op precondition=no-change
+tick=29 row=1 write no-op precondition=no-change
+tick=29 row=2 write no-op precondition=no-change
+tick=29 row=3 write no-op precondition=no-change
+tick=29 row=4 write no-op precondition=no-change
+tick=29 row=5 write no-op precondition=no-change
+tick=29 row=6 write no-op precondition=no-change
+tick=29 row=7 write no-op precondition=no-change
+tick=29 row=8 write no-op precondition=no-change
+tick=29 row=9 write no-op precondition=no-change
+tick=29 row=10 write no-op precondition=no-change
+tick=29 row=11 write no-op precondition=no-change
+tick=29 row=12 write no-op precondition=no-change
+tick=29 row=13 write no-op precondition=no-change
+tick=29 row=14 write no-op precondition=no-change
+tick=29 row=15 write no-op precondition=no-change
+tick=29 row=16 write no-op precondition=no-change
+tick=29 row=17 write no-op precondition=no-change
+tick=29 row=18 write no-op precondition=no-change
+tick=29 row=19 write no-op precondition=no-change
+tick=29 row=20 write no-op precondition=no-change
+tick=29 row=21 write no-op precondition=no-change
+tick=29 row=22 write no-op precondition=no-change
+tick=29 row=23 write no-op precondition=no-change
+tick=29 pass result=none

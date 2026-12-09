@@ -1,0 +1,207 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=0 publish component=decoder current=svc-a-decoder-32fc6bb7 update=svc-a-decoder-32fc6bb7 observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@32fc6bb7 1:Ready@32fc6bb7]
+tick=0 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@0fe9d3c2 1:Ready@0fe9d3c2]
+tick=1 note A settled service: 2 prefill gangs, 2 decode gangs and 2 routers serve version 1 and nothing rolls.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 pass cache=live generation=1
+tick=1 event Normal ConsiderCoordinationGroup InferenceService has 3 OMENative Components ([engine decoder router]) but no spec.rollout.coordination block declared; consider adding a coord group to define rollout behavior across them
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-decoder-rev-32fc6bb7 stage=coordination
+tick=1 service create name=svc-a-decoder-rev-32fc6bb7-headless stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2 stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=1 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note Version 2 is pushed on the prefill side alone: its pods never report Ready. The decode gangs and the routers are not pushed. The pass carries the new template to the prefill replica.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+2m5s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=2 pass cache=live generation=2
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 ir patch name=svc-a-decoder stage=project parentGen=1→2
+tick=2 ir patch name=svc-a-router stage=project parentGen=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=2 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=2 flush which=final result=written statusWrites=1 run=same groups=none
+tick=2 pass result=none
+tick=3 note Under SurgeThenDrain the prefill side builds the replacement of gang 0 as a row of its own at index 2. Both old gangs keep serving version 1.
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 replacement=2 now=t+2m10s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Creating@nil]
+tick=3 pass cache=live generation=2
+tick=3 service create name=svc-a-engine-rev-46e64ada stage=coordination
+tick=3 service create name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=3 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note The replacement gang does not come up: the pods run and never report Ready. Both old gangs keep serving version 1.
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 pass cache=live generation=2
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=4 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note The attempt reaches the Instance ready timeout of 90 seconds. Gang 0 and its replacement row read Failed with the reason DeadlineExceeded, and no retry record is written yet. Gang 0 still serves version 1.
+tick=5 apply clock.advance by=1m21s now=t+3m36s
+tick=5 apply member.failed component=engine index=0 phase=Failed reason=DeadlineExceeded unrecorded now=t+3m36s
+tick=5 apply member.failed component=engine index=2 phase=Failed reason=DeadlineExceeded unrecorded now=t+3m36s
+tick=5 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Failed@f332566b 1:Ready@f332566b 2:Failed@nil]
+tick=5 pass cache=live generation=2
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=5 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none
+tick=6 note The failed replacement gang is being torn down. Both old gangs keep serving version 1.
+tick=6 apply clock.advance by=5s now=t+3m41s
+tick=6 pass cache=live generation=2
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=6 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none
+tick=7 note The replacement gang is gone, so the prefill side gives the surge up. Gang 0 reads Ready on version 1 again, and the retry record counts one failed attempt and waits out its backoff.
+tick=7 apply clock.advance by=5s now=t+3m46s
+tick=7 apply member.surgeFailed component=engine index=0 revision=registry.example.com/runtime:v2 replacement=2 reason=DeadlineExceeded now=t+3m46s
+tick=7 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=7 pass cache=live generation=2
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=7 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=7 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none
+tick=8 note A quiet pass under the retry record: nothing starts.
+tick=8 apply clock.advance by=5s now=t+3m51s
+tick=8 pass cache=live generation=2
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=8 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=8 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=8 flush which=final result=short-circuit
+tick=8 pass result=none
+tick=9 note The operator switches the prefill side's update strategy from SurgeThenDrain to RecreatePod while the push waits in its backoff. The pass writes the new strategy on the prefill replica and on no other.
+tick=9 apply clock.advance by=5s now=t+3m56s
+tick=9 apply spec.strategy component=engine strategy=SurgeThenDrain→RecreatePod generation=3 now=t+3m56s
+tick=9 pass cache=live generation=3
+tick=9 ir patch name=svc-a-engine stage=project strategy=SurgeThenDrain→RecreatePod parentGen=2→3 generation=2→3
+tick=9 ir patch name=svc-a-decoder stage=project parentGen=2→3
+tick=9 ir patch name=svc-a-router stage=project parentGen=2→3
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=9 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=9 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=9 flush which=final result=short-circuit
+tick=9 pass result=none
+tick=10 note The roll stays held under RecreatePod: the retry record still names version 2 and nothing starts.
+tick=10 apply clock.advance by=5s now=t+4m1s
+tick=10 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=3 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=10 pass cache=live generation=3
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=10 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=10 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=10 flush which=final result=short-circuit
+tick=10 pass result=none
+tick=11 note The fix, version 3, is pushed on the prefill side 10 seconds after the switch. The pass carries the new template to the prefill replica, and the retry record of version 2 is gone with its target.
+tick=11 apply clock.advance by=5s now=t+4m6s
+tick=11 apply spec.revision[new] component=engine image=registry.example.com/runtime:v3 generation=4 now=t+4m6s
+tick=11 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=3 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=11 pass cache=live generation=4
+tick=11 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v2→registry.example.com/runtime:v3 parentGen=3→4 generation=3→4
+tick=11 ir patch name=svc-a-decoder stage=project parentGen=3→4
+tick=11 ir patch name=svc-a-router stage=project parentGen=3→4
+tick=11 service delete name=svc-a-engine-rev-46e64ada stage=coordination
+tick=11 service delete name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=11 coordination conditions RolloutCoordinationReady=absent
+tick=11 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=11 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=11 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=11 flush which=final result=short-circuit
+tick=11 pass result=none
+tick=12 note Under RecreatePod gang 0 leaves service, is deleted and is rebuilt on version 3. Gang 1 serves version 1 alone.
+tick=12 apply clock.advance by=5s now=t+4m11s
+tick=12 apply member.capacityLost[oldRevision] component=engine instance=0 revision=registry.example.com/runtime:v1 pods=1 gone now=t+4m11s
+tick=12 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 ordinal=0 now=t+4m11s
+tick=12 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=4 replicas=2 ready=1 serving=1 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b]
+tick=12 pass cache=live generation=4
+tick=12 service create name=svc-a-engine-rev-e65039dd stage=coordination
+tick=12 service create name=svc-a-engine-rev-e65039dd-headless stage=coordination
+tick=12 coordination conditions RolloutCoordinationReady=absent
+tick=12 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=12 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=12 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=12 flush which=final result=short-circuit
+tick=12 pass result=none
+tick=13 note The rebuilt gang 0 reports Ready and serves version 3.
+tick=13 apply clock.advance by=10s now=t+4m21s
+tick=13 apply member.readyOnTarget component=engine pods=1 now=t+4m21s
+tick=13 apply member.oldPodsGone component=engine instance=0 removed=0 now=t+4m21s
+tick=13 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=4 replicas=2 ready=2 serving=2 updated=1 updatedReady=1 rows=[0:Ready@e65039dd 1:Ready@f332566b]
+tick=13 pass cache=live generation=4
+tick=13 coordination conditions RolloutCoordinationReady=absent
+tick=13 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=13 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=13 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=13 flush which=final result=written statusWrites=1 run=same groups=none
+tick=13 pass result=none
+tick=14 note Gang 1 leaves service, is deleted and is rebuilt on version 3. Gang 0 serves version 3 alone.
+tick=14 apply clock.advance by=5s now=t+4m26s
+tick=14 apply member.capacityLost[oldRevision] component=engine instance=1 revision=registry.example.com/runtime:v1 pods=1 gone now=t+4m26s
+tick=14 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v3 ordinal=0 now=t+4m26s
+tick=14 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=4 replicas=2 ready=1 serving=1 updated=1 updatedReady=1 rows=[0:Ready@e65039dd 1:Updating@f332566b]
+tick=14 pass cache=live generation=4
+tick=14 service delete name=svc-a-engine-rev-f332566b stage=coordination
+tick=14 service delete name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=14 coordination conditions RolloutCoordinationReady=absent
+tick=14 revisions component=engine ready=e65039dd latest=f332566b previous=nil phase=nil
+tick=14 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=14 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=14 flush which=final result=written statusWrites=1 run=same groups=none
+tick=14 pass result=none
+tick=15 note The rebuilt gang 1 reports Ready and serves version 3.
+tick=15 apply clock.advance by=15s now=t+4m41s
+tick=15 apply member.readyOnTarget component=engine pods=1 now=t+4m41s
+tick=15 apply member.oldPodsGone component=engine instance=1 removed=0 now=t+4m41s
+tick=15 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-e65039dd observedGeneration=4 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@e65039dd 1:Ready@e65039dd]
+tick=15 pass cache=live generation=4
+tick=15 coordination conditions RolloutCoordinationReady=absent
+tick=15 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=15 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=15 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=15 flush which=final result=written statusWrites=1 run=same groups=none
+tick=15 pass result=none
+tick=16 note The prefill replica promotes version 3. Nothing of version 2 is left and nothing is held.
+tick=16 apply clock.advance by=5s now=t+4m46s
+tick=16 apply member.converged component=engine revision=registry.example.com/runtime:v3 now=t+4m46s
+tick=16 publish component=engine current=svc-a-engine-e65039dd update=svc-a-engine-e65039dd observedGeneration=4 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@e65039dd 1:Ready@e65039dd]
+tick=16 pass cache=live generation=4
+tick=16 coordination conditions RolloutCoordinationReady=absent
+tick=16 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=16 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=16 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=16 flush which=final result=short-circuit
+tick=16 pass result=none
+tick=17 note A quiet pass: both gangs serve version 3. The decode gangs and the routers hold the pods they started with.
+tick=17 apply clock.advance by=5s now=t+4m51s
+tick=17 pass cache=live generation=4
+tick=17 coordination conditions RolloutCoordinationReady=absent
+tick=17 revisions component=engine ready=e65039dd latest=e65039dd previous=f332566b phase=nil
+tick=17 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=17 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=17 flush which=final result=short-circuit
+tick=17 pass result=none

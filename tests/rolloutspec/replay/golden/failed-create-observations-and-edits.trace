@@ -1,0 +1,66 @@
+tick=1 note the index is planned and no row exists, so the Create pass opens the attempt
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the pod is bound and never starts
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+0s
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the Create runs out its deadline with nothing to blame on the workload, so the attempt is ended, the row reads Failed with no operation and the revision's block enters backoff
+tick=3 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 retryblock target=svc-a-engine-882059bb persist nil→{state=Backoff attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}
+tick=3 row=0 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=3 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=3 pass result=after:5s
+tick=4 note the never-run pod's serving gate flips on, which promotes nothing on a Failed row
+tick=4 apply pod.servingOn[source] pod=svc-a-engine-0-default-0 now=t+30m1s
+tick=4 hold gate=RetryBlock target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=4 pass result=after:5s
+tick=5 note the serving gate flips off again and nothing changes
+tick=5 apply pod.servingOff[source] pod=svc-a-engine-0-default-0 now=t+30m1s
+tick=5 hold gate=RetryBlock target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=5 pass result=after:5s
+tick=6 note the queue label on the pod template changes, which mints no revision and writes nothing on the row
+tick=6 apply spec.annotationOnly labels=[kueue.x-k8s.io/queue-name:queue-b] generation=1 now=t+30m1s
+tick=6 hold gate=RetryBlock target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=6 pass result=after:5s
+tick=7 note the operator sets the pause mode to Freeze; a Failed row with no operation has nothing to hold
+tick=7 apply spec.pauseFreeze paused=true freeze=true generation=2 now=t+30m1s
+tick=7 pass result=none
+tick=8 note the Freeze pause is cleared and nothing changes
+tick=8 apply spec.unpause paused=false freeze=false generation=3 now=t+30m1s
+tick=8 hold gate=RetryBlock target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=8 pass result=after:5s
+tick=9 note a partition is set over the Instance; a row with no running revision has nothing to keep
+tick=9 apply spec.partition partition=1 generation=4 now=t+30m1s
+tick=9 hold gate=RetryBlock target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=9 pass result=after:5s
+tick=10 note the requeue cadences are re-tuned and nothing is written
+tick=10 apply config.changed[requeue] requeue={operation=7s gate=4s} now=t+30m1s
+tick=10 hold gate=RetryBlock target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=10 pass result=after:7s
+tick=11 note the pod that never ran is deleted by hand and stays Terminating under its kubelet; the row stays Failed
+tick=11 apply pod.terminating[source] pod=svc-a-engine-0-default-0 now=t+30m1s
+tick=11 hold gate=RetryBlock target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=11 pass result=after:7s
+tick=12 note the kubelet behind the pod that never ran vanishes; inside the slack the sweep leaves it alone
+tick=12 apply pod.stuckTerminating pod=svc-a-engine-0-default-0 deletionDeadline=t+30m1s now=t+30m1s
+tick=12 hold gate=RetryBlock target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=12 pass result=after:7s
+tick=13 note the overdue clock lands, so the sweep force-deletes the pod that never ran; the block still runs, so the row stays Failed with no pod
+tick=13 apply timer.forceDelete[overdueSlack] to=t+31m2s now=t+31m2s
+tick=13 pod delete name=svc-a-engine-0-default-0 grace=0 uidPrecondition=set
+tick=13 event Warning PodForceDeleted OMENative component=engine instance=0: force-deleted stuck-Terminating pod svc-a-engine-0-default-0 on node node-0 (evidence=node-gone, 1m1s past the pod's own deletion deadline)
+tick=13 hold gate=RetryBlock target=svc-a-engine-882059bb reason=update to svc-a-engine-882059bb in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=13 pass result=after:59s
+tick=14 note the block comes due, so a fresh Create opens for the Failed row
+tick=14 apply timer.retryAt to=t+32m2s now=t+32m2s
+tick=14 hold cleared
+tick=14 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+32m2s lastProgressAt=t+32m2s deadline=t+1h2m2s} lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=14 retryblock target=svc-a-engine-882059bb persist {state=Backoff attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}→{state=RetryInProgress attempts=1 nextRetryAt=t+32m1s reason=DeadlineExceeded}
+tick=14 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=14 pass result=after:7s

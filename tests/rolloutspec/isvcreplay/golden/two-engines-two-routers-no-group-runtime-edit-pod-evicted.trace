@@ -1,0 +1,119 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=0 publish component=router current=svc-a-router-f332566b update=svc-a-router-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=1 note A settled service: two engines behind two routers serve on one runtime. No group is declared and no run is open.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 pass cache=live generation=1
+tick=1 event Normal ConsiderCoordinationGroup InferenceService has 2 OMENative Components ([engine router]) but no spec.rollout.coordination block declared; consider adding a coord group to define rollout behavior across them
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-router-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-router-rev-f332566b-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=router ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note The runtime every Component inherits gets a new runner setting, so every Component is due to roll onto its own new revision. As the edit lands, the leader of engine Instance 0 is evicted through the Eviction API and is gone. Instance 0 stops serving.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply replica.targetBumped[runtime] image=registry.example.com/runtime:v2 pieces=all templates=[engine router] generation=1 now=t+2m5s
+tick=2 apply member.capacityLost[oldRevision] component=engine instance=0 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m5s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=1 serving=1 updated=2 updatedReady=1 rows=[0:Pending@f332566b 1:Ready@f332566b]
+tick=2 pass cache=live generation=1
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 generation=1→2
+tick=2 ir patch name=svc-a-router stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 generation=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=router ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note The pass carries the new revision to every Component. No group is declared, so no run opens.
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=1 serving=1 updated=0 updatedReady=0 rows=[0:Pending@f332566b 1:Ready@f332566b]
+tick=3 publish component=router current=svc-a-router-f332566b update=svc-a-router-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=3 pass cache=live generation=1
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=router ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 flush which=final result=written statusWrites=1 run=same groups=none
+tick=3 pass result=none
+tick=4 note The engine builds Instance 0 straight onto the new revision: a new pod, not yet Ready. The router surges a replacement for Instance 0 beside the old pod.
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+2m15s
+tick=4 apply member.surgePodCreated component=router instances=1 revision=registry.example.com/runtime:v2 now=t+2m15s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=1 serving=1 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b]
+tick=4 publish component=router current=svc-a-router-f332566b update=svc-a-router-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b]
+tick=4 pass cache=live generation=1
+tick=4 service create name=svc-a-engine-rev-46e64ada stage=coordination
+tick=4 service create name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=4 service create name=svc-a-router-rev-46e64ada stage=coordination
+tick=4 service create name=svc-a-router-rev-46e64ada-headless stage=coordination
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=router ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note Engine Instance 0 is Ready on the new revision and serves again. The replacement of router Instance 0 is Ready on the new revision and the old pod leaves.
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply member.readyOnTarget component=engine pods=1 now=t+2m20s
+tick=5 apply member.oldPodsGone component=engine instance=0 removed=0 now=t+2m20s
+tick=5 apply member.readyOnTarget component=router pods=1 now=t+2m20s
+tick=5 apply member.oldPodsGone component=router instance=0 removed=1 now=t+2m20s
+tick=5 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=1 updatedReady=1 rows=[0:Ready@46e64ada 1:Ready@f332566b]
+tick=5 publish component=router current=svc-a-router-f332566b update=svc-a-router-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=1 updatedReady=1 rows=[0:Ready@46e64ada 1:Ready@f332566b]
+tick=5 pass cache=live generation=1
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=5 revisions component=router ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=5 flush which=final result=written statusWrites=1 run=same groups=none
+tick=5 pass result=none
+tick=6 note The engine surges a replacement for Instance 1 beside the old pod. The router surges a replacement for Instance 1 beside the old pod.
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+2m25s
+tick=6 apply member.surgePodCreated component=router instances=1 revision=registry.example.com/runtime:v2 now=t+2m25s
+tick=6 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=1 updatedReady=1 rows=[0:Ready@46e64ada 1:Updating@f332566b]
+tick=6 publish component=router current=svc-a-router-f332566b update=svc-a-router-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=1 updatedReady=1 rows=[0:Ready@46e64ada 1:Updating@f332566b]
+tick=6 pass cache=live generation=1
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=6 revisions component=router ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none
+tick=7 note The replacement of engine Instance 1 is Ready on the new revision and the old pod leaves. The replacement of router Instance 1 is Ready on the new revision and the old pod leaves.
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 apply member.readyOnTarget component=engine pods=1 now=t+2m30s
+tick=7 apply member.oldPodsGone component=engine instance=1 removed=1 now=t+2m30s
+tick=7 apply member.readyOnTarget component=router pods=1 now=t+2m30s
+tick=7 apply member.oldPodsGone component=router instance=1 removed=1 now=t+2m30s
+tick=7 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@46e64ada 1:Ready@46e64ada]
+tick=7 publish component=router current=svc-a-router-f332566b update=svc-a-router-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@46e64ada 1:Ready@46e64ada]
+tick=7 pass cache=live generation=1
+tick=7 service delete name=svc-a-engine-rev-f332566b stage=coordination
+tick=7 service delete name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=7 service delete name=svc-a-router-rev-f332566b stage=coordination
+tick=7 service delete name=svc-a-router-rev-f332566b-headless stage=coordination
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=7 revisions component=router ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=7 flush which=final result=written statusWrites=1 run=same groups=none
+tick=7 pass result=none
+tick=8 note The engine has every Instance on the new revision and promotes it. The router has both pods on the new revision and promotes it.
+tick=8 apply clock.advance by=5s now=t+2m35s
+tick=8 apply member.converged component=engine revision=registry.example.com/runtime:v2 now=t+2m35s
+tick=8 apply member.converged component=router revision=registry.example.com/runtime:v2 now=t+2m35s
+tick=8 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@46e64ada 1:Ready@46e64ada]
+tick=8 publish component=router current=svc-a-router-46e64ada update=svc-a-router-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@46e64ada 1:Ready@46e64ada]
+tick=8 pass cache=live generation=1
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=8 revisions component=router ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=8 flush which=final result=short-circuit
+tick=8 pass result=none
+tick=9 note A resync on the settled service changes nothing. Every Component holds its count on the new revision.
+tick=9 apply clock.advance by=5s now=t+2m40s
+tick=9 apply ctrl.resync now=t+2m40s
+tick=9 pass cache=live generation=1
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=9 revisions component=router ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=9 flush which=final result=short-circuit
+tick=9 pass result=none

@@ -1,0 +1,51 @@
+scenario: prefill-decode-router-eight-eight-two-decoder-pushed-to-an-image-that-cannot-be-pulled-stops-at-the-ready-timeout
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+intentional: >-
+  eight engines, eight decoders and two routers in one canary group with a
+  ninety-second ready timeout: only the decoder template changes, to an
+  image that cannot be pulled; the run opens for the group, the first step
+  stages four decoders and none becomes Ready, and once the wait outlives
+  the ready timeout the unit stops Failed with the reason CapacityTimeout
+  while every member keeps serving its stable revision
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          readyTimeout: "90s"
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines, eight decoders and two routers; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands; the decoder image cannot be pulled
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds four decoder Instances on the stable revision and stages four
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: a minute in, the wait holds with its clock
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: the wait outlives the ready timeout; the unit stops Failed with the reason CapacityTimeout and the stable revision keeps serving
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 6
+    note: a minute later the stop stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

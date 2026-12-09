@@ -1,8 +1,9 @@
 # Integration tests
 
-The suites under `tests/integration/` run OME's controllers and webhooks against a Kubernetes API server.
+The suites under `tests/integration/` run OME's controllers and webhooks against a Kubernetes API server. There are two kinds:
 
 - **envtest suites** start a local kube-apiserver and etcd, with no kubelet. They are fast and hermetic, and `make integration-test` runs most of them.
+- **KIND suites** run against a real kubelet, scheduler and container runtime, in a cluster that KIND starts in Docker. A directory whose name ends in `_kind` is a KIND suite.
 
 ## Layout
 
@@ -11,13 +12,15 @@ tests/integration/
 ├── dep-crds/             # CRDs of optional dependencies, vendored for the suites (dep-crds/README.md)
 ├── framework/            # scaffolding of the envtest suites
 ├── components/, util/    # helpers every suite shares
+├── kindutil/             # scaffolding of the KIND suites, and the source of the fake-serving image
+├── kindfix/              # what the KIND suites share on top: manager setup, model, runtime and ISVC fixtures, status readers
 ├── singlecluster/        # one directory per suite, most of them under webhook/, controller/ and agents/
 └── multicluster/         # placement suites that run several API servers
 ```
 
-Most suites use Ginkgo. Common helpers include `util.RunSuite` to run Ginkgo specs. The scheduler rollout suite uses Go's testing package.
+Most suites use Ginkgo. Common helpers include `util.RunSuite` to run Ginkgo specs and `kindutil.RunKindSuite` to set up a KIND cluster. The scheduler rollout suite uses Go's testing package.
 
-`framework.StartManager` builds the manager's cache from `managercache.Options`, the shape `cmd/manager` runs with: only pods carrying the `ome.io/inferenceservice` label key, managedFields dropped from every object. A controller that reads what production never caches fails in the suites as it fails in production. A suite that needs Kueue to watch pods without the OME label can pass `framework.WithEveryPodCached()`.
+Both `framework.StartManager` (envtest) and `kindutil.StartManager` (KIND) build the manager's cache from `managercache.Options`, the shape `cmd/manager` runs with: only pods carrying the `ome.io/inferenceservice` label key, managedFields dropped from every object. A controller that reads what production never caches fails in the suites as it fails in production. A suite that needs Kueue to watch pods without the OME label can pass `framework.WithEveryPodCached()`.
 
 `controller/smallcontrollers` is one suite for five small controllers (AcceleratorClass, the ServingRuntime inheritance reconcilers, runtime-revision GC with its webhook, the RolloutPolicy and AutoscalerPolicy status controllers) plus the canary analysis status schema check, one spec file per controller, so they share one control-plane start.
 
@@ -68,3 +71,21 @@ OME_MC_REALKUEUE=1 go test ./tests/integration/multicluster -v -timeout 20m -gin
 ```
 
 The three API servers and three OME managers share one process. Kueue runs inside both member managers. Loser-sweep assertions check the placer's contract — derived **deleted or Terminating** — not full reaping, because the member's finalizer teardown (IR + Kueue-gated pods) is eventually-consistent and lags under load.
+
+## KIND suites
+
+Every KIND suite needs:
+
+- a Docker daemon on the host: KIND brings the cluster up as Docker containers;
+- a `kind` binary on `PATH` or at `bin/kind`: `make kind` installs the pinned version;
+- a throwaway `KUBECONFIG`. The targets create the cluster in whatever file the caller exports, so export a temporary file first: `export KUBECONFIG="$(mktemp -t ome-kind-XXXXXX.kubeconfig)"`.
+
+Run `make test-kind` for rollout coordination. The suite guides give their local commands and prerequisites.
+
+- [Rollout coordination](singlecluster/controller/omenative_coordination_kind/README.md)
+- [Scheduler failover and gang preemption](singlecluster/controller/scheduler_failover_kind/README.md)
+- [Multi-cluster scale-out](multicluster/scaleout_kind/README.md)
+
+A KIND suite that is not listed here keeps its guide in a `README.md` beside its specs.
+
+`make test-kind-clean` deletes every KIND cluster visible to Docker. The coordination guide shows how to delete its cluster by name.

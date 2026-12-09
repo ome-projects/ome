@@ -701,6 +701,8 @@ func TestGangDecidedOnCache_InstanceTopologyKey(t *testing.T) {
 // callback without an inventory reads the name itself and answers like the
 // callback with one: the Instance's gang reading says why its members are
 // withheld, the error the op reads is the workload's, and nothing is written.
+//
+// Cells: instance/Update/GangSurgeTarget/gang.podGroup[Terminating]/before, instance/Update/GangSurgeTarget/gang.podGroup[OwnershipConflict]/before
 func TestEnsureSurgePodGroup_WithoutInventoryRecordsAnUnusableName(t *testing.T) {
 	const idx = int32(6)
 	for _, tc := range []struct {
@@ -1809,6 +1811,8 @@ func newTwoReadersWithoutThePodGroupAPI(t *testing.T, pods []client.Object) *two
 // it writes, and the apiserver answers that there is no PodGroup API. The
 // pass creates no group, writes GangSchedulingUnavailable=True, and the
 // gang keeps the key its pods carry.
+//
+// Cells: instance/Create/CreatePods/api.notFound/before
 func TestEnsurePodGroups_TheAPIRemovedIsFoundOnTheLiveReadAndTheGangKeepsItsPodsKey(t *testing.T) {
 	r := newTwoReadersWithoutThePodGroupAPI(t, []client.Object{leaderPod(), workerPod(cachedPodsKey)})
 	input, plan, conditions := r.planOnKeyRecordingConditions(true, 1, cachedPodsKey)
@@ -1850,6 +1854,8 @@ func TestEnsurePodGroups_ATransientErrorOnTheLiveReadEndsThePassAndLeavesTheCond
 // that read answers no API: the callback writes no group, writes
 // GangSchedulingUnavailable=True, and the surge keeps the key its pods
 // carry.
+//
+// Cells: instance/Create/CreatePods/api.notFound/before
 func TestEnsureSurgePodGroup_TheAPIRemovedIsFoundOnTheLiveReadAndTheSurgeKeepsItsPodsKey(t *testing.T) {
 	r := newTwoReadersWithoutThePodGroupAPI(t, []client.Object{leaderPod(), workerPod(cachedPodsKey)})
 	input, plan, conditions := r.planOnKeyRecordingConditions(true, 1, cachedPodsKey)

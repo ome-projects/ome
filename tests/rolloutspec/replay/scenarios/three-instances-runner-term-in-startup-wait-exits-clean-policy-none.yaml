@@ -1,0 +1,57 @@
+scenario: three-instances-runner-term-in-startup-wait-exits-clean-policy-none
+cells:
+  - instance/Ready/pod.waiting[CrashLoopBackOff]/before
+intentional: >-
+  Three Instances serve version 1. TERM ends the runner on Instance 2.
+  The restarted runner receives TERM five seconds into its startup wait.
+  Its shell traps the signal and exits with code 0.
+  OME records the kubelet's backoff with no failed exit code.
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+timeline:
+  - tick: 1
+    note: Three pods serve version 1 after fifteen seconds of startup.
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: TERM ends the serving runner on Instance 2. Its next run starts on the same pod and awaits readiness.
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 2}, message: Completed, exitCode: 0}
+      - pod.containersNotReady: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 3
+    note: Five seconds into startup, the shell traps TERM and exits with code 0. The kubelet reports backoff.
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 2}, reason: Completed, exitCode: 0, message: "back-off restarting failed container"}
+  - tick: 4
+    note: The kubelet starts the runner after ten seconds of backoff. Its probe passes fifteen seconds later.
+    events:
+      - clock.advance: 25s
+      - pod.containersReady: {pod: {index: 2}, runningFor: 15s}
+      - pod.ready: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}

@@ -1,0 +1,76 @@
+tick=0 publish component=engine current=nil update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=0 serving=0 updated=0 updatedReady=0 rows=[0:Creating@nil 1:Creating@nil]
+tick=0 publish component=decoder current=svc-a-decoder-32fc6bb7 update=svc-a-decoder-32fc6bb7 observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@32fc6bb7 1:Ready@32fc6bb7]
+tick=1 note a prefill/decode service whose engine Instances have never served; the engine replica has promoted no current revision, so the first pass opens a run toward version 1 with no stable revision for the engine, and the unit has no record and reads Stable
+tick=1 pass cache=live generation=1
+tick=1 event Normal RolloutRunOpened run svc-a-aa250a281af4 opened (rp1:65a444a3c758)
+tick=1 run outcome=opened stateChanged=true requeueAfter=10s policies=disabled
+tick=1 run active id=svc-a-aa250a281af4 openedAt=t+0s pinnedAt=t+0s targets=[engine=f332566b/stable=nil decoder=32fc6bb7/stable=32fc6bb7] digests=[Inline:rp1:7c2c2cfd77b9]
+tick=1 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=1 bind unit=engine record=nil phase=nil
+tick=1 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=1 service create name=svc-a-engine-rev-f332566b stage=dispatch
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=1 service create name=svc-a-decoder-rev-32fc6bb7 stage=dispatch
+tick=1 service create name=svc-a-decoder-rev-32fc6bb7-headless stage=dispatch
+tick=1 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=engine nil
+tick=1 traffic component=decoder nil
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=nil latest=nil previous=nil phase=Stable
+tick=1 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=after:10s
+tick=2 note the engine template changes to version 2 before any engine pod served; the pass that first sees the new generation waits for the projection
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+0s
+tick=2 publish component=engine current=nil update=svc-a-engine-46e64ada observedGeneration=1 replicas=2 ready=0 serving=0 updated=0 updatedReady=0 rows=[0:Creating@nil 1:Creating@nil]
+tick=2 pass cache=live generation=2
+tick=2 run outcome=none requeueAfter=10s policies=disabled
+tick=2 run active id=svc-a-aa250a281af4 openedAt=t+0s pinnedAt=t+0s targets=[engine=f332566b/stable=nil decoder=32fc6bb7/stable=32fc6bb7] digests=[Inline:rp1:7c2c2cfd77b9]
+tick=2 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 ir patch name=svc-a-decoder stage=project parentGen=1→2
+tick=2 service delete name=svc-a-engine-rev-f332566b stage=dispatch
+tick=2 service delete name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=2 dispatch unit=engine state=Idle phase=Stable record=nil requeue=after:10s
+tick=2 traffic component=engine nil
+tick=2 traffic component=decoder nil
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=nil latest=nil previous=nil phase=Stable
+tick=2 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=after:10s
+tick=3 note the run closes and a fresh run opens toward version 2, still with no stable revision for the engine, so the bind writes no record; the dispatch resolves the engine's stable revision from its pods, version 1, and writes the record itself at step 0 toward version 2
+tick=3 apply ctrl.resync now=t+0s
+tick=3 publish component=engine current=nil update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=0 serving=0 updated=0 updatedReady=0 rows=[0:Creating@nil 1:Creating@nil]
+tick=3 pass cache=live generation=2
+tick=3 event Normal RolloutRunClosed run svc-a-aa250a281af4 superseded by a new target revision; opening a fresh run
+tick=3 event Normal RolloutRunOpened run svc-a-d0a68ec61bc4 opened (rp1:65a444a3c758)
+tick=3 run outcome=opened stateChanged=true requeueAfter=10s policies=disabled
+tick=3 run active id=svc-a-d0a68ec61bc4 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=nil decoder=32fc6bb7/stable=32fc6bb7] digests=[Inline:rp1:7c2c2cfd77b9]
+tick=3 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=f332566b/stable=nil decoder=32fc6bb7/stable=32fc6bb7]
+tick=3 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=3 bind unit=engine record=nil phase=Stable
+tick=3 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=3 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=3 traffic component=engine nil
+tick=3 traffic component=decoder nil
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=nil latest=nil previous=nil phase=Stable
+tick=3 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=3 flush which=final result=written statusWrites=1 run=same groups=none
+tick=3 pass result=after:10s
+tick=4 note a pass later the step waits for its capacity; the record keeps the stable revision the dispatch resolved
+tick=4 apply ctrl.resync now=t+0s
+tick=4 pass cache=live generation=2
+tick=4 run outcome=none policies=disabled
+tick=4 run active id=svc-a-d0a68ec61bc4 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=nil decoder=32fc6bb7/stable=32fc6bb7] digests=[Inline:rp1:7c2c2cfd77b9]
+tick=4 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=f332566b/stable=nil decoder=32fc6bb7/stable=32fc6bb7]
+tick=4 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=4 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=4 traffic component=engine nil
+tick=4 traffic component=decoder nil
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=nil latest=nil previous=nil phase=Stable
+tick=4 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none

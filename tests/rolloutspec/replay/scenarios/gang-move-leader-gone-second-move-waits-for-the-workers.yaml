@@ -1,0 +1,123 @@
+scenario: gang-move-leader-gone-second-move-waits-for-the-workers
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migratetarget-promote
+  - T-migrate-complete
+cells:
+  - instance/Ready/spec.migrateRequest/before
+  - instance/Migrate/CreateSurge/endpoint.rotationIn[target]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationIn[target]/before
+  - instance/Migrate/CreateSurge/endpoint.rotationOut[source]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationOut[source]/before
+  - instance/Migrate/CreateSurge/pod.deleted[source]/boundary@T-migrate-complete
+  - instance/Migrate/SurgeTarget/pod.deleted[source]/boundary@T-migratetarget-promote
+intentional: >-
+  eight gangs of a leader and a worker whose pods have a termination grace of
+  480 s, with lifecycle.leaderGoneGracePeriod at 30 s and one gang move allowed
+  at a time; gang 0 is moved off its node, its old leader's pod is gone 5 s
+  after the delete, and the engine sends the old worker one more delete with
+  30 s; a second move, asked for gang 1, waits behind the first; 32 s after the
+  delete the old worker stands 2 s past the deletion time the API server shows
+  and 3 s inside the 30 s its kubelet counts, and the engine keeps the first
+  move ahead and refuses nothing; the worker is gone at 36 s, the first move
+  completes, and the second move starts on the next pass
+initial:
+  spec:
+    replicas: 8
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    migrationMode: Auto
+    image: registry.example.com/runtime:v1
+    terminationGracePeriodSeconds: 480
+    leaderGoneGracePeriod: 30s
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3}
+    - {index: 4, runner: leader, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 4, runner: worker, ready: true, serving: true, node: node-4}
+    - {index: 5, runner: leader, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 5, runner: worker, ready: true, serving: true, node: node-5}
+    - {index: 6, runner: leader, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 6, runner: worker, ready: true, serving: true, node: node-6}
+    - {index: 7, runner: leader, ready: true, serving: true, routed: true, node: node-7}
+    - {index: 7, runner: worker, ready: true, serving: true, node: node-7}
+timeline:
+  - tick: 1
+    note: all eight gangs serve version 1, each on its own node; nothing moves
+  - tick: 2
+    note: the operator asks gang 0 off node-0 under migration mode Auto; the engine admits the request, allocates surge index 8 and claims it for the surge gang
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 3
+    note: the members of the surge gang at index 8 are created on the pass after the request
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: both members of the surge gang bind to node-8, report Ready and enter rotation
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 8, runner: leader}, message: node-8}
+      - pod.scheduled[target]: {pod: {index: 8, runner: worker}, message: node-8}
+      - pod.ready[target]: {pod: {index: 8, runner: leader}}
+      - pod.ready[target]: {pod: {index: 8, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 8, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 8, runner: worker}}
+  - tick: 5
+    note: the engine reads the surge gang available, so the move goes on to draining and gang 0 leaves the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: the leader of gang 0 leaves rotation, and the engine deletes both old pods and names no grace, so each keeps its own 480 s
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 7
+    note: the old leader stops 5 s after the delete and its pod is gone; the engine sends the old worker one more delete with a grace of 30 s; the operator asks gang 1 off node-1, and that second move waits behind the first
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - spec.migrateRequest: {instance: 1, fromNode: node-1, reason: NodeDrain}
+  - tick: 8
+    note: 32 s after the delete the old worker stands 2 s past the deletion time the API server shows and 3 s inside the 30 s its kubelet counts; the engine keeps the first move ahead of the second and refuses nothing
+    events:
+      - clock.advance: 27s
+  - tick: 9
+    note: the old worker's kubelet sends SIGKILL and the pod is gone 36 s after the delete; the engine completes the first move
+    events:
+      - clock.advance: 4s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 10
+    note: the second move starts on this pass, and the engine allocates a surge index for the gang that replaces gang 1
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: the members of the second surge gang are created on the pass after
+    events:
+      - clock.advance: 5s

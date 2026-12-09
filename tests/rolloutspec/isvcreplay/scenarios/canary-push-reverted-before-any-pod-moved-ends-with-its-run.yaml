@@ -1,0 +1,51 @@
+scenario: canary-push-reverted-before-any-pod-moved-ends-with-its-run
+cells:
+  - run/Open/spec.revision[revert]/before
+  - run/Closed/ctrl.resync/before
+  - canary/Staging/target.new[reverted]/before
+intentional: >-
+  two engines under an inline canary; version 2 is pushed and the run opens
+  with the unit started at step 0, waiting for its capacity. Before any
+  Instance moves the operator sets the template back to version 1. Nothing
+  trails, so the run closes because its target moved on and no fresh run
+  opens; the record the run started names a target no member has any more
+  and every Instance already runs version 1, so the executor ends it on the
+  same pass: the unit reads Stable with no record, the service reads
+  Closed, and the passes after change nothing
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at step 0, waiting for its capacity
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the operator sets the template back to version 1; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 1m
+      - member.rollback: {component: engine}
+  - tick: 5
+    note: the target is back on the revision every Instance runs with nothing trailing; the run closes, no fresh run opens, and the executor ends the record the run started, so the unit reads Stable with no record
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 6
+    note: a later pass finds the closed service and the idle unit; nothing changes
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

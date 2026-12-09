@@ -15,7 +15,7 @@ import (
 	"sigs.k8s.io/ome/pkg/validation"
 )
 
-// Ordered-group stopgap boundary, sequential spelling.
+// Admission boundary for ordered rollout groups, sequential spelling.
 //
 // spec.rollout.groups[] is documented as ordered, but the engine sequences
 // only a pure run of single-Component blueGreen groups (the sequential
@@ -31,7 +31,7 @@ import (
 // documented reason. The pure-function halves live in
 // pkg/validation/coordination_test.go; here the assertion is that the
 // webhook wiring surfaces the same decisions on live Create/Update calls.
-var _ = ginkgo.Describe("InferenceService webhook validation — ordered-group stopgap boundary", ginkgo.Ordered, func() {
+var _ = ginkgo.Describe("InferenceService webhook validation — ordered-group admission boundary", ginkgo.Ordered, func() {
 
 	ginkgo.BeforeAll(setupCoordCBMandCSR)
 

@@ -1,0 +1,78 @@
+scenario: prefill-decode-four-four-rolling-engine-only-change
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - revision/Settled/run.open[stableFromSettledCurrent]/before
+intentional: >-
+  4 prefill and 4 decode pods in one rollingUpdate group where only the
+  prefill template changes: the run records the decoder at the revision it
+  already runs beside the engine's new target, the engine surges and converges
+  while no decode pod moves, and the run closes Completed with the decoder
+  still on the revision it started on; the group's contract is that any
+  revision of one member works with any revision of the other, so a
+  one-member change is an ordinary roll of that member
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of 4 prefill and 4 decode pods records no run and an idle group
+  - tick: 2
+    note: the prefill template alone changes; the projection writes the new generation after the run layer read the replicas, so the open waits one pass
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the engine's pair is fresh and diverged, so the run opens with the decoder recorded at the revision it already runs; the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "Prefill 0 starts a replacement while the four decoders keep serving."
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "The replacement for prefill 0 is Ready and the old pod leaves."
+    events:
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 6
+    note: "Prefill 1 starts a replacement while the four decoders keep serving."
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 7
+    note: "The replacement for prefill 1 is Ready and the old pod leaves."
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 8
+    note: "Prefill 2 starts a replacement while the four decoders keep serving."
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 9
+    note: "The replacement for prefill 2 is Ready and the old pod leaves."
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 10
+    note: "Prefill 3 starts a replacement while the four decoders keep serving."
+    events:
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 11
+    note: "The replacement for prefill 3 is Ready and the old pod leaves."
+    events:
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 12
+    note: the engine replica promotes its current revision; the group reads Idle and the run closes Completed with the decoder on the revision it started on
+    events:
+      - member.converged: {component: engine}
+  - tick: 13
+    note: a resync after the close changes nothing
+    events:
+      - ctrl.resync

@@ -3,18 +3,22 @@ package replay
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/revision"
 )
@@ -687,5 +691,332 @@ func TestServiceCopyOwnsEachComponentsTemplateAnnotations(t *testing.T) {
 	other.Components["engine"].Annotations["stage"] = "next"
 	if got := service.Components["engine"].Annotations["stage"]; got != "first" {
 		t.Fatalf("changing the copy changed the scenario's engine annotation to %q", got)
+	}
+}
+
+func TestPairingProtocolReturnsCanceledWrite(t *testing.T) {
+	scenario, err := Parse([]byte(protocolFleet+"timeline:\n  - tick: 1\n"), Vocabulary{})
+	require.NoError(t, err)
+	replay, err := newDriver(t.Context(), scenario, Options{})
+	require.NoError(t, err)
+	replay.cluster.cli = interceptor.NewClient(replay.cluster.cli.(client.WithWatch), interceptor.Funcs{
+		Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error {
+			return context.Canceled
+		},
+	})
+	event := TimelineEvent{ID: PairingProtocolEdit, Args: EventArgs{Protocol: "v2"}}
+	require.ErrorIs(t, replay.apply(t.Context(), event), context.Canceled)
+}
+
+type protocolEditCase struct {
+	name, state, variant string
+	args                 EventArgs
+	failAt, calls        string
+	detail, refusal      string
+	decoderProtocol      string
+}
+
+// A protocol edit can fail when reading or writing the service, or when rendering a member after the write.
+func (example protocolEditCase) check(t *testing.T) {
+	t.Helper()
+	scenario, err := Parse([]byte(protocolFleet+example.state+"timeline:\n  - tick: 1\n"), Vocabulary{})
+	require.NoError(t, err)
+	d, err := newDriver(t.Context(), scenario, Options{})
+	require.NoError(t, err)
+	before, err := d.liveService(t.Context())
+	require.NoError(t, err)
+	router := d.service.Components["router"]
+	router.Annotations = map[string]string{"stage": "cached"}
+	d.service.Components["router"] = router
+	modelBefore := cloneService(d.service)
+	if example.failAt == "render decoder" {
+		d.runtime = &runtimeFixture{live: map[v1beta1.ComponentType]corev1.Container{
+			v1beta1.DecoderComponent: {Args: []string{"{{unknown}}"}},
+		}}
+	}
+
+	store := d.cluster.cli
+	var calls []string
+	d.cluster.cli = interceptor.NewClient(store.(client.WithWatch), example.serviceCalls(t, d, &calls))
+	checkEventResult(t, d, TimelineEvent{ID: PairingProtocolEdit, Variant: example.variant, Args: example.args}, example.detail, example.refusal)
+	require.Equal(t, example.calls, strings.Join(calls, " "))
+	require.False(t, d.cluster.quiet)
+	d.cluster.cli = store
+	after, err := d.liveService(t.Context())
+	require.NoError(t, err)
+	if example.refusal != "" && example.failAt != "render decoder" {
+		require.Equal(t, before, after)
+		require.Equal(t, modelBefore, d.service)
+		for _, m := range d.members {
+			require.Nil(t, m.pendingTarget)
+		}
+		return
+	}
+	example.checkWrittenProtocol(t, d, after)
+}
+
+// The service read precedes admission, and the single service update runs as a staged write.
+func (example protocolEditCase) serviceCalls(t *testing.T, d *driver, calls *[]string) interceptor.Funcs {
+	t.Helper()
+	return interceptor.Funcs{
+		Get: func(ctx context.Context, cli client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			*calls = append(*calls, "read")
+			if example.failAt == "read" {
+				return errors.New("read refused")
+			}
+			return cli.Get(ctx, key, obj, opts...)
+		},
+		Update: func(ctx context.Context, cli client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			*calls = append(*calls, "update")
+			require.True(t, d.cluster.quiet)
+			if example.failAt == "update" {
+				return errors.New("write refused")
+			}
+			return cli.Update(ctx, obj, opts...)
+		},
+	}
+}
+
+// All components remember the written spec even if one of their runner templates fails to render.
+func (example protocolEditCase) checkWrittenProtocol(t *testing.T, d *driver, live *v1beta1.InferenceService) {
+	t.Helper()
+	var token *string
+	if example.args.Protocol != "" {
+		token = ptr.To(example.args.Protocol)
+	}
+	require.NotNil(t, live.Spec.Rollout)
+	require.Equal(t, token, live.Spec.Rollout.PairingProtocol)
+	require.True(t, d.service.hasRollout)
+	require.Equal(t, token, d.service.PairingProtocol)
+	for c, m := range d.members {
+		var want map[string]string
+		if _, patched := example.args.Annotations[string(c)]; patched {
+			want = map[string]string{"stage": string(c)}
+		}
+		require.Equal(t, want, v1beta1.SpecOf(&live.Spec, c).Extension.Annotations)
+		require.Equal(t, want, d.service.Components[string(c)].Annotations)
+		if example.failAt == "render decoder" && c == v1beta1.DecoderComponent {
+			require.Nil(t, m.pendingTarget)
+			require.Equal(t, example.decoderProtocol, m.desired.protocol)
+		}
+	}
+	if example.failAt == "render decoder" {
+		engine := d.members[v1beta1.EngineComponent]
+		require.Same(t, engine.desired, engine.pendingTarget)
+		require.Equal(t, example.args.Protocol, engine.desired.protocol)
+		router := d.members[v1beta1.RouterComponent]
+		require.Nil(t, router.pendingTarget)
+		require.Empty(t, router.desired.annotations)
+	}
+}
+
+func TestPairingProtocolEditResults(t *testing.T) {
+	const old = "    pairingProtocol: v1\n"
+	const paired = "    groups: [{components: [engine, decoder], blueGreen: {}}]\n"
+	const ordered = "    groups: [{components: [engine, decoder], order: [engine, decoder], blueGreen: {}}]\n"
+	const encoder = "      encoder: {replicas: 1, image: encoder}\n"
+	const renderError = "failed to replace placeholders in container: template: container-tmpl:1: function \"unknown\" not defined"
+	const prefix = "replay: spec.pairingProtocol: "
+	const label = prefix + "the protocol must fit a Kubernetes label value: "
+	const invalid = "a valid label must be an empty string or consist of alphanumeric characters, '-', '_' or '.', and must start and end with an alphanumeric character" +
+		" (e.g. 'MyValue',  or 'my_value',  or '12345', regex used for validation is '(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])?')"
+	const independent = prefix + "spec.rollout.pairingProtocol: changing the pairing protocol (\"v1\" -> \"v2\") requires engine and decoder to roll together: " +
+		"declare one spec.rollout group that lists both components (rollingUpdate, blueGreen or canary); when they roll independently or in separate groups nothing holds one side back for the other, " +
+		"so a step can leave every serving engine on a protocol no serving decoder speaks (PairingProtocolChangeUncoordinated)"
+	const withEncoder = prefix + "spec.rollout.pairingProtocol: setting the pairing protocol to \"v2\" is refused while the service declares an encoder, or in the edit that removes it; " +
+		"the value may only stay empty, since only the engine and the decoder are kept pairable through a change (PairingProtocolChangeWithEncoder)"
+	const roleOrder = prefix + "spec.rollout.groups[0]: order is not applied by any progression — the Components in a group advance together; " +
+		"to roll Components one at a time, declare one single-Component blueGreen group per Component, in the desired sequence (OrderNotHonored)"
+	const groupOrder = prefix + "spec.rollout.groups: groups[] is ordered (group N completes before group N+1 begins), but that is enforced only for a run of single-Component blueGreen groups; " +
+		"groups[0] is a multi-Component group, so the groups would run concurrently and the declared order would be dropped — " +
+		"set spec.rollout.groupOrdering: Concurrent if the groups are independent and running them at the same time is what you want (GroupOrderingNotHonored)"
+	set := EventArgs{Protocol: "v2"}
+	clearToken := EventArgs{ClearProtocol: true}
+	unknown := EventArgs{Protocol: "v2", Annotations: map[string]map[string]*string{"absent": nil}}
+	both := EventArgs{Protocol: "v2", Annotations: map[string]map[string]*string{
+		"engine": {"stage": ptr.To("engine")}, "decoder": {"stage": ptr.To("decoder")},
+	}}
+	render := both
+	render.Annotations = maps.Clone(both.Annotations)
+	render.Annotations["router"] = map[string]*string{"stage": ptr.To("router")}
+	for _, example := range []protocolEditCase{
+		{name: "variant fails before a missing token", variant: "force", refusal: "replay: spec.pairingProtocol takes no variant"},
+		{name: "missing token needs explicit null", refusal: "replay: spec.pairingProtocol needs a protocol token or an explicit null to clear the field"},
+		{name: "invalid label characters", args: EventArgs{Protocol: "bad/token"}, refusal: label + invalid},
+		{name: "label exceeds length limit", args: EventArgs{Protocol: strings.Repeat("a", 64)}, refusal: label + "must be no more than 63 bytes"},
+		{name: "invalid length and characters", args: EventArgs{Protocol: strings.Repeat("/", 64)}, refusal: label + "must be no more than 63 bytes, " + invalid},
+		{name: "service read fails", args: set, failAt: "read", calls: "read", refusal: "replay: read service: read refused"},
+		{name: "independent partners refuse a change", state: old, args: set, calls: "read", refusal: independent},
+		{name: "encoder refusal precedes ordering", state: encoder + ordered, args: set, calls: "read", refusal: withEncoder},
+		{name: "role ordering precedes annotations", state: ordered, args: unknown, calls: "read", refusal: roleOrder},
+		{name: "groups cannot enforce their order", state: "    groups: [{components: [engine, decoder], blueGreen: {}}, {components: [router], blueGreen: {}}]\n", args: set, calls: "read", refusal: groupOrder},
+		{name: "unknown component prevents the write", args: unknown, calls: "read", refusal: "replay: component \"absent\" is not declared by the service"},
+		{name: "write refusal leaves the replay untouched", args: both, failAt: "update", calls: "read update", refusal: prefix + "write refused"},
+		{name: "decoder render fails on the first token", args: render, failAt: "render decoder", calls: "read update", refusal: renderError},
+		{name: "decoder render fails after the write", state: old + paired, args: render, decoderProtocol: "v1", failAt: "render decoder", calls: "read update", refusal: renderError},
+		{name: "first token includes both annotation patches", args: both, calls: "read update", detail: "protocol=\"v2\" generation=2"},
+		{name: "clear an existing rollout", state: old, args: clearToken, calls: "read update", detail: "protocol=\"\" generation=2"},
+		{name: "clear creates an empty rollout", args: clearToken, calls: "read update", detail: "protocol=\"\" generation=2"},
+		{name: "repeated token keeps the generation", state: old + ordered, args: EventArgs{Protocol: "v1"}, calls: "read update", detail: "protocol=\"v1\" generation=1"},
+		{name: "a supplied token takes precedence over clear", args: EventArgs{Protocol: "v2", ClearProtocol: true}, calls: "read update", detail: "protocol=\"v2\" generation=2"},
+	} {
+		t.Run(example.name, example.check)
+	}
+}
+
+// Distinct runner fields let a test change one part of a version while all the others match.
+func protocolTestVersion() *memberVersion {
+	return &memberVersion{
+		protocol: "v1", annotations: map[string]string{"release": "one"},
+		image: "primary", args: []string{"serve"}, env: []corev1.EnvVar{{Name: "MODE", Value: "serve"}},
+		workerImage: "worker", workerArgs: []string{"join"},
+		workerEnv: []corev1.EnvVar{
+			{Name: "MODE", Value: "join"},
+			{Name: "POD_NAME", ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{FieldPath: "metadata.name"}}},
+		},
+		readinessProbe: &corev1.Probe{PeriodSeconds: 3},
+		probes:         runnerProbes{primary: &corev1.Probe{PeriodSeconds: 5}, worker: &corev1.Probe{PeriodSeconds: 7}},
+	}
+}
+
+// The service can declare a probe that differs from either runner's rendered probe.
+func runnerInputs(v *memberVersion) (corev1.Container, corev1.Container, ComponentState) {
+	primary := corev1.Container{Image: v.image, Args: v.args, Env: v.env, ReadinessProbe: v.probes.primary}
+	worker := corev1.Container{Image: v.workerImage, Args: v.workerArgs, Env: v.workerEnv, ReadinessProbe: v.probes.worker}
+	return primary, worker, ComponentState{Annotations: v.annotations, readinessProbe: v.readinessProbe, probes: v.probes}
+}
+
+func TestMemberReusesMatchingRunnerVersions(t *testing.T) {
+	retained := func(edit func(*memberVersion)) *memberVersion {
+		saved := protocolTestVersion()
+		edit(saved)
+		return saved
+	}
+	for _, example := range []struct {
+		name  string
+		role  v1beta1.ComponentType
+		saved *memberVersion
+		reuse bool
+	}{
+		{"no saved version", v1beta1.EngineComponent, nil, false},
+		{"first matching version", v1beta1.EngineComponent, protocolTestVersion(), true},
+		{"paired role keeps the protocol", v1beta1.DecoderComponent, retained(func(v *memberVersion) { v.protocol = "" }), false},
+		{"encoder keeps its existing protocol", v1beta1.EncoderComponent, protocolTestVersion(), true},
+		{"router ignores the requested protocol", v1beta1.RouterComponent, retained(func(v *memberVersion) { v.protocol = "" }), true},
+		{"router skips a version with a protocol", v1beta1.RouterComponent, protocolTestVersion(), false},
+		{"revision annotation", v1beta1.EngineComponent, retained(func(v *memberVersion) { v.annotations["release"] = "two" }), false},
+		{"primary image", v1beta1.EngineComponent, retained(func(v *memberVersion) { v.image = "other" }), false},
+		{"primary arguments", v1beta1.EngineComponent, retained(func(v *memberVersion) { v.args = nil }), false},
+		{"primary environment", v1beta1.EngineComponent, retained(func(v *memberVersion) { v.env = nil }), false},
+		{"worker image", v1beta1.EngineComponent, retained(func(v *memberVersion) { v.workerImage = "other" }), false},
+		{"worker arguments", v1beta1.EngineComponent, retained(func(v *memberVersion) { v.workerArgs = nil }), false},
+		{"worker environment", v1beta1.EngineComponent, retained(func(v *memberVersion) { v.workerEnv = nil }), false},
+		{"worker selects a different pod field", v1beta1.EngineComponent, retained(func(version *memberVersion) {
+			version.workerEnv[1].ValueFrom.FieldRef.FieldPath = "metadata.namespace"
+		}), false},
+		{"declared probe", v1beta1.EngineComponent, retained(func(v *memberVersion) { v.readinessProbe = nil }), false},
+		{"primary probe", v1beta1.EngineComponent, retained(func(v *memberVersion) { v.probes.primary = nil }), false},
+		{"worker probe", v1beta1.EngineComponent, retained(func(v *memberVersion) { v.probes.worker = nil }), false},
+		{"runner declaration does not identify a version", v1beta1.EngineComponent, retained(func(v *memberVersion) { v.declaredRunner = &corev1.Container{} }), true},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			m := member{component: example.role}
+			if example.saved != nil {
+				duplicate := *example.saved
+				m.versions = []*memberVersion{{image: "unused"}, example.saved, &duplicate}
+			}
+			count := len(m.versions)
+			want := protocolTestVersion()
+			primary, worker, state := runnerInputs(protocolTestVersion())
+			state.Annotations[constants.PlacementExecution] = "assigned"
+			got := m.versionForRunners(primary, worker, want.protocol, state)
+			if example.reuse {
+				require.Same(t, example.saved, got)
+				require.Len(t, m.versions, count)
+				return
+			}
+			if example.role == v1beta1.RouterComponent {
+				want.protocol = ""
+			}
+			require.Equal(t, want, got)
+			require.Len(t, m.versions, count+1)
+			require.Same(t, got, m.versions[count])
+		})
+	}
+}
+
+func TestNewRunnerVersionKeepsItsTemplate(t *testing.T) {
+	primary, worker, state := runnerInputs(protocolTestVersion())
+	m := member{component: v1beta1.EngineComponent}
+	got := m.versionForRunners(primary, worker, "v1", state)
+	require.Len(t, m.versions, 1)
+	require.Same(t, got, m.versions[0])
+	primary.Args[0], worker.Args[0] = "edit", "edit"
+	primary.Env[0].Value, worker.Env[0].Value = "edit", "edit"
+	state.Annotations["release"] = "two"
+	state.readinessProbe.PeriodSeconds++
+	require.Equal(t, protocolTestVersion(), got)
+	require.Same(t, state.probes.primary, got.probes.primary)
+	require.Same(t, state.probes.worker, got.probes.worker)
+}
+
+// The replica has one template for the primary runner and another for the worker.
+func replicaWithRunnerVersion(v *memberVersion) *v1beta1.InferenceReplica {
+	primary, worker, _ := runnerInputs(v)
+	ir := &v1beta1.InferenceReplica{}
+	ir.Spec.PairingProtocol = ptr.To(v.protocol)
+	ir.Spec.Runners = []v1beta1.Runner{{Name: v1beta1.RunnerNameLeader}, {Name: v1beta1.RunnerNameWorker}}
+	ir.Spec.Runners[0].Template.Annotations = v.annotations
+	ir.Spec.Runners[0].Template.Spec.Containers = []corev1.Container{primary}
+	ir.Spec.Runners[1].Template.Spec.Containers = []corev1.Container{worker}
+	return ir
+}
+
+func TestMemberVersionMatchesProjectedRunners(t *testing.T) {
+	v := protocolTestVersion()
+	template := replicaWithRunnerVersion(v)
+	changed := func(edit func(*v1beta1.InferenceReplica)) *v1beta1.InferenceReplica {
+		replica := template.DeepCopy()
+		edit(replica)
+		return replica
+	}
+	empty := &memberVersion{image: "primary", args: []string{}, env: []corev1.EnvVar{}, annotations: map[string]string{}}
+	absent := replicaWithRunnerVersion(&memberVersion{image: "primary"})
+	absent.Spec.PairingProtocol = nil
+	for _, example := range []struct {
+		name    string
+		version *memberVersion
+		replica *v1beta1.InferenceReplica
+		match   bool
+	}{
+		{"both runners match", v, template, true},
+		{"absent version needs no replica", nil, nil, false},
+		{"empty template fields match absent values", empty, absent, true},
+		{"missing runners", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.Runners = nil }), false},
+		{"no primary container", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.Runners[0].Template.Spec.Containers = nil }), false},
+		{"different primary image", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.Runners[0].Template.Spec.Containers[0].Image = "other" }), false},
+		{"missing worker container", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.Runners[1].Template.Spec.Containers = nil }), false},
+		{"different worker image", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.Runners[1].Template.Spec.Containers[0].Image = "other" }), false},
+		{"different worker arguments", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.Runners[1].Template.Spec.Containers[0].Args = nil }), false},
+		{"different worker environment", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.Runners[1].Template.Spec.Containers[0].Env = nil }), false},
+		{"different primary arguments", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.Runners[0].Template.Spec.Containers[0].Args = nil }), false},
+		{"different token", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.PairingProtocol = ptr.To("v2") }), false},
+		{"absent token", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.PairingProtocol = nil }), false},
+		{"different revision annotations", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.Runners[0].Template.Annotations = nil }), false},
+		{"additional derived annotation", v, changed(func(ir *v1beta1.InferenceReplica) {
+			ir.Spec.Runners[0].Template.Annotations[constants.PlacementExecution] = "assigned"
+		}), true},
+		{"different primary environment", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.Runners[0].Template.Spec.Containers[0].Env = nil }), false},
+		{"different primary probe", v, changed(func(ir *v1beta1.InferenceReplica) {
+			ir.Spec.Runners[0].Template.Spec.Containers[0].ReadinessProbe = nil
+		}), false},
+		{"worker probe does not delay publication", v, changed(func(ir *v1beta1.InferenceReplica) {
+			ir.Spec.Runners[1].Template.Spec.Containers[0].ReadinessProbe = nil
+		}), true},
+		{"only the primary runner is present", v, changed(func(ir *v1beta1.InferenceReplica) { ir.Spec.Runners = ir.Spec.Runners[:1] }), true},
+	} {
+		t.Run(example.name, func(t *testing.T) {
+			require.Equal(t, example.match, example.version.projectedOn(example.replica))
+		})
 	}
 }

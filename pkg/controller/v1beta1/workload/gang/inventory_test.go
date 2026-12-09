@@ -457,6 +457,8 @@ func TestEnsurePodGroupsWithState_DeleteOwnedReboundSkipsEnsure(t *testing.T) {
 // Instance that wanted it and costs the rest of the Component nothing.
 // The pass keeps going, ensures every other planned gang, and leaves the
 // blocked row to the escalation pass.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[OwnershipConflict]/before, instance/Create/CreatePods/gang.podGroup[Terminating]/before
 func TestEnsurePodGroupsWithState_ForeignCollisionAndTerminatingGate(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -524,6 +526,8 @@ func TestEnsurePodGroupsWithState_ForeignCollisionAndTerminatingGate(t *testing.
 // the group is deleted and rebuilt under the same deterministic name.
 // The row itself is untouched and members are withheld until the
 // replacement exists; an operator learns of it from one event.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[PhaseFailed]/before
 func TestGang_FailedPodGroupIsResetNotEscalated(t *testing.T) {
 	owner := newOwner("prod", "llama")
 	pg := inventoryPodGroup(t, owner, "llama", 0)
@@ -589,6 +593,8 @@ func TestGang_FailedPodGroupIsResetNotEscalated(t *testing.T) {
 // controller derives a group's phase from its members, so rebuilding
 // around a dead one would hand the replacement the same verdict. The
 // create pass recycles the pod first; the reset lands on the pass after.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[PhaseFailed]/before
 func TestGang_FailedPodGroupResetWaitsForTerminalMemberRecycle(t *testing.T) {
 	owner := newOwner("prod", "llama")
 	pg := inventoryPodGroup(t, owner, "llama", 0)
@@ -787,6 +793,8 @@ func stringIndex(index int32) string {
 // the finalization issues no second delete and reports the index incomplete
 // until the object is gone, which is what keeps a cleanup marker in place
 // for one more pass.
+//
+// Cells: instance/Update/GangSurgeTargetCleanup/gang.podGroup[Terminating]/before, instance/Failed/GangSurgeTargetCleanup/gang.podGroup[Terminating]/before
 func TestFinalizeOwnedName_TerminatingGroupHoldsTheIndex(t *testing.T) {
 	owner := newOwner("prod", "llama")
 	pg := inventoryPodGroup(t, owner, "llama", 1)

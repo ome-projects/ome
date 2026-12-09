@@ -1,0 +1,54 @@
+scenario: two-engines-canary-group-pointed-at-a-missing-policy-holds-the-push-whole
+cells:
+  - run/NoRun/policy.unresolved[notFound]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Idle/plan.unresolved/before
+intentional: >-
+  two engines whose canary steps come from a RolloutPolicy: the policy is
+  deleted while the service is idle, which changes nothing, and version 2 is
+  then pushed; the engine diverges but its plan cannot be composed, so no
+  run opens, RolloutPlanReady reads False with the reason PolicyNotFound, no
+  Instance moves and version 1 keeps serving the whole update held
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: canary-policy, progression: canary}
+  policies:
+    - name: canary-policy
+      spec:
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the policy is deleted while nothing rolls; no member diverges, so nothing is composed and nothing is held
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: canary-policy}
+  - tick: 3
+    note: the template edit lands; the projection catches up one pass later
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the engine diverges but its plan cannot be composed; no run opens, RolloutPlanReady reads False with the reason PolicyNotFound and no Instance moves
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: a minute later the pass finds the same hold and writes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 6
+    note: five minutes later the update is still held whole on version 1
+    events:
+      - clock.advance: 5m
+      - ctrl.resync

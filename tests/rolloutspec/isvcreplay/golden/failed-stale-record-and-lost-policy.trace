@@ -1,0 +1,96 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=1 note a settled service; the policy resolves and the unit reads Stable
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=[canary-policy:valid]
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-engine-rev-f332566b stage=dispatch
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=1 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=engine nil
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=none
+tick=1 pass result=none
+tick=2 note the template edit lands
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+0s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=2 pass cache=live generation=2
+tick=2 run outcome=none requeueAfter=10s policies=[canary-policy:valid]
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 dispatch unit=engine state=Idle phase=Stable record=nil requeue=after:10s
+tick=2 traffic component=engine nil
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=after:10s
+tick=3 note the run opens from the live policy and the unit arms at step 0; its capacity wait is clocked
+tick=3 apply ctrl.resync now=t+0s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 event Normal RolloutRunOpened run svc-a-b7f4611a4417 opened (rp1:65a444a3c758)
+tick=3 run outcome=opened stateChanged=true requeueAfter=10s policies=[canary-policy:valid]
+tick=3 run active id=svc-a-b7f4611a4417 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Policy:rp1:7c2c2cfd77b9]
+tick=3 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=3 bind unit=engine record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s} phase=Pending
+tick=3 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=3 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} requeue=after:10s
+tick=3 traffic component=engine nil
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Pending
+tick=3 flush which=final result=written statusWrites=1 run=same groups=none
+tick=3 pass result=after:10s
+tick=4 note the wait outlives the ready timeout; the unit parks Failed with the stable revision serving
+tick=4 apply timer.readyTimeout deadline=t+10m0s now=t+10m1s now=t+10m1s
+tick=4 pass cache=live generation=2
+tick=4 run outcome=none policies=[canary-policy:valid]
+tick=4 run active id=svc-a-b7f4611a4417 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Policy:rp1:7c2c2cfd77b9]
+tick=4 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=4 event Warning CanaryRollHeld engine canary stopped at step 0 (CapacityTimeout): the roll is held where it stands, engine 0 of 2 Instances on revision 46e64ada, and the traffic split stays as written; a rollback (ome.io/rollout-rollback), a resume (ome.io/rollout-resume) or a new revision ends the hold
+tick=4 dispatch unit=engine state=Failed phase=Failed record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s failed=CapacityTimeout@t+10m1s} requeue=after:1m0s
+tick=4 traffic component=engine nil
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Failed
+tick=4 flush which=final result=written statusWrites=1 run=same groups=none
+tick=4 pass result=after:1m0s
+tick=5 note the pass reads the copy from before the park; it decides from that record and the flush keeps the live one, so the pass requeues without writing its decision
+tick=5 apply pass.staleRecord cache=before-pass-4 now=t+10m1s
+tick=5 pass cache=before-pass-4 generation=2
+tick=5 run outcome=none policies=[canary-policy:valid]
+tick=5 run active id=svc-a-b7f4611a4417 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Policy:rp1:7c2c2cfd77b9]
+tick=5 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=5 event Warning CanaryRollHeld engine canary stopped at step 0 (CapacityTimeout): the roll is held where it stands, engine 0 of 2 Instances on revision 46e64ada, and the traffic split stays as written; a rollback (ome.io/rollout-rollback), a resume (ome.io/rollout-resume) or a new revision ends the hold
+tick=5 dispatch unit=engine state=Failed phase=Failed record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s failed=CapacityTimeout@t+10m1s} requeue=after:1m0s
+tick=5 traffic component=engine nil
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Failed
+tick=5 flush which=final result=no-change statusWrites=1 run=same groups=none canary=kept-live
+tick=5 pass result=after:1m0s
+tick=6 note the pin is lost and the policy is deleted in the same tick; with no body to execute the run layer parks the plan and the unit is not dispatched, so its record, phase and split freeze in the park
+tick=6 apply clock.advance by=1m0s now=t+11m1s
+tick=6 apply run.lost run=svc-a-b7f4611a4417 now=t+11m1s
+tick=6 apply plan.unresolved policy=canary-policy now=t+11m1s
+tick=6 pass cache=live generation=2
+tick=6 event Warning RolloutPlanParked rollout parked (PolicyNotFound): groups[0].policyRef "canary-policy": RolloutPolicy not found in namespace ns-a — the new revision is held, the previous revision keeps serving
+tick=6 run outcome=parked requeueAfter=1m0s policies=[]
+tick=6 run active=nil
+tick=6 run conditions RolloutPlanReady=False(PolicyNotFound) RolloutPlanDrift=False(InSync)
+tick=6 ir patch name=svc-a-engine stage=project partition=1→2 generation=2→3
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Failed
+tick=6 flush which=final result=written statusWrites=1 run=same groups=none
+tick=6 pass result=after:1m0s
+tick=7 note a later pass finds the same park; nothing moves the unit
+tick=7 apply clock.advance by=1m0s now=t+12m1s
+tick=7 apply ctrl.resync now=t+12m1s
+tick=7 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=3 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=7 pass cache=live generation=2
+tick=7 run outcome=parked requeueAfter=1m0s policies=[]
+tick=7 run active=nil
+tick=7 run conditions RolloutPlanReady=False(PolicyNotFound) RolloutPlanDrift=False(InSync)
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Failed
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=after:1m0s

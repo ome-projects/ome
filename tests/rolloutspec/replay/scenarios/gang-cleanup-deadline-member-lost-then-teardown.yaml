@@ -1,0 +1,64 @@
+# A retired member goes on the tick the retirement's own deadline elapses, and
+# the owner is deleted the tick after. The stamp is diagnostic, the loss only
+# shortens the wait, and the delete wave overrides the retirement.
+scenario: gang-cleanup-deadline-member-lost-then-teardown
+arrows:
+  - T-empty-gang-surge-target
+  - T-gangtarget-cleanup-superseded
+  - T-gangcleanup-deadline
+  - T-failedgangcleanup-teardown
+  - T-delete-done
+cells:
+  - instance/Update/GangSurgeTargetCleanup/pod.deleted[target]/boundary@T-gangcleanup-deadline
+  - instance/Update/GangSurgeTargetCleanup/spec.teardown[deleted]/after@T-gangcleanup-deadline
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is announced before its first member, and both members are created
+  - tick: 5
+    note: the template changes again while the replacement is still incomplete, so the marker is claimed as a cleanup and its members are deleted
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: the retired worker disappears as the deadline elapses; the cleanup marker and the source are stamped Failed with their operations preserved
+    events:
+      - timer.operationDeadline: {slack: 1s}
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+  - tick: 7
+    note: the owner's deletion begins, so the stamped marker and its source are both scale-down extras
+    events:
+      - spec.teardown[deleted]: {}
+  - tick: 8
+    note: the source leaves rotation, which is the drain the source's delete waits on
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 9
+    note: the remaining pods of both gangs are gone, so both rows are removed
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}

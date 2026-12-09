@@ -1,0 +1,24 @@
+tick=1 note the resumed pass finds the source out of rotation, so the drain has converged and the source is deleted
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=0 write no-op precondition=no-change
+tick=1 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=1 hold cleared
+tick=1 pass result=after:5s
+tick=2 note node-0's kubelet stops acknowledging the deletion, so the source the promote is waiting on stays with nothing holding it
+tick=2 apply pod.stuckTerminating pod=svc-a-engine-0-default-0 deletionDeadline=t+0s now=t+0s
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=0 write no-op precondition=no-change
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the overdue clock lands in the instant the kubelet finishes the deletion; the sweep finds nothing to force, the clock writes nothing to the row, and the promote completes on the absence
+tick=3 apply timer.forceDelete[overdueSlack] to=t+1m1s now=t+1m1s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+1m1s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6f8b1e6c activeOrdinal=1 readySince=t+1m1s op=nil precondition=ok
+tick=3 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c complete (activeOrdinal=1)
+tick=3 hold cleared
+tick=3 pass result=requeue
+tick=4 note a Ready row has nothing Terminating left, so the next pass writes nothing
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pass result=none

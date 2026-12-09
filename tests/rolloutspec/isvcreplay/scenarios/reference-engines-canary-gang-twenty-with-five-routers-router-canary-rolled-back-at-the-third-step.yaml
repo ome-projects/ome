@@ -1,0 +1,109 @@
+scenario: reference-engines-canary-gang-twenty-with-five-routers-router-canary-rolled-back-at-the-third-step
+cells:
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/verb.rollback[stableServes]/before
+intentional: >-
+  a reference shape seen whole: 20 engine Instances drain-first at
+  maxUnavailable 10%, 5 router Instances surging at maxSurge 10%; the router
+  template changes under its 5-step canary plan (10%, 30%, 50%, 70%, 100%)
+  declared in a RolloutPolicy the group names, with the other unit's plan
+  declared beside it and idle; each step's timed wait elapses; at the third
+  step's split the operator asks for a rollback and the unit drains back to
+  the stable revision, the run closing RolledBack; no side falls below its
+  serving minimum and no side runs more pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 20, image: registry.example.com/runtime:v1}
+      router: {replicas: 5, image: registry.example.com/router:v1}
+    groups:
+      - components: [router]
+        policyRef: {name: router-canary-policy, progression: canary}
+      - components: [engine]
+        policyRef: {name: engine-canary-policy, progression: canary}
+  policies:
+    - name: router-canary-policy
+      spec:
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "70%", traffic: 70, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+    - name: engine-canary-policy
+      spec:
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; 20 engine, 5 router pods serve version 1 and the unit reads Stable with no run
+  - tick: 2
+    note: the router template changes; the other unit's plan is declared beside it and stays idle
+    events:
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds 4 of 5 Instances on the stable revision
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the step's partition of 4 holds that many Instances on the stable revision; the 1 Instance staged above it is Ready and the split serves at 10 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: router}
+  - tick: 5
+    note: the pause elapsed; the record advances to the next step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the next pass projects the step's partition
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the step's partition of 3 holds that many Instances on the stable revision; the 1 Instance staged above it is Ready and the split serves at 30 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: router}
+  - tick: 8
+    note: the pause elapsed; the record advances to the next step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 9
+    note: the next pass projects the step's partition
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the step's partition of 2 holds that many Instances on the stable revision; the 1 Instance staged above it is Ready and the split serves at 50 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: router}
+  - tick: 11
+    note: the operator asks for a rollback while the step serves its split; the stable revision still serves, so the rollback is accepted
+    events:
+      - clock.advance: 10s
+      - verb.rollback[stableServes]
+  - tick: 12
+    note: the rejected revision's pods are gone; every Instance of the unit is back on the stable revision
+    events:
+      - pod.rejectedGone: {component: router}
+  - tick: 13
+    note: the unit drains back to the stable revision
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the unit drains back to the stable revision; the run closes RolledBack
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: the unit holds at RolledBack with the rejected revision recorded
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

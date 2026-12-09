@@ -1,0 +1,94 @@
+scenario: sequential-waiting-member-scaled-up-keeps-the-active-members-phase
+cells:
+  - coordination/Surging/spec.replicas[up]/before
+  - coordination/Waiting/spec.replicas[up]/before
+  - coordination/Shifting/spec.replicas[up]/before
+  - coordination/Shifting/member.converged/before
+intentional: >-
+  Two decoders roll before two engines in a sequential group. The operator adds
+  one engine while the decoder group is Surging, one while Waiting and one while
+  Shifting. The decoder controls the phase until it finishes. The three added
+  engines serve version 2 by the time the engine rollout takes its turn.
+initial:
+  service:
+    components:
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [decoder]
+      - components: [engine]
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: The two decoders and two engines serve version 1.
+  - tick: 2
+    note: The operator requests version 2 for both components. The decoders roll first.
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: OME opens the rollout.
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: The operator adds a third engine while the decoders are Surging.
+    events:
+      - spec.replicas[up]: {component: engine, to: 3}
+  - tick: 5
+    note: The new engine pod starts.
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 6
+    note: The third engine becomes Ready on version 2.
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 7
+    note: Decoder 1 starts on version 2. The group waits for it.
+    events:
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 8
+    note: The operator adds a fourth engine while the decoders are Waiting.
+    events:
+      - spec.replicas[up]: {component: engine, to: 4}
+  - tick: 9
+    note: The fourth engine gets its first pod on version 2.
+    events:
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 10
+    note: The fourth engine becomes Ready on version 2.
+    events:
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 11
+    note: Decoder 1 becomes Ready. Decoder 0 still serves version 1.
+    events:
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 12
+    note: The operator adds a fifth engine while the decoders are Shifting.
+    events:
+      - spec.replicas[up]: {component: engine, to: 5}
+  - tick: 13
+    note: The fifth engine gets its first pod on version 2.
+    events:
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 14
+    note: The fifth engine becomes Ready on version 2.
+    events:
+      - member.readyOnTarget: {component: engine, index: 4}
+  - tick: 15
+    note: OME builds the replacement pod.
+    events:
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 16
+    note: Decoder 0 moves to version 2. Three of the five engines already serve version 2.
+    events:
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 17
+    note: The decoder publishes its completed rollout.
+    events:
+      - member.converged: {component: decoder}
+  - tick: 18
+    note: The group follows the engines as they roll.
+    events:
+      - ctrl.resync

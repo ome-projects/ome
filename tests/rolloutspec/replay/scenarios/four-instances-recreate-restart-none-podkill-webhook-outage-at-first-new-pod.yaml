@@ -1,0 +1,167 @@
+scenario: four-instances-recreate-restart-none-podkill-webhook-outage-at-first-new-pod
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/pod.deleted[source]/before
+  - instance/Ready/api.admissionUnavailable/before
+  - instance/Update/Drain/api.admissionRestored/before
+intentional: >-
+  four single-pod Instances serve version 1 and roll drain-first, one Instance
+  at a time (maxSurge 0, maxUnavailable 1) under restart policy None, which
+  recreates a pod that is gone and leaves a running pod to its kubelet; a
+  settled pod is deleted by hand as the push lands, so its repair opens beside
+  the roll and the pod is replaced on the revision its label names; the
+  apiserver stops reaching the pod admission webhook as the first pod of
+  version 2 serves, so the next pod create is refused and the roll waits with
+  the reason recorded until the webhook answers again after the hold window;
+  every Instance ends Ready and serving version 2, no row is left mid-
+  operation, nothing is held, each pod slot is created once and the live pods
+  never exceed the ceiling
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "all four Instances serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; the roll takes Instance 0 by recreate and takes it out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the pod of Instance 3, a settled Instance the roll has not reached, is deleted by hand; its row reads Pending over no pod"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 4
+    note: "the repair opens beside the roll: the engine creates the pod of Instance 3 again, on the pushed revision, the one the Instance's label names"
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "the new pod of Instance 3 reports Ready and enters rotation; the repair completes and Instance 3 stands on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 6
+    note: "the pod of Instance 0 leaves rotation; the engine deletes the old pod of Instance 0"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "the old pod of Instance 0 is gone; the engine rebuilds Instance 0 on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 8
+    note: "the rebuilt pod of Instance 0 is placed and its containers come up"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 0}}
+  - tick: 9
+    note: "the apiserver stops reaching the pod admission webhook: every pod create fails closed with the webhook named in the error, while deletes and status writes pass"
+    events:
+      - clock.advance: 5s
+      - api.admissionUnavailable: {}
+  - tick: 10
+    note: "the rebuilt pod of Instance 0 reports Ready and enters rotation; Instance 0 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 11
+    note: "the roll takes Instance 1 by recreate; the engine takes Instance 1 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "the pod of Instance 1 leaves rotation; the engine deletes the old pod of Instance 1"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 13
+    note: "the old pod of Instance 1 is gone; the engine rebuilds Instance 1 on version 2, but the create is refused by admission, so the attempt waits and its row says why in the apiserver's words; one warning names the unreachable webhook"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 14
+    note: "the webhook is still unreachable; the attempt waits with its reason and nothing is deleted to make room"
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "a third pass finds the webhook unreachable still; the pods already serving keep serving"
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "the hold window has passed: the webhook answers again, so the refused create goes through admission and lands"
+    events:
+      - clock.advance: 5s
+      - api.admissionRestored: {}
+  - tick: 17
+    note: "the rebuilt pod of Instance 1 is placed and its containers come up"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 1}}
+  - tick: 18
+    note: "the rebuilt pod of Instance 1 reports Ready and enters rotation; Instance 1 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 19
+    note: "the roll takes Instance 2 by recreate; the engine takes Instance 2 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: "the pod of Instance 2 leaves rotation; the engine deletes the old pod of Instance 2"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 21
+    note: "the old pod of Instance 2 is gone; the engine rebuilds Instance 2 on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 22
+    note: "the rebuilt pod of Instance 2 is placed and its containers come up"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 2}}
+  - tick: 23
+    note: "the rebuilt pod of Instance 2 reports Ready and enters rotation; Instance 2 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 24
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: "a quiet pass; every Instance serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

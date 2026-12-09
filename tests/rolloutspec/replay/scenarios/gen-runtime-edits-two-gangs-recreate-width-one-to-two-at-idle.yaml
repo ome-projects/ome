@@ -1,0 +1,105 @@
+scenario: gen-runtime-edits-two-gangs-recreate-width-one-to-two-at-idle
+cells:
+  - instance/Ready/spec.gangWidth[grow]/before
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+intentional: 2 gangs of a leader and one worker serve version 1 under RecreatePod with maxSurge 0 and maxUnavailable
+  1. The service sets no restart policy. The runtime's worker count for the gang goes from 1 to 2. Every gang is
+  rebuilt whole at 1 leader and 2 workers and ends on version 2.
+initial:
+  spec:
+    replicas: 2
+    strategy: RecreatePod
+    maxSurge: '0'
+    maxUnavailable: '1'
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+    workers: 1
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: The gangs were created 15 s ago and have just reported Ready on version 1. Nothing rolls.
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: 'The fleet has been Ready for 5 s when the fault lands. The operator edits the runtime the gangs inherit:
+      the worker count goes from 1 to 2, which is version 2.'
+    events:
+      - clock.advance: 5s
+      - spec.gangWidth[grow]: {to: 2}
+  - tick: 3
+    note: The version 1 leader of gang 0 leaves the endpoints. The engine deletes the version 1 pods of gang 0.
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: The version 1 pods of gang 0 are gone. The engine creates the version 2 pods of gang 0 at the new width.
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: The scheduler binds the three version 2 members of gang 0 to their nodes.
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-2}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-3}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 1}, message: node-0-4}
+  - tick: 6
+    note: The three version 2 members of gang 0 report Ready and the leader enters the endpoints. Gang 0 now runs
+      version 2 at 1 leader and 2 workers.
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 7
+    note: The engine's own writes bring its next pass 1 s later. The engine starts gang 1 toward version 2.
+    events:
+      - clock.advance: 1s
+  - tick: 8
+    note: The version 1 leader of gang 1 leaves the endpoints. The engine deletes the version 1 pods of gang 1.
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 9
+    note: The version 1 pods of gang 1 are gone. The engine creates the version 2 pods of gang 1 at the new width.
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 10
+    note: The scheduler binds the three version 2 members of gang 1 to their nodes.
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-1-2}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-1-3}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker, ordinal: 1}, message: node-1-4}
+  - tick: 11
+    note: The three version 2 members of gang 1 report Ready and the leader enters the endpoints. Gang 1 now runs
+      version 2 at 1 leader and 2 workers.
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 12
+    note: A last pass on the settled Component changes nothing.
+    events:
+      - clock.advance: 5s

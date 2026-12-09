@@ -1,0 +1,70 @@
+scenario: engine-left-the-mode-closes-the-run-for-the-decoder-group
+cells:
+  - run/Open/spec.modeSwitch[lastMember]/before
+  - run/Closed/spec.revision[new]/before
+  - revision/Pinned/Stable/write.modeSwitch/before
+intentional: >-
+  one engine in a blueGreen group rolls to version 2; with one of its two
+  Instances on version 2 the operator switches the engine to another
+  deployment mode and, in the same write, replaces the engine group with a
+  decoder group; the run layer reads the engine as departed and closes the
+  run as replaced on that pass, ahead of the cleanup that deletes the
+  engine's replica and clears its OMENative status; the decoder group is
+  live from then on: the decoder's push opens a run of its own, which the
+  decoder's convergence closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decoder:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; no run is open
+  - tick: 2
+    note: the engine's template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens over the engine alone
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the first engine Instance rolls to version 2; the second still runs version 1
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 5
+    note: the operator switches the engine to another deployment mode and puts a decoder group in the engine group's place; the run closes as replaced before any replica is read, and the cleanup deletes the engine's replica and clears its status
+    events:
+      - clock.advance: 1m
+      - spec.modeSwitch[lastMember]: {component: engine, groups: [{components: [decoder], blueGreen: {}}]}
+  - tick: 6
+    note: a resync after the close opens nothing; the decoder's pair agrees and the engine has no record left
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the decoder's template edit lands; the projection catches up one pass behind it
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decoder:v2}
+  - tick: 8
+    note: the decoder group's run opens
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: every decoder Instance stands Ready on version 2 and the old pods are gone; the replica has not promoted its current revision yet
+    events:
+      - member.surgePodCreated: {component: decoder}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+  - tick: 10
+    note: the decoder's replica promotes its current revision and the decoder group's run closes Completed
+    events:
+      - clock.advance: 1m
+      - member.converged: {component: decoder}
