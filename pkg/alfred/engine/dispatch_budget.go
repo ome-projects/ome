@@ -2,9 +2,12 @@ package engine
 
 import (
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
@@ -156,11 +159,60 @@ func dispatchHistoryWindow(s *input.Snapshot, cfg *config.Config) (time.Duration
 	return window, true
 }
 
+// failedMoveHoldoffEntries bounds the failed moves the journal keeps beyond
+// its history window for the holdoff, so the holdoff cannot fill the journal
+// and withhold evacuations. Past the bound the oldest holdoffs end early.
+const failedMoveHoldoffEntries = 16
+
 func pruneDispatchHistory(j *dispatchJournal, window time.Duration, now time.Time) {
+	var failed []dispatchEntry
+	for _, e := range failedDefragmentationMoves(j) {
+		if now.Sub(*e.CompletedAt) < failedMoveHoldoff {
+			failed = append(failed, e)
+		}
+	}
+	sort.Slice(failed, func(a, b int) bool {
+		if !failed[a].CompletedAt.Equal(*failed[b].CompletedAt) {
+			return failed[a].CompletedAt.After(*failed[b].CompletedAt)
+		}
+		return failed[a].UUID < failed[b].UUID
+	})
+	held := map[string]bool{}
+	for _, e := range failed[:min(len(failed), failedMoveHoldoffEntries)] {
+		held[e.UUID] = true
+	}
+	keep := func(e dispatchEntry) bool { return held[e.UUID] }
 	// Keep the journal's fixed one-hour pruning contract unchanged. Moving
 	// its effective clock backwards extends retention; the existing size and
 	// entry bounds fail closed if all remaining history is still needed.
-	j.prune(now.Add(dispatchHistoryTTL - max(dispatchHistoryTTL, window)))
+	j.prune(now.Add(dispatchHistoryTTL-max(dispatchHistoryTTL, window)), keep)
+}
+
+// failedDefragmentationMoves returns each workload's newest terminal entry
+// when that entry is a failed defragmentation move. The journaled request
+// keeps the move's cause, so the journal schema is unchanged.
+func failedDefragmentationMoves(j *dispatchJournal) map[types.NamespacedName]dispatchEntry {
+	newest := map[types.NamespacedName]dispatchEntry{}
+	for _, e := range j.Entries {
+		if prev, seen := newest[e.Workload]; e.terminal() && (!seen || !e.CompletedAt.Before(*prev.CompletedAt)) {
+			newest[e.Workload] = e
+		}
+	}
+	for workload, e := range newest {
+		if req, err := requestForEntry(e); e.Phase != dispatchFailed || err != nil || !defragmentationCause(req.Reason) {
+			delete(newest, workload)
+		}
+	}
+	return newest
+}
+
+// journalFailedMoves is the Ledger's view of failedDefragmentationMoves.
+func journalFailedMoves(j *dispatchJournal) map[types.NamespacedName]time.Time {
+	out := map[types.NamespacedName]time.Time{}
+	for workload, e := range failedDefragmentationMoves(j) {
+		out[workload] = *e.CompletedAt
+	}
+	return out
 }
 
 func existingUUID(e *dispatchEntry) string {

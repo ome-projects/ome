@@ -96,6 +96,9 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 			}
 		}
 	}
+	if arbiter.Ledger != nil {
+		arbiter.Ledger.failedMoves = journalFailedMoves(j)
+	}
 	// Pending/transition rows remain visible even after policy stops emitting.
 	for _, e := range reports {
 		out, decisions = reportDispatchEntry(out, decisions, e)

@@ -137,14 +137,16 @@ func saveDispatchJournal(
 	return nil
 }
 
-func (journal *dispatchJournal) prune(now time.Time) {
+// prune drops terminal entries that completed more than dispatchHistoryTTL
+// before now, except those keep retains. Unresolved entries always stay.
+func (journal *dispatchJournal) prune(now time.Time, keep func(dispatchEntry) bool) {
 	if journal == nil {
 		return
 	}
 	cutoff := now.Add(-dispatchHistoryTTL)
 	retained := journal.Entries[:0]
 	for _, entry := range journal.Entries {
-		if !entry.terminal() || !entry.CompletedAt.Before(cutoff) {
+		if !entry.terminal() || !entry.CompletedAt.Before(cutoff) || (keep != nil && keep(entry)) {
 			retained = append(retained, entry)
 		}
 	}
