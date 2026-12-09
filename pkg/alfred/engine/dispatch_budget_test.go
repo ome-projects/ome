@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"testing"
@@ -109,5 +110,24 @@ func TestPruneDispatchHistoryUsesInclusiveEffectiveHorizon(t *testing.T) {
 				t.Fatalf("wrong inclusive retention or unresolved entry lost: %+v", j.Entries)
 			}
 		})
+	}
+}
+
+func TestPruneDispatchHistoryKeepsTheNewestFailedDefragmentationMoves(t *testing.T) {
+	// Each workload's failed defragmentation move outlives the horizon for
+	// the holdoff, but only the newest failedMoveHoldoffEntries of them.
+	var entries []dispatchEntry
+	for i := range failedMoveHoldoffEntries + 2 {
+		entries = append(entries, journalMove(t, fmt.Sprintf("prod/w%d", i), "source", policy.ReasonTPUFragmentation, false, testNow.Add(-2*time.Hour-time.Duration(i)*time.Minute)))
+	}
+	j := &dispatchJournal{Version: "v1", Entries: entries}
+	pruneDispatchHistory(j, time.Hour, testNow)
+	if len(j.Entries) != failedMoveHoldoffEntries {
+		t.Fatalf("kept %d failed moves, want %d", len(j.Entries), failedMoveHoldoffEntries)
+	}
+	for i, e := range j.Entries {
+		if e.UUID != entries[i].UUID {
+			t.Fatalf("entry %d is %s, want the newest failures in journal order", i, e.Workload)
+		}
 	}
 }
