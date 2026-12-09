@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"reflect"
+	"sort"
 	"time"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -77,6 +78,8 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	if err != nil {
 		return out, withholdDecisions(decisions, "JournalUnavailable")
 	}
+	// Before reconciliation, which records only entries turning terminal now.
+	replayJournalOutcomes(arbiter.Ledger, j)
 	before := *j
 	before.Entries = make([]dispatchEntry, len(j.Entries))
 	copy(before.Entries, j.Entries)
@@ -177,6 +180,27 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 		return out, withholdDecisions(decisions, "SerialDispatchLimit")
 	}
 	return out, decisions
+}
+
+// replayJournalOutcomes rebuilds a new leader's circuit breaker from the
+// outcomes earlier leaders journaled, once per Ledger. Entries replay in
+// completion order, each at its own completion time, so a trip still in force
+// resumes then plus the pause and an older trip has already expired.
+func replayJournalOutcomes(l *Ledger, j *dispatchJournal) {
+	if l == nil || l.journalReplayed {
+		return
+	}
+	l.journalReplayed = true
+	var done []dispatchEntry
+	for _, e := range j.Entries {
+		if e.terminal() {
+			done = append(done, e)
+		}
+	}
+	sort.SliceStable(done, func(a, b int) bool { return done[a].CompletedAt.Before(*done[b].CompletedAt) })
+	for _, e := range done {
+		l.RecordOutcome(e.Phase == dispatchCompleted, *e.CompletedAt)
+	}
 }
 
 func (d *Dispatcher) executionEnabled(ctx context.Context, cfg *config.Config) error {

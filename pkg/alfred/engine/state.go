@@ -74,9 +74,10 @@ type Ledger struct {
 	// breakerWindow. RecordOutcome trips the breaker when at least
 	// breakerMinTrips outcomes are held and more than half are failures,
 	// then clears the slice so the post-pause window starts fresh instead
-	// of re-tripping on stale failures. Lost on failover by design: a new
-	// leader starts with an empty window, and the caps still bound churn
-	// while it refills.
+	// of re-tripping on stale failures. A new leader rebuilds the window,
+	// and a trip still in force, by replaying the dispatch journal's
+	// terminal entries once (replayJournalOutcomes); outcomes the journal
+	// no longer holds are lost, and the caps still bound churn meanwhile.
 	outcomes []bool
 
 	// breakerTil is the instant execution resumes after a breaker trip
@@ -84,6 +85,10 @@ type Ledger struct {
 	// has never tripped. BreakerOpen is simply now < breakerTil — nothing
 	// resets it early, and RecordOutcome may push it further out.
 	breakerTil time.Time
+
+	// journalReplayed is set once replayJournalOutcomes has seeded
+	// outcomes and breakerTil, so the journal is replayed once per leader.
+	journalReplayed bool
 }
 
 // NewLedger returns an empty ledger.

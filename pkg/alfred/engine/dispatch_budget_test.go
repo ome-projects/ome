@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"testing"
@@ -103,11 +104,30 @@ func TestPruneDispatchHistoryUsesInclusiveEffectiveHorizon(t *testing.T) {
 				completed := testNow.Add(-age)
 				entries = append(entries, dispatchEntry{UUID: age.String(), Phase: dispatchCompleted, CreatedAt: completed.Add(-time.Minute), CompletedAt: &completed})
 			}
+			// Newer outcomes fill the breaker window, so only the horizon decides.
+			for i := range breakerWindow {
+				entries = append(entries, dispatchEntry{UUID: fmt.Sprintf("newer-%d", i), Phase: dispatchCompleted, CreatedAt: testNow.Add(-time.Minute), CompletedAt: &testNow})
+			}
 			j := &dispatchJournal{Version: "v1", Entries: entries}
 			pruneDispatchHistory(j, window, testNow)
-			if len(j.Entries) != 3 || j.Entries[0].UUID != "unresolved" || j.Entries[1].UUID != window.String() || j.Entries[2].UUID != (window-time.Second).String() {
+			if len(j.Entries) != 3+breakerWindow || j.Entries[0].UUID != "unresolved" || j.Entries[1].UUID != window.String() || j.Entries[2].UUID != (window-time.Second).String() {
 				t.Fatalf("wrong inclusive retention or unresolved entry lost: %+v", j.Entries)
 			}
 		})
+	}
+}
+
+func TestPruneDispatchHistoryKeepsBreakerWindowOfOutcomes(t *testing.T) {
+	// A new leader rebuilds its breaker from the journal, so the newest
+	// breakerWindow outcomes outlive the horizon; older ones still go.
+	entries := []dispatchEntry{{UUID: "unresolved", Phase: dispatchStalled, CreatedAt: testNow.Add(-24 * time.Hour)}}
+	for i := range breakerWindow + 2 {
+		completed := testNow.Add(-2*time.Hour - time.Duration(i)*time.Minute)
+		entries = append(entries, dispatchEntry{UUID: fmt.Sprintf("age-%d", i), Phase: dispatchFailed, CreatedAt: completed.Add(-time.Minute), CompletedAt: &completed})
+	}
+	j := &dispatchJournal{Version: "v1", Entries: entries}
+	pruneDispatchHistory(j, time.Hour, testNow)
+	if len(j.Entries) != 1+breakerWindow || j.Entries[0].UUID != "unresolved" || j.Entries[breakerWindow].UUID != fmt.Sprintf("age-%d", breakerWindow-1) {
+		t.Fatalf("want the unresolved entry and the newest %d outcomes, got %+v", breakerWindow, j.Entries)
 	}
 }

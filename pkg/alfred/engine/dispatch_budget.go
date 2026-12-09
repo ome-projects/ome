@@ -2,6 +2,7 @@ package engine
 
 import (
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -157,10 +158,25 @@ func dispatchHistoryWindow(s *input.Snapshot, cfg *config.Config) (time.Duration
 }
 
 func pruneDispatchHistory(j *dispatchJournal, window time.Duration, now time.Time) {
+	cutoff := now.Add(-max(dispatchHistoryTTL, window))
+	// A new leader rebuilds its circuit breaker from terminal entries, so
+	// also keep the newest breakerWindow outcomes, however old.
+	var completed []time.Time
+	for _, e := range j.Entries {
+		if e.terminal() {
+			completed = append(completed, *e.CompletedAt)
+		}
+	}
+	sort.Slice(completed, func(a, b int) bool { return completed[a].After(completed[b]) })
+	if len(completed) > 0 {
+		if oldest := completed[min(len(completed), breakerWindow)-1]; oldest.Before(cutoff) {
+			cutoff = oldest
+		}
+	}
 	// Keep the journal's fixed one-hour pruning contract unchanged. Moving
 	// its effective clock backwards extends retention; the existing size and
 	// entry bounds fail closed if all remaining history is still needed.
-	j.prune(now.Add(dispatchHistoryTTL - max(dispatchHistoryTTL, window)))
+	j.prune(cutoff.Add(dispatchHistoryTTL))
 }
 
 func existingUUID(e *dispatchEntry) string {
