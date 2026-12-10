@@ -58,7 +58,9 @@ func TestDispatcherDoesNotRetryAFailedTPUDefragmentationMove(t *testing.T) {
 	// A new leader admits before it reads the journal, so its first pass
 	// withholds the move at preflight; later passes reject it outright.
 	for pass, held := range []func(Decision) bool{
-		func(got Decision) bool { return got.DispatchStatus == "withheld" && got.DispatchReason == RejectRecentMoveFailed },
+		func(got Decision) bool {
+			return got.DispatchStatus == "withheld" && got.DispatchReason == RejectRecentMoveFailed
+		},
 		func(got Decision) bool { return !got.Admitted && got.Reason == RejectRecentMoveFailed },
 	} {
 		snap, err := d.freshObservation(context.Background(), cfg)
