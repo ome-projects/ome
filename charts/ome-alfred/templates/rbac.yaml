@@ -58,6 +58,11 @@ rules:
   - apiGroups: [ "kueue.x-k8s.io" ]
     resources: [ "clusterqueues", "localqueues", "cohorts", "resourceflavors" ]
     verbs: [ "get", "list", "watch" ]
+  # The ControllerRevision a queued TPU Instance runs (read-only): its pod
+  # template decides which flavors the replacement can use.
+  - apiGroups: [ "apps" ]
+    resources: [ "controllerrevisions" ]
+    verbs: [ "get" ]
 
   # Events — recommendations, migrations, evacuation and repair signals, on
   # workloads and nodes in any namespace.

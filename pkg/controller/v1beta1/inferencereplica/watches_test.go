@@ -1230,8 +1230,11 @@ func TestComposerToReplicas(t *testing.T) {
 
 // The manager's pod cache omits tolerations. Its scheduling readers use
 // templates. The replay scheduler reads whole pods from its fake cluster.
+// Alfred's Kueue check reads ControllerRevision templates, because Kueue adds
+// an admitted flavor's tolerations to the running pod.
 func TestPodTolerationsAreReadFromTemplates(t *testing.T) {
 	want := map[string]int{
+		"pkg/alfred/snapshot/kueue.go podScheduling":                                              1,
 		"pkg/controller/v1beta1/benchmark/controller.go BenchmarkJobReconciler.applyPodOverrides": 1,
 		"pkg/controller/v1beta1/sliceprovision/hosts.go tolerated":                                1,
 		"pkg/controller/v1beta1/workload/ops/rebuild_domain.go canReturnToDomain":                 1,

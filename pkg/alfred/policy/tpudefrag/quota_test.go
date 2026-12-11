@@ -23,13 +23,17 @@ func queued(snap *snapshot.ClusterSnapshot, workload string) {
 	}
 }
 
+// runningRevision is the ControllerRevision the test Instances run.
+var runningRevision = types.NamespacedName{Namespace: "prod", Name: "revision-1"}
+
 // headroom gives LocalQueue prod/lq a ClusterQueue that can admit chips more
-// TPU chips.
+// TPU chips, and records the pod template the Instances run.
 func headroom(chips int64) snapshot.KueueQuota {
 	return snapshot.KueueQuota{
 		LocalQueues:     map[types.NamespacedName]snapshot.KueueLocalQueue{{Namespace: "prod", Name: "lq"}: {ClusterQueue: "cq", Active: true}},
 		ClusterQueues:   map[string]snapshot.KueueClusterQueue{"cq": {Active: true, TPUs: map[string]int64{"tpu7x": chips}}},
 		ResourceFlavors: map[string]snapshot.KueueResourceFlavor{"tpu7x": {}},
+		Templates:       map[types.NamespacedName]snapshot.KueueTemplate{runningRevision: {}},
 	}
 }
 
@@ -59,6 +63,16 @@ var quotaCases = []struct {
 	{"ClusterQueue missing", true, func() snapshot.KueueQuota {
 		k := headroom(64)
 		k.ClusterQueues = nil
+		return k
+	}(), policy.AdvisoryQuotaUnresolved},
+	{"running revision unreadable", true, func() snapshot.KueueQuota {
+		k := headroom(64)
+		k.Templates[runningRevision] = snapshot.KueueTemplate{Error: "controllerrevisions is forbidden"}
+		return k
+	}(), policy.AdvisoryQuotaUnresolved},
+	{"running revision not read", true, func() snapshot.KueueQuota {
+		k := headroom(64)
+		k.Templates = nil
 		return k
 	}(), policy.AdvisoryQuotaUnresolved},
 }
@@ -174,17 +188,15 @@ func TestQuotaSumsDemandPerClusterQueue(t *testing.T) {
 }
 
 // TestQuotaCountsOnlyFlavorsTheReplacementCanUse: room in a flavor whose node
-// labels the replacement's selector rules out does not admit it.
+// labels the replacement's template rules out does not admit it.
 func TestQuotaCountsOnlyFlavorsTheReplacementCanUse(t *testing.T) {
 	const accelerator = "node.kubernetes.io/instance-type"
 	build := func(compatibleChips int64) *snapshot.ClusterSnapshot {
 		snap := newCluster(t).partition("pod-a", "A").partition("pod-a", "B").
 			instance("prod/a", "A-0").build()
 		queued(snap, "prod/a")
-		for i, pods := 0, snap.Workloads[key("prod/a", 0).Workload].Components["engine"].Instances[0].Pods; i < len(pods); i++ {
-			pods[i].NodeSelector[accelerator] = "tpu7x"
-		}
 		snap.Kueue = headroom(0)
+		snap.Kueue.Templates[runningRevision] = snapshot.KueueTemplate{Leader: snapshot.PodScheduling{NodeSelector: map[string]string{accelerator: "tpu7x"}}}
 		snap.Kueue.ClusterQueues["cq"] = snapshot.KueueClusterQueue{Active: true, TPUs: map[string]int64{"tpu7x": compatibleChips, "v6e": 64}}
 		snap.Kueue.ResourceFlavors = map[string]snapshot.KueueResourceFlavor{
 			"tpu7x": {NodeLabels: map[string]string{accelerator: "tpu7x"}},

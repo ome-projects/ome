@@ -528,9 +528,14 @@ flavor assigner, the flavor's `nodeLabels` must match each pod's node selector
 and required node affinity on the label keys that flavor sets, and the pods,
 with the flavor's own tolerations, must tolerate its `NoSchedule` and
 `NoExecute` `nodeTaints`. Room in another TPU generation's flavor does not
-admit the replacement. The replacement keeps its pods' node selector, affinity
-and tolerations, except that OME provisions it a new slice with a name not yet
-known, so a flavor whose `nodeLabels` name a slice does not count for it.
+admit the replacement. These fields come from the pod templates of the
+ControllerRevision the Instance runs, which the replacement renders from: a
+move needs its Component on one revision. The running pods are no substitute,
+because Kueue adds the admitted flavor's node labels and tolerations to a pod
+when it admits it. A gang's workers use the revision's worker template when it
+has one. OME provisions a slice-provisioned replacement a new slice with a
+name not yet known, so a flavor whose `nodeLabels` name a slice does not count
+for it.
 
 What a queue can admit is not its nominal quota minus its usage: many queues
 admit only by borrowing from their cohort, and a check of their own quota alone
@@ -544,16 +549,17 @@ are checked separately, so if both borrow from one cohort, its unused quota may
 be counted twice; pods of one Instance seldom name more than one queue.
 
 This needs read access to Kueue's `clusterqueues`, `localqueues`, `cohorts`
-and `resourceflavors`, granted in Alfred's main ClusterRole, because
-recommend-only mode makes the same check when it plans drains. Alfred lists
-them through the API reader, not its cache, on each snapshot in which a TPU pod
-names a queue, so a cluster without Kueue does not hold up start-up. The reads
-share a 30-second deadline, so a request that never answers cannot stall
-observation. Alfred's pod cache keeps the tolerations of TPU pods for this
-check. If the queues cannot be read in time, or the
-named LocalQueue or ClusterQueue does not exist, a Component whose pods name
-that queue is not movable (`QuotaUnresolved`); nor is one whose queue lacks
-headroom (`NoQuotaHeadroom`). A Component whose pods carry no queue label
+and `resourceflavors`, and `get` on `controllerrevisions`, granted in Alfred's
+main ClusterRole, because recommend-only mode makes the same check when it
+plans drains. Alfred lists the Kueue objects through the API reader, not its
+cache, on each snapshot in which a TPU pod names a queue, so a cluster without
+Kueue does not hold up start-up, and gets the revision of each Instance whose
+pods name a queue the same way. The reads share a 30-second deadline, so a
+request that never answers cannot stall observation. If the queues cannot be
+read in time, the named LocalQueue or ClusterQueue does not exist, or the
+Instance's revision cannot be read, a Component whose pods name that queue is
+not movable (`QuotaUnresolved`); nor is one whose queue lacks headroom
+(`NoQuotaHeadroom`). A Component whose pods carry no queue label
 needs no check.
 
 The check holds wherever the policy judges a move: when it picks a drain's

@@ -113,19 +113,25 @@ func TestPredictionRBACIsReadOnly(t *testing.T) {
 	}
 }
 
-// TestKueueRBACIsReadOnly keeps the TPU quota check's Kueue reads in the main
-// ClusterRole of both install paths, and read-only.
+// TestKueueRBACIsReadOnly keeps the TPU quota check's reads, Kueue's queues
+// and flavors and the revisions Instances run, in the main ClusterRole of
+// both install paths, and read-only.
 func TestKueueRBACIsReadOnly(t *testing.T) {
 	for _, path := range []string{"../../../config/alfred/clusterrole.yaml", "../../../charts/ome-alfred/templates/rbac.yaml"} {
 		got := grants(t, path, "ClusterRole")
-		for _, resource := range []string{"clusterqueues", "localqueues", "cohorts", "resourceflavors"} {
-			key := "kueue.x-k8s.io/" + resource
-			if !got[key+":list"] {
-				t.Errorf("%s: missing %s list", path, key)
+		for key, verb := range map[string]string{
+			"kueue.x-k8s.io/clusterqueues":   "list",
+			"kueue.x-k8s.io/localqueues":     "list",
+			"kueue.x-k8s.io/cohorts":         "list",
+			"kueue.x-k8s.io/resourceflavors": "list",
+			"apps/controllerrevisions":       "get",
+		} {
+			if !got[key+":"+verb] {
+				t.Errorf("%s: missing %s %s", path, key, verb)
 			}
-			for _, verb := range []string{"create", "update", "patch", "delete", "deletecollection"} {
-				if got[key+":"+verb] {
-					t.Errorf("%s: the quota check must not grant %s %s", path, verb, key)
+			for _, write := range []string{"create", "update", "patch", "delete", "deletecollection"} {
+				if got[key+":"+write] {
+					t.Errorf("%s: the quota check must not grant %s %s", path, write, key)
 				}
 			}
 		}

@@ -77,7 +77,7 @@ func TestPolicyReplayReadsKueueLosslessly(t *testing.T) {
 				t.Fatal(err)
 			}
 			queue, _, resolved := snap.Kueue.ClusterQueue("prod", "lq")
-			if chips := snap.Kueue.TPUHeadroom(queue, []snapshot.PodInfo{{TPUs: 4}}, ""); snap.Kueue.Error != "" || chips != 12 || !resolved {
+			if chips := snap.Kueue.TPUHeadroom(queue, []snapshot.PodInfo{{TPUs: 4}}, &snapshot.KueueTemplate{}, ""); snap.Kueue.Error != "" || chips != 12 || !resolved {
 				t.Fatalf("Kueue = %+v; headroom %d, %v; want 12 chips resolved", snap.Kueue, chips, resolved)
 			}
 		})

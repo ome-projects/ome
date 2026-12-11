@@ -184,10 +184,6 @@ type PodInfo struct {
 	// RequiredNodeAffinity is the pod's required node affinity, retained for
 	// TPU pods only. A replacement keeps it, so free hosts must satisfy it.
 	RequiredNodeAffinity *corev1.NodeSelector
-	// Tolerations are the pod's tolerations, retained for TPU pods only. A
-	// replacement keeps them, and Kueue assigns it only flavors whose taints
-	// they tolerate.
-	Tolerations []corev1.Toleration
 	// KueueQueue is the LocalQueue, in the pod's namespace, that its
 	// kueue.x-k8s.io/queue-name label names. Retained for TPU pods only: a
 	// replacement needs quota from it.

@@ -385,7 +385,6 @@ func tpuSlicePod(resourceName corev1.ResourceName) *corev1.Pod {
 		Spec: corev1.PodSpec{
 			NodeName:     "tpu-1",
 			NodeSelector: map[string]string{"cloud.google.com/gke-tpu-topology": "2x2x2"},
-			Tolerations:  []corev1.Toleration{{Key: "google.com/tpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}},
 			Affinity: &corev1.Affinity{
 				NodeAffinity: &corev1.NodeAffinity{
 					RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
@@ -406,8 +405,8 @@ func tpuSlicePod(resourceName corev1.ResourceName) *corev1.Pod {
 }
 
 // TestPodCacheTransformKeepsTPUSliceFields checks a TPU pod keeps only the
-// slice-provisioning annotation, the required node affinity and its
-// tolerations, and other pods keep none of them.
+// slice-provisioning annotation and the required node affinity, and other pods
+// keep neither.
 func TestPodCacheTransformKeepsTPUSliceFields(t *testing.T) {
 	source := tpuSlicePod("google.com/tpu")
 	out, err := podCacheTransform(source.DeepCopy())
@@ -424,17 +423,14 @@ func TestPodCacheTransformKeepsTPUSliceFields(t *testing.T) {
 	if !reflect.DeepEqual(got.Spec.Affinity, want) {
 		t.Fatalf("affinity = %+v, want only the required node affinity", got.Spec.Affinity)
 	}
-	if !reflect.DeepEqual(got.Spec.Tolerations, source.Spec.Tolerations) {
-		t.Fatalf("tolerations = %+v, want the TPU pod's", got.Spec.Tolerations)
-	}
 
 	bare := tpuSlicePod("google.com/tpu")
 	bare.Annotations, bare.Spec.Affinity = map[string]string{"example.com/other": "x"}, nil
 	if out, _ := podCacheTransform(bare); out.(*corev1.Pod).Annotations != nil || out.(*corev1.Pod).Spec.Affinity != nil {
 		t.Fatalf("a TPU pod without the fields must keep none: %+v", out)
 	}
-	if out, _ := podCacheTransform(tpuSlicePod("nvidia.com/gpu")); out.(*corev1.Pod).Annotations != nil || out.(*corev1.Pod).Spec.Affinity != nil || out.(*corev1.Pod).Spec.Tolerations != nil {
-		t.Fatalf("a non-TPU pod must keep no annotation, affinity or toleration: %+v", out)
+	if out, _ := podCacheTransform(tpuSlicePod("nvidia.com/gpu")); out.(*corev1.Pod).Annotations != nil || out.(*corev1.Pod).Spec.Affinity != nil {
+		t.Fatalf("a non-TPU pod must keep no annotation or affinity: %+v", out)
 	}
 }
 
@@ -469,8 +465,7 @@ func TestCachedTPUPodStaysSliceProvisioned(t *testing.T) {
 		}
 	}
 	if got == nil || !got.TPUSliceProvisioned || got.KueueQueue != "lq" || got.NodeSelector["cloud.google.com/gke-tpu-topology"] != "2x2x2" ||
-		!reflect.DeepEqual(got.RequiredNodeAffinity, source.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution) ||
-		!reflect.DeepEqual(got.Tolerations, source.Spec.Tolerations) {
+		!reflect.DeepEqual(got.RequiredNodeAffinity, source.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution) {
 		t.Fatalf("cached TPU pod lost the fields TPU slice moves read: %+v", got)
 	}
 }

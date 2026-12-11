@@ -405,7 +405,7 @@ func podIdentity() string {
 // labels, node name, node selector, container resources, phase, conditions,
 // start/deletion timestamps. A pod that requests TPUs also keeps the
 // slice-provisioning annotation and the required node affinity, which TPU
-// slice moves read, and its tolerations, which the Kueue quota check reads.
+// slice moves read.
 func podCacheTransform(obj interface{}) (interface{}, error) {
 	pod, ok := obj.(*corev1.Pod)
 	if !ok {
@@ -457,9 +457,7 @@ func podCacheTransform(obj interface{}) (interface{}, error) {
 			RequiredDuringSchedulingIgnoredDuringExecution: requiredNodeAffinity,
 		}}
 	}
-	if !tpu {
-		pod.Spec.Tolerations = nil
-	}
+	pod.Spec.Tolerations = nil
 
 	pod.Status.ContainerStatuses = nil
 	pod.Status.InitContainerStatuses = nil

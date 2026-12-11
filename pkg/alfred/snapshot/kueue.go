@@ -2,9 +2,12 @@ package snapshot
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -16,6 +19,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
+	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 )
 
@@ -35,6 +39,70 @@ type KueueQuota struct {
 	// ResourceFlavors indexes every ResourceFlavor by name. Kueue assigns a
 	// workload only flavors that match its pods' node selection and taints.
 	ResourceFlavors map[string]KueueResourceFlavor
+	// Templates indexes, by namespace and name, the ControllerRevision each
+	// queued TPU Instance runs: its replacement renders from it.
+	Templates map[types.NamespacedName]KueueTemplate
+}
+
+// KueueTemplate is what Kueue's flavor assigner reads from the pod templates
+// one ControllerRevision records. A running pod is no substitute: when Kueue
+// admits a pod it adds the assigned flavor's node labels and tolerations to
+// it, and a replacement rendered from the template carries neither.
+type KueueTemplate struct {
+	// Error records why the revision could not be read. The template is
+	// then unresolved.
+	Error string
+	// Leader is the template of every pod but a gang's workers.
+	Leader PodScheduling
+	// Worker is the template of a gang's worker pods; nil when the revision
+	// records none, in which case workers render from Leader too.
+	Worker *PodScheduling
+}
+
+// PodScheduling is the node selection and tolerations of one pod template.
+type PodScheduling struct {
+	NodeSelector         map[string]string
+	RequiredNodeAffinity *corev1.NodeSelector
+	Tolerations          []corev1.Toleration
+}
+
+// For returns the template a pod of runner renders from, as OME's renderer
+// picks it: the worker template for a worker when the revision has one,
+// else the leader template.
+func (t *KueueTemplate) For(runner v1beta1.RunnerName) *PodScheduling {
+	if runner == v1beta1.RunnerNameWorker && t.Worker != nil {
+		return t.Worker
+	}
+	return &t.Leader
+}
+
+// podScheduling copies the scheduling fields of a pod template.
+func podScheduling(spec *corev1.PodSpec) PodScheduling {
+	var s PodScheduling
+	if len(spec.NodeSelector) > 0 {
+		s.NodeSelector = make(map[string]string, len(spec.NodeSelector))
+		for k, v := range spec.NodeSelector {
+			s.NodeSelector[k] = v
+		}
+	}
+	if a := spec.Affinity; a != nil && a.NodeAffinity != nil && a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
+		s.RequiredNodeAffinity = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.DeepCopy()
+	}
+	s.Tolerations = slices.Clone(spec.Tolerations)
+	return s
+}
+
+// Template returns the pod templates of ControllerRevision namespace/name.
+// resolved is false when the queues or the revision could not be read.
+func (k *KueueQuota) Template(namespace, name string) (tmpl *KueueTemplate, resolved bool) {
+	if k == nil || k.Error != "" || name == "" {
+		return nil, false
+	}
+	t, ok := k.Templates[types.NamespacedName{Namespace: namespace, Name: name}]
+	if !ok || t.Error != "" {
+		return nil, false
+	}
+	return &t, true
 }
 
 // KueueLocalQueue is one LocalQueue.
@@ -90,14 +158,16 @@ func (k *KueueQuota) ClusterQueue(namespace, name string) (clusterQueue string, 
 // selector and required node affinity, and each pod tolerates the flavor's
 // NoSchedule and NoExecute taints, as in Kueue's flavor assigner. Room in a
 // flavor the pods cannot use does not count. It is zero when the queue is
-// inactive or unknown.
+// inactive or unknown, or tmpl is nil.
 //
-// pods describe the replacement by the pods it replaces. A replacement that
-// OME provisions a new TPU slice for (TPUSliceProvisioned) carries the new
-// slice's name under sliceLabel, which is not known yet, so a flavor whose
-// node labels name a slice never counts for it.
-func (k *KueueQuota) TPUHeadroom(clusterQueue string, pods []PodInfo, sliceLabel string) int64 {
-	if k == nil || k.Error != "" {
+// pods describe the replacement by the pods it replaces, each rendered from
+// tmpl, the revision they run: a pod's node selection and tolerations are
+// its template's (KueueTemplate.For). A replacement that OME provisions a
+// new TPU slice for (TPUSliceProvisioned) carries the new slice's name under
+// sliceLabel, which is not known yet, so a flavor whose node labels name a
+// slice never counts for it.
+func (k *KueueQuota) TPUHeadroom(clusterQueue string, pods []PodInfo, tmpl *KueueTemplate, sliceLabel string) int64 {
+	if k == nil || k.Error != "" || tmpl == nil {
 		return 0
 	}
 	cq, ok := k.ClusterQueues[clusterQueue]
@@ -107,7 +177,7 @@ func (k *KueueQuota) TPUHeadroom(clusterQueue string, pods []PodInfo, sliceLabel
 	var chips int64
 	for name, available := range cq.TPUs {
 		flavor, ok := k.ResourceFlavors[name]
-		if ok && available > chips && flavor.usableBy(pods, sliceLabel) {
+		if ok && available > chips && flavor.usableBy(pods, tmpl, sliceLabel) {
 			chips = available
 		}
 	}
@@ -115,21 +185,23 @@ func (k *KueueQuota) TPUHeadroom(clusterQueue string, pods []PodInfo, sliceLabel
 }
 
 // usableBy reports whether Kueue v0.19's flavor assigner would let every pod
-// use the flavor (checkFlavorForPodSets): no NoSchedule or NoExecute taint of
-// the flavor is left untolerated by the pod's and the flavor's tolerations,
-// and the pod's node selector and required node affinity, restricted to the
-// label keys this flavor sets, match its node labels.
-func (f KueueResourceFlavor) usableBy(pods []PodInfo, sliceLabel string) bool {
+// rendered from tmpl use the flavor (checkFlavorForPodSets): no NoSchedule or
+// NoExecute taint of the flavor is left untolerated by the template's and the
+// flavor's tolerations, and the template's node selector and required node
+// affinity, restricted to the label keys this flavor sets, match its node
+// labels.
+func (f KueueResourceFlavor) usableBy(pods []PodInfo, tmpl *KueueTemplate, sliceLabel string) bool {
 	for i := range pods {
 		pod := &pods[i]
 		if _, sliced := f.NodeLabels[sliceLabel]; sliced && sliceLabel != "" && pod.TPUSliceProvisioned {
 			return false
 		}
-		tolerations := append(append([]corev1.Toleration(nil), pod.Tolerations...), f.Tolerations...)
+		spec := tmpl.For(pod.Runner)
+		tolerations := append(append([]corev1.Toleration(nil), spec.Tolerations...), f.Tolerations...)
 		if _, untolerated := corev1helpers.FindMatchingUntoleratedTaint(klog.Background(), f.NodeTaints, tolerations, schedulingTaint, true); untolerated {
 			return false
 		}
-		match, err := flavorSelector(pod, f.NodeLabels).Match(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: f.NodeLabels}})
+		match, err := flavorSelector(spec, f.NodeLabels).Match(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: f.NodeLabels}})
 		if err != nil || !match {
 			return false
 		}
@@ -141,11 +213,11 @@ func schedulingTaint(t *corev1.Taint) bool {
 	return t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute
 }
 
-// flavorSelector is Kueue v0.19's flavorSelector: the pod's node selector and
-// required node affinity with every requirement on a key the flavor does not
-// label dropped. A required term left empty matches any flavor, because
-// terms are ORed.
-func flavorSelector(pod *PodInfo, labels map[string]string) nodeaffinity.RequiredNodeAffinity {
+// flavorSelector is Kueue v0.19's flavorSelector: the template's node
+// selector and required node affinity with every requirement on a key the
+// flavor does not label dropped. A required term left empty matches any
+// flavor, because terms are ORed.
+func flavorSelector(pod *PodScheduling, labels map[string]string) nodeaffinity.RequiredNodeAffinity {
 	var spec corev1.PodSpec
 	if len(pod.NodeSelector) != 0 {
 		spec.NodeSelector = map[string]string{}
@@ -185,10 +257,11 @@ func flavorSelector(pod *PodInfo, labels map[string]string) nodeaffinity.Require
 // unresolved instead.
 var kueueReadTimeout = 30 * time.Second
 
-// observeKueue lists Kueue's queues and flavors when a TPU pod names a queue.
+// observeKueue lists Kueue's queues and flavors when a TPU pod names a queue,
+// and reads the ControllerRevision each Instance with such a pod runs.
 // reader must be lossless: listing through Alfred's cache would start
 // informers for Kueue's types, and a missing CRD would then hold up the cache.
-func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo) KueueQuota {
+func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo, workloads map[types.NamespacedName]*Workload) KueueQuota {
 	named := false
 	for i := range pods {
 		if pods[i].KueueQueue != "" {
@@ -254,7 +327,58 @@ func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo) Kue
 			TPUs:   chips,
 		}
 	}
+	q.Templates = readTemplates(ctx, reader, workloads)
 	return q
+}
+
+// readTemplates reads the pod templates of the ControllerRevision each
+// Instance runs when one of its pods names a queue. A move replaces an
+// Instance only while its Component is on one revision (OMENativeEligibility),
+// so the replacement renders from the revision the Instance runs. A revision
+// that cannot be read is recorded with its error.
+func readTemplates(ctx context.Context, reader client.Reader, workloads map[types.NamespacedName]*Workload) map[types.NamespacedName]KueueTemplate {
+	templates := map[types.NamespacedName]KueueTemplate{}
+	for key, w := range workloads {
+		for _, comp := range w.Components {
+			for _, inst := range comp.Instances {
+				name := types.NamespacedName{Namespace: key.Namespace, Name: inst.RunningRevision}
+				if _, read := templates[name]; read || name.Name == "" || !slices.ContainsFunc(inst.Pods, func(p PodInfo) bool { return p.KueueQueue != "" }) {
+					continue
+				}
+				templates[name] = readTemplate(ctx, reader, name)
+			}
+		}
+	}
+	return templates
+}
+
+// revisionTemplates is the part of an OME ControllerRevision's data that
+// holds its pod templates. The data's JSON shape is fixed, because its bytes
+// name the revision; Alfred decodes the two templates itself, since it does
+// not import controller packages.
+type revisionTemplates struct {
+	PodSpec       *corev1.PodSpec `json:"podSpec"`
+	WorkerPodSpec *corev1.PodSpec `json:"workerPodSpec,omitempty"`
+}
+
+func readTemplate(ctx context.Context, reader client.Reader, name types.NamespacedName) KueueTemplate {
+	var cr appsv1.ControllerRevision
+	if err := reader.Get(ctx, name, &cr); err != nil {
+		return KueueTemplate{Error: fmt.Sprintf("get controllerrevision %s: %v", name, err)}
+	}
+	var payload revisionTemplates
+	if err := json.Unmarshal(cr.Data.Raw, &payload); err != nil {
+		return KueueTemplate{Error: fmt.Sprintf("decode controllerrevision %s: %v", name, err)}
+	}
+	if payload.PodSpec == nil {
+		return KueueTemplate{Error: fmt.Sprintf("controllerrevision %s records no pod template", name)}
+	}
+	t := KueueTemplate{Leader: podScheduling(payload.PodSpec)}
+	if payload.WorkerPodSpec != nil {
+		worker := podScheduling(payload.WorkerPodSpec)
+		t.Worker = &worker
+	}
+	return t
 }
 
 // quotaLimits is one flavor's quota for one resource, in Kueue's units.

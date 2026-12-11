@@ -175,7 +175,7 @@ func Build(ctx context.Context, r client.Reader, opts Options) (*ClusterSnapshot
 
 	resolveModels(ctx, r, s)
 	attributePendingPools(s)
-	s.Kueue = observeKueue(ctx, opts.KueueReader, podEvidence)
+	s.Kueue = observeKueue(ctx, opts.KueueReader, podEvidence, s.Workloads)
 	return s, nil
 }
 
@@ -241,9 +241,6 @@ func ingestPod(s *ClusterSnapshot, pod *corev1.Pod, podEvidence *[]PodInfo, opts
 		}
 		if a := pod.Spec.Affinity; a != nil && a.NodeAffinity != nil && a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
 			info.RequiredNodeAffinity = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.DeepCopy()
-		}
-		if len(pod.Spec.Tolerations) > 0 {
-			info.Tolerations = append([]corev1.Toleration(nil), pod.Spec.Tolerations...)
 		}
 		info.KueueQueue = pod.Labels[constants.KueueQueueLabelKey]
 	}

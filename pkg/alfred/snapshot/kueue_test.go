@@ -400,7 +400,7 @@ func TestBuildReadsKueueQuota(t *testing.T) {
 	if queue != "borrower" || !active || !resolved {
 		t.Fatalf("ClusterQueue = %q, %v, %v; want the active borrower", queue, active, resolved)
 	}
-	if chips := snap.Kueue.TPUHeadroom(queue, []PodInfo{{TPUs: 4}}, ""); chips != 3724 {
+	if chips := snap.Kueue.TPUHeadroom(queue, []PodInfo{{TPUs: 4}}, &KueueTemplate{}, ""); chips != 3724 {
 		t.Fatalf("TPUHeadroom = %d, want 3724 chips borrowed from the cohort", chips)
 	}
 	queues := map[string]string{}
