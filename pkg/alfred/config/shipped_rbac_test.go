@@ -114,8 +114,9 @@ func TestPredictionRBACIsReadOnly(t *testing.T) {
 }
 
 // TestKueueRBACIsReadOnly keeps the TPU quota check's reads, Kueue's queues
-// and flavors and the revisions Instances run, in the main ClusterRole of
-// both install paths, and read-only.
+// and flavors, the revisions Instances run and the RuntimeClasses their
+// templates name, in the main ClusterRole of both install paths, and
+// read-only.
 func TestKueueRBACIsReadOnly(t *testing.T) {
 	for _, path := range []string{"../../../config/alfred/clusterrole.yaml", "../../../charts/ome-alfred/templates/rbac.yaml"} {
 		got := grants(t, path, "ClusterRole")
@@ -125,6 +126,7 @@ func TestKueueRBACIsReadOnly(t *testing.T) {
 			"kueue.x-k8s.io/cohorts":         "list",
 			"kueue.x-k8s.io/resourceflavors": "list",
 			"apps/controllerrevisions":       "get",
+			"node.k8s.io/runtimeclasses":     "get",
 		} {
 			if !got[key+":"+verb] {
 				t.Errorf("%s: missing %s %s", path, key, verb)

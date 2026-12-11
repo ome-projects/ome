@@ -63,6 +63,11 @@ rules:
   - apiGroups: [ "apps" ]
     resources: [ "controllerrevisions" ]
     verbs: [ "get" ]
+  # The RuntimeClasses those templates name (read-only): Kubernetes adds a
+  # class's node selector and tolerations to the replacement it creates.
+  - apiGroups: [ "node.k8s.io" ]
+    resources: [ "runtimeclasses" ]
+    verbs: [ "get" ]
 
   # Events — recommendations, migrations, evacuation and repair signals, on
   # workloads and nodes in any namespace.

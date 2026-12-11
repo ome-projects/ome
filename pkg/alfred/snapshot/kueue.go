@@ -9,6 +9,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	nodev1 "k8s.io/api/node/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,6 +22,7 @@ import (
 
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
+	"sigs.k8s.io/ome/pkg/placement/capacity"
 )
 
 // KueueQuota is how much more each Kueue queue could admit when the snapshot
@@ -45,9 +47,12 @@ type KueueQuota struct {
 }
 
 // KueueTemplate is what Kueue's flavor assigner reads from the pod templates
-// one ControllerRevision records. A running pod is no substitute: when Kueue
-// admits a pod it adds the assigned flavor's node labels and tolerations to
-// it, and a replacement rendered from the template carries neither.
+// one ControllerRevision records, with each template's RuntimeClass applied:
+// Kubernetes adds a RuntimeClass's node selector and tolerations to a pod
+// when it creates it, before Kueue assigns a flavor. A running pod is no
+// substitute: when Kueue admits a pod it adds the assigned flavor's node
+// labels and tolerations to it, and a replacement rendered from the template
+// carries neither.
 type KueueTemplate struct {
 	// Error records why the revision could not be read. The template is
 	// then unresolved.
@@ -338,6 +343,7 @@ func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo, wor
 // that cannot be read is recorded with its error.
 func readTemplates(ctx context.Context, reader client.Reader, workloads map[types.NamespacedName]*Workload) map[types.NamespacedName]KueueTemplate {
 	templates := map[types.NamespacedName]KueueTemplate{}
+	classes := newRuntimeClassReader(reader)
 	for key, w := range workloads {
 		for _, comp := range w.Components {
 			for _, inst := range comp.Instances {
@@ -345,7 +351,7 @@ func readTemplates(ctx context.Context, reader client.Reader, workloads map[type
 				if _, read := templates[name]; read || name.Name == "" || !slices.ContainsFunc(inst.Pods, func(p PodInfo) bool { return p.KueueQueue != "" }) {
 					continue
 				}
-				templates[name] = readTemplate(ctx, reader, name)
+				templates[name] = readTemplate(ctx, reader, classes, name)
 			}
 		}
 	}
@@ -361,7 +367,11 @@ type revisionTemplates struct {
 	WorkerPodSpec *corev1.PodSpec `json:"workerPodSpec,omitempty"`
 }
 
-func readTemplate(ctx context.Context, reader client.Reader, name types.NamespacedName) KueueTemplate {
+// readTemplate reads one revision's pod templates and applies to each the
+// RuntimeClass it names, as Kubernetes does when it creates the pod
+// (capacity.ApplyRuntimeClass). A RuntimeClass that cannot be read, or that
+// Kubernetes would refuse to apply, leaves the revision unresolved.
+func readTemplate(ctx context.Context, reader client.Reader, classes client.Reader, name types.NamespacedName) KueueTemplate {
 	var cr appsv1.ControllerRevision
 	if err := reader.Get(ctx, name, &cr); err != nil {
 		return KueueTemplate{Error: fmt.Sprintf("get controllerrevision %s: %v", name, err)}
@@ -373,12 +383,64 @@ func readTemplate(ctx context.Context, reader client.Reader, name types.Namespac
 	if payload.PodSpec == nil {
 		return KueueTemplate{Error: fmt.Sprintf("controllerrevision %s records no pod template", name)}
 	}
-	t := KueueTemplate{Leader: podScheduling(payload.PodSpec)}
+	leader, err := admittedScheduling(ctx, classes, payload.PodSpec)
+	if err != nil {
+		return KueueTemplate{Error: fmt.Sprintf("controllerrevision %s: %v", name, err)}
+	}
+	t := KueueTemplate{Leader: leader}
 	if payload.WorkerPodSpec != nil {
-		worker := podScheduling(payload.WorkerPodSpec)
+		worker, err := admittedScheduling(ctx, classes, payload.WorkerPodSpec)
+		if err != nil {
+			return KueueTemplate{Error: fmt.Sprintf("controllerrevision %s worker template: %v", name, err)}
+		}
 		t.Worker = &worker
 	}
 	return t
+}
+
+// admittedScheduling is the scheduling of a pod created from spec, once its
+// RuntimeClass is applied.
+func admittedScheduling(ctx context.Context, classes client.Reader, spec *corev1.PodSpec) (PodScheduling, error) {
+	spec = spec.DeepCopy()
+	if _, err := capacity.ApplyRuntimeClass(ctx, classes, spec); err != nil {
+		return PodScheduling{}, fmt.Errorf("apply RuntimeClass: %w", err)
+	}
+	return podScheduling(spec), nil
+}
+
+// runtimeClassReader reads each RuntimeClass once per snapshot: revisions
+// of many Instances often name the same one. Every other read passes
+// through.
+type runtimeClassReader struct {
+	client.Reader
+	read map[string]runtimeClassRead
+}
+
+type runtimeClassRead struct {
+	class *nodev1.RuntimeClass
+	err   error
+}
+
+func newRuntimeClassReader(reader client.Reader) *runtimeClassReader {
+	return &runtimeClassReader{Reader: reader, read: map[string]runtimeClassRead{}}
+}
+
+func (r *runtimeClassReader) Get(ctx context.Context, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+	class, ok := obj.(*nodev1.RuntimeClass)
+	if !ok {
+		return r.Reader.Get(ctx, key, obj, opts...)
+	}
+	got, ok := r.read[key.Name]
+	if !ok {
+		got.class = &nodev1.RuntimeClass{}
+		got.err = r.Reader.Get(ctx, key, got.class, opts...)
+		r.read[key.Name] = got
+	}
+	if got.err != nil {
+		return got.err
+	}
+	got.class.DeepCopyInto(class)
+	return nil
 }
 
 // quotaLimits is one flavor's quota for one resource, in Kueue's units.

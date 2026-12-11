@@ -533,7 +533,9 @@ ControllerRevision the Instance runs, which the replacement renders from: a
 move needs its Component on one revision. The running pods are no substitute,
 because Kueue adds the admitted flavor's node labels and tolerations to a pod
 when it admits it. A gang's workers use the revision's worker template when it
-has one. OME provisions a slice-provisioned replacement a new slice with a
+has one. A template that names a RuntimeClass also takes that class's
+`scheduling` node selector and tolerations, which Kubernetes adds to the pod it
+creates, before Kueue assigns a flavor. OME provisions a slice-provisioned replacement a new slice with a
 name not yet known, so a flavor whose `nodeLabels` name a slice does not count
 for it.
 
@@ -549,15 +551,17 @@ are checked separately, so if both borrow from one cohort, its unused quota may
 be counted twice; pods of one Instance seldom name more than one queue.
 
 This needs read access to Kueue's `clusterqueues`, `localqueues`, `cohorts`
-and `resourceflavors`, and `get` on `controllerrevisions`, granted in Alfred's
+and `resourceflavors`, and `get` on `controllerrevisions` and `runtimeclasses`,
+granted in Alfred's
 main ClusterRole, because recommend-only mode makes the same check when it
 plans drains. Alfred lists the Kueue objects through the API reader, not its
 cache, on each snapshot in which a TPU pod names a queue, so a cluster without
 Kueue does not hold up start-up, and gets the revision of each Instance whose
-pods name a queue the same way. The reads share a 30-second deadline, so a
+pods name a queue, and the RuntimeClasses its templates name, the same way. The reads share a 30-second deadline, so a
 request that never answers cannot stall observation. If the queues cannot be
 read in time, the named LocalQueue or ClusterQueue does not exist, or the
-Instance's revision cannot be read, a Component whose pods name that queue is
+Instance's revision or a RuntimeClass it names cannot be read or applied, a
+Component whose pods name that queue is
 not movable (`QuotaUnresolved`); nor is one whose queue lacks headroom
 (`NoQuotaHeadroom`). A Component whose pods carry no queue label
 needs no check.
