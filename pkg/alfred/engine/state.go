@@ -24,8 +24,8 @@ const (
 )
 
 // failedMoveHoldoff is how long defragmentation leaves a workload alone after
-// its newest move failed. A failed move tends to fail again, and the next
-// maintenance window is usually a day later.
+// a defragmentation move of it failed. A failed move tends to fail again, and
+// the next maintenance window is usually a day later.
 const failedMoveHoldoff = 24 * time.Hour
 
 // ledgerRetention bounds how long a dispatch record matters: the hourly cap
@@ -91,11 +91,12 @@ type Ledger struct {
 	// resets it early, and RecordOutcome may push it further out.
 	breakerTil time.Time
 
-	// failedMoves maps each workload whose newest journaled move was a
-	// failed defragmentation move to that move's completion time. The
-	// Dispatcher replaces it from the dispatch journal on every pass that
-	// loads the journal, so it survives failover with the journal.
-	failedMoves map[types.NamespacedName]time.Time
+	// failedMoves maps each workload, by name and then InferenceService UID,
+	// to the completion time of its newest failed defragmentation move when
+	// no successful move of that object completed since. The Dispatcher
+	// replaces it from the dispatch journal on every pass that loads the
+	// journal, so it survives failover with the journal.
+	failedMoves map[types.NamespacedName]map[types.UID]time.Time
 }
 
 // NewLedger returns an empty ledger.
@@ -128,11 +129,18 @@ func (l *Ledger) RecordOutcome(success bool, now time.Time) {
 	}
 }
 
-// RecentMoveFailed reports whether the workload's newest move was a failed
-// defragmentation move that completed within failedMoveHoldoff of now.
-func (l *Ledger) RecentMoveFailed(workload types.NamespacedName, now time.Time) bool {
-	at, ok := l.failedMoves[workload]
-	return ok && now.Sub(at) < failedMoveHoldoff
+// RecentMoveFailed reports whether a defragmentation move of the workload
+// failed within failedMoveHoldoff of now with no successful move since. The
+// holdoff belongs to the object whose move failed, so a workload recreated
+// under the same name with a new uid is not held off. An empty uid, when the
+// current object is unknown, matches every object of that name.
+func (l *Ledger) RecentMoveFailed(workload types.NamespacedName, uid types.UID, now time.Time) bool {
+	for failedUID, at := range l.failedMoves[workload] {
+		if (uid == "" || uid == failedUID) && now.Sub(at) < failedMoveHoldoff {
+			return true
+		}
+	}
+	return false
 }
 
 // BreakerOpen reports whether the circuit breaker is holding execution.

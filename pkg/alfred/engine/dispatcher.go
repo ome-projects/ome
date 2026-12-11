@@ -61,13 +61,7 @@ func (d *Dispatcher) now() time.Time {
 // not submission, and acknowledgement timeouts never imply cancellation.
 func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnapshot, candidates []policy.Candidate, cfg *config.Config, arbiter *Arbiter) ([]policy.Candidate, []Decision) {
 	out := append([]policy.Candidate(nil), candidates...)
-	decisions := arbiter.Admit(observed, candidates, cfg, d.now())
-	for i := range decisions {
-		if decisions[i].Admitted {
-			decisions[i].DispatchStatus = "withheld"
-			decisions[i].DispatchReason = "ExecutionDisabled"
-		}
-	}
+	decisions := d.admit(observed, candidates, cfg, arbiter)
 	if d.Reader == nil || d.Client == nil || d.Namespace == "" {
 		return out, decisions
 	}
@@ -96,8 +90,16 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 			}
 		}
 	}
+	// Admission ran before the journal was read. If the journal holds off a
+	// workload the ledger did not, as on a new leader, or ends a holdoff it
+	// had, admit again so this pass reports the holdoff as admission does.
 	if arbiter.Ledger != nil {
-		arbiter.Ledger.failedMoves = journalFailedMoves(j)
+		held := journalFailedMoves(j)
+		changed := (len(held) != 0 || len(arbiter.Ledger.failedMoves) != 0) && !reflect.DeepEqual(held, arbiter.Ledger.failedMoves)
+		arbiter.Ledger.failedMoves = held
+		if changed {
+			decisions = d.admit(observed, candidates, cfg, arbiter)
+		}
 	}
 	// Pending/transition rows remain visible even after policy stops emitting.
 	for _, e := range reports {
@@ -180,6 +182,20 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 		return out, withholdDecisions(decisions, "SerialDispatchLimit")
 	}
 	return out, decisions
+}
+
+// admit runs the arbiter; an admitted candidate stays withheld until a
+// dispatch decision replaces its status. Admission is repeatable: its only
+// ledger write, AbsorbSnapshot, is idempotent for one snapshot and instant.
+func (d *Dispatcher) admit(observed *snapshot.ClusterSnapshot, candidates []policy.Candidate, cfg *config.Config, arbiter *Arbiter) []Decision {
+	decisions := arbiter.Admit(observed, candidates, cfg, d.now())
+	for i := range decisions {
+		if decisions[i].Admitted {
+			decisions[i].DispatchStatus = "withheld"
+			decisions[i].DispatchReason = "ExecutionDisabled"
+		}
+	}
+	return decisions
 }
 
 func (d *Dispatcher) executionEnabled(ctx context.Context, cfg *config.Config) error {
