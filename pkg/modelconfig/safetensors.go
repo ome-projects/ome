@@ -402,7 +402,8 @@ func (c safetensorsCounter) countHeader(headerBytes []byte, label string) (int64
 		if c.weights != nil && c.weights.completeOffsets {
 			var offsets []int64
 			if json.Unmarshal(tensor.DataOffsets, &offsets) != nil || len(offsets) != 2 ||
-				bytes.Contains(tensor.DataOffsets, []byte("null")) || offsets[0] < 0 || offsets[1] < offsets[0] {
+				bytes.Contains(tensor.DataOffsets, []byte("null")) || offsets[0] < 0 || offsets[1] < offsets[0] ||
+				!matchesStorageSize(tensor.Dtype, dimProduct, offsets[1]-offsets[0]) {
 				c.weights.completeOffsets = false
 			} else {
 				spans = append(spans, [2]int64{offsets[0], offsets[1]})
@@ -414,6 +415,32 @@ func (c safetensorsCounter) countHeader(headerBytes []byte, label string) (int64
 		c.weights.addShardPayload(spans)
 	}
 	return total, nil
+}
+
+// Compare the serialized shape, before quantization packing changes the logical count.
+func matchesStorageSize(dtype string, elements, span int64) bool {
+	var bits int64
+	switch dtype {
+	case "F4":
+		bits = 4
+	case "F6_E2M3", "F6_E3M2":
+		bits = 6
+	case "BOOL", "U8", "I8", "F8_E4M3", "F8_E5M2", "F8_E8M0", "F8_E4M3FNUZ", "F8_E5M2FNUZ":
+		bits = 8
+	case "BF16", "F16", "U16", "I16":
+		bits = 16
+	case "F32", "U32", "I32":
+		bits = 32
+	case "F64", "U64", "I64", "C64":
+		bits = 64
+	default:
+		return true // Unrecognized storage types still use structurally valid offsets.
+	}
+	if elements > math.MaxInt64/bits {
+		return false
+	}
+	sizeBits := elements * bits
+	return sizeBits%8 == 0 && span == sizeBits/8
 }
 
 // Offsets are relative to one shard. Only adjacent, non-overlapping ranges
