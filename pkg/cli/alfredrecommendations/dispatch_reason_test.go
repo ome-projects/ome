@@ -41,6 +41,26 @@ func TestEveryDispatchReasonProjects(t *testing.T) {
 	}
 }
 
+// TestEveryRejectReasonProjects checks the projector accepts every rejection
+// reason Alfred's arbiter declares. A reason missing from the whitelist would
+// drop its whole row from the report.
+func TestEveryRejectReasonProjects(t *testing.T) {
+	source, err := os.ReadFile("../../alfred/engine/arbiter.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := regexp.MustCompile(`(?m)^\s+Reject[A-Za-z]+\s*=\s*"([A-Za-z]+)"`)
+	found := declared.FindAllSubmatch(source, -1)
+	if len(found) < 15 {
+		t.Fatalf("found only %d rejection reasons in engine/arbiter.go; the scan no longer matches it", len(found))
+	}
+	for _, m := range found {
+		if !validReject(string(m[1])) {
+			t.Errorf("rejection reason %q is not projected", m[1])
+		}
+	}
+}
+
 // TestEveryAdvisoryReasonProjects checks the projector accepts every advisory
 // reason a policy can emit, and every policy name and cause. A value missing
 // from the whitelist would drop its whole row from the report.

@@ -23,6 +23,11 @@ const (
 	breakerMinTrips = 4 // outcomes required before the breaker may trip
 )
 
+// failedMoveHoldoff is how long defragmentation leaves a workload alone after
+// a defragmentation move of it failed. A failed move tends to fail again, and
+// the next maintenance window is usually a day later.
+const failedMoveHoldoff = 24 * time.Hour
+
 // ledgerRetention bounds how long a dispatch record matters: the hourly cap
 // looks back one hour, the node cooldown far less, and the dispatcher's
 // abandon timeout for a stalled migration is also one hour.
@@ -53,7 +58,8 @@ type DispatchRecord struct {
 // authoritative in the snapshot (request annotations + non-terminal
 // MigrationHistory, rebuilt every pass); the ledger adds only what the
 // cluster cannot carry: dispatch claims not yet visible in the snapshot, the
-// rolling hourly window, the outcome ring, and the breaker clock. On leader
+// rolling hourly window, the outcome ring, the breaker clock, and the
+// failed-move holdoffs read from the dispatch journal. On leader
 // failover a fresh ledger under-counts toward safety (caps re-derive from
 // the snapshot via max) and never resumes stale claims.
 type Ledger struct {
@@ -84,6 +90,13 @@ type Ledger struct {
 	// has never tripped. BreakerOpen is simply now < breakerTil — nothing
 	// resets it early, and RecordOutcome may push it further out.
 	breakerTil time.Time
+
+	// failedMoves maps each workload, by name and then InferenceService UID,
+	// to the completion time of its newest failed defragmentation move when
+	// no successful move of that object completed since. The Dispatcher
+	// replaces it from the dispatch journal on every pass that loads the
+	// journal, so it survives failover with the journal.
+	failedMoves map[types.NamespacedName]map[types.UID]time.Time
 }
 
 // NewLedger returns an empty ledger.
@@ -114,6 +127,20 @@ func (l *Ledger) RecordOutcome(success bool, now time.Time) {
 		// re-trip the breaker off the first post-resume outcome.
 		l.outcomes = nil
 	}
+}
+
+// RecentMoveFailed reports whether a defragmentation move of the workload
+// failed within failedMoveHoldoff of now with no successful move since. The
+// holdoff belongs to the object whose move failed, so a workload recreated
+// under the same name with a new uid is not held off. An empty uid, when the
+// current object is unknown, matches every object of that name.
+func (l *Ledger) RecentMoveFailed(workload types.NamespacedName, uid types.UID, now time.Time) bool {
+	for failedUID, at := range l.failedMoves[workload] {
+		if (uid == "" || uid == failedUID) && now.Sub(at) < failedMoveHoldoff {
+			return true
+		}
+	}
+	return false
 }
 
 // BreakerOpen reports whether the circuit breaker is holding execution.

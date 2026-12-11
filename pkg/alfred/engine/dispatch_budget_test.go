@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"math"
 	"strconv"
 	"testing"
@@ -109,5 +110,51 @@ func TestPruneDispatchHistoryUsesInclusiveEffectiveHorizon(t *testing.T) {
 				t.Fatalf("wrong inclusive retention or unresolved entry lost: %+v", j.Entries)
 			}
 		})
+	}
+}
+
+func TestPruneDispatchHistoryKeepsTheNewestFailedDefragmentationMoves(t *testing.T) {
+	// Each workload's failed defragmentation move outlives the horizon for
+	// the holdoff, but only the newest failedMoveHoldoffEntries of them.
+	var entries []dispatchEntry
+	for i := range failedMoveHoldoffEntries + 2 {
+		entries = append(entries, journalMove(t, fmt.Sprintf("prod/w%d", i), "source", policy.ReasonTPUFragmentation, false, testNow.Add(-2*time.Hour-time.Duration(i)*time.Minute)))
+	}
+	// prune compacts j.Entries in place, so take the expected UUIDs first.
+	var want []string
+	for _, e := range entries[:failedMoveHoldoffEntries] {
+		want = append(want, e.UUID)
+	}
+	j := &dispatchJournal{Version: "v1", Entries: entries}
+	pruneDispatchHistory(j, time.Hour, testNow)
+	if len(j.Entries) != failedMoveHoldoffEntries {
+		t.Fatalf("kept %d failed moves, want %d", len(j.Entries), failedMoveHoldoffEntries)
+	}
+	for i, e := range j.Entries {
+		if e.UUID != want[i] {
+			t.Fatalf("entry %d is %s, want the newest failures in journal order", i, e.Workload)
+		}
+	}
+}
+
+func TestPruneDispatchHistoryCapsOnlyFailedMovesBeyondTheWindow(t *testing.T) {
+	// The history window keeps recent failures anyway, so they must not take
+	// the cap's slots from an older failure that only the holdoff keeps.
+	window := 12 * time.Hour
+	var entries []dispatchEntry
+	for i := range failedMoveHoldoffEntries {
+		entries = append(entries, journalMove(t, fmt.Sprintf("prod/recent%d", i), "source", policy.ReasonTPUFragmentation, false, testNow.Add(-time.Hour-time.Duration(i)*time.Minute)))
+	}
+	old := journalMove(t, "prod/old", "source", policy.ReasonTPUFragmentation, false, testNow.Add(-20*time.Hour))
+	// Exactly at the window's edge an entry is still inside it.
+	edge := journalMove(t, "prod/edge", "source", policy.ReasonTPUFragmentation, false, testNow.Add(-window))
+	j := &dispatchJournal{Version: "v1", Entries: append(entries, old, edge)}
+	pruneDispatchHistory(j, window, testNow)
+	kept := map[string]bool{}
+	for _, e := range j.Entries {
+		kept[e.Workload.Name] = true
+	}
+	if len(j.Entries) != failedMoveHoldoffEntries+2 || !kept["old"] || !kept["edge"] {
+		t.Fatalf("kept %d entries (old=%t edge=%t), want every failure", len(j.Entries), kept["old"], kept["edge"])
 	}
 }
