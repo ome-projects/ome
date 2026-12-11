@@ -165,9 +165,12 @@ func dispatchHistoryWindow(s *input.Snapshot, cfg *config.Config) (time.Duration
 const failedMoveHoldoffEntries = 16
 
 func pruneDispatchHistory(j *dispatchJournal, window time.Duration, now time.Time) {
+	// prune drops terminal entries that completed before horizon. Failures
+	// at or after it stay anyway, so they take none of the cap.
+	horizon := now.Add(-max(dispatchHistoryTTL, window))
 	var failed []dispatchEntry
 	for _, e := range failedDefragmentationMoves(j) {
-		if now.Sub(*e.CompletedAt) < failedMoveHoldoff {
+		if now.Sub(*e.CompletedAt) < failedMoveHoldoff && e.CompletedAt.Before(horizon) {
 			failed = append(failed, e)
 		}
 	}
@@ -185,32 +188,59 @@ func pruneDispatchHistory(j *dispatchJournal, window time.Duration, now time.Tim
 	// Keep the journal's fixed one-hour pruning contract unchanged. Moving
 	// its effective clock backwards extends retention; the existing size and
 	// entry bounds fail closed if all remaining history is still needed.
-	j.prune(now.Add(dispatchHistoryTTL-max(dispatchHistoryTTL, window)), keep)
+	j.prune(horizon.Add(dispatchHistoryTTL), keep)
 }
 
-// failedDefragmentationMoves returns each workload's newest terminal entry
-// when that entry is a failed defragmentation move. The journaled request
-// keeps the move's cause, so the journal schema is unchanged.
-func failedDefragmentationMoves(j *dispatchJournal) map[types.NamespacedName]dispatchEntry {
-	newest := map[types.NamespacedName]dispatchEntry{}
+// workloadObject is one InferenceService object: a workload deleted and
+// recreated under the same name is another object, with another UID. Journal
+// entries always carry the UID (validateDispatchEntry).
+type workloadObject struct {
+	workload types.NamespacedName
+	uid      types.UID
+}
+
+// failedDefragmentationMoves returns, for each workload object, its newest
+// failed defragmentation move when no successful move of the object, of any
+// cause, completed at or after it. A later failed move, an evacuation
+// included, does not end the holdoff. The journaled request keeps the move's
+// cause, so the journal schema is unchanged.
+func failedDefragmentationMoves(j *dispatchJournal) map[workloadObject]dispatchEntry {
+	failed := map[workloadObject]dispatchEntry{}
+	succeeded := map[workloadObject]time.Time{}
 	for _, e := range j.Entries {
-		if prev, seen := newest[e.Workload]; e.terminal() && (!seen || !e.CompletedAt.Before(*prev.CompletedAt)) {
-			newest[e.Workload] = e
+		if !e.terminal() {
+			continue
 		}
-	}
-	for workload, e := range newest {
+		object := workloadObject{workload: e.Workload, uid: e.WorkloadUID}
+		if e.Phase == dispatchCompleted {
+			if at, seen := succeeded[object]; !seen || e.CompletedAt.After(at) {
+				succeeded[object] = *e.CompletedAt
+			}
+			continue
+		}
 		if req, err := requestForEntry(e); e.Phase != dispatchFailed || err != nil || !defragmentationCause(req.Reason) {
-			delete(newest, workload)
+			continue
+		}
+		if prev, seen := failed[object]; !seen || !e.CompletedAt.Before(*prev.CompletedAt) {
+			failed[object] = e
 		}
 	}
-	return newest
+	for object, e := range failed {
+		if at, seen := succeeded[object]; seen && !at.Before(*e.CompletedAt) {
+			delete(failed, object)
+		}
+	}
+	return failed
 }
 
 // journalFailedMoves is the Ledger's view of failedDefragmentationMoves.
-func journalFailedMoves(j *dispatchJournal) map[types.NamespacedName]time.Time {
-	out := map[types.NamespacedName]time.Time{}
-	for workload, e := range failedDefragmentationMoves(j) {
-		out[workload] = *e.CompletedAt
+func journalFailedMoves(j *dispatchJournal) map[types.NamespacedName]map[types.UID]time.Time {
+	out := map[types.NamespacedName]map[types.UID]time.Time{}
+	for object, e := range failedDefragmentationMoves(j) {
+		if out[object.workload] == nil {
+			out[object.workload] = map[types.UID]time.Time{}
+		}
+		out[object.workload][object.uid] = *e.CompletedAt
 	}
 	return out
 }

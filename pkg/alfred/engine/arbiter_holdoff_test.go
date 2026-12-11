@@ -5,7 +5,10 @@ import (
 	"testing"
 	"time"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+
+	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
@@ -37,7 +40,8 @@ func TestArbiterHoldsOffTPUDrainMovesAfterAFailedMove(t *testing.T) {
 		t.Fatalf("fixture must emit two executable drain moves: %+v", cands)
 	}
 	ledger := NewLedger()
-	ledger.failedMoves = map[types.NamespacedName]time.Time{{Namespace: "prod", Name: "a"}: failed}
+	prodA := types.NamespacedName{Namespace: "prod", Name: "a"}
+	ledger.failedMoves = map[types.NamespacedName]map[types.UID]time.Time{prodA: {"a-uid": failed}}
 	a := &Arbiter{Ledger: ledger}
 
 	decisions := a.Admit(snap, cands, cfg, fenceNow)
@@ -62,8 +66,17 @@ func TestArbiterHoldsOffTPUDrainMovesAfterAFailedMove(t *testing.T) {
 
 	// The holdoff ends a day after the failure.
 	expired := failed.Add(failedMoveHoldoff)
-	if !ledger.RecentMoveFailed(types.NamespacedName{Namespace: "prod", Name: "a"}, expired.Add(-time.Second)) ||
-		ledger.RecentMoveFailed(types.NamespacedName{Namespace: "prod", Name: "a"}, expired) {
+	if !ledger.RecentMoveFailed(prodA, "a-uid", expired.Add(-time.Second)) || ledger.RecentMoveFailed(prodA, "a-uid", expired) {
 		t.Fatalf("holdoff must last exactly %s after the failure", failedMoveHoldoff)
+	}
+
+	// The holdoff belongs to the object whose move failed. The snapshot
+	// above carries no InferenceService UID, so it held prod/a off by name.
+	for uid, held := range map[types.UID]bool{"a-uid": true, "recreated-uid": false} {
+		snap.Workloads[prodA].ISVC = &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "a", UID: uid}}
+		d := decisionFor(t, a.Admit(snap, cands, cfg, fenceNow), "prod/a")
+		if rejected := !d.Admitted && d.Reason == RejectRecentMoveFailed; rejected != held {
+			t.Fatalf("InferenceService UID %s: %+v, want held off = %t", uid, d, held)
+		}
 	}
 }

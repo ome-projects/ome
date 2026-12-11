@@ -1992,14 +1992,16 @@ The gates, applied by the Arbiter to the merged candidate stream:
   condition, and how much standard cooldown was bypassed. The carve-out
   changes only when *this workload* may move again — the global caps and the
   circuit breaker apply to the admitted candidate unchanged.
-- **Failed-move holdoff — defragmentation only**: when a workload's newest
-  Alfred move is a failed defragmentation move, defragmentation candidates for
-  it are rejected with `RecentMoveFailed` for 24 hours from the failure. A
-  cause such as a deleted image or missing quota usually persists, and
-  defragmentation is optional work. A later successful move of the workload
-  ends the holdoff, and evacuations are never held off. The dispatch journal
-  keeps the failed entry for the holdoff, up to 16 workloads, so the holdoff
-  survives leader failover.
+- **Failed-move holdoff — defragmentation only**: when an Alfred
+  defragmentation move of a workload fails, defragmentation candidates for it
+  are rejected with `RecentMoveFailed` for 24 hours from the failure. A cause
+  such as a deleted image or missing quota usually persists, and
+  defragmentation is optional work. Only a later successful move of the
+  workload ends the holdoff; a later failed evacuation does not. Evacuations
+  are never held off. The holdoff belongs to the InferenceService object, so a
+  workload deleted and recreated under the same name starts without one. The
+  dispatch journal keeps the failed entry for the holdoff, beyond its history
+  window for up to 16 workloads, so the holdoff survives leader failover.
 - **Per-node cooldown — target-scoped**: default 10 minutes after an action
   lands on a node as a *target*, or leaves it as the source of a routine
   (defrag-class) move. A node under health evacuation is exempt as a source —
