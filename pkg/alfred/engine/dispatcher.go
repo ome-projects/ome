@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
@@ -61,13 +62,17 @@ func (d *Dispatcher) now() time.Time {
 // not submission, and acknowledgement timeouts never imply cancellation.
 func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnapshot, candidates []policy.Candidate, cfg *config.Config, arbiter *Arbiter) ([]policy.Candidate, []Decision) {
 	out := append([]policy.Candidate(nil), candidates...)
-	decisions := arbiter.Admit(observed, candidates, cfg, d.now())
-	for i := range decisions {
-		if decisions[i].Admitted {
-			decisions[i].DispatchStatus = "withheld"
-			decisions[i].DispatchReason = "ExecutionDisabled"
+	admit := func() []Decision {
+		decisions := arbiter.Admit(observed, candidates, cfg, d.now())
+		for i := range decisions {
+			if decisions[i].Admitted {
+				decisions[i].DispatchStatus = "withheld"
+				decisions[i].DispatchReason = "ExecutionDisabled"
+			}
 		}
+		return decisions
 	}
+	decisions := admit()
 	if d.Reader == nil || d.Client == nil || d.Namespace == "" {
 		return out, decisions
 	}
@@ -77,23 +82,41 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	if err != nil {
 		return out, withholdDecisions(decisions, "JournalUnavailable")
 	}
+	if restoreBreaker(arbiter.Ledger, cm, d.now()) {
+		// Admission ran against the empty breaker of a new Ledger. Admitting
+		// again is safe: its only Ledger write, AbsorbSnapshot, is idempotent
+		// for one snapshot.
+		decisions = admit()
+	}
 	before := *j
 	before.Entries = make([]dispatchEntry, len(j.Entries))
 	copy(before.Entries, j.Entries)
 	reports := d.reconcileDispatches(ctx, j)
 	if !reflect.DeepEqual(before, *j) {
-		if err := saveDispatchJournal(ctx, d.Client, cm, j); err != nil {
+		// The outcomes count, in the Ledger and in the journal's breaker
+		// checkpoint, only if the write that makes them terminal succeeds.
+		var breaker breakerState
+		if arbiter.Ledger != nil {
+			breaker = arbiter.Ledger.breaker()
+			for _, e := range reports {
+				if e.terminal() {
+					breaker.record(e.Phase == dispatchCompleted, d.now())
+				}
+			}
+			err = saveDispatchJournalWithBreaker(ctx, d.Client, cm, j, breaker)
+		} else {
+			err = saveDispatchJournal(ctx, d.Client, cm, j)
+		}
+		if err != nil {
 			return out, withholdDecisions(decisions, "JournalUnavailable")
+		}
+		if arbiter.Ledger != nil {
+			arbiter.Ledger.setBreaker(breaker)
 		}
 		// A successful CAS also refreshes resourceVersion for another write below.
 		cm, j, err = loadDispatchJournal(ctx, d.Reader, d.Namespace)
 		if err != nil {
 			return out, withholdDecisions(decisions, "JournalUnavailable")
-		}
-		for _, e := range reports {
-			if e.terminal() && arbiter.Ledger != nil {
-				arbiter.Ledger.RecordOutcome(e.Phase == dispatchCompleted, d.now())
-			}
 		}
 	}
 	// Pending/transition rows remain visible even after policy stops emitting.
@@ -177,6 +200,21 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 		return out, withholdDecisions(decisions, "SerialDispatchLimit")
 	}
 	return out, decisions
+}
+
+// restoreBreaker gives a new leader the circuit breaker its predecessors
+// checkpointed on the journal, once per Ledger. Without a usable checkpoint
+// the breaker starts empty, as it did before checkpoints existed.
+func restoreBreaker(l *Ledger, cm *corev1.ConfigMap, now time.Time) bool {
+	if l == nil || l.breakerRestored {
+		return false
+	}
+	l.breakerRestored = true
+	s, ok := restoredBreaker(cm, now)
+	if ok {
+		l.setBreaker(s)
+	}
+	return ok
 }
 
 func (d *Dispatcher) executionEnabled(ctx context.Context, cfg *config.Config) error {
