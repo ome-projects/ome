@@ -13,23 +13,9 @@ import (
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
+	"sigs.k8s.io/ome/pkg/alfred/snapshot"
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
-
-// journalOutcome is a terminal entry an earlier leader journaled for an
-// unrelated workload.
-func journalOutcome(t *testing.T, success bool, completed time.Time) dispatchEntry {
-	t.Helper()
-	e, err := newDispatchEntry(cand("prod/earlier", "earlier-source", "earlier-target"), "earlier-owner", "earlier-engine", "earlier-ir", "fingerprint", completed.Add(-10*time.Minute))
-	if err != nil {
-		t.Fatal(err)
-	}
-	e.Phase, e.CompletedAt = dispatchFailed, &completed
-	if success {
-		e.Phase = dispatchCompleted
-	}
-	return e
-}
 
 func appendJournal(t *testing.T, cl client.Client, entries ...dispatchEntry) {
 	t.Helper()
@@ -71,184 +57,251 @@ func finishLiveMove(t *testing.T, d *Dispatcher, cl client.Client, success bool,
 	d.Now = func() time.Time { return at }
 }
 
-func TestDispatcherNewLeaderKeepsJournaledSuccessesInBreakerWindow(t *testing.T) {
-	// Failed, failed, failed, completed trips an empty window. A new leader
-	// used to start with one; the successes journaled before it keep the
-	// breaker closed.
-	for _, journaled := range []int{0, 7} {
-		t.Run(fmt.Sprintf("%d-journaled-successes", journaled), func(t *testing.T) {
-			d, cl, snap, _, cfg, _ := dispatchFixture(t, false)
-			for i := range journaled {
-				appendJournal(t, cl.Client, journalOutcome(t, true, testNow.Add(-4*time.Hour+time.Duration(i)*10*time.Minute)))
-			}
-			leader := &Arbiter{Ledger: NewLedger()}
-			for i, success := range []bool{false, false, false, true} {
-				finishLiveMove(t, d, cl.Client, success, testNow.Add(time.Duration(i+1)*20*time.Minute))
-				d.Execute(context.Background(), snap, nil, cfg, leader)
-			}
-			if got, want := leader.Ledger.BreakerOpen(d.now()), journaled == 0; got != want {
-				t.Fatalf("breaker open = %t, want %t with %d journaled successes", got, want, journaled)
-			}
-		})
-	}
-}
-
-func TestDispatcherNewLeaderCountsJournaledFailures(t *testing.T) {
-	d, cl, snap, _, cfg, _ := dispatchFixture(t, false)
-	for i, success := range []bool{true, true, true, true, true, true, true, false, false, false} {
-		appendJournal(t, cl.Client, journalOutcome(t, success, testNow.Add(-3*time.Hour+time.Duration(i)*10*time.Minute)))
-	}
-	leader := &Arbiter{Ledger: NewLedger()}
-	// Seven successes and three failures hold the breaker closed; it trips
-	// once failures are the majority of the last ten, not of a fresh window.
-	for i, wantOpen := range []bool{false, false, true} {
-		finishLiveMove(t, d, cl.Client, false, testNow.Add(time.Duration(i+1)*20*time.Minute))
+// liveOutcomes has a leader reconcile one live move per outcome, 20 minutes
+// apart from start, and returns when the last one finished.
+func liveOutcomes(t *testing.T, d *Dispatcher, cl client.Client, snap *snapshot.ClusterSnapshot, cfg *config.Config, leader *Arbiter, start time.Time, outcomes ...bool) time.Time {
+	t.Helper()
+	at := start
+	for _, success := range outcomes {
+		at = at.Add(20 * time.Minute)
+		finishLiveMove(t, d, cl, success, at)
 		d.Execute(context.Background(), snap, nil, cfg, leader)
-		if got := leader.Ledger.BreakerOpen(d.now()); got != wantOpen {
-			t.Fatalf("after live failure %d: breaker open = %t, want %t", i+1, got, wantOpen)
-		}
 	}
+	return at
 }
 
-func TestDispatcherNewLeaderRestoresJournaledTrip(t *testing.T) {
-	for _, mode := range []string{config.ModeExecute, config.ModeRecommendOnly} {
-		t.Run(mode, func(t *testing.T) {
-			d, cl, snap, c, cfg, _ := dispatchFixture(t, false)
-			cfg.Mode = mode
-			for i, success := range []bool{true, false, false, false} {
-				appendJournal(t, cl.Client, journalOutcome(t, success, testNow.Add(-50*time.Minute+time.Duration(i)*5*time.Minute)))
+func journalConfigMap(t *testing.T, cl client.Client) *corev1.ConfigMap {
+	t.Helper()
+	var cm corev1.ConfigMap
+	if err := cl.Get(context.Background(), types.NamespacedName{Namespace: "ome", Name: dispatchStateName}, &cm); err != nil {
+		t.Fatal(err)
+	}
+	return &cm
+}
+
+func TestDispatcherNewLeaderKeepsBreakerWindow(t *testing.T) {
+	// Failed, failed, failed, completed trips an empty window. A new leader
+	// used to start with one; the successes the previous leader saw keep the
+	// breaker closed.
+	for _, earlier := range []int{0, 7} {
+		t.Run(fmt.Sprintf("%d-earlier-successes", earlier), func(t *testing.T) {
+			d, cl, snap, _, cfg, _ := dispatchFixture(t, false)
+			start := testNow.Add(-4 * time.Hour)
+			previous := make([]bool, earlier)
+			for i := range previous {
+				previous[i] = true
 			}
+			start = liveOutcomes(t, d, cl.Client, snap, cfg, &Arbiter{Ledger: NewLedger()}, start, previous...)
 			leader := &Arbiter{Ledger: NewLedger()}
-			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, leader)
-			if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus == "submitted" || cl.patches != 0 {
-				t.Fatalf("new leader dispatched through a journaled trip: %+v patches=%d", got, cl.patches)
-			}
-			// The trip ends a pause after the outcome that caused it, not a
-			// full pause after the restart.
-			resume := testNow.Add(-35*time.Minute + breakerPause)
-			if until := leader.Ledger.BreakerOpenUntil(); !until.Equal(resume) {
-				t.Fatalf("breaker open until %s, want %s", until, resume)
-			}
-			if !leader.Ledger.BreakerOpen(resume.Add(-time.Nanosecond)) || leader.Ledger.BreakerOpen(resume) {
-				t.Fatal("restored breaker must hold until exactly the original resume time")
+			liveOutcomes(t, d, cl.Client, snap, cfg, leader, start, false, false, false, true)
+			if got, want := leader.Ledger.BreakerOpen(d.now()), earlier == 0; got != want {
+				t.Fatalf("breaker open = %t, want %t after %d earlier successes", got, want, earlier)
 			}
 		})
 	}
 }
 
-func TestDispatcherNewLeaderLetsStaleJournaledTripExpire(t *testing.T) {
+func TestDispatcherNewLeaderMatchesLiveBreakerAfterPrune(t *testing.T) {
+	// Five successes, five failures, two successes: the live window never
+	// holds more than five failures in ten, so it never trips. A dispatch
+	// prunes the first success before the last outcome. Replaying what the
+	// journal still holds would trip at the fifth failure (5 of 9) and hold
+	// the new leader until 20 minutes after the restart.
 	d, cl, snap, _, cfg, _ := dispatchFixture(t, false)
-	for i, success := range []bool{true, false, false, false} {
-		appendJournal(t, cl.Client, journalOutcome(t, success, testNow.Add(-3*time.Hour+time.Duration(i)*5*time.Minute)))
-	}
-	leader := &Arbiter{Ledger: NewLedger()}
-	d.Execute(context.Background(), snap, nil, cfg, leader)
-	if leader.Ledger.BreakerOpen(testNow) {
-		t.Fatalf("a trip older than the pause must not reopen the breaker: open until %s", leader.Ledger.BreakerOpenUntil())
-	}
-	// The replayed trip cleared the window, as the original did, so the
-	// failures that caused it cannot re-trip the breaker.
-	if len(leader.Ledger.outcomes) != 0 {
-		t.Fatalf("window after a replayed trip = %v, want empty", leader.Ledger.outcomes)
-	}
-}
-
-func TestDispatcherReplaysJournalInCompletionOrder(t *testing.T) {
-	d, cl, snap, _, cfg, _ := dispatchFixture(t, false)
-	stalled, err := newDispatchEntry(cand("prod/other", "other-source", "other-target"), "other-owner", "other-engine", "other-ir", "fingerprint", testNow.Add(-2*time.Hour))
+	live := &Arbiter{Ledger: NewLedger()}
+	start := testNow.Add(-5 * time.Hour)
+	last := liveOutcomes(t, d, cl.Client, snap, cfg, live, start, true, true, true, true, true, false, false, false, false, false, true)
+	cm, j, err := loadDispatchJournal(context.Background(), cl.Client, "ome")
 	if err != nil {
 		t.Fatal(err)
 	}
-	stalled.Phase, stalled.Reason = dispatchStalled, "AcknowledgementTimeout"
-	// Journal order is not completion order: replayed in journal order the
-	// trip would end 30 minutes from now; in completion order it ends at the
-	// success's completion plus the pause.
-	appendJournal(t, cl.Client,
-		journalOutcome(t, true, testNow.Add(-10*time.Minute)),
-		stalled,
-		journalOutcome(t, false, testNow.Add(-40*time.Minute)),
-		journalOutcome(t, false, testNow.Add(-35*time.Minute)),
-		journalOutcome(t, false, testNow.Add(-30*time.Minute)),
-	)
+	pruneDispatchHistory(j, time.Hour, start.Add(20*time.Minute+2*time.Hour))
+	if err := saveDispatchJournal(context.Background(), cl.Client, cm, j); err != nil {
+		t.Fatal(err)
+	}
+	last = liveOutcomes(t, d, cl.Client, snap, cfg, live, last, true)
+	if live.Ledger.BreakerOpen(last) {
+		t.Fatal("fixture: the live breaker must stay closed")
+	}
+	restart := last.Add(time.Minute)
+	d.Now = func() time.Time { return restart }
 	leader := &Arbiter{Ledger: NewLedger()}
 	d.Execute(context.Background(), snap, nil, cfg, leader)
-	if until, want := leader.Ledger.BreakerOpenUntil(), testNow.Add(-10*time.Minute+breakerPause); !until.Equal(want) {
-		t.Fatalf("breaker open until %s, want %s", until, want)
+	if leader.Ledger.BreakerOpen(restart) {
+		t.Fatalf("new leader's breaker open until %s; the live breaker never tripped", leader.Ledger.BreakerOpenUntil())
 	}
-	if len(leader.Ledger.outcomes) != 0 {
-		t.Fatalf("unresolved entry entered the window: %v", leader.Ledger.outcomes)
+	if got, want := fmt.Sprint(leader.Ledger.outcomes), fmt.Sprint(live.Ledger.outcomes); got != want {
+		t.Fatalf("new leader's window = %s, want the live window %s", got, want)
 	}
 }
 
-func TestDispatcherCountsEachJournaledOutcomeOnce(t *testing.T) {
-	d, cl, snap, _, cfg, _ := dispatchFixture(t, false)
-	for i := range 3 {
-		appendJournal(t, cl.Client, journalOutcome(t, true, testNow.Add(-time.Duration(30-i)*time.Minute)))
+func TestDispatcherNewLeaderRestoresTrip(t *testing.T) {
+	for _, mode := range []string{config.ModeExecute, config.ModeRecommendOnly} {
+		t.Run(mode, func(t *testing.T) {
+			d, cl, snap, c, cfg, _ := dispatchFixture(t, false)
+			tripped := liveOutcomes(t, d, cl.Client, snap, cfg, &Arbiter{Ledger: NewLedger()}, testNow.Add(-2*time.Hour), true, false, false, false)
+			cfg.Mode = mode
+			restart := tripped.Add(15 * time.Minute)
+			d.Now = func() time.Time { return restart }
+			leader := &Arbiter{Ledger: NewLedger()}
+			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, leader)
+			if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus == "submitted" || cl.patches != 0 {
+				t.Fatalf("new leader dispatched through a trip: %+v patches=%d", got, cl.patches)
+			}
+			// The trip ends a pause after the outcome that caused it, not a
+			// full pause after the restart.
+			resume := tripped.Add(breakerPause)
+			if until := leader.Ledger.BreakerOpenUntil(); !until.Equal(resume) {
+				t.Fatalf("breaker open until %s, want %s", until, resume)
+			}
+			if len(leader.Ledger.outcomes) != 0 {
+				t.Fatalf("window after a trip = %v, want empty", leader.Ledger.outcomes)
+			}
+		})
 	}
-	finishLiveMove(t, d, cl.Client, true, testNow.Add(time.Minute))
+}
+
+func TestDispatcherNewLeaderLetsStaleTripExpire(t *testing.T) {
+	d, cl, snap, _, cfg, _ := dispatchFixture(t, false)
+	tripped := liveOutcomes(t, d, cl.Client, snap, cfg, &Arbiter{Ledger: NewLedger()}, testNow.Add(-5*time.Hour), true, false, false, false)
+	restart := tripped.Add(2 * breakerPause)
+	d.Now = func() time.Time { return restart }
 	leader := &Arbiter{Ledger: NewLedger()}
-	window := func(pass string, want int) {
+	d.Execute(context.Background(), snap, nil, cfg, leader)
+	if leader.Ledger.BreakerOpen(restart) {
+		t.Fatalf("a trip older than the pause must not hold the new leader: open until %s", leader.Ledger.BreakerOpenUntil())
+	}
+}
+
+func TestDispatcherCountsEachOutcomeOnce(t *testing.T) {
+	d, cl, snap, _, cfg, _ := dispatchFixture(t, false)
+	leader := &Arbiter{Ledger: NewLedger()}
+	last := liveOutcomes(t, d, cl.Client, snap, cfg, leader, testNow.Add(-2*time.Hour), true, true, true)
+	finishLiveMove(t, d, cl.Client, true, last.Add(20*time.Minute))
+	window := func(l *Ledger, pass string, want int) {
 		t.Helper()
-		if got := len(leader.Ledger.outcomes); got != want {
+		if got := len(l.outcomes); got != want {
 			t.Fatalf("%s: window holds %d outcomes, want %d", pass, got, want)
 		}
 	}
-	// The write that would make the live outcome terminal fails: only the
-	// journal's three earlier outcomes count.
+	// The write that would make the live outcome terminal fails: neither the
+	// leader nor the checkpoint counts it.
 	cl.failJournalAt = cl.journalWrites + 1
 	d.Execute(context.Background(), snap, nil, cfg, leader)
-	window("failed reconciliation write", 3)
-	d.Execute(context.Background(), snap, nil, cfg, leader)
-	window("reconciled live outcome", 4)
-	d.Execute(context.Background(), snap, nil, cfg, leader)
-	window("unchanged journal", 4)
-	// The replay runs once per leader: a terminal entry another writer adds
-	// later is not replayed again.
-	appendJournal(t, cl.Client, journalOutcome(t, false, testNow.Add(time.Minute)))
-	d.Execute(context.Background(), snap, nil, cfg, leader)
-	window("journal changed behind the leader", 4)
+	window(leader.Ledger, "failed reconciliation write", 3)
+	next := &Arbiter{Ledger: NewLedger()}
+	d.Execute(context.Background(), snap, nil, cfg, next)
+	window(next.Ledger, "retried write on a new leader", 4)
+	d.Execute(context.Background(), snap, nil, cfg, next)
+	window(next.Ledger, "unchanged journal", 4)
+	// The checkpoint is restored once per leader.
+	window(leader.Ledger, "old leader", 3)
+	d.Execute(context.Background(), snap, nil, cfg, next)
+	window(next.Ledger, "second pass", 4)
 }
 
-func TestDispatcherReplaysJournalOnFirstLoadablePass(t *testing.T) {
+func TestDispatcherRestoresBreakerOnFirstLoadablePass(t *testing.T) {
 	d, cl, snap, _, cfg, _ := dispatchFixture(t, false)
-	appendJournal(t, cl.Client, journalOutcome(t, true, testNow.Add(-20*time.Minute)), journalOutcome(t, true, testNow.Add(-10*time.Minute)))
-	var cm corev1.ConfigMap
-	if err := cl.Client.Get(context.Background(), types.NamespacedName{Namespace: "ome", Name: dispatchStateName}, &cm); err != nil {
-		t.Fatal(err)
-	}
+	liveOutcomes(t, d, cl.Client, snap, cfg, &Arbiter{Ledger: NewLedger()}, testNow.Add(-2*time.Hour), true, true)
+	cm := journalConfigMap(t, cl.Client)
 	valid := cm.Data[dispatchStateKey]
 	cm.Data[dispatchStateKey] = "{}"
-	if err := cl.Client.Update(context.Background(), &cm); err != nil {
+	if err := cl.Client.Update(context.Background(), cm); err != nil {
 		t.Fatal(err)
 	}
 	leader := &Arbiter{Ledger: NewLedger()}
 	d.Execute(context.Background(), snap, nil, cfg, leader)
 	if len(leader.Ledger.outcomes) != 0 {
-		t.Fatalf("outcomes recorded without a loadable journal: %v", leader.Ledger.outcomes)
+		t.Fatalf("outcomes restored without a loadable journal: %v", leader.Ledger.outcomes)
 	}
+	cm = journalConfigMap(t, cl.Client)
 	cm.Data[dispatchStateKey] = valid
-	if err := cl.Client.Update(context.Background(), &cm); err != nil {
+	if err := cl.Client.Update(context.Background(), cm); err != nil {
 		t.Fatal(err)
 	}
 	d.Execute(context.Background(), snap, nil, cfg, leader)
 	if len(leader.Ledger.outcomes) != 2 {
-		t.Fatalf("journal not replayed once it loaded: %v", leader.Ledger.outcomes)
+		t.Fatalf("breaker not restored once the journal loaded: %v", leader.Ledger.outcomes)
 	}
 }
 
-func TestDispatcherKeepsBreakerHistoryForTheNextLeader(t *testing.T) {
+func TestDispatcherCarriesBreakerThroughOtherJournalWrites(t *testing.T) {
 	d, cl, snap, c, cfg, a := dispatchFixture(t, false)
-	for i := range 7 {
-		appendJournal(t, cl.Client, journalOutcome(t, true, testNow.Add(-4*time.Hour+time.Duration(i)*10*time.Minute)))
-	}
-	// A new dispatch prunes the journal; outcomes beyond the horizon that
-	// the breaker window still holds must survive it.
+	liveOutcomes(t, d, cl.Client, snap, cfg, &Arbiter{Ledger: NewLedger()}, testNow.Add(-4*time.Hour), true, true, true)
+	// A new dispatch writes the journal several times without recording an
+	// outcome; the checkpoint must stay valid through each write.
+	d.Now = func() time.Time { return testNow }
 	if _, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a); decisionFor(t, decisions, "prod/a").DispatchStatus != "submitted" {
 		t.Fatalf("fixture dispatch failed: %+v", decisions)
 	}
 	next := &Arbiter{Ledger: NewLedger()}
 	d.Execute(context.Background(), snap, nil, cfg, next)
-	if len(next.Ledger.outcomes) != 7 {
-		t.Fatalf("next leader replayed %d outcomes, want 7", len(next.Ledger.outcomes))
+	if len(next.Ledger.outcomes) != 3 {
+		t.Fatalf("next leader restored %v, want 3 outcomes", next.Ledger.outcomes)
 	}
+}
+
+func TestDispatcherIgnoresUnusableBreakerCheckpoint(t *testing.T) {
+	for name, corrupt := range map[string]func(*corev1.ConfigMap){
+		// An older Alfred rewrote the journal and left the annotation as it was.
+		"journal changed": func(cm *corev1.ConfigMap) {
+			cm.Data[dispatchStateKey] = `{"version":"v1","entries":[]}`
+		},
+		"malformed": func(cm *corev1.ConfigMap) {
+			cm.Annotations[dispatchBreakerAnnotation] = "{"
+		},
+		"unknown outcome": func(cm *corev1.ConfigMap) {
+			cp := mustCheckpoint(t, cm)
+			cp.Outcomes = "FFFX"
+			setCheckpoint(t, cm, cp)
+		},
+		"window too long": func(cm *corev1.ConfigMap) {
+			cp := mustCheckpoint(t, cm)
+			cp.Outcomes = "SSSSSSSSSSS"
+			setCheckpoint(t, cm, cp)
+		},
+		"pause too long": func(cm *corev1.ConfigMap) {
+			cp := mustCheckpoint(t, cm)
+			until := testNow.Add(breakerPause + time.Minute)
+			cp.Until = &until
+			setCheckpoint(t, cm, cp)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d, cl, snap, c, cfg, _ := dispatchFixture(t, false)
+			liveOutcomes(t, d, cl.Client, snap, cfg, &Arbiter{Ledger: NewLedger()}, testNow.Add(-3*time.Hour), false, false, false)
+			cm := journalConfigMap(t, cl.Client)
+			corrupt(cm)
+			if err := cl.Client.Update(context.Background(), cm); err != nil {
+				t.Fatal(err)
+			}
+			d.Now = func() time.Time { return testNow }
+			leader := &Arbiter{Ledger: NewLedger()}
+			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, leader)
+			if len(leader.Ledger.outcomes) != 0 || leader.Ledger.BreakerOpen(testNow) {
+				t.Fatalf("restored an unusable checkpoint: window %v, open until %s", leader.Ledger.outcomes, leader.Ledger.BreakerOpenUntil())
+			}
+			if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus != "submitted" {
+				t.Fatalf("an unusable checkpoint must not withhold dispatch: %+v", got)
+			}
+		})
+	}
+}
+
+func mustCheckpoint(t *testing.T, cm *corev1.ConfigMap) breakerCheckpoint {
+	t.Helper()
+	cp, ok := decodeBreakerCheckpoint(cm.Annotations[dispatchBreakerAnnotation])
+	if !ok {
+		t.Fatalf("no checkpoint on the journal: %v", cm.Annotations)
+	}
+	return cp
+}
+
+func setCheckpoint(t *testing.T, cm *corev1.ConfigMap, cp breakerCheckpoint) {
+	t.Helper()
+	raw, err := encodeBreakerCheckpoint(cp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cm.Annotations[dispatchBreakerAnnotation] = raw
 }

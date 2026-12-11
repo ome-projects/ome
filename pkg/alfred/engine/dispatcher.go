@@ -4,9 +4,9 @@ import (
 	"context"
 	"fmt"
 	"reflect"
-	"sort"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
@@ -78,25 +78,36 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	if err != nil {
 		return out, withholdDecisions(decisions, "JournalUnavailable")
 	}
-	// Before reconciliation, which records only entries turning terminal now.
-	replayJournalOutcomes(arbiter.Ledger, j)
+	restoreBreaker(arbiter.Ledger, cm, d.now())
 	before := *j
 	before.Entries = make([]dispatchEntry, len(j.Entries))
 	copy(before.Entries, j.Entries)
 	reports := d.reconcileDispatches(ctx, j)
 	if !reflect.DeepEqual(before, *j) {
-		if err := saveDispatchJournal(ctx, d.Client, cm, j); err != nil {
+		// The outcomes count, in the Ledger and in the journal's breaker
+		// checkpoint, only if the write that makes them terminal succeeds.
+		var breaker breakerState
+		if arbiter.Ledger != nil {
+			breaker = arbiter.Ledger.breaker()
+			for _, e := range reports {
+				if e.terminal() {
+					breaker.record(e.Phase == dispatchCompleted, d.now())
+				}
+			}
+			err = saveDispatchJournalWithBreaker(ctx, d.Client, cm, j, breaker)
+		} else {
+			err = saveDispatchJournal(ctx, d.Client, cm, j)
+		}
+		if err != nil {
 			return out, withholdDecisions(decisions, "JournalUnavailable")
+		}
+		if arbiter.Ledger != nil {
+			arbiter.Ledger.setBreaker(breaker)
 		}
 		// A successful CAS also refreshes resourceVersion for another write below.
 		cm, j, err = loadDispatchJournal(ctx, d.Reader, d.Namespace)
 		if err != nil {
 			return out, withholdDecisions(decisions, "JournalUnavailable")
-		}
-		for _, e := range reports {
-			if e.terminal() && arbiter.Ledger != nil {
-				arbiter.Ledger.RecordOutcome(e.Phase == dispatchCompleted, d.now())
-			}
 		}
 	}
 	// Pending/transition rows remain visible even after policy stops emitting.
@@ -182,24 +193,16 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	return out, decisions
 }
 
-// replayJournalOutcomes rebuilds a new leader's circuit breaker from the
-// outcomes earlier leaders journaled, once per Ledger. Entries replay in
-// completion order, each at its own completion time, so a trip still in force
-// resumes then plus the pause and an older trip has already expired.
-func replayJournalOutcomes(l *Ledger, j *dispatchJournal) {
-	if l == nil || l.journalReplayed {
+// restoreBreaker gives a new leader the circuit breaker its predecessors
+// checkpointed on the journal, once per Ledger. Without a usable checkpoint
+// the breaker starts empty, as it did before checkpoints existed.
+func restoreBreaker(l *Ledger, cm *corev1.ConfigMap, now time.Time) {
+	if l == nil || l.breakerRestored {
 		return
 	}
-	l.journalReplayed = true
-	var done []dispatchEntry
-	for _, e := range j.Entries {
-		if e.terminal() {
-			done = append(done, e)
-		}
-	}
-	sort.SliceStable(done, func(a, b int) bool { return done[a].CompletedAt.Before(*done[b].CompletedAt) })
-	for _, e := range done {
-		l.RecordOutcome(e.Phase == dispatchCompleted, *e.CompletedAt)
+	l.breakerRestored = true
+	if s, ok := restoredBreaker(cm, now); ok {
+		l.setBreaker(s)
 	}
 }
 

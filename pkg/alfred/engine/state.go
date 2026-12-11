@@ -74,10 +74,11 @@ type Ledger struct {
 	// breakerWindow. RecordOutcome trips the breaker when at least
 	// breakerMinTrips outcomes are held and more than half are failures,
 	// then clears the slice so the post-pause window starts fresh instead
-	// of re-tripping on stale failures. A new leader rebuilds the window,
-	// and a trip still in force, by replaying the dispatch journal's
-	// terminal entries once (replayJournalOutcomes); outcomes the journal
-	// no longer holds are lost, and the caps still bound churn meanwhile.
+	// of re-tripping on stale failures. The Dispatcher checkpoints it and
+	// breakerTil on the dispatch journal in the write that makes the
+	// outcomes terminal, and a new leader restores them once
+	// (breakerRestored). Without a usable checkpoint a new leader starts
+	// with an empty window, and the caps still bound churn while it refills.
 	outcomes []bool
 
 	// breakerTil is the instant execution resumes after a breaker trip
@@ -86,10 +87,23 @@ type Ledger struct {
 	// resets it early, and RecordOutcome may push it further out.
 	breakerTil time.Time
 
-	// journalReplayed is set once replayJournalOutcomes has seeded
-	// outcomes and breakerTil, so the journal is replayed once per leader.
-	journalReplayed bool
+	// breakerRestored is set once the Dispatcher has restored outcomes and
+	// breakerTil from the journal's checkpoint, or found none.
+	breakerRestored bool
 }
+
+// breakerState is the circuit breaker's state: the outcome window and the
+// instant execution resumes after a trip.
+type breakerState struct {
+	outcomes []bool
+	til      time.Time
+}
+
+func (l *Ledger) breaker() breakerState {
+	return breakerState{outcomes: append([]bool(nil), l.outcomes...), til: l.breakerTil}
+}
+
+func (l *Ledger) setBreaker(s breakerState) { l.outcomes, l.breakerTil = s.outcomes, s.til }
 
 // NewLedger returns an empty ledger.
 func NewLedger() *Ledger { return &Ledger{} }
@@ -103,21 +117,27 @@ func (l *Ledger) RecordDispatch(rec DispatchRecord) {
 // when the recent window is majority-failure. The minimum-sample floor keeps
 // one unlucky first move from freezing execution for an hour.
 func (l *Ledger) RecordOutcome(success bool, now time.Time) {
-	l.outcomes = append(l.outcomes, success)
-	if len(l.outcomes) > breakerWindow {
-		l.outcomes = l.outcomes[len(l.outcomes)-breakerWindow:]
+	s := l.breaker()
+	s.record(success, now)
+	l.setBreaker(s)
+}
+
+func (s *breakerState) record(success bool, now time.Time) {
+	s.outcomes = append(s.outcomes, success)
+	if len(s.outcomes) > breakerWindow {
+		s.outcomes = s.outcomes[len(s.outcomes)-breakerWindow:]
 	}
 	failures := 0
-	for _, ok := range l.outcomes {
+	for _, ok := range s.outcomes {
 		if !ok {
 			failures++
 		}
 	}
-	if len(l.outcomes) >= breakerMinTrips && failures*2 > len(l.outcomes) {
-		l.breakerTil = now.Add(breakerPause)
+	if len(s.outcomes) >= breakerMinTrips && failures*2 > len(s.outcomes) {
+		s.til = now.Add(breakerPause)
 		// A fresh window after the pause: stale failures must not
 		// re-trip the breaker off the first post-resume outcome.
-		l.outcomes = nil
+		s.outcomes = nil
 	}
 }
 
