@@ -145,8 +145,13 @@ func TestDispatcherNewLeaderRestoresTrip(t *testing.T) {
 			d.Now = func() time.Time { return restart }
 			leader := &Arbiter{Ledger: NewLedger()}
 			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, leader)
-			if got := decisionFor(t, decisions, "prod/a"); got.DispatchStatus == "submitted" || cl.patches != 0 {
+			got := decisionFor(t, decisions, "prod/a")
+			if got.DispatchStatus == "submitted" || cl.patches != 0 {
 				t.Fatalf("new leader dispatched through a trip: %+v patches=%d", got, cl.patches)
+			}
+			// The first pass already reports the restored trip at admission.
+			if got.Admitted || got.Reason != RejectCircuitBreakerOpen {
+				t.Fatalf("first pass decision = admitted %v reason %q, want rejected %s", got.Admitted, got.Reason, RejectCircuitBreakerOpen)
 			}
 			// The trip ends a pause after the outcome that caused it, not a
 			// full pause after the restart.

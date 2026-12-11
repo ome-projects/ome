@@ -62,13 +62,17 @@ func (d *Dispatcher) now() time.Time {
 // not submission, and acknowledgement timeouts never imply cancellation.
 func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnapshot, candidates []policy.Candidate, cfg *config.Config, arbiter *Arbiter) ([]policy.Candidate, []Decision) {
 	out := append([]policy.Candidate(nil), candidates...)
-	decisions := arbiter.Admit(observed, candidates, cfg, d.now())
-	for i := range decisions {
-		if decisions[i].Admitted {
-			decisions[i].DispatchStatus = "withheld"
-			decisions[i].DispatchReason = "ExecutionDisabled"
+	admit := func() []Decision {
+		decisions := arbiter.Admit(observed, candidates, cfg, d.now())
+		for i := range decisions {
+			if decisions[i].Admitted {
+				decisions[i].DispatchStatus = "withheld"
+				decisions[i].DispatchReason = "ExecutionDisabled"
+			}
 		}
+		return decisions
 	}
+	decisions := admit()
 	if d.Reader == nil || d.Client == nil || d.Namespace == "" {
 		return out, decisions
 	}
@@ -78,7 +82,12 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	if err != nil {
 		return out, withholdDecisions(decisions, "JournalUnavailable")
 	}
-	restoreBreaker(arbiter.Ledger, cm, d.now())
+	if restoreBreaker(arbiter.Ledger, cm, d.now()) {
+		// Admission ran against the empty breaker of a new Ledger. Admitting
+		// again is safe: its only Ledger write, AbsorbSnapshot, is idempotent
+		// for one snapshot.
+		decisions = admit()
+	}
 	before := *j
 	before.Entries = make([]dispatchEntry, len(j.Entries))
 	copy(before.Entries, j.Entries)
@@ -196,14 +205,16 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 // restoreBreaker gives a new leader the circuit breaker its predecessors
 // checkpointed on the journal, once per Ledger. Without a usable checkpoint
 // the breaker starts empty, as it did before checkpoints existed.
-func restoreBreaker(l *Ledger, cm *corev1.ConfigMap, now time.Time) {
+func restoreBreaker(l *Ledger, cm *corev1.ConfigMap, now time.Time) bool {
 	if l == nil || l.breakerRestored {
-		return
+		return false
 	}
 	l.breakerRestored = true
-	if s, ok := restoredBreaker(cm, now); ok {
+	s, ok := restoredBreaker(cm, now)
+	if ok {
 		l.setBreaker(s)
 	}
+	return ok
 }
 
 func (d *Dispatcher) executionEnabled(ctx context.Context, cfg *config.Config) error {
