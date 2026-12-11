@@ -113,6 +113,33 @@ func TestPredictionRBACIsReadOnly(t *testing.T) {
 	}
 }
 
+// TestKueueRBACIsReadOnly keeps the TPU quota check's reads, Kueue's queues
+// and flavors, the revisions Instances run and the RuntimeClasses their
+// templates name, in the main ClusterRole of both install paths, and
+// read-only.
+func TestKueueRBACIsReadOnly(t *testing.T) {
+	for _, path := range []string{"../../../config/alfred/clusterrole.yaml", "../../../charts/ome-alfred/templates/rbac.yaml"} {
+		got := grants(t, path, "ClusterRole")
+		for key, verb := range map[string]string{
+			"kueue.x-k8s.io/clusterqueues":   "list",
+			"kueue.x-k8s.io/localqueues":     "list",
+			"kueue.x-k8s.io/cohorts":         "list",
+			"kueue.x-k8s.io/resourceflavors": "list",
+			"apps/controllerrevisions":       "get",
+			"node.k8s.io/runtimeclasses":     "get",
+		} {
+			if !got[key+":"+verb] {
+				t.Errorf("%s: missing %s %s", path, key, verb)
+			}
+			for _, write := range []string{"create", "update", "patch", "delete", "deletecollection"} {
+				if got[key+":"+write] {
+					t.Errorf("%s: the quota check must not grant %s %s", path, write, key)
+				}
+			}
+		}
+	}
+}
+
 // TestMaintenanceCordonRBACMatchesAndStaysNarrow keeps the opt-in cordon grant
 // identical across the chart and Kustomize paths, and limited to reading and
 // patching nodes: the cordon writes spec.unschedulable and nothing else.

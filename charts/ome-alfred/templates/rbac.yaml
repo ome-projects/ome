@@ -52,6 +52,23 @@ rules:
     resources: [ "persistentvolumeclaims", "persistentvolumes" ]
     verbs: [ "get", "list", "watch" ]
 
+  # Kueue queues and flavors (read-only) — a TPU defragmentation move needs
+  # quota for its replacement, so the policy reads each queue's headroom in
+  # the flavors the replacement can use, also in recommend-only mode.
+  - apiGroups: [ "kueue.x-k8s.io" ]
+    resources: [ "clusterqueues", "localqueues", "cohorts", "resourceflavors" ]
+    verbs: [ "get", "list", "watch" ]
+  # The ControllerRevision a queued TPU Instance runs (read-only): its pod
+  # template decides which flavors the replacement can use.
+  - apiGroups: [ "apps" ]
+    resources: [ "controllerrevisions" ]
+    verbs: [ "get" ]
+  # The RuntimeClasses those templates name (read-only): Kubernetes adds a
+  # class's node selector and tolerations to the replacement it creates.
+  - apiGroups: [ "node.k8s.io" ]
+    resources: [ "runtimeclasses" ]
+    verbs: [ "get" ]
+
   # Events — recommendations, migrations, evacuation and repair signals, on
   # workloads and nodes in any namespace.
   - apiGroups: [ "" ]

@@ -41,6 +41,10 @@ type ClusterSnapshot struct {
 	// OMENativeExecutor carries operator-configured migration API compatibility.
 	// Its zero value disables execution. It does not establish executor liveness.
 	OMENativeExecutor OMENativeExecutorState
+
+	// Kueue is the admission headroom of Kueue's queues, read when a TPU pod
+	// names one.
+	Kueue KueueQuota
 }
 
 // OMENativeExecutorState retains the compatibility observation shape. Available
@@ -180,6 +184,10 @@ type PodInfo struct {
 	// RequiredNodeAffinity is the pod's required node affinity, retained for
 	// TPU pods only. A replacement keeps it, so free hosts must satisfy it.
 	RequiredNodeAffinity *corev1.NodeSelector
+	// KueueQueue is the LocalQueue, in the pod's namespace, that its
+	// kueue.x-k8s.io/queue-name label names. Retained for TPU pods only: a
+	// replacement needs quota from it.
+	KueueQueue string
 	// Ready reports the pod Ready condition.
 	Ready bool
 	// Terminating reports a non-nil deletion timestamp.

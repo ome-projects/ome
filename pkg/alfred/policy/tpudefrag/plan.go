@@ -362,7 +362,9 @@ func lookup(snap *snapshot.ClusterSnapshot, key InstanceKey) (*snapshot.Workload
 }
 
 // movableReason returns "" when the Instance may move onto a new TPU slice
-// now, or the advisory reason it may not.
+// now, or the advisory reason it may not. Candidate selection, the advisories
+// on an open drain's moves, and the dispatcher's replay before each
+// submission all go through it.
 func movableReason(snap *snapshot.ClusterSnapshot, cfg *config.Config, key InstanceKey) (string, *policy.TPUSlicePlan) {
 	w, comp, inst := lookup(snap, key)
 	if inst == nil {
@@ -387,7 +389,13 @@ func movableReason(snap *snapshot.ClusterSnapshot, cfg *config.Config, key Insta
 		return reason, nil
 	}
 	plan, reason := policy.PlanTPUSliceReplacement(snap, cfg, inst)
-	return reason, plan
+	if reason != "" {
+		return reason, nil
+	}
+	if reason := quotaReason(snap, inst, cfg.TPUSlicePartitions.SliceLabel); reason != "" {
+		return reason, nil
+	}
+	return "", plan
 }
 
 // candidate is a partition of the unit shape that a drain could empty.

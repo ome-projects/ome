@@ -12,6 +12,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/engine"
@@ -435,18 +436,27 @@ func TestPodCacheTransformKeepsTPUSliceFields(t *testing.T) {
 
 // TestCachedTPUPodStaysSliceProvisioned builds a snapshot from a pod after the
 // cache transform, as the live informer does, and checks the TPU slice fields
-// survive.
+// and the Kueue queue label survive, and that Alfred's scheme reads Kueue's
+// queues.
 func TestCachedTPUPodStaysSliceProvisioned(t *testing.T) {
 	source := tpuSlicePod("google.com/tpu")
+	source.Labels[constants.KueueQueueLabelKey] = "lq"
 	cached, err := podCacheTransform(source.DeepCopy())
 	if err != nil {
 		t.Fatal(err)
 	}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "tpu-1"}}
-	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, cached.(*corev1.Pod)).Build()
-	snap, err := snapshot.Build(context.Background(), cl, snapshot.Options{})
+	active := []metav1.Condition{{Type: "Active", Status: metav1.ConditionTrue, Reason: "Ready"}}
+	lq := &kueuev1beta2.LocalQueue{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "lq"},
+		Spec: kueuev1beta2.LocalQueueSpec{ClusterQueue: "cq"}, Status: kueuev1beta2.LocalQueueStatus{Conditions: active}}
+	cq := &kueuev1beta2.ClusterQueue{ObjectMeta: metav1.ObjectMeta{Name: "cq"}, Status: kueuev1beta2.ClusterQueueStatus{Conditions: active}}
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, cached.(*corev1.Pod), lq, cq).Build()
+	snap, err := snapshot.Build(context.Background(), cl, snapshot.Options{KueueReader: cl})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, _, resolved := snap.Kueue.ClusterQueue("prod", "lq"); !resolved {
+		t.Fatalf("Kueue = %+v, want the cached pod's queue resolved", snap.Kueue)
 	}
 	var got *snapshot.PodInfo
 	for i := range snap.Nodes["tpu-1"].OMEPods {
@@ -454,7 +464,7 @@ func TestCachedTPUPodStaysSliceProvisioned(t *testing.T) {
 			got = p
 		}
 	}
-	if got == nil || !got.TPUSliceProvisioned || got.NodeSelector["cloud.google.com/gke-tpu-topology"] != "2x2x2" ||
+	if got == nil || !got.TPUSliceProvisioned || got.KueueQueue != "lq" || got.NodeSelector["cloud.google.com/gke-tpu-topology"] != "2x2x2" ||
 		!reflect.DeepEqual(got.RequiredNodeAffinity, source.Spec.Affinity.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution) {
 		t.Fatalf("cached TPU pod lost the fields TPU slice moves read: %+v", got)
 	}
