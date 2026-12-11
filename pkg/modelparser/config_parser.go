@@ -91,7 +91,10 @@ func (p *ModelConfigParser) ParseModelConfig(modelDir string, baseModel *v1beta1
 	quantConfig := resolveQuantConfig(standaloneQuantConfig, hfModel)
 	var weights modelconfig.SafetensorsWeights
 	if diffusion, ok := hfModel.(*modelconfig.GenericDiffusionModelConfig); ok {
-		weights, _ = diffusion.ComponentWeights(nil)
+		weights, err = diffusion.ComponentWeights(nil)
+		if err != nil {
+			return nil, err
+		}
 	} else {
 		weights, err = modelconfig.ReadSafetensorsWeights(modelConfigPath, quantConfig)
 		if err != nil {
@@ -128,7 +131,10 @@ func (p *ModelConfigParser) ParseModelConfigFromFiles(ctx context.Context, files
 
 	if diffusion, ok := model.(*modelconfig.GenericDiffusionModelConfig); ok {
 		// An incomplete pipeline has no architecture-wide parameter estimate.
-		metadata, _ := diffusion.ComponentWeights(weights)
+		metadata, err := diffusion.ComponentWeights(weights)
+		if err != nil {
+			return nil, err
+		}
 		return p.finishParse(model, quantization, &metadata, baseModel, clusterBaseModel), nil
 	}
 	if len(weights) > 0 {

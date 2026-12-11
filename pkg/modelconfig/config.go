@@ -3,6 +3,7 @@ package modelconfig
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 )
 
@@ -54,7 +55,7 @@ type GenericModelConfig struct {
 // fall back to architecture-based estimation (MoE-aware).
 func (c *GenericModelConfig) GetParameterCount() int64 {
 	if c.ConfigPath != "" {
-		count, err := FindAndParseSafetensorsWithQuantConfig(c.ConfigPath, c.GetHFQuantConfig())
+		count, err := FindAndParseSafetensorsWithQuantConfig(c.ConfigPath, c.weightQuantConfig())
 		if err == nil && count > 0 {
 			return count
 		}
@@ -339,8 +340,20 @@ func (c *GenericModelConfig) GetCapabilities() []Capability {
 	return classifyCapabilities(c)
 }
 
+// ModelOpt's standalone quantization config takes precedence for both weight size and parameter count.
+func (c *GenericModelConfig) weightQuantConfig() *HFQuantConfig {
+	if c.ConfigPath != "" {
+		if data, err := os.ReadFile(filepath.Join(filepath.Dir(c.ConfigPath), HFQuantConfigFileName)); err == nil {
+			if standalone, err := ParseHFQuantConfig(data); err == nil && standalone != nil {
+				return standalone
+			}
+		}
+	}
+	return c.GetHFQuantConfig()
+}
+
 func (c *GenericModelConfig) GetModelSizeBytes() int64 {
-	quant := c.GetHFQuantConfig()
+	quant := c.weightQuantConfig()
 	if c.ConfigPath != "" {
 		weights, err := ReadSafetensorsWeights(c.ConfigPath, quant)
 		if err == nil {

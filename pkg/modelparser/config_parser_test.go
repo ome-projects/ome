@@ -627,7 +627,28 @@ func TestModelSizeFromCompleteShardHeaders(t *testing.T) {
 	}
 }
 
-func checkModelSize(t *testing.T, files []ModelConfigFileInput, configPath string, want int64) {
+func TestModelSizeRejectsInconsistentOffsetLength(t *testing.T) {
+	// The config uses FP32 so an estimate is distinguishable from the exact BF16 size.
+	config := ModelConfigFileInput{Path: DefaultConfigFileName, Data: []byte(`{"model_type":"llama","torch_dtype":"float32"}`)}
+	for _, tc := range []struct {
+		name string
+		end  int
+		want int64
+	}{
+		{"valid BF16 span", 8, 8},
+		{"short BF16 span falls back to FP32 estimate", 4, 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			header := safetensorsHeaderBytesForTest(t, map[string]map[string]any{
+				"weight": {"dtype": "BF16", "shape": []int{4}, "data_offsets": []int{0, tc.end}},
+			})
+			weights := ModelConfigFileInput{Path: "model.safetensors", Data: append(header, make([]byte, 8)...)}
+			checkModelSize(t, []ModelConfigFileInput{config, weights}, config.Path, tc.want)
+		})
+	}
+}
+
+func writeModelInputs(t *testing.T, files []ModelConfigFileInput) string {
 	t.Helper()
 	dir := t.TempDir()
 	for _, file := range files {
@@ -635,6 +656,12 @@ func checkModelSize(t *testing.T, files []ModelConfigFileInput, configPath strin
 		require.NoError(t, os.MkdirAll(filepath.Dir(filename), 0o700))
 		require.NoError(t, os.WriteFile(filename, file.Data, 0o600))
 	}
+	return dir
+}
+
+func checkModelSize(t *testing.T, files []ModelConfigFileInput, configPath string, want int64) {
+	t.Helper()
+	dir := writeModelInputs(t, files)
 	model, err := modelconfig.LoadModelConfig(filepath.Join(dir, configPath))
 	require.NoError(t, err)
 	require.Equal(t, want, model.GetModelSizeBytes(), "modelconfig")
@@ -659,6 +686,55 @@ func TestModelSizeFromDiffusionComponentHeaders(t *testing.T) {
 			ModelConfigFileInput{Path: name + "/w.safetensors", Data: lockWeightForCase(t, 1, 3)})
 	}
 	checkModelSize(t, files, DefaultModelIndexFileName, 18)
+}
+
+func TestDiffusionWithoutSafetensorsPreservesMetadata(t *testing.T) {
+	files := []ModelConfigFileInput{
+		{Path: DefaultModelIndexFileName, Data: lockValidManifest},
+		{Path: "text_encoder/pytorch_model.bin", Data: []byte{1}},
+		{Path: "unet/diffusion_pytorch_model.bin", Data: []byte{2}},
+		{Path: "vae/diffusion_pytorch_model.bin", Data: []byte{3}},
+	}
+	parser := NewModelConfigParser(zap.NewNop().Sugar())
+	disk, err := parser.ParseModelConfig(writeModelInputs(t, files), nil, nil)
+	require.NoError(t, err)
+	// Object storage callers can supply just the manifest when no headers are available.
+	memory, err := parser.ParseModelConfigFromFiles(t.Context(), files[:1], nil, nil)
+	require.NoError(t, err)
+	for _, metadata := range []*ModelMetadata{disk, memory} {
+		require.NotNil(t, metadata.DiffusionPipeline)
+		require.NotNil(t, metadata.DiffusionPipeline.Transformer)
+		var snapshot modelConfigurationSnapshot
+		require.NoError(t, json.Unmarshal(metadata.ModelConfiguration, &snapshot))
+		require.Equal(t, "StableDiffusionPipeline", snapshot.Architecture)
+		require.Zero(t, snapshot.ModelSizeBytes)
+	}
+}
+
+func TestDiffusionRefinerComponents(t *testing.T) {
+	manifest := ModelConfigFileInput{Path: DefaultModelIndexFileName, Data: []byte(`{
+		"_class_name":"StableDiffusionXLImg2ImgPipeline",
+		"text_encoder":[null,null], "text_encoder_2":["transformers","CLIPTextModelWithProjection"],
+		"unet":["diffusers","UNet2DConditionModel"], "vae":["diffusers","AutoencoderKL"],
+		"tokenizer_2":["transformers","CLIPTokenizer"], "scheduler":["diffusers","EulerDiscreteScheduler"]
+	}`)}
+	files := []ModelConfigFileInput{
+		manifest,
+		{Path: "text_encoder_2/config.json", Data: []byte(`{}`)},
+	}
+	for _, name := range []string{"unet", "vae"} {
+		files = append(files, ModelConfigFileInput{Path: name + "/model.safetensors", Data: lockWeightForCase(t, 1, 3)})
+	}
+	parser := NewModelConfigParser(zap.NewNop().Sugar())
+	_, err := parser.ParseModelConfigFromFiles(t.Context(), files, nil, nil)
+	require.ErrorContains(t, err, "text_encoder_2")
+
+	dir := writeModelInputs(t, files)
+	_, err = parser.ParseModelConfig(dir, nil, nil)
+	require.ErrorContains(t, err, "text_encoder_2")
+
+	files = append(files, ModelConfigFileInput{Path: "text_encoder_2/model.safetensors", Data: lockWeightForCase(t, 1, 3)})
+	checkModelSize(t, files, manifest.Path, 18)
 }
 
 func TestParseModelConfigFromFiles_QuantAwareSafetensorsCount(t *testing.T) {
@@ -710,6 +786,11 @@ func TestParseModelConfigFromFiles_QuantAwareSafetensorsCount(t *testing.T) {
 	require.NotNil(t, metadata)
 
 	// Quant-aware: 32 (excluded F16) + 128 (NVFP4 ×2) = 160.
+	dir := writeModelInputs(t, files)
+	model, err := modelconfig.LoadModelConfig(filepath.Join(dir, DefaultConfigFileName))
+	require.NoError(t, err)
+	assert.Equal(t, int64(160), model.GetParameterCount())
+
 	// FormatParamCount renders 160 as "160" — no SI suffix because <1000.
 	assert.Equal(t, modelconfig.FormatParamCount(160), metadata.ModelParameterSize,
 		"hf_quant_config.json + NVFP4 + excluded module + scale tensor must yield quant-aware count, not naive sum")
@@ -846,10 +927,8 @@ func TestParseModelConfigFromFiles_StandaloneHFQuantConfigWinsOverEmbedded(t *te
 	if assert.NotNil(t, metadata) {
 		assert.Equal(t, v1beta1.ModelQuantizationNVFP4, metadata.Quantization,
 			"standalone hf_quant_config.json must win — same source as parameter counting, no spec/count divergence")
-		var snapshot modelConfigurationSnapshot
-		require.NoError(t, json.Unmarshal(metadata.ModelConfiguration, &snapshot))
-		assert.Equal(t, int64(24), snapshot.ModelSizeBytes) // 48 architecture-estimated parameters at 4 bits.
 	}
+	checkModelSize(t, files, DefaultConfigFileName, 24) // 48 parameters at 4 bits.
 }
 
 func TestParseModelConfigFromFiles_EmbeddedQuantConfigDrivesParameterCount(t *testing.T) {
@@ -1903,6 +1982,9 @@ func manifestAndModelFieldCases(t *testing.T) []fromFilesLockCase {
 			files: []ModelConfigFileInput{
 				{Path: DefaultConfigFileName, Data: lockValidConfig},
 				{Path: DefaultModelIndexFileName, Data: lockValidManifest},
+				{Path: "text_encoder/model.safetensors", Data: lockWeightForCase(t, 1, 3)},
+				{Path: "unet/model.safetensors", Data: lockWeightForCase(t, 1, 3)},
+				{Path: "vae/model.safetensors", Data: lockWeightForCase(t, 1, 3)},
 			},
 			verify: func(t *testing.T, metadata *ModelMetadata, _ *v1beta1.BaseModel, _ *v1beta1.ClusterBaseModel) {
 				t.Helper()
