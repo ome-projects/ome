@@ -118,7 +118,7 @@ func TestPredictionRBACIsReadOnly(t *testing.T) {
 func TestKueueRBACIsReadOnly(t *testing.T) {
 	for _, path := range []string{"../../../config/alfred/clusterrole.yaml", "../../../charts/ome-alfred/templates/rbac.yaml"} {
 		got := grants(t, path, "ClusterRole")
-		for _, resource := range []string{"clusterqueues", "localqueues", "cohorts"} {
+		for _, resource := range []string{"clusterqueues", "localqueues", "cohorts", "resourceflavors"} {
 			key := "kueue.x-k8s.io/" + resource
 			if !got[key+":list"] {
 				t.Errorf("%s: missing %s list", path, key)

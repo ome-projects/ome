@@ -392,7 +392,7 @@ func movableReason(snap *snapshot.ClusterSnapshot, cfg *config.Config, key Insta
 	if reason != "" {
 		return reason, nil
 	}
-	if reason := quotaReason(snap, inst); reason != "" {
+	if reason := quotaReason(snap, inst, cfg.TPUSlicePartitions.SliceLabel); reason != "" {
 		return reason, nil
 	}
 	return "", plan

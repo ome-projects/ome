@@ -520,7 +520,17 @@ Therefore the policy treats a Component as movable only if its ClusterQueue
 can admit one more Instance's chips (the TPU requests of the pods that name the
 queue) in a single flavor. A pod names its queue with the
 `kueue.x-k8s.io/queue-name` label: a LocalQueue in its namespace, which feeds
-one ClusterQueue.
+one ClusterQueue. Pods whose LocalQueues feed the same ClusterQueue draw on the
+same headroom, so their chips are added up per ClusterQueue.
+
+Only a flavor that Kueue could assign to the replacement counts. As in Kueue's
+flavor assigner, the flavor's `nodeLabels` must match each pod's node selector
+and required node affinity on the label keys that flavor sets, and the pods,
+with the flavor's own tolerations, must tolerate its `NoSchedule` and
+`NoExecute` `nodeTaints`. Room in another TPU generation's flavor does not
+admit the replacement. The replacement keeps its pods' node selector, affinity
+and tolerations, except that OME provisions it a new slice with a name not yet
+known, so a flavor whose `nodeLabels` name a slice does not count for it.
 
 What a queue can admit is not its nominal quota minus its usage: many queues
 admit only by borrowing from their cohort, and a check of their own quota alone
@@ -528,13 +538,19 @@ would never move them. Alfred computes headroom the way Kueue's scheduler does,
 from each queue's reserved quota (`status.flavorsReservation`) and the whole
 cohort tree: Cohort objects with their own quota and parents, borrowing limits
 and lending limits. An inactive queue admits nothing. Admission by preempting
-other workloads is not counted.
+other workloads is not counted. Nor is Topology-Aware Scheduling, nor any
+resource other than TPU chips. Two ClusterQueues that an Instance's pods name
+are checked separately, so if both borrow from one cohort, its unused quota may
+be counted twice; pods of one Instance seldom name more than one queue.
 
-This needs read access to Kueue's `clusterqueues`, `localqueues` and `cohorts`,
-granted in Alfred's main ClusterRole, because recommend-only mode makes the
-same check when it plans drains. Alfred lists them through the API reader, not
-its cache, on each snapshot in which a TPU pod names a queue, so a cluster
-without Kueue does not hold up start-up. If the queues cannot be read, or the
+This needs read access to Kueue's `clusterqueues`, `localqueues`, `cohorts`
+and `resourceflavors`, granted in Alfred's main ClusterRole, because
+recommend-only mode makes the same check when it plans drains. Alfred lists
+them through the API reader, not its cache, on each snapshot in which a TPU pod
+names a queue, so a cluster without Kueue does not hold up start-up. The reads
+share a 30-second deadline, so a request that never answers cannot stall
+observation. Alfred's pod cache keeps the tolerations of TPU pods for this
+check. If the queues cannot be read in time, or the
 named LocalQueue or ClusterQueue does not exist, a Component whose pods name
 that queue is not movable (`QuotaUnresolved`); nor is one whose queue lacks
 headroom (`NoQuotaHeadroom`). A Component whose pods carry no queue label

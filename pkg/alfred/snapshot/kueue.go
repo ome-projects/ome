@@ -3,11 +3,16 @@ package snapshot
 import (
 	"context"
 	"fmt"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	corev1helpers "k8s.io/component-helpers/scheduling/corev1"
+	"k8s.io/component-helpers/scheduling/corev1/nodeaffinity"
+	"k8s.io/klog/v2"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
@@ -27,6 +32,9 @@ type KueueQuota struct {
 	LocalQueues map[types.NamespacedName]KueueLocalQueue
 	// ClusterQueues indexes every ClusterQueue by name.
 	ClusterQueues map[string]KueueClusterQueue
+	// ResourceFlavors indexes every ResourceFlavor by name. Kueue assigns a
+	// workload only flavors that match its pods' node selection and taints.
+	ResourceFlavors map[string]KueueResourceFlavor
 }
 
 // KueueLocalQueue is one LocalQueue.
@@ -49,36 +57,137 @@ type KueueClusterQueue struct {
 	TPUs map[string]int64
 }
 
-// TPUHeadroom returns the most TPU chips one more workload submitted to the
-// LocalQueue namespace/name could be admitted with now: the largest
-// availability among its ClusterQueue's flavors. Asking for one flavor with
-// room for every chip is conservative. It is zero when either queue is
-// inactive. resolved is false when the queues could not be listed, or the
-// LocalQueue or its ClusterQueue does not exist.
-func (k *KueueQuota) TPUHeadroom(namespace, name string) (chips int64, resolved bool) {
+// KueueResourceFlavor is what Kueue matches a workload's pods against before
+// it assigns them a flavor.
+type KueueResourceFlavor struct {
+	NodeLabels  map[string]string
+	NodeTaints  []corev1.Taint
+	Tolerations []corev1.Toleration
+}
+
+// ClusterQueue resolves the LocalQueue namespace/name to the ClusterQueue it
+// submits to. active is false when either queue is inactive. resolved is
+// false when the queues could not be listed, or the LocalQueue or its
+// ClusterQueue does not exist.
+func (k *KueueQuota) ClusterQueue(namespace, name string) (clusterQueue string, active, resolved bool) {
 	if k == nil || k.Error != "" {
-		return 0, false
+		return "", false, false
 	}
 	lq, ok := k.LocalQueues[types.NamespacedName{Namespace: namespace, Name: name}]
 	if !ok || lq.ClusterQueue == "" {
-		return 0, false
+		return "", false, false
 	}
 	cq, ok := k.ClusterQueues[lq.ClusterQueue]
 	if !ok {
-		return 0, false
+		return "", false, false
 	}
-	if !lq.Active || !cq.Active {
-		return 0, true
-	}
-	for _, available := range cq.TPUs {
-		chips = max(chips, available)
-	}
-	return chips, true
+	return lq.ClusterQueue, lq.Active && cq.Active, true
 }
 
-// observeKueue lists Kueue's queues when a TPU pod names one. reader must be
-// lossless: listing through Alfred's cache would start informers for Kueue's
-// types, and a missing CRD would then hold up the cache.
+// TPUHeadroom returns the most TPU chips the ClusterQueue could admit now for
+// one more workload made of pods, in a single flavor that Kueue could assign
+// to every one of them: the flavor's node labels match each pod's node
+// selector and required node affinity, and each pod tolerates the flavor's
+// NoSchedule and NoExecute taints, as in Kueue's flavor assigner. Room in a
+// flavor the pods cannot use does not count. It is zero when the queue is
+// inactive or unknown.
+//
+// pods describe the replacement by the pods it replaces. A replacement that
+// OME provisions a new TPU slice for (TPUSliceProvisioned) carries the new
+// slice's name under sliceLabel, which is not known yet, so a flavor whose
+// node labels name a slice never counts for it.
+func (k *KueueQuota) TPUHeadroom(clusterQueue string, pods []PodInfo, sliceLabel string) int64 {
+	if k == nil || k.Error != "" {
+		return 0
+	}
+	cq, ok := k.ClusterQueues[clusterQueue]
+	if !ok || !cq.Active {
+		return 0
+	}
+	var chips int64
+	for name, available := range cq.TPUs {
+		flavor, ok := k.ResourceFlavors[name]
+		if ok && available > chips && flavor.usableBy(pods, sliceLabel) {
+			chips = available
+		}
+	}
+	return chips
+}
+
+// usableBy reports whether Kueue v0.19's flavor assigner would let every pod
+// use the flavor (checkFlavorForPodSets): no NoSchedule or NoExecute taint of
+// the flavor is left untolerated by the pod's and the flavor's tolerations,
+// and the pod's node selector and required node affinity, restricted to the
+// label keys this flavor sets, match its node labels.
+func (f KueueResourceFlavor) usableBy(pods []PodInfo, sliceLabel string) bool {
+	for i := range pods {
+		pod := &pods[i]
+		if _, sliced := f.NodeLabels[sliceLabel]; sliced && sliceLabel != "" && pod.TPUSliceProvisioned {
+			return false
+		}
+		tolerations := append(append([]corev1.Toleration(nil), pod.Tolerations...), f.Tolerations...)
+		if _, untolerated := corev1helpers.FindMatchingUntoleratedTaint(klog.Background(), f.NodeTaints, tolerations, schedulingTaint, true); untolerated {
+			return false
+		}
+		match, err := flavorSelector(pod, f.NodeLabels).Match(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Labels: f.NodeLabels}})
+		if err != nil || !match {
+			return false
+		}
+	}
+	return true
+}
+
+func schedulingTaint(t *corev1.Taint) bool {
+	return t.Effect == corev1.TaintEffectNoSchedule || t.Effect == corev1.TaintEffectNoExecute
+}
+
+// flavorSelector is Kueue v0.19's flavorSelector: the pod's node selector and
+// required node affinity with every requirement on a key the flavor does not
+// label dropped. A required term left empty matches any flavor, because
+// terms are ORed.
+func flavorSelector(pod *PodInfo, labels map[string]string) nodeaffinity.RequiredNodeAffinity {
+	var spec corev1.PodSpec
+	if len(pod.NodeSelector) != 0 {
+		spec.NodeSelector = map[string]string{}
+		for k, v := range pod.NodeSelector {
+			if _, ok := labels[k]; ok {
+				spec.NodeSelector[k] = v
+			}
+		}
+	}
+	if pod.RequiredNodeAffinity != nil {
+		var terms []corev1.NodeSelectorTerm
+		for _, t := range pod.RequiredNodeAffinity.NodeSelectorTerms {
+			var exprs []corev1.NodeSelectorRequirement
+			for _, e := range t.MatchExpressions {
+				if _, ok := labels[e.Key]; ok {
+					exprs = append(exprs, e)
+				}
+			}
+			if len(exprs) == 0 {
+				terms = nil
+				break
+			}
+			terms = append(terms, corev1.NodeSelectorTerm{MatchExpressions: exprs})
+		}
+		if len(terms) != 0 {
+			spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+				RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: terms},
+			}}
+		}
+	}
+	return nodeaffinity.GetRequiredNodeAffinity(&corev1.Pod{Spec: spec})
+}
+
+// kueueReadTimeout bounds the Kueue reads of one snapshot. The observer holds
+// its refresh lock while it builds a snapshot, so a list that never answers
+// would otherwise stop all observation; past the deadline the queues are
+// unresolved instead.
+var kueueReadTimeout = 30 * time.Second
+
+// observeKueue lists Kueue's queues and flavors when a TPU pod names a queue.
+// reader must be lossless: listing through Alfred's cache would start
+// informers for Kueue's types, and a missing CRD would then hold up the cache.
 func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo) KueueQuota {
 	named := false
 	for i := range pods {
@@ -93,6 +202,8 @@ func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo) Kue
 	if reader == nil {
 		return KueueQuota{Error: "no Kueue reader configured"}
 	}
+	ctx, cancel := context.WithTimeout(ctx, kueueReadTimeout)
+	defer cancel()
 	var localQueues kueue.LocalQueueList
 	if err := reader.List(ctx, &localQueues); err != nil {
 		return KueueQuota{Error: fmt.Sprintf("list localqueues: %v", err)}
@@ -105,16 +216,29 @@ func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo) Kue
 	if err := reader.List(ctx, &cohorts); err != nil {
 		return KueueQuota{Error: fmt.Sprintf("list cohorts: %v", err)}
 	}
+	var flavors kueue.ResourceFlavorList
+	if err := reader.List(ctx, &flavors); err != nil {
+		return KueueQuota{Error: fmt.Sprintf("list resourceflavors: %v", err)}
+	}
 
 	q := KueueQuota{
-		LocalQueues:   make(map[types.NamespacedName]KueueLocalQueue, len(localQueues.Items)),
-		ClusterQueues: make(map[string]KueueClusterQueue, len(clusterQueues.Items)),
+		LocalQueues:     make(map[types.NamespacedName]KueueLocalQueue, len(localQueues.Items)),
+		ClusterQueues:   make(map[string]KueueClusterQueue, len(clusterQueues.Items)),
+		ResourceFlavors: make(map[string]KueueResourceFlavor, len(flavors.Items)),
 	}
 	for i := range localQueues.Items {
 		lq := &localQueues.Items[i]
 		q.LocalQueues[types.NamespacedName{Namespace: lq.Namespace, Name: lq.Name}] = KueueLocalQueue{
 			ClusterQueue: string(lq.Spec.ClusterQueue),
 			Active:       apimeta.IsStatusConditionTrue(lq.Status.Conditions, kueue.LocalQueueActive),
+		}
+	}
+	for i := range flavors.Items {
+		rf := &flavors.Items[i]
+		q.ResourceFlavors[rf.Name] = KueueResourceFlavor{
+			NodeLabels:  rf.Spec.NodeLabels,
+			NodeTaints:  rf.Spec.NodeTaints,
+			Tolerations: rf.Spec.Tolerations,
 		}
 	}
 	available := kueueAvailable(cohorts.Items, clusterQueues.Items, constants.GoogleTPUResourceType)

@@ -244,7 +244,7 @@ func TestRunOnceReadsKueueThroughKueueReader(t *testing.T) {
 		t.Fatalf("RunOnce: %v", err)
 	}
 	snap := loop.Latest()
-	if _, resolved := snap.Kueue.TPUHeadroom("team", "lq"); snap.Kueue.Error != "" || !resolved {
+	if _, _, resolved := snap.Kueue.ClusterQueue("team", "lq"); snap.Kueue.Error != "" || !resolved {
 		t.Fatalf("Kueue = %+v, want the queue resolved through KueueReader", snap.Kueue)
 	}
 }

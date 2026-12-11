@@ -2,6 +2,7 @@ package snapshot
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -299,28 +300,28 @@ func TestKueueAvailableReadsReservation(t *testing.T) {
 	}
 }
 
-func TestTPUHeadroom(t *testing.T) {
+func TestClusterQueue(t *testing.T) {
 	lq := types.NamespacedName{Namespace: "prod", Name: "lq"}
 	base := func() *KueueQuota {
 		return &KueueQuota{
 			LocalQueues:   map[types.NamespacedName]KueueLocalQueue{lq: {ClusterQueue: "cq", Active: true}},
-			ClusterQueues: map[string]KueueClusterQueue{"cq": {Active: true, TPUs: map[string]int64{"a": 4, "b": 12}}},
+			ClusterQueues: map[string]KueueClusterQueue{"cq": {Active: true, TPUs: map[string]int64{"a": 4}}},
 		}
 	}
 	tests := []struct {
 		name         string
 		mutate       func(*KueueQuota)
-		wantChips    int64
+		wantQueue    string
+		wantActive   bool
 		wantResolved bool
 	}{
-		{"largest flavor", nil, 12, true},
-		{"list failed", func(k *KueueQuota) { k.Error = "boom" }, 0, false},
-		{"no such LocalQueue", func(k *KueueQuota) { delete(k.LocalQueues, lq) }, 0, false},
-		{"LocalQueue names no ClusterQueue", func(k *KueueQuota) { k.LocalQueues[lq] = KueueLocalQueue{Active: true} }, 0, false},
-		{"no such ClusterQueue", func(k *KueueQuota) { delete(k.ClusterQueues, "cq") }, 0, false},
-		{"LocalQueue inactive", func(k *KueueQuota) { k.LocalQueues[lq] = KueueLocalQueue{ClusterQueue: "cq"} }, 0, true},
-		{"ClusterQueue inactive", func(k *KueueQuota) { k.ClusterQueues["cq"] = KueueClusterQueue{TPUs: map[string]int64{"a": 4}} }, 0, true},
-		{"no TPU flavor", func(k *KueueQuota) { k.ClusterQueues["cq"] = KueueClusterQueue{Active: true} }, 0, true},
+		{"active queues", nil, "cq", true, true},
+		{"list failed", func(k *KueueQuota) { k.Error = "boom" }, "", false, false},
+		{"no such LocalQueue", func(k *KueueQuota) { delete(k.LocalQueues, lq) }, "", false, false},
+		{"LocalQueue names no ClusterQueue", func(k *KueueQuota) { k.LocalQueues[lq] = KueueLocalQueue{Active: true} }, "", false, false},
+		{"no such ClusterQueue", func(k *KueueQuota) { delete(k.ClusterQueues, "cq") }, "", false, false},
+		{"LocalQueue inactive", func(k *KueueQuota) { k.LocalQueues[lq] = KueueLocalQueue{ClusterQueue: "cq"} }, "cq", false, true},
+		{"ClusterQueue inactive", func(k *KueueQuota) { k.ClusterQueues["cq"] = KueueClusterQueue{TPUs: map[string]int64{"a": 4}} }, "cq", false, true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -328,14 +329,14 @@ func TestTPUHeadroom(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(k)
 			}
-			chips, resolved := k.TPUHeadroom(lq.Namespace, lq.Name)
-			if chips != tt.wantChips || resolved != tt.wantResolved {
-				t.Fatalf("TPUHeadroom = %d, %v; want %d, %v", chips, resolved, tt.wantChips, tt.wantResolved)
+			queue, active, resolved := k.ClusterQueue(lq.Namespace, lq.Name)
+			if queue != tt.wantQueue || active != tt.wantActive || resolved != tt.wantResolved {
+				t.Fatalf("ClusterQueue = %q, %v, %v; want %q, %v, %v", queue, active, resolved, tt.wantQueue, tt.wantActive, tt.wantResolved)
 			}
 		})
 	}
 	var unset KueueQuota
-	if _, resolved := unset.TPUHeadroom("prod", "lq"); resolved {
+	if _, _, resolved := unset.ClusterQueue("prod", "lq"); resolved {
 		t.Fatal("a queue nothing was read for must not resolve")
 	}
 }
@@ -359,6 +360,12 @@ func queuedTPUPod(name, queue string) *corev1.Pod {
 	return pod
 }
 
+// resourceFlavor is a ResourceFlavor with no node labels or taints, which
+// every pod can use.
+func resourceFlavor(name string) *kueue.ResourceFlavor {
+	return &kueue.ResourceFlavor{ObjectMeta: metav1.ObjectMeta{Name: name}}
+}
+
 func localQueue(name, clusterQueue string) *kueue.LocalQueue {
 	return &kueue.LocalQueue{
 		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: name},
@@ -380,7 +387,7 @@ func TestBuildReadsKueueQuota(t *testing.T) {
 	gpuPod.Labels[constants.KueueQueueLabelKey] = "lq"
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "tpu-1"}}
 	c := kueueScheme(t).WithObjects(node, queuedTPUPod("svc-t-engine-0", "lq"), gpuPod,
-		localQueue("lq", "borrower"), &borrower, &lender).Build()
+		localQueue("lq", "borrower"), &borrower, &lender, resourceFlavor("tpu7x")).Build()
 
 	snap, err := Build(context.Background(), c, Options{Now: func() time.Time { return buildNow }, KueueReader: c})
 	if err != nil {
@@ -389,8 +396,12 @@ func TestBuildReadsKueueQuota(t *testing.T) {
 	if snap.Kueue.Error != "" {
 		t.Fatalf("Kueue error = %q", snap.Kueue.Error)
 	}
-	if chips, resolved := snap.Kueue.TPUHeadroom("prod", "lq"); chips != 3724 || !resolved {
-		t.Fatalf("TPUHeadroom = %d, %v; want 3724 chips borrowed from the cohort", chips, resolved)
+	queue, active, resolved := snap.Kueue.ClusterQueue("prod", "lq")
+	if queue != "borrower" || !active || !resolved {
+		t.Fatalf("ClusterQueue = %q, %v, %v; want the active borrower", queue, active, resolved)
+	}
+	if chips := snap.Kueue.TPUHeadroom(queue, []PodInfo{{TPUs: 4}}, ""); chips != 3724 {
+		t.Fatalf("TPUHeadroom = %d, want 3724 chips borrowed from the cohort", chips)
 	}
 	queues := map[string]string{}
 	for _, p := range snap.Nodes["tpu-1"].OMEPods {
@@ -442,9 +453,84 @@ func TestBuildFailsClosedWhenKueueIsUnreadable(t *testing.T) {
 			if snap.Kueue.Error == "" {
 				t.Fatal("want a Kueue error")
 			}
-			if _, resolved := snap.Kueue.TPUHeadroom("prod", "lq"); resolved {
+			if _, _, resolved := snap.Kueue.ClusterQueue("prod", "lq"); resolved {
 				t.Fatal("an unreadable queue must not resolve")
 			}
 		})
+	}
+}
+
+// TestBuildBoundsKueueReads: a Kueue list that never answers ends at the
+// read deadline. The snapshot is still built and every queue is unresolved,
+// so one stalled request cannot hold up observation.
+func TestBuildBoundsKueueReads(t *testing.T) {
+	defer func(old time.Duration) { kueueReadTimeout = old }(kueueReadTimeout)
+	kueueReadTimeout = 50 * time.Millisecond
+	c := kueueScheme(t).WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "tpu-1"}},
+		queuedTPUPod("svc-t-engine-0", "lq"), localQueue("lq", "cq")).Build()
+	stalled := interceptor.NewClient(c, interceptor.Funcs{
+		List: func(ctx context.Context, _ client.WithWatch, _ client.ObjectList, _ ...client.ListOption) error {
+			<-ctx.Done()
+			return ctx.Err()
+		},
+	})
+	type result struct {
+		snap *ClusterSnapshot
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		snap, err := Build(context.Background(), c, Options{Now: func() time.Time { return buildNow }, KueueReader: stalled})
+		done <- result{snap, err}
+	}()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			t.Fatal(r.err)
+		}
+		if r.snap.Kueue.Error == "" {
+			t.Fatal("want a Kueue error after the deadline")
+		}
+		if _, _, resolved := r.snap.Kueue.ClusterQueue("prod", "lq"); resolved {
+			t.Fatal("a queue whose read timed out must not resolve")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Build blocked on a stalled Kueue list")
+	}
+}
+
+// TestBuildReadsResourceFlavors: the snapshot keeps each ResourceFlavor's
+// node labels, scheduling taints and tolerations, and a flavor list that
+// fails leaves every queue unresolved.
+func TestBuildReadsResourceFlavors(t *testing.T) {
+	rf := resourceFlavor("tpu7x")
+	rf.Spec.NodeLabels = map[string]string{"cloud.google.com/gke-tpu-accelerator": "tpu7x"}
+	rf.Spec.NodeTaints = []corev1.Taint{{Key: "dedicated", Value: "tpu", Effect: corev1.TaintEffectNoSchedule}}
+	rf.Spec.Tolerations = []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}}
+	objects := []client.Object{&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "tpu-1"}}, queuedTPUPod("svc-t-engine-0", "lq"), localQueue("lq", "cq"), rf}
+	c := kueueScheme(t).WithObjects(objects...).Build()
+	snap, err := Build(context.Background(), c, Options{Now: func() time.Time { return buildNow }, KueueReader: c})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := KueueResourceFlavor{NodeLabels: rf.Spec.NodeLabels, NodeTaints: rf.Spec.NodeTaints, Tolerations: rf.Spec.Tolerations}
+	if got := snap.Kueue.ResourceFlavors["tpu7x"]; snap.Kueue.Error != "" || !reflect.DeepEqual(got, want) {
+		t.Fatalf("ResourceFlavors = %+v, error %q; want %+v", snap.Kueue.ResourceFlavors, snap.Kueue.Error, want)
+	}
+
+	forbidden := interceptor.NewClient(c, interceptor.Funcs{
+		List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			if _, ok := list.(*kueue.ResourceFlavorList); ok {
+				return errors.New("resourceflavors is forbidden")
+			}
+			return cl.List(ctx, list, opts...)
+		},
+	})
+	snap, err = Build(context.Background(), c, Options{Now: func() time.Time { return buildNow }, KueueReader: forbidden})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, resolved := snap.Kueue.ClusterQueue("prod", "lq"); snap.Kueue.Error == "" || resolved {
+		t.Fatalf("Kueue = %+v, want unresolved when flavors cannot be listed", snap.Kueue)
 	}
 }

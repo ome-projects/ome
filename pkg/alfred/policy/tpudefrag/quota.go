@@ -1,8 +1,6 @@
 package tpudefrag
 
 import (
-	"k8s.io/apimachinery/pkg/types"
-
 	"sigs.k8s.io/ome/pkg/alfred/policy"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
 )
@@ -10,24 +8,39 @@ import (
 // quotaReason returns "" when Kueue can admit the Instance's replacement, or
 // the advisory reason it cannot. A move is surge-only: the replacement runs
 // beside the original until it serves, so the Component briefly holds one
-// Instance more. For each LocalQueue the Instance's pods name, its
-// ClusterQueue must have room in one flavor for those pods' TPU chips,
-// borrowing included. Pods that name no queue need no quota; a queue whose
-// state is unknown fails closed.
-func quotaReason(snap *snapshot.ClusterSnapshot, inst *snapshot.Instance) string {
-	need := map[types.NamespacedName]int64{}
-	for _, pod := range inst.Pods {
-		if pod.KueueQueue != "" {
-			need[types.NamespacedName{Namespace: pod.Namespace, Name: pod.KueueQueue}] += pod.TPUs
-		}
-	}
+// Instance more. The pods that name a queue are grouped by the ClusterQueue
+// their LocalQueue submits to, since LocalQueues of one ClusterQueue share
+// its headroom. Each ClusterQueue must have room for its group's TPU chips,
+// borrowing included, in one flavor that Kueue could assign to every pod of
+// the group. Pods that name no queue need no quota; a queue whose state is
+// unknown fails closed.
+//
+// Distinct ClusterQueues are checked independently, so two that borrow from
+// one cohort may each be counted against the same unused cohort quota. Pods
+// of one Instance rarely name more than one queue.
+func quotaReason(snap *snapshot.ClusterSnapshot, inst *snapshot.Instance, sliceLabel string) string {
+	byQueue := map[string][]snapshot.PodInfo{}
 	short := false
-	for queue, chips := range need {
-		headroom, resolved := snap.Kueue.TPUHeadroom(queue.Namespace, queue.Name)
+	for _, pod := range inst.Pods {
+		if pod.KueueQueue == "" {
+			continue
+		}
+		queue, active, resolved := snap.Kueue.ClusterQueue(pod.Namespace, pod.KueueQueue)
 		if !resolved {
 			return policy.AdvisoryQuotaUnresolved
 		}
-		if headroom < chips {
+		if !active {
+			short = true
+			continue
+		}
+		byQueue[queue] = append(byQueue[queue], pod)
+	}
+	for queue, pods := range byQueue {
+		var chips int64
+		for _, pod := range pods {
+			chips += pod.TPUs
+		}
+		if snap.Kueue.TPUHeadroom(queue, pods, sliceLabel) < chips {
 			short = true
 		}
 	}

@@ -27,8 +27,9 @@ func queued(snap *snapshot.ClusterSnapshot, workload string) {
 // TPU chips.
 func headroom(chips int64) snapshot.KueueQuota {
 	return snapshot.KueueQuota{
-		LocalQueues:   map[types.NamespacedName]snapshot.KueueLocalQueue{{Namespace: "prod", Name: "lq"}: {ClusterQueue: "cq", Active: true}},
-		ClusterQueues: map[string]snapshot.KueueClusterQueue{"cq": {Active: true, TPUs: map[string]int64{"tpu7x": chips}}},
+		LocalQueues:     map[types.NamespacedName]snapshot.KueueLocalQueue{{Namespace: "prod", Name: "lq"}: {ClusterQueue: "cq", Active: true}},
+		ClusterQueues:   map[string]snapshot.KueueClusterQueue{"cq": {Active: true, TPUs: map[string]int64{"tpu7x": chips}}},
+		ResourceFlavors: map[string]snapshot.KueueResourceFlavor{"tpu7x": {}},
 	}
 }
 
@@ -145,5 +146,56 @@ func TestQuotaCountsEveryQueuedPodOfTheInstance(t *testing.T) {
 	snap.Workloads[key("prod/a", 0).Workload].Components["engine"].Instances[0].Pods[1].KueueQueue = ""
 	if reason, _ := movableReason(snap, testConfig(), key("prod/a", 0)); reason != "" {
 		t.Fatalf("one queued 4-chip pod with 4 chips of room: reason = %q, want movable", reason)
+	}
+}
+
+// TestQuotaSumsDemandPerClusterQueue: two LocalQueues feeding one
+// ClusterQueue draw on the same headroom, so the replacement needs room for
+// the chips of every pod charged to that ClusterQueue together.
+func TestQuotaSumsDemandPerClusterQueue(t *testing.T) {
+	build := func(chips int64) *snapshot.ClusterSnapshot {
+		snap := newCluster(t).partition("pod-a", "A").partition("pod-a", "B").
+			instance("prod/a", "A-0", "A-1").build()
+		pods := snap.Workloads[key("prod/a", 0).Workload].Components["engine"].Instances[0].Pods
+		pods[0].KueueQueue, pods[1].KueueQueue = "lq-a", "lq-b"
+		snap.Kueue = headroom(chips)
+		snap.Kueue.LocalQueues = map[types.NamespacedName]snapshot.KueueLocalQueue{
+			{Namespace: "prod", Name: "lq-a"}: {ClusterQueue: "cq", Active: true},
+			{Namespace: "prod", Name: "lq-b"}: {ClusterQueue: "cq", Active: true},
+		}
+		return snap
+	}
+	if reason, _ := movableReason(build(4), testConfig(), key("prod/a", 0)); reason != policy.AdvisoryNoQuotaHeadroom {
+		t.Fatalf("two 4-chip pods on one ClusterQueue with 4 chips of room: reason = %q, want %s", reason, policy.AdvisoryNoQuotaHeadroom)
+	}
+	if reason, plan := movableReason(build(8), testConfig(), key("prod/a", 0)); reason != "" || plan == nil {
+		t.Fatalf("8 chips for two 4-chip pods: reason = %q, plan = %+v", reason, plan)
+	}
+}
+
+// TestQuotaCountsOnlyFlavorsTheReplacementCanUse: room in a flavor whose node
+// labels the replacement's selector rules out does not admit it.
+func TestQuotaCountsOnlyFlavorsTheReplacementCanUse(t *testing.T) {
+	const accelerator = "node.kubernetes.io/instance-type"
+	build := func(compatibleChips int64) *snapshot.ClusterSnapshot {
+		snap := newCluster(t).partition("pod-a", "A").partition("pod-a", "B").
+			instance("prod/a", "A-0").build()
+		queued(snap, "prod/a")
+		for i, pods := 0, snap.Workloads[key("prod/a", 0).Workload].Components["engine"].Instances[0].Pods; i < len(pods); i++ {
+			pods[i].NodeSelector[accelerator] = "tpu7x"
+		}
+		snap.Kueue = headroom(0)
+		snap.Kueue.ClusterQueues["cq"] = snapshot.KueueClusterQueue{Active: true, TPUs: map[string]int64{"tpu7x": compatibleChips, "v6e": 64}}
+		snap.Kueue.ResourceFlavors = map[string]snapshot.KueueResourceFlavor{
+			"tpu7x": {NodeLabels: map[string]string{accelerator: "tpu7x"}},
+			"v6e":   {NodeLabels: map[string]string{accelerator: "other"}},
+		}
+		return snap
+	}
+	if reason, _ := movableReason(build(0), testConfig(), key("prod/a", 0)); reason != policy.AdvisoryNoQuotaHeadroom {
+		t.Fatalf("room only in an incompatible flavor: reason = %q, want %s", reason, policy.AdvisoryNoQuotaHeadroom)
+	}
+	if reason, plan := movableReason(build(4), testConfig(), key("prod/a", 0)); reason != "" || plan == nil {
+		t.Fatalf("room in the compatible flavor: reason = %q, plan = %+v", reason, plan)
 	}
 }

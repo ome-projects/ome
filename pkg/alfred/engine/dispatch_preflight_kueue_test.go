@@ -53,12 +53,13 @@ func TestPolicyReplayReadsKueueLosslessly(t *testing.T) {
 		Status: kueue.ClusterQueueStatus{Conditions: active, FlavorsReservation: []kueue.FlavorUsage{{Name: "tpu7x",
 			Resources: []kueue.ResourceUsage{{Name: constants.GoogleTPUResourceType, Total: resource.MustParse("4")}}}}}}
 	lossless := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "tpu-1"}}, pod, lq, cq).Build()
+		WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "tpu-1"}}, pod, lq, cq,
+			&kueue.ResourceFlavor{ObjectMeta: metav1.ObjectMeta{Name: "tpu7x"}}).Build()
 	cachedKueueLists := 0
 	cache := interceptor.NewClient(lossless, interceptor.Funcs{
 		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
 			switch list.(type) {
-			case *kueue.LocalQueueList, *kueue.ClusterQueueList, *kueue.CohortList:
+			case *kueue.LocalQueueList, *kueue.ClusterQueueList, *kueue.CohortList, *kueue.ResourceFlavorList:
 				cachedKueueLists++
 				return errors.New("Kueue listed through the cache")
 			}
@@ -75,7 +76,8 @@ func TestPolicyReplayReadsKueueLosslessly(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if chips, resolved := snap.Kueue.TPUHeadroom("prod", "lq"); snap.Kueue.Error != "" || chips != 12 || !resolved {
+			queue, _, resolved := snap.Kueue.ClusterQueue("prod", "lq")
+			if chips := snap.Kueue.TPUHeadroom(queue, []snapshot.PodInfo{{TPUs: 4}}, ""); snap.Kueue.Error != "" || chips != 12 || !resolved {
 				t.Fatalf("Kueue = %+v; headroom %d, %v; want 12 chips resolved", snap.Kueue, chips, resolved)
 			}
 		})
