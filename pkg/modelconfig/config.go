@@ -3,6 +3,7 @@ package modelconfig
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 )
 
@@ -54,12 +55,17 @@ type GenericModelConfig struct {
 // fall back to architecture-based estimation (MoE-aware).
 func (c *GenericModelConfig) GetParameterCount() int64 {
 	if c.ConfigPath != "" {
-		count, err := FindAndParseSafetensors(c.ConfigPath)
+		count, err := FindAndParseSafetensorsWithQuantConfig(c.ConfigPath, c.weightQuantConfig())
 		if err == nil && count > 0 {
 			return count
 		}
 	}
 
+	return c.EstimatedParameterCount()
+}
+
+// EstimatedParameterCount estimates from the architecture when shard headers are unavailable.
+func (c *GenericModelConfig) EstimatedParameterCount() int64 {
 	if c.HiddenSize > 0 && c.NumHiddenLayers > 0 {
 		if c.NRoutedExperts > 0 {
 			return estimateMoEParams(c.HiddenSize, c.NumHiddenLayers, c.IntermediateSize,
@@ -165,6 +171,9 @@ func probeNestedConfig(data []byte, config *GenericModelConfig) {
 		return
 	}
 	config.soundConfig = raw["sound_config"]
+	if config.TorchDtype == "" {
+		config.TorchDtype = parseJSONStringField(raw, "dtype")
+	}
 
 	for _, key := range nestedLLMConfigKeys {
 		sub, ok := raw[key]
@@ -331,12 +340,27 @@ func (c *GenericModelConfig) GetCapabilities() []Capability {
 	return classifyCapabilities(c)
 }
 
-func (c *GenericModelConfig) GetModelSizeBytes() int64 {
-	paramCount := c.GetParameterCount()
-	if paramCount == 0 {
-		return 0
+// ModelOpt's standalone quantization config takes precedence for both weight size and parameter count.
+func (c *GenericModelConfig) weightQuantConfig() *HFQuantConfig {
+	if c.ConfigPath != "" {
+		if data, err := os.ReadFile(filepath.Join(filepath.Dir(c.ConfigPath), HFQuantConfigFileName)); err == nil {
+			if standalone, err := ParseHFQuantConfig(data); err == nil && standalone != nil {
+				return standalone
+			}
+		}
 	}
-	return EstimateModelSizeBytes(paramCount, c.TorchDtype)
+	return c.GetHFQuantConfig()
+}
+
+func (c *GenericModelConfig) GetModelSizeBytes() int64 {
+	quant := c.weightQuantConfig()
+	if c.ConfigPath != "" {
+		weights, err := ReadSafetensorsWeights(c.ConfigPath, quant)
+		if err == nil {
+			return weights.EstimateSizeBytes(c.TorchDtype, quant)
+		}
+	}
+	return EstimateModelSizeBytesWithQuantConfig(c.EstimatedParameterCount(), c.TorchDtype, quant)
 }
 
 // parseGenericModelConfig dispatches between transformer config.json
