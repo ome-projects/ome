@@ -234,6 +234,20 @@ func asrRule(hf HuggingFaceModel) []Capability {
 	return nil
 }
 
+// encoderEmbeddingArchitectures are the BERT-family encoders without a
+// "Bert" token in their name. Only the bare encoder and its MLM head
+// are listed: sentence-transformers exports carry one of the two, while
+// a task head such as XLMRobertaForSequenceClassification is a
+// classifier or reranker.
+var encoderEmbeddingArchitectures = map[string]bool{
+	"RobertaModel":          true,
+	"RobertaForMaskedLM":    true,
+	"XLMRobertaModel":       true,
+	"XLMRobertaForMaskedLM": true,
+	"MPNetModel":            true,
+	"MPNetForMaskedLM":      true,
+}
+
 func embeddingRule(hf HuggingFaceModel) []Capability {
 	if hf.IsEmbedding() {
 		return []Capability{CapabilityEmbedding}
@@ -244,6 +258,14 @@ func embeddingRule(hf HuggingFaceModel) []Capability {
 	// encoders lack, so the architecture token is the practical
 	// detector for BERT-family encoders.
 	if hasArchToken(arch, "Bert") {
+		return []Capability{CapabilityEmbedding}
+	}
+	// The RoBERTa, XLM-RoBERTa and MPNet encoders behind most
+	// sentence-transformers checkpoints (bge-m3, multilingual-e5,
+	// all-mpnet-base-v2, ...) were saved by sentence-transformers 2.x,
+	// which records no similarity function, and their architecture has
+	// no "Bert" token.
+	if encoderEmbeddingArchitectures[arch] {
 		return []Capability{CapabilityEmbedding}
 	}
 	if hasArchToken(arch, "Embedding") || hasArchToken(arch, "Sentence") {
