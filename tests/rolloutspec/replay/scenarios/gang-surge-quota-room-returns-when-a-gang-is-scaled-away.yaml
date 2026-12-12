@@ -1,0 +1,84 @@
+# Two gangs of a leader and three workers serve under a namespace quota of
+# eleven pods. A push surges a replacement gang of four for the first
+# Instance, and the quota leaves room for three: the create pass creates
+# nothing and names the wait with the gang's four members. The operator
+# scales the service down to one gang. The second gang drains and its four
+# pods leave, the quota has room for seven, and the next pass creates every
+# member of the replacement on one pass; the roll then completes as any gang
+# surge does.
+scenario: gang-surge-quota-room-returns-when-a-gang-is-scaled-away
+arrows:
+  - T-empty-gang-surge-target
+intentional: >-
+  a replacement gang waits whole while the quota is short of it and is
+  created whole on the first pass the quota has room for every member
+cells:
+  - instance/Update/GangSurgeTarget/api.quotaDenied/before
+  - instance/Update/Surge/spec.replicasDown/before
+initial:
+  spec:
+    replicas: 2
+    workers: 3
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  quota: {pods: 11}
+timeline:
+  - tick: 1
+    note: both gangs' PodGroups are written before their first members, and the Create pass reads a quota with room for all eight pods and creates them
+  - tick: 2
+    note: every member reports Ready and both leaders enter rotation, so both Instances promote
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: the template changes; one gang may surge at a time, so the first source claims index 2 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is written; the create pass reads the quota, which leaves room for three of the four members, and creates nothing, records the refusal on the replacement's row and names the wait with the gang's size
+  - tick: 5
+    note: the operator scales the service down to one gang; the pass observes the reduction and requeues at once
+    events:
+      - spec.replicasDown: {to: 1}
+  - tick: 6
+    note: the Instance being rebuilt is kept and the serving second gang is retired, so its row moves to the drain and its leader is taken out of rotation
+  - tick: 7
+    note: the retired gang's leader is out of rotation, so its four pods are deleted; while they terminate the quota still charges them
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 8
+    note: the retired gang's pods are still terminating and the quota still charges them; the pass waits for them and no member is created
+  - tick: 9
+    note: the retired gang's pods leave, so the quota has room for seven
+    events:
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+  - tick: 10
+    note: the replacement's build reads a quota with room for seven and creates every one of the four members on this pass
+  - tick: 11
+    note: every replacement member reports Ready and its leader enters rotation, so the source advances to the drain and leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker, ordinal: 0}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker, ordinal: 2}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}

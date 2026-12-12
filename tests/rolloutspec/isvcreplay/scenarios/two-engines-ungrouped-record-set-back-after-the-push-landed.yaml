@@ -1,0 +1,78 @@
+scenario: two-engines-ungrouped-record-set-back-after-the-push-landed
+cells:
+  - revision/Ahead/write.coordRolledOut/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  2 engines alone with no rollout group, every Component under SurgeThenDrain
+  with maxSurge 1 and maxUnavailable 0. The engine rolled once to version 2
+  before the story, so the status names version 2 and version 1 before it. An
+  outside write then puts the engine's record back on version 1, as a restored
+  status or a hand patch would. The write lands one pass after a push to version
+  3 landed, before any pod has moved. Intent: the roll completes as if the
+  record were right. The pass records version 2 again at once, because every
+  Ready pod still runs it. The engine then rolls one Instance at a time, never
+  under 2 serving, and the record names version 3 at the end. No pod is ever
+  sent to version 1. The walk moves its own clock five seconds a tick.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service on version 1: 2 engines alone, no rollout group and no run."
+  - tick: 2
+    note: "Before the story the engine rolls once to version 2, staged here in one tick. The status now names version 2 and version 1 before it."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 3
+    note: "A quiet pass. Every engine pod serves version 2 and the record names version 2."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Version 3 is pushed on the engine. The pass carries it to the replica."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 5
+    note: "An outside write puts the engine's record back on version 1 before any pod has moved. The pass finds every Ready engine pod on version 2 and records version 2 again."
+    events:
+      - clock.advance: 5s
+      - record.setBack: {component: engine}
+  - tick: 6
+    note: "The engine surges a pod on version 3 for Instance 0 beside the old pod, which keeps serving."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 7
+    note: "Engine Instance 0 serves version 3 and its old pod is gone."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 8
+    note: "The engine surges a pod on version 3 for Instance 1 beside the old pod, which keeps serving."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 9
+    note: "Engine Instance 1 serves version 3 and its old pod is gone."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 10
+    note: "The engine has every Instance on version 3 and promotes it. The record names version 3 with version 2 before it."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 11
+    note: "A resync changes nothing: the record names the version every engine pod runs, and no pod ever ran version 1 again."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

@@ -1,0 +1,60 @@
+tick=1 note four Instances have served version 1 for two minutes; a NoSchedule taint stands on every node
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed; the surge budget of one admits Instance 0, so a replacement is created at the other ordinal beside its serving pod
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+2m0s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the scheduler finds no node for the replacement, so the roll waits with reason Unschedulable; the source keeps serving and nothing settled is taken down to make room
+tick=3 apply pod.unschedulable[target] pod=svc-a-engine-0-default-1 now=t+2m0s
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-6f8b1e6c waiting=Unschedulable strategy=SurgeThenDrain started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} lastFailure={pod=svc-a-engine-0-default-1 reason=Unschedulable} precondition=ok
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-6f8b1e6c waiting=Unschedulable strategy=SurgeThenDrain started=t+2m0s lastProgressAt=t+2m0s deadline=nil} lastFailure={pod=svc-a-engine-0-default-1 reason=Unschedulable} precondition=ok
+tick=4 note a minute on, the wait stands with its reason, inside the placement grace; no row reads Failed
+tick=4 apply clock.advance by=1m0s now=t+3m0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the placement grace passes: the attempt is ended once with the scheduler's message, the row reads Failed naming the scheduler's wait, and no retry record is written against any revision
+tick=5 apply clock.advance by=2m0s now=t+5m0s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil lastFailure={pod= reason=Unschedulable message=Unschedulable} precondition=ok
+tick=5 warn instanceFailed index=0 pod=svc-a-engine-0-default-1 reason=Unschedulable
+tick=5 pass result=after:5s
+tick=6 note the next pass retires the refused replacement on the grace a retired replacement is given
+tick=6 apply clock.advance by=5s now=t+5m5s
+tick=6 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=6 pod delete name=svc-a-engine-0-default-1 grace=10
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the retired replacement is gone, so the roll opens a fresh attempt at version 2 and builds its own replacement
+tick=7 apply clock.advance by=15s now=t+5m20s
+tick=7 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+5m20s
+tick=7 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=7 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+5m20s lastProgressAt=t+5m20s deadline=t+35m20s} lastFailure={pod= reason=Unschedulable message=Unschedulable} precondition=ok
+tick=7 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=7 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the fresh replacement is refused in turn; the wait is recorded again and the taint stays to the end
+tick=8 apply pod.unschedulable[target] pod=svc-a-engine-0-default-1 now=t+5m20s
+tick=8 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c waiting=Unschedulable strategy=SurgeThenDrain started=t+5m20s lastProgressAt=t+5m20s deadline=t+35m20s} lastFailure={pod=svc-a-engine-0-default-1 reason=Unschedulable} precondition=ok
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=8 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c waiting=Unschedulable strategy=SurgeThenDrain started=t+5m20s lastProgressAt=t+5m20s deadline=nil} lastFailure={pod=svc-a-engine-0-default-1 reason=Unschedulable} precondition=ok

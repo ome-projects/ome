@@ -1,0 +1,93 @@
+scenario: prefill-decode-canary-status-written-failed-under-the-pre-step-hold
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Manual/plan.drift/before
+  - canary/Serving/Manual/plan.repin[raise]/before
+  - canary/PreHold/pass.resync/before
+  - canary/PreHold/record.legacy[failedPhaseNoMarker]/before
+  - canary/Failed/pass.resync/before
+  - run/Open/canary.failed/before
+intentional: >-
+  two engines and two decoders under a two-step manual canary whose first
+  step was raised from 10 to 20 percent by a repin, so the unit holds its 10
+  percent split for a promote; under the hold a writer outside the controller
+  sets the engine's phase to Failed with the record's failure reason empty; the
+  next pass reads the phase alone as the stop, records the reason PhaseWritten and reports the hold once with CanaryRollHeld: the hold flag stays on the
+  record, the held split stays as written, each member's whole count becomes
+  its partition and the stop stands while the run stays open
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of two engines and two decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds one Instance of each member on version 1 and stages the other
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the engine's staged Instance is Ready on version 2 first; the decoder's is still coming up
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the decoder's staged Instance is Ready; the split serves at 10 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 6
+    note: the inline step list is edited to raise the first step to 20 percent; the kept plan continues and drift is reported
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine, decoder]
+              canary:
+                scaleDownDelaySeconds: 600
+                steps:
+                  - {capacity: "50%", traffic: 20, pause: {}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 7
+    note: the repin applies; the clamped step would raise traffic, so the pre-step hold is set and the split stays at 10 percent on both members
+    events:
+      - clock.advance: 1m
+      - plan.repin[raise]
+  - tick: 8
+    note: a minute later the hold stands and the unit reads Paused
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: under the hold a writer outside the controller sets the engine's phase to Failed with the record's failure reason empty; the pass reads the phase as the stop, projects each member's whole count as its partition and waits for the replicas' status to follow that write
+    events:
+      - clock.advance: 1m
+      - record.legacy[failedPhaseNoMarker]: {component: engine}
+  - tick: 10
+    note: both replicas' status is fresh again; the first pass that runs the hold records the reason PhaseWritten, reports it once with CanaryRollHeld and leaves the split as it stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: both replicas' status is fresh again; the stop stands at the cadence of a stopped unit with the split as the pass before the write left it, and the run stays open
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 12
+    note: five minutes later nothing has changed; the stop stands and no run closes
+    events:
+      - clock.advance: 5m
+      - ctrl.resync

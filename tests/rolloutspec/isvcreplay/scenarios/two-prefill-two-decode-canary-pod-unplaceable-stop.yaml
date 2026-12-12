@@ -1,0 +1,63 @@
+scenario: two-prefill-two-decode-canary-pod-unplaceable-stop
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/pass.resync/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+intentional: >-
+  two prefill and two decode behind two routers outside the unit under a four-
+  step canary (10, 30, 60 and 100 percent, 20-second pauses, a ninety-second
+  ready timeout): every schedulable node carries a NoSchedule taint before
+  version 2 is pushed, so the first step's canary pod cannot be placed; the
+  Instance waits with the reason Unschedulable on its row, no row reads Failed
+  and nothing settled is taken down to make room; the taint stays, so the
+  capacity wait outlives the ready timeout and the unit stops Failed with the
+  reason CapacityTimeout with the wait still reported; the stable revision
+  keeps serving every Instance and nothing rolls back
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          readyTimeout: "90s"
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: "a settled service of two prefill and two decode behind two routers outside the unit; the unit reads Stable with no run"
+  - tick: 2
+    note: "the templates change in one edit: version 2; every schedulable node carries a NoSchedule taint, so no new pod can be placed"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: "the run opens toward version 2; the record starts at step 0, which holds 1 Instance of each member on version 1 and stages the rest"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "the staged pod of each member exists and cannot be placed; its attempt names Unschedulable, no row reads Failed and nothing settled is taken down to make room"
+    events:
+      - member.surgePodCreated: {component: engine, index: 1, waiting: Unschedulable}
+      - member.surgePodCreated: {component: decoder, index: 1, waiting: Unschedulable}
+  - tick: 5
+    note: "twenty seconds on, the capacity wait holds with its clock and the wait is still reported"
+    events:
+      - clock.advance: 20s
+      - ctrl.resync
+  - tick: 6
+    note: "the wait outlives the ninety-second ready timeout; the unit stops Failed with the reason CapacityTimeout, the wait is still reported, the stable revision keeps serving every Instance and nothing rolls back"
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 7
+    note: "a minute later the stop stands and the pod is still unplaced"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

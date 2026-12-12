@@ -1,0 +1,90 @@
+scenario: pd-eight-two-step-forced-at-step-1
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/verb.promoteForce[match]/before
+  - canary/Draining/ShortInWindow/capacity.reached[primary]/before
+  - canary/Draining/ShortInWindow/capacity.reached[secondary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  eight engines and eight decoders under a two-step timed canary (50 then 100
+  percent, a 20-second pause); both sides are pushed; the operator forces the
+  promote while step 1 builds its capacity, so that step opens without waiting
+  for its capacity (a CanaryStepForced event) and the canary then completes;
+  every Instance of both pushed members ends on version 2 serving and the run
+  closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines and eight decoders; the unit reads Stable with no run
+  - tick: 2
+    note: the templates change in one edit to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 4 Instances of the engine, 4 Instances of the decoder on the stable revision and stages the rest at 50 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (4 of the engine, 4 of the decoder on version 2); the split serves at 50 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the pause elapsed; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the next pass projects step 1's partition, which keeps 1 Instance of the engine, 1 Instance of the decoder on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the operator forces the promote while the last step builds its capacity; the force clears the wait and opens the drain with the capacity still short, so the split is written on the pods that serve
+    events:
+      - clock.advance: 5s
+      - verb.promoteForce: {component: engine}
+  - tick: 8
+    note: the staged Instances are Ready (7 of the engine, 7 of the decoder on version 2); the pass that counts the capacity back releases the drain, 100 percent shifts onto version 2 and the done mark is set
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 9
+    note: a pass after the done mark writes nothing; the released Instances are rolling
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the released Instances rolled; every Instance of each pushed member stands on version 2, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 11
+    note: the run closes Completed
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the replicas promote their current revision; a converged read after the close changes nothing
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 13
+    note: a resync a minute after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

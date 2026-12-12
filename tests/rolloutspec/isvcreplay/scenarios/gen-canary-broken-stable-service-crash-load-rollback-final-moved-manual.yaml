@@ -1,0 +1,311 @@
+scenario: gen-canary-broken-stable-service-crash-load-rollback-final-moved-manual
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/pod.stableGone[some]/before
+  - canary/Staging/capacity.budgetSpent/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Draining/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  Eight engines run version 1 under RecreatePod with one allowed down and
+  restart policy RecreateInstanceOnPodRestart. The runner of engine 0 dies
+  after serving and comes back between crashes before the push. The operator
+  pushes version 2 on the annotation and the run opens toward a four-step
+  manual canary. The first step waits behind the spent budget while the
+  repair rebuilds engine 0 on version 1. Once the rebuild serves past the
+  proving window, the steps stage engine 7, then 5 and 6, then 3 and 4, one
+  drain-first move at a time, each gate promoted once its capacity serves.
+  Engines 1 and 2 follow. When seven engines serve version 2, OME sends all
+  traffic to it. Engine 0 starts changing before the operator requests rollback.
+  Each replacement returns on version 1 with one engine allowed down.
+initial:
+  service:
+    containerName: ome-container
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1, restartPolicy: RecreateInstanceOnPodRestart, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {}}
+            - {capacity: "30%", traffic: 30, pause: {}}
+            - {capacity: "60%", traffic: 60, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: All eight engines serve version 1 before the push.
+  - tick: 2
+    note: Engine 0 restarts after serving version 1.
+    events:
+      - clock.advance: 10s
+      - pod.canaryRestarted[primary]: {component: engine, index: 0, ordinal: 0, ready: false}
+  - tick: 3
+    note: The restarted container serves before it exits again.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 4
+    note: Engine 0 dies after serving and leaves the stable Service.
+    events:
+      - clock.advance: 10s
+      - pod.canaryCrashed[primary]: {component: engine, index: 0, ordinal: 0}
+      - pod.stableGone: {component: engine, index: 0}
+  - tick: 5
+    note: The operator pushes version 2 on the annotation while engine 0 is out.
+    events:
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2}}}
+  - tick: 6
+    note: The run opens toward version 2 and the first step begins.
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: The first step waits behind the budget the down engine spends; the repair rebuilds engine 0.
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 8
+    note: The rebuilt pod serves on version 1 again.
+    events:
+      - pod.stableBack: {component: engine, index: 0}
+  - tick: 9
+    note: A minute on, the rebuild has served past the proving window, so the budget counts engine 0 as serving and the step may stage.
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: The first step drains engine 7 and its replacement starts on version 2.
+    events:
+      - member.recreateStarted: {component: engine, index: 7}
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 11
+    note: Engine 7 serves version 2 and the first step waits for promotion.
+    events:
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - capacity.reached: {component: engine}
+  - tick: 12
+    note: The operator promotes the first gate once its capacity serves, so the unit advances to the second step.
+    events:
+      - verb.promote: {component: engine}
+  - tick: 13
+    note: The second step releases engines 5 and 6.
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: Engine 5 drains and its replacement starts on version 2.
+    events:
+      - member.recreateStarted: {component: engine, index: 5}
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 15
+    note: Engine 5 serves version 2.
+    events:
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 16
+    note: Engine 6 drains and its replacement starts on version 2.
+    events:
+      - member.recreateStarted: {component: engine, index: 6}
+      - member.capacityLost[oldRevision]: {component: engine, index: 6, gone: true}
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 17
+    note: Engine 6 serves version 2 and the second step serves its split.
+    events:
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+      - capacity.reached: {component: engine}
+  - tick: 18
+    note: The operator promotes the second gate once its capacity serves, so the unit advances to the third step.
+    events:
+      - verb.promote: {component: engine}
+  - tick: 19
+    note: The third step releases engines 3 and 4.
+    events:
+      - ctrl.resync
+  - tick: 20
+    note: Engine 3 drains and its replacement starts on version 2.
+    events:
+      - member.recreateStarted: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 21
+    note: Engine 3 serves version 2.
+    events:
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 22
+    note: Engine 4 drains and its replacement starts on version 2.
+    events:
+      - member.recreateStarted: {component: engine, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 23
+    note: Engine 4 serves version 2 and the third step serves its split.
+    events:
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - capacity.reached: {component: engine}
+  - tick: 24
+    note: The operator promotes the third gate once its capacity serves, so the unit starts the cutover.
+    events:
+      - verb.promote: {component: engine}
+  - tick: 25
+    note: Engines 1 and 2 can move. Engine 0 keeps serving version 1.
+    events:
+      - ctrl.resync
+  - tick: 26
+    note: Engine 1 drains and its replacement starts on version 2.
+    events:
+      - member.recreateStarted: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 27
+    note: Engine 1 serves version 2.
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 28
+    note: Engine 2 drains and its replacement starts on version 2.
+    events:
+      - member.recreateStarted: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 29
+    note: Engine 2 serves version 2.
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - capacity.reached: {component: engine}
+  - tick: 30
+    note: The drain window ends and the last engine can move.
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 31
+    note: The replica receives the partition for the last engine.
+    events:
+      - ctrl.resync
+  - tick: 32
+    note: The cutover drains engine 0 and its replacement starts on version 2.
+    events:
+      - member.recreateStarted: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 33
+    note: The operator rolls back at the cutover, after engine 0 moved.
+    events:
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - verb.rollback[stableServes]
+  - tick: 34
+    note: The service sends the retained version to the replica.
+    events:
+      - ctrl.resync
+  - tick: 35
+    note: Engine 0 drains its version 2 pod, named by its stored revision since the annotation push left both revisions on the version 1 image, and a version 1 pod starts.
+    events:
+      - member.recreateStarted: {component: engine, index: 0}
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true, image: svc-a-engine-9234b624}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 36
+    note: Engine 0 serves version 1 again.
+    events:
+      - member.readyOnTarget: {component: engine, index: 0, image: svc-a-engine-adf0ca5b}
+      - member.oldPodsGone: {component: engine, index: 0, image: svc-a-engine-adf0ca5b}
+  - tick: 37
+    note: Engine 1 drains and its replacement starts on version 1.
+    events:
+      - member.recreateStarted: {component: engine, index: 1}
+      - member.capacityLost[newRevision]: {component: engine, index: 1, gone: true, image: svc-a-engine-9234b624}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 38
+    note: Engine 1 serves version 1.
+    events:
+      - member.readyOnTarget: {component: engine, index: 1, image: svc-a-engine-adf0ca5b}
+      - member.oldPodsGone: {component: engine, index: 1, image: svc-a-engine-adf0ca5b}
+  - tick: 39
+    note: Engine 2 drains and its replacement starts on version 1.
+    events:
+      - member.recreateStarted: {component: engine, index: 2}
+      - member.capacityLost[newRevision]: {component: engine, index: 2, gone: true, image: svc-a-engine-9234b624}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 40
+    note: Engine 2 serves version 1.
+    events:
+      - member.readyOnTarget: {component: engine, index: 2, image: svc-a-engine-adf0ca5b}
+      - member.oldPodsGone: {component: engine, index: 2, image: svc-a-engine-adf0ca5b}
+  - tick: 41
+    note: Engine 3 drains its version 2 pod and a version 1 pod starts.
+    events:
+      - member.recreateStarted: {component: engine, index: 3}
+      - member.capacityLost[newRevision]: {component: engine, index: 3, gone: true, image: svc-a-engine-9234b624}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 42
+    note: Engine 3 serves version 1 again.
+    events:
+      - member.readyOnTarget: {component: engine, index: 3, image: svc-a-engine-adf0ca5b}
+      - member.oldPodsGone: {component: engine, index: 3, image: svc-a-engine-adf0ca5b}
+  - tick: 43
+    note: Engine 4 drains its version 2 pod and a version 1 pod starts.
+    events:
+      - member.recreateStarted: {component: engine, index: 4}
+      - member.capacityLost[newRevision]: {component: engine, index: 4, gone: true, image: svc-a-engine-9234b624}
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 44
+    note: Engine 4 serves version 1 again.
+    events:
+      - member.readyOnTarget: {component: engine, index: 4, image: svc-a-engine-adf0ca5b}
+      - member.oldPodsGone: {component: engine, index: 4, image: svc-a-engine-adf0ca5b}
+  - tick: 45
+    note: Engine 5 drains its version 2 pod and a version 1 pod starts.
+    events:
+      - member.recreateStarted: {component: engine, index: 5}
+      - member.capacityLost[newRevision]: {component: engine, index: 5, gone: true, image: svc-a-engine-9234b624}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 46
+    note: Engine 5 serves version 1 again.
+    events:
+      - member.readyOnTarget: {component: engine, index: 5, image: svc-a-engine-adf0ca5b}
+      - member.oldPodsGone: {component: engine, index: 5, image: svc-a-engine-adf0ca5b}
+  - tick: 47
+    note: Engine 6 drains its version 2 pod and a version 1 pod starts.
+    events:
+      - member.recreateStarted: {component: engine, index: 6}
+      - member.capacityLost[newRevision]: {component: engine, index: 6, gone: true, image: svc-a-engine-9234b624}
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 48
+    note: Engine 6 serves version 1 again.
+    events:
+      - member.readyOnTarget: {component: engine, index: 6, image: svc-a-engine-adf0ca5b}
+      - member.oldPodsGone: {component: engine, index: 6, image: svc-a-engine-adf0ca5b}
+  - tick: 49
+    note: Engine 7 drains its version 2 pod and a version 1 pod starts.
+    events:
+      - member.recreateStarted: {component: engine, index: 7}
+      - member.capacityLost[newRevision]: {component: engine, index: 7, gone: true, image: svc-a-engine-9234b624}
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 50
+    note: Engine 7 serves version 1 again.
+    events:
+      - member.readyOnTarget: {component: engine, index: 7, image: svc-a-engine-adf0ca5b}
+      - member.oldPodsGone: {component: engine, index: 7, image: svc-a-engine-adf0ca5b}
+  - tick: 51
+    note: Cleanup sees every engine already serving version 1.
+    events:
+      - pod.rejectedGone: {component: engine}
+  - tick: 52
+    note: The service reports a completed rollback.
+    events:
+      - ctrl.resync
+  - tick: 53
+    note: The service keeps the closed run and the rejected revision.
+    events:
+      - ctrl.resync
+  - tick: 54
+    note: A resync after the close opens nothing.
+    events:
+      - ctrl.resync

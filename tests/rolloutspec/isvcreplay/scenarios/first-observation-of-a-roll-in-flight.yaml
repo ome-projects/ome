@@ -1,0 +1,45 @@
+scenario: first-observation-of-a-roll-in-flight
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/Idle/ctrl.resync/before
+intentional: >-
+  a service whose roll is already in flight when the controller first
+  observes it: the first pass writes the group at the phase the members
+  compute, Surging, with no transition event since there is no prior
+  phase; the two Instances are then rebuilt on the new revision and counted
+  on the target before their pods are Ready, so the group reads Waiting,
+  ScalingDown once they are Ready with no old pod left, and Idle when the
+  replica promotes its current revision
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v2}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    engine: {current: registry.example.com/runtime:v1, target: current}
+timeline:
+  - tick: 1
+    note: the first pass finds the replica's pair diverged with every Instance still on the old revision; the group is written Surging
+  - tick: 2
+    note: both Instances are rebuilt on the new revision and counted on the target before their pods are Ready; the group reads Waiting
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 3
+    note: the new pods are Ready and no old pod remains; the group reads ScalingDown
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 4
+    note: the replica promotes its current revision; the group reads Idle
+    events:
+      - member.converged: {component: engine}
+  - tick: 5
+    note: a resync after the roll changes nothing
+    events:
+      - ctrl.resync

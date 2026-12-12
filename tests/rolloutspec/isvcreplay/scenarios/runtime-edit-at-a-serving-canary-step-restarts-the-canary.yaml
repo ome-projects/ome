@@ -1,0 +1,86 @@
+scenario: runtime-edit-at-a-serving-canary-step-restarts-the-canary
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Manual/target.new[runOpen]/before
+  - run/Open/spec.revision[new]/before
+  - revision/Settled/replica.targetBumped[runtime]/before
+  - revision/Pinned/Stable/replica.targetBumped[runtime]/before
+  - revision/Pinned/Stable/run.retarget[moved]/before
+intentional: >-
+  four engines and four decoders rendering the runtime the service names,
+  under a two-step canary whose first step waits for a promote. The
+  runtime's image changes to version 2: both templates move with no write
+  of the service, the run opens and the first step serves 10 percent on
+  both members. Under the manual hold the runtime's image changes again, to
+  version 3: the run closes as replaced by a newer target and a fresh run
+  opens toward version 3 with version 1 carried as the stable, the bind
+  resets the record to step 0, and the first step toward version 3 serves
+  at 10 percent and holds for a promote again
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1}
+    components:
+      engine: {replicas: 4}
+      decoder: {replicas: 4}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of four engines and four decoders rendering the runtime's image; the unit reads Stable with no run
+  - tick: 2
+    note: the runtime's image changes to version 2; both templates move at the service's unchanged generation and the projection carries them in this pass
+    events:
+      - replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: both replicas record version 2 as their update revision; the run opens with both members recorded at version 2 and the bind writes the record at step 0, which holds three Instances of each member on version 1 and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instance is Ready on version 2 first; the engine's is still coming up, so the step keeps waiting on its capacity
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instance is Ready; the split serves at 10 percent on both members under the manual hold
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: a minute later the manual step holds for a promote
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the runtime's image changes again, to version 3, under the manual hold; both templates move at the unchanged generation and the projection carries them, while the replicas still publish version 2 as their target
+    events:
+      - clock.advance: 1m
+      - replica.targetBumped[runtime]: {image: registry.example.com/runtime:v3}
+  - tick: 8
+    note: both replicas record version 3; the run closes as replaced by a newer target and a fresh run opens toward version 3 with version 1 carried as the stable; the bind resets the record to step 0 toward version 3 and the step waits for its capacity
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: step 0 toward version 3 holds the same three Instances of each member, so no partition is projected again; the Instance of each member that ran version 2 is the one above it and starts rolling
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: the engine's staged Instance is Ready on version 3 first; the decoder's is still coming up
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: the decoder's staged Instance is Ready on version 3; the split serves at 10 percent on both members with version 1 as the stable side and holds for a promote again
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 12
+    note: a minute later the manual step still holds
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -1,0 +1,67 @@
+tick=1 note cold start
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the pod is bound, becomes Ready and enters rotation
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=2 pass result=none
+tick=3 note only the image changed, so the update is eligible to run in place
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=3 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=InPlace target=svc-a-engine-6f8b1e6c strategy=InPlaceIfPossible started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-6f8b1e6c
+tick=3 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the pod leaves rotation and its gate reads False, which the pass already drove, so the drain check passes and the transition marker is written
+tick=4 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=4 apply pod.servingOff[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod patch name=svc-a-engine-0-default-0 annotations=[internal.ome.io/in-place-image-transition:nil→{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}]
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the apiserver sheds the image patch, which propagates verbatim and ends the pass with an error to retry
+tick=5 apply api.throttled[TooManyRequests] verb=patch resource=pods count=1 retryAfter=7s now=t+0s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod patch-rejected name=svc-a-engine-0-default-0 rejection=api.throttled[TooManyRequests]
+tick=5 pass result=none err:workload.Reconcile: update instance 0: patch pod onto the target revision (instance=0, pod=svc-a-engine-0-default-0): patch pod ns-a/svc-a-engine-0-default-0 onto revision 6f8b1e6c: the server is shedding load
+tick=6 note the retried pass lands the image patch and restamps the revision label
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod patch name=svc-a-engine-0-default-0 images=main=registry.example.com/runtime:v1→main=registry.example.com/runtime:v2 labels=[ome.io/revision-hash:882059bb→6f8b1e6c]
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the node refuses the pod, which goes Failed, so the attempt deletes the refused occupant at once with the kubelet's reason on LastFailure
+tick=7 apply pod.admissionRejected[UnexpectedAdmissionError] pod=svc-a-engine-0-default-0 reason=UnexpectedAdmissionError now=t+0s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=InPlace target=svc-a-engine-6f8b1e6c strategy=InPlaceIfPossible retryCount=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-default-0 reason=UnexpectedAdmissionError message=Allocate failed due to device plugin error} precondition=ok
+tick=7 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=7 event Warning TerminalPodRecycled OMENative component=engine instance=0 deleted terminal pod(s) svc-a-engine-0-default-0 (Failed/UnexpectedAdmissionError) for recreate (Update recycle 1)
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note a tick with nothing changed finds the delete still outstanding and waits
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the operation deadline elapses, so the attempt is disposed with no workload-caused evidence
+tick=9 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Update/InPlace exceeded InstanceReadyTimeout} precondition=ok
+tick=9 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/InPlace exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable); operation-specific recovery decides whether another attempt is safe
+tick=9 pass result=after:5s
+tick=10 note with no retry policy configured the same in-place attempt is re-opened and records the recycle of the still-deleting occupant again, without a second delete
+tick=10 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#3{type=Update step=InPlace target=svc-a-engine-6f8b1e6c strategy=InPlaceIfPossible started=t+30m1s lastProgressAt=t+30m1s deadline=t+1h0m1s} lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Update/InPlace exceeded InstanceReadyTimeout} precondition=ok
+tick=10 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-6f8b1e6c
+tick=10 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#3{type=Update step=InPlace target=svc-a-engine-6f8b1e6c strategy=InPlaceIfPossible retryCount=1 started=t+30m1s lastProgressAt=t+30m1s deadline=t+1h0m1s} lastFailure={pod=svc-a-engine-0-default-0 reason=UnexpectedAdmissionError message=Allocate failed due to device plugin error} precondition=ok
+tick=10 event Warning TerminalPodRecycled OMENative component=engine instance=0 deleted terminal pod(s) svc-a-engine-0-default-0 (Failed/UnexpectedAdmissionError) for recreate (Update recycle 1)
+tick=10 hold cleared
+tick=10 pass result=after:5s

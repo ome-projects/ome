@@ -1,0 +1,149 @@
+scenario: three-gangs-recreate-crash-at-start-behind-a-held-gate-recreate-on-restart
+cells:
+  - instance/Ready/gate.deny[Ratio]/before
+  - instance/Ready/spec.revision/before
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate
+  - instance/Ready/gate.allow/before
+intentional: >-
+  three gangs of a leader and one worker roll by recreate one Instance at a
+  time (maxSurge 0, maxUnavailable 1) under restartPolicy
+  RecreateInstanceOnPodRestart, which drains and rebuilds an Instance whose
+  runner restarted or whose pod is gone, behind a rollout group's gate that
+  holds every fresh start of this side, which the driver stands in for with
+  the batch step's words: the side waits for the other side's first batch to
+  serve; version 2 is pushed and every gang is asked about and held; one pass
+  later the leader of gang 2, the Instance the roll would reach last, is
+  broken so that its runner exits at every start and the kubelet backs the pod
+  off into CrashLoopBackOff; a pod held in back-off serves nothing, and the
+  Instance is off the pushed revision, so the roll owns it and starts its
+  replacement without asking the gate, which counts it out already: no repair
+  opens on the revision it runs, and the engine drains the crashing gang and
+  rebuilds it whole on version 2, within the Component's own budget, while its
+  serving peers stay held on version 1; the peers are still held one pass
+  after the broken Instance is back; then the other side's batches have
+  served, the gate opens, and the peers roll one at a time; every Instance
+  ends on version 2 serving, nothing is held, and the live pods never exceed
+  the ceiling
+initial:
+  spec:
+    replicas: 3
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+timeline:
+  - tick: 1
+    note: "all three gangs serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the group's gate holds every fresh start of this side while the other side's first batch has not served, and version 2 is pushed; the engine asks the gate about each of the three gangs and starts none"
+    events:
+      - clock.advance: 5s
+      - gate.deny[Ratio]: {message: "engine batch 1 waits for decoder batch 1 to serve first (0 of 1 serving)"}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the leader of gang 2 is broken: the runner exits at every start, the kubelet backs the pod off into CrashLoopBackOff and it leaves rotation serving nothing; it is off the pushed revision, so no repair opens on the revision it runs; the roll takes gang 2 by recreate, which serves nothing, without asking the gate, while its serving peers stay held; the engine takes gang 2 out of the serving gate; the engine deletes every member of gang 2"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 2, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 2, runner: leader}, message: Error}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 2, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 4
+    note: "the leader of gang 2 leaves rotation; every member of gang 2 is gone; the engine creates the members of gang 2 again on version 2"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+  - tick: 5
+    note: "every member of the rebuilt gang 2 reports Ready and its leader enters rotation; gang 2 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+  - tick: 6
+    note: "the gate still holds gangs 0 and 1 on version 1 and nothing starts"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the other side's batches have served, so the gate opens; the roll takes gang 0 by recreate; the engine takes gang 0 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - gate.allow: {}
+  - tick: 8
+    note: "the leader of gang 0 leaves rotation; the engine deletes every member of gang 0"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 9
+    note: "every member of gang 0 is gone; the engine creates the members of gang 0 again on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 10
+    note: "every member of the rebuilt gang 0 reports Ready and its leader enters rotation; gang 0 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: "the roll takes gang 1 by recreate; the engine takes gang 1 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "the leader of gang 1 leaves rotation; the engine deletes every member of gang 1"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 13
+    note: "every member of gang 1 is gone; the engine creates the members of gang 1 again on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 14
+    note: "every member of the rebuilt gang 1 reports Ready and its leader enters rotation; gang 1 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 15
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "a quiet pass; every Instance serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

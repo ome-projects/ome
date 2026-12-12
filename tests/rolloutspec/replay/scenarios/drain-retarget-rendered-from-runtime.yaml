@@ -1,0 +1,39 @@
+# A replica that renders from the runtime it names (spec.runtimeRef) gets a
+# new template when the runtime's image changes, with no write of its own
+# spec and no move of its generation. The first edit starts a rebuild in
+# place of surging; a second edit lands mid-drain and the roll reopens at
+# the new target, as it does when the spec itself is written.
+scenario: drain-retarget-rendered-from-runtime
+arrows:
+  - T-ready-recreate
+  - T-drain-retarget
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/spec.revision/before
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the pod becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the runtime's image changes; the replica renders the new template at its unchanged generation and the strategy rebuilds in place of surging
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 4
+    note: the pod stays published, so Phase A holds on the drain
+  - tick: 5
+    note: the runtime's image changes again mid-drain, still at the unchanged generation, so the roll reopens at the new target
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v3, renderedFrom: runtime}

@@ -1,0 +1,114 @@
+scenario: two-engines-timed-canary-plan-edited-while-serving-keeps-the-recorded-plan
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/plan.drift/before
+  - run/Open/spec.planEdit[inlineBody]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/canary.completed/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+intentional: >-
+  two engines under a three-step timed canary, 25, 50 and 100 percent with a
+  twenty-second wait at each of the first two: the operator inserts a 75
+  percent step into the inline step list while the first step serves its
+  split; the run keeps the plan it recorded and reports the drift, both
+  waits elapse on the recorded steps, the inserted step is never served and
+  the canary completes on the three recorded steps; two settle ticks after
+  the close record how the finished unit reads itself against the
+  lengthened list
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "25%", traffic: 25, pause: {duration: 20s}}
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds one engine Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready; the split serves at 25 percent and the first timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator inserts a 75 percent step while the split serves; the projection catches up one pass behind the edit
+    events:
+      - clock.advance: 5s
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                steps:
+                  - {capacity: "25%", traffic: 25, pause: {duration: 20s}}
+                  - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+                  - {capacity: "75%", traffic: 75, pause: {duration: 20s}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 6
+    note: the run reports the drift and keeps the plan it recorded; the split and the wait stand
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 7
+    note: the first wait elapsed; the record advances to the second step
+    events:
+      - clock.advance: 11s
+      - ctrl.resync
+  - tick: 8
+    note: the second step's capacity already stands on the one staged Instance; the split serves at 50 percent and the second timed wait starts
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: ten seconds in, the second timed wait holds
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 10
+    note: the second wait elapsed; the record advances to the final step, which keeps one Instance of each member on the stable revision
+    events:
+      - clock.advance: 11s
+      - ctrl.resync
+  - tick: 11
+    note: the final step's capacity stands on every member; 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 12
+    note: the done mark is set; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 14
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 16
+    note: a minute after the close the finished unit reads its done step against the lengthened list; a second run adopts the finished rollout in place, CanaryCompleted fires again and partition 1 stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 17
+    note: another minute later the second run closes Completed and partition 0 is written; no pod moved
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

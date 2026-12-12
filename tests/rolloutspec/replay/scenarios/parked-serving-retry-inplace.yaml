@@ -1,0 +1,69 @@
+# An in-place patch lands and the pod never passes its probes again; at the
+# deadline the retry schedule counts the wave and stops the attempt with the row
+# Failed and the patched pod kept. The pod then comes up on the patched
+# image and is gated serving, so the stopped attempt's set serves in full and the row
+# reads as the roll in progress with the attempt still stopped. The block
+# coming due admits exactly one fresh in-place attempt over the stopped one,
+# and the block read as due again admits nothing more.
+scenario: parked-serving-retry-inplace
+arrows:
+  - T-ready-inplace
+  - T-inplace-deadline
+  - T-failedparked-serves
+  - T-parked-retry-inplace
+cells:
+  - instance/Update/InPlace/timer.retryAt/before
+  - instance/Update/Parked/timer.retryAt/boundary@T-parked-retry-inplace
+  - instance/Update/Parked/timer.retryAt/after@T-parked-retry-inplace
+initial:
+  spec:
+    replicas: 1
+    strategy: InPlaceIfPossible
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: only the image changed, so the update is eligible to run in place
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the pod leaves rotation and its gate reads False, which the pass already drove, so the drain check passes and the transition marker is written
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - pod.servingOff[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the image patch lands while the source is out of rotation
+  - tick: 6
+    note: the patched pod's containers drop readiness and stay down, which holds the promote
+    events:
+      - pod.containersNotReady[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the operation deadline elapses on a patched pod that never came back; the ladder counts the wave and the in-place attempt is parked with the row Failed, the pod kept
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 8
+    note: the patched pod comes up and is gated serving, so the parked set serves in full and the row reads as the roll in progress with the attempt still parked
+    events:
+      - pod.containersReady[source]: {pod: {index: 0}}
+      - pod.servingOn[source]: {pod: {index: 0}}
+  - tick: 9
+    note: the block comes due; a fresh in-place attempt with its own identity replaces the parked one and the block flips to RetryInProgress
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 10
+    note: the block is read as due again; it admitted exactly one attempt
+    events:
+      - timer.retryAt: {slack: 1s}

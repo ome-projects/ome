@@ -1,0 +1,67 @@
+scenario: sequential-partition-raised-above-the-old-count-releases-the-decoder
+cells:
+  - coordination/Shifting/spec.partition[set]/before
+  - coordination/Shifting/seq.nextTurn/boundary@T-shifting-seq-next
+  - coordination/Surging/member.converged/before
+intentional: >-
+  a chain of two Components, the engine then the decoder, rolls to a new
+  revision; two of the four engines have moved when the operator raises
+  the engine's partition to three, more than the two Instances still on
+  the old revision. A partition holds the Instances still on the old
+  revision, so it holds those two and the engine rests at that shape: the
+  turn passes to the decoder on the pass that reads the
+  partition, the decoder rolls, and the chain ends with two engines on
+  the old revision. The run stays open at the end, because the run layer
+  closes a run on a group resting Staged and a Sequential group reads
+  Idle instead
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+      - components: [decoder]
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the two single-Component groups collapse into one Sequential group, the engine first
+  - tick: 2
+    note: both templates are edited at once; the engine rolls first and the decoder waits its turn
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens; the group reads the engine Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the engine's third and fourth Instances start on the new revision
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 5
+    note: both new engine pods are Ready and their old pods are gone, so two engines run the new revision and two still run the old one; the group reads the engine Shifting
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 6
+    note: the operator raises the engine's partition to three, one more than the two Instances still on the old revision; the partition holds those two, the engine rests at that shape, and the turn passes to the decoder
+    events:
+      - spec.partition[set]: {component: engine, to: 3}
+  - tick: 7
+    note: the engine's status records the generation the partition landed in; a resync keeps the turn with the decoder
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: the decoder rolls and converges; the chain is complete with two engines held on the old revision
+    events:
+      - member.surgePodCreated: {component: decoder}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.converged: {component: decoder}
+  - tick: 9
+    note: a resync finds the chain complete; the engine keeps two Instances on the old revision under its partition, and the run stays open because a Sequential group never rests Staged
+    events:
+      - ctrl.resync

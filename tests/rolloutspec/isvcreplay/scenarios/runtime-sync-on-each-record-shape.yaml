@@ -1,0 +1,102 @@
+scenario: runtime-sync-on-each-record-shape
+cells:
+  - revision/Empty/runtime.synced[annotation]/before
+  - revision/Behind/runtime.synced[annotation]/before
+  - revision/Ahead/runtime.synced[autoSync]/before
+intentional: >-
+  Three engines share a runtime with automatic updates disabled. The operator
+  accepts an edit before the first rollout record and another while one engine
+  still runs version 1. The operator then enables automatic updates after a
+  status restore leaves the saved version without any instances. Each accepted
+  edit changes the engine template and starts a rollout toward that version.
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1, autoSync: false}
+    components:
+      engine: {replicas: 3, partition: 1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: the live runtime's image changes before the first pass; the live hash is off the recorded one and the pass ends before anything is written, so no record exists
+    events:
+      - runtime.drifted: {image: registry.example.com/runtime:v2}
+  - tick: 2
+    note: the operator writes a new ome.io/runtime-sync value; the recorded revision advances to the live spec, the first pass runs, records the one revision with Ready pods and carries the new template at the service's unchanged generation
+    events:
+      - runtime.synced[annotation]
+  - tick: 3
+    note: the replica records the projected template as its update revision; the run opens with version 1 as the stable revision and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: Instances 1 and 2 stand Ready on version 2 with their old pods gone while Instance 0 is held on version 1; two revisions have Ready pods, so the record keeps version 1 while the latest ready revision moves to version 2
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 5
+    note: two of the three engines run version 2. The group stays Staged and the completed rollout saves version 2, with version 1 as the previous version
+    events:
+      - ctrl.resync
+  - tick: 6
+    note: a status restore saves version 1 while two engines serve version 2. The next runtime edit waits for the operator to accept it
+    events:
+      - record.setBack: {component: engine}
+      - runtime.drifted: {image: registry.example.com/runtime:v3}
+  - tick: 7
+    note: the operator accepts the edit with version 1 restored to the record and two engines serving version 2. The service renders the new template
+    events:
+      - runtime.synced[annotation]
+  - tick: 8
+    note: the replica records the projected template as its update revision; the run opens toward version 3 with version 1, the replica's current revision, as the stable
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: instances 1 and 2 serve version 3 while instance 0 stays on version 1. The ready revision advances to version 3 while the rollout record still names version 1
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 10
+    note: the group rests Staged again. Two engines run version 3, so the close saves version 3 with version 1 as the previous version
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the partition clears and all three engines reach version 3. A status restore puts version 1 back on the record while every pod is unready
+    events:
+      - spec.partition[cleared]: {component: engine}
+      - ir.converged: {component: engine}
+      - member.capacityLost: {component: engine}
+      - record.setBack: {component: engine}
+  - tick: 12
+    note: the live runtime changes a third time. The pass ends before it writes status, so the record still names version 1
+    events:
+      - runtime.drifted: {image: registry.example.com/runtime:v4}
+  - tick: 13
+    note: the operator enables automatic runtime updates while no engine runs version 1. Ready pods return on version 3, coordination records it again, and the service projects the new template
+    events:
+      - runtime.synced[autoSync]
+      - member.readyOnTarget: {component: engine}
+  - tick: 14
+    note: the replica records the projected template as its update revision; the run opens toward version 4 with version 3 as the stable revision
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: every Instance stands Ready on version 4 and the version 3 pods are gone
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 16
+    note: the replica promotes its current revision; the group reads Idle and the run closes Completed
+    events:
+      - member.converged: {component: engine}

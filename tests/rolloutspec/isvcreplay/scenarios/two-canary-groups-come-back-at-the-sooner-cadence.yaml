@@ -1,0 +1,54 @@
+scenario: two-canary-groups-come-back-at-the-sooner-cadence
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Serving/Analysis/analysis.unavailable[noSampler]/before
+  - canary/Serving/Manual/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[primary]/before
+intentional: >-
+  one service runs two canary groups: the router's first step is gated by a
+  metric read once a minute, the engine's by a manual hold checked every ten
+  seconds; both are pushed and both first steps serve; the router's group
+  waits a minute for a sample that never comes while the engine's group waits
+  ten seconds for the operator, so the pass comes back after ten seconds, the
+  sooner of the two asks, and the engine's wait is not stretched to the
+  router's minute
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [router]
+        canary:
+          prometheus: {providerRef: {name: prom}}
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {duration: 1h}, analysis: {interval: 1m, failureLimit: 3, metrics: [{name: err, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, boundProviders: [prom]}
+timeline:
+  - tick: 1
+    note: a settled service; both units read Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens over both members and each unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: both staged Instances are Ready; the router's split serves under the metric gate with no sampler to read, the engine's under the manual hold; the pass comes back after ten seconds, the engine's cadence, not after the router's minute
+    events:
+      - capacity.reached: {component: router}
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: a later pass finds both holds standing and asks the same
+    events:
+      - clock.advance: 10s
+      - ctrl.resync

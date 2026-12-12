@@ -1,0 +1,12 @@
+scenario: two-gangs-of-four-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-worker-told-no-node-first-then-placed-in-part
+room:
+  places: 12
+  others:
+    - who: 1 pod of the competing gang leaving on tick 14
+      takes: 1
+      from: 8
+      until: 14
+    - who: 3 pods of the competing gang leaving on tick 15
+      takes: 3
+      from: 8
+      until: 15

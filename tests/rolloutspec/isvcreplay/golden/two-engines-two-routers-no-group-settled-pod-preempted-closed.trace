@@ -1,0 +1,53 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=0 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@0fe9d3c2 1:Ready@0fe9d3c2]
+tick=1 note A settled service: two engines behind two routers serve version 1. No group is declared and no run is open.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 pass cache=live generation=1
+tick=1 event Normal ConsiderCoordinationGroup InferenceService has 2 OMENative Components ([engine router]) but no spec.rollout.coordination block declared; consider adding a coord group to define rollout behavior across them
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2 stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note The scheduler preempts the leader of engine Instance 0 for a higher-priority pod, and the pod is gone. Instance 0 stops serving. From this moment every node is closed to the service's pods. No revision changes, so no run opens.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply member.capacityLost[oldRevision] component=engine instance=0 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m5s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=1 serving=1 updated=2 updatedReady=1 rows=[0:Pending@f332566b 1:Ready@f332566b]
+tick=2 pass cache=live generation=1
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note The engine rebuilds Instance 0 on its running revision, and the scheduler finds no node for the new pod. Instance 0 waits with reason Unschedulable.
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 waiting=Unschedulable now=t+2m10s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=1 serving=1 updated=2 updatedReady=1 rows=[0:Updating@f332566b 1:Ready@f332566b]
+tick=3 pass cache=live generation=1
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note Forty-five seconds on, the nodes are still closed and the wait stands with its reason. One engine serves and the routers hold every pod.
+tick=4 apply clock.advance by=45s now=t+2m55s
+tick=4 apply ctrl.resync now=t+2m55s
+tick=4 pass cache=live generation=1
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note Ninety seconds after the wait first showed, the nodes are still closed. The wait stands with the same reason and no row reads Failed. One engine serves and the routers hold every pod.
+tick=5 apply clock.advance by=45s now=t+3m40s
+tick=5 apply ctrl.resync now=t+3m40s
+tick=5 pass cache=live generation=1
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none

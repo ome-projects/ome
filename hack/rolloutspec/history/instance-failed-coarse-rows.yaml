@@ -1,0 +1,12 @@
+# Rule for the coarse Failed rows below: they describe a Failed row with
+# no kept operation, and no other. The replay lane's reader resolves a
+# Failed row with a kept operation to the planned shape it keeps (a kept
+# Restart, a held attempt, a gang surge source), and the arrows of that
+# shape carry its moves.
+#
+# Selectors match the cells files exactly: an empty variants, windows or
+# transition matches all of them.
+history:
+  - {state: Failed, event: pod.containersReady, variants: [source], windows: [before], transition: "", decision: "coarse Failed rows describe a row with no kept operation; the routes of a kept operation are the planned shapes' arrows"}
+  - {state: Failed, event: pod.deleted, variants: [target], windows: [], transition: "", decision: "coarse Failed rows describe a row with no kept operation: a single-pod source whose replacement is gone re-enters the surge, and the gang source's reset is the Failed/GangSurge row's"}
+  - {state: Failed, event: timer.repairRetry, variants: [], windows: [], transition: "", decision: "coarse Failed rows describe a row with no kept operation, which has no repair retry clock; the retry on that clock is the Failed/Repair row's"}

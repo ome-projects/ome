@@ -1,0 +1,76 @@
+# A gang Instance whose first Create ran out its deadline with its members
+# bound and never running, leaving a Failed row with no operation while its
+# revision's retry block runs. Its PodGroup is deleted behind a finalizer,
+# then gone, then written Failed, then claimed by another controller, and a
+# member regresses and runs without readiness; the row stays Failed until the
+# block comes due and a fresh attempt opens as a recreate over the terminal set.
+scenario: failed-gang-create-podgroup-signals-and-observations
+arrows:
+  - T-empty-create
+  - T-create-deadline
+  - T-failed-retry-recreate
+cells:
+  - instance/Failed/gang.podGroup[Terminating]/before
+  - instance/Failed/gang.podGroup[PhaseFailed]/before
+  - instance/Failed/gang.podGroup[OwnershipConflict]/before
+  - instance/Failed/pod.containersNotReady[source]/before
+  - instance/Failed/pod.runningNotReady[source]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 5m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is written before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members are bound; the leader reports its containers ready and the worker never starts
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0}
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the Create runs out its deadline with nothing to blame on the workload, so the attempt is ended, the row reads Failed with no operation and the revision's block enters backoff
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 4
+    note: the gang's PodGroup is deleted outright; the PodGroup pass writes it again for the planned gang and the row is untouched
+    events:
+      - gang.podGroup[Deleted]: {instance: 0}
+  - tick: 5
+    note: the scheduler writes the PodGroup Failed; the PodGroup pass deletes it so the gang can be admitted again and says so once, and the row is not read
+    events:
+      - gang.podGroup[PhaseFailed]: {instance: 0}
+  - tick: 6
+    note: the next pass writes the group again
+  - tick: 7
+    note: the gang's PodGroup is deleted behind a finalizer; the row holds no operation to carry the wait, so nothing is written
+    events:
+      - gang.podGroup[Terminating]: {instance: 0}
+  - tick: 8
+    note: the PodGroup's controller reference is rewritten to another owner; the row holds no attempt for the gang ownership check to end, so nothing is written
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 9
+    note: the leader's containers stop being ready, which moves counters and nothing else
+    events:
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+  - tick: 10
+    note: the leader runs without readiness past the grace; a Failed row with no operation has no deadline and nothing is written
+    events:
+      - pod.runningNotReady[source]: {pod: {index: 0, runner: leader}, slack: 1s}
+  - tick: 11
+    note: the block comes due; the terminal members still stand, so the fresh attempt opens as a recreate that deletes them first
+    events:
+      - timer.retryAt: {slack: 1s}

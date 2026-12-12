@@ -1,0 +1,117 @@
+tick=1 note All three Instances have served version 1 for two minutes. Nothing rolls.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The runner of Instance 2 dies while it is up: it exits after Ready, the kubelet starts it again, and the pod leaves rotation and serves nothing. Policy None opens no repair on a restart.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply pod.containerRestart pod=svc-a-engine-2-default-0 container=ome-container reason=Error now=t+2m5s
+tick=2 apply pod.containersNotReady[source] pod=svc-a-engine-2-default-0 now=t+2m5s
+tick=2 apply pod.servingOff[source] pod=svc-a-engine-2-default-0 now=t+2m5s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+2m5s
+tick=2 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 2 on revision svc-a-engine-8aa14b8b not serving
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=3 note Version 2 is pushed 5 s after the break shows: the revision annotation alone. Instance 2 still serves nothing, so the roll takes it first and the engine takes it out of the serving gate.
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply spec.revision annotations=[perm.test/rev:v2] generation=1 now=t+2m10s
+tick=3 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=3 row=2 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-6a2e2996 readySince=t+0s op=op#1{type=Update step=InPlace target=svc-a-engine-6a2e2996 strategy=InPlaceIfPossible started=t+2m10s lastProgressAt=t+2m10s deadline=t+32m10s} precondition=ok
+tick=3 event Normal InPlaceUpdateStarted OMENative component=engine instance=2 in-place update to revision svc-a-engine-6a2e2996
+tick=3 pod patch name=svc-a-engine-2-default-0 labels=[ome.io/revision-hash:8aa14b8b→6a2e2996] annotations=[perm.test/rev:nil→v2]
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note The annotation patch lands on Instance 2 while it is out of rotation.
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 row=2 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note The pod of Instance 2 reports Ready on version 2; Instance 2 promotes onto version 2.
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+2m20s
+tick=5 row=2 write no-op precondition=no-change
+tick=5 pod status-patch name=svc-a-engine-2-default-0 serving=False→True
+tick=5 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6a2e2996 readySince=t+2m20s op=nil precondition=ok
+tick=5 event Normal InPlaceUpdateCompleted OMENative component=engine instance=2 in-place update to revision svc-a-engine-6a2e2996 complete
+tick=5 hold cleared
+tick=5 pass result=after:3s
+tick=6 note The endpoint of Instance 2 follows the pod back into rotation on version 2; the roll takes Instance 0 in place and the engine takes it out of the serving gate.
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+2m25s
+tick=6 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=6 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-6a2e2996 readySince=t+0s op=op#2{type=Update step=InPlace target=svc-a-engine-6a2e2996 strategy=InPlaceIfPossible started=t+2m25s lastProgressAt=t+2m25s deadline=t+32m25s} precondition=ok
+tick=6 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-6a2e2996
+tick=6 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note The pod of Instance 0 leaves rotation; the engine records the in-place transition of Instance 0.
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+2m30s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 pod patch name=svc-a-engine-0-default-0 labels=[ome.io/revision-hash:8aa14b8b→6a2e2996] annotations=[perm.test/rev:nil→v2]
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note The annotation patch lands on Instance 0 while it is out of rotation.
+tick=8 apply clock.advance by=5s now=t+2m35s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod status-patch name=svc-a-engine-0-default-0 serving=False→True
+tick=8 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6a2e2996 readySince=t+2m35s op=nil precondition=ok
+tick=8 event Normal InPlaceUpdateCompleted OMENative component=engine instance=0 in-place update to revision svc-a-engine-6a2e2996 complete
+tick=8 hold cleared
+tick=8 pass result=after:3s
+tick=9 note The pod of Instance 0 reports Ready on version 2 and follows it back into rotation; the roll takes Instance 1 in place and the engine takes it out of the serving gate.
+tick=9 apply clock.advance by=5s now=t+2m40s
+tick=9 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+2m40s
+tick=9 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+2m40s
+tick=9 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=9 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-6a2e2996 readySince=t+0s op=op#3{type=Update step=InPlace target=svc-a-engine-6a2e2996 strategy=InPlaceIfPossible started=t+2m40s lastProgressAt=t+2m40s deadline=t+32m40s} precondition=ok
+tick=9 event Normal InPlaceUpdateStarted OMENative component=engine instance=1 in-place update to revision svc-a-engine-6a2e2996
+tick=9 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note The update of Instance 1 is open; its pod still stands in rotation on version 1.
+tick=10 apply clock.advance by=5s now=t+2m45s
+tick=10 row=1 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note The pod of Instance 1 leaves rotation; the engine records the in-place transition of Instance 1.
+tick=11 apply clock.advance by=5s now=t+2m50s
+tick=11 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+2m50s
+tick=11 row=1 write no-op precondition=no-change
+tick=11 pod patch name=svc-a-engine-1-default-0 labels=[ome.io/revision-hash:8aa14b8b→6a2e2996] annotations=[perm.test/rev:nil→v2]
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note The annotation patch lands on Instance 1 while it is out of rotation.
+tick=12 apply clock.advance by=5s now=t+2m55s
+tick=12 row=1 write no-op precondition=no-change
+tick=12 pod status-patch name=svc-a-engine-1-default-0 serving=False→True
+tick=12 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6a2e2996 readySince=t+2m55s op=nil precondition=ok
+tick=12 event Normal InPlaceUpdateCompleted OMENative component=engine instance=1 in-place update to revision svc-a-engine-6a2e2996 complete
+tick=12 hold cleared
+tick=12 pass result=requeue
+tick=13 note The pod of Instance 1 reports Ready on version 2; Instance 1 promotes onto version 2.
+tick=13 apply clock.advance by=5s now=t+3m0s
+tick=13 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+3m0s
+tick=13 hold cleared
+tick=13 row=0 write no-op precondition=no-change
+tick=13 row=1 write no-op precondition=no-change
+tick=13 row=2 write no-op precondition=no-change
+tick=13 pass result=none
+tick=14 note The endpoint of Instance 1 follows the pod back into rotation on version 2.
+tick=14 apply clock.advance by=5s now=t+3m5s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+3m5s
+tick=14 hold cleared
+tick=14 row=0 write no-op precondition=no-change
+tick=14 row=1 write no-op precondition=no-change
+tick=14 row=2 write no-op precondition=no-change
+tick=14 pass result=none
+tick=15 note A last pass on the settled Component changes nothing.
+tick=15 apply clock.advance by=5s now=t+3m10s
+tick=15 hold cleared
+tick=15 row=0 write no-op precondition=no-change
+tick=15 row=1 write no-op precondition=no-change
+tick=15 row=2 write no-op precondition=no-change
+tick=15 pass result=none

@@ -1,0 +1,59 @@
+tick=1 note four Instances serve v1 on rows that record no time of entry into Ready; nothing rolls
+tick=1 hold cleared
+tick=1 pass result=after:30s
+tick=2 note the runner of Instance 0 dies and the kubelet restarts it; the pod drops out of readiness and leaves rotation, and restart policy None rebuilds nothing
+tick=2 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+0s
+tick=2 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note five seconds later the new run is Ready and the pod is back in rotation
+tick=3 apply clock.advance by=5s now=t+5s
+tick=3 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+5s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+5s
+tick=3 hold cleared
+tick=3 pass result=after:25s
+tick=4 note a canary step holds three Instances on v1 and moves the template to v2; Instance 3 is released, but Instance 0 has held Ready for 5 s of the 30 s window and counts as down, so the start on Instance 3 is denied by the unavailability budget and its pod stays in rotation
+tick=4 apply clock.advance by=5s now=t+10s
+tick=4 apply spec.partition partition=3 generation=1 now=t+10s
+tick=4 apply spec.revision image=registry.example.com/runtime:v2 generation=2 now=t+10s
+tick=4 hold gate=Budget target=svc-a-engine-c500c9bc reason=per-Component unavailability budget 1 exhausted (would become 2); Instance 0 not serving (pod svc-a-engine-0-default-0 restarted, with no record of when the Instance entered Ready, Ready again for less than the 30s window (25s left))
+tick=4 pass result=after:3s
+tick=5 note ten seconds on, Instance 0 has held Ready for 15 s; the split still waits
+tick=5 apply clock.advance by=10s now=t+20s
+tick=5 hold gate=Budget target=svc-a-engine-c500c9bc reason=per-Component unavailability budget 1 exhausted (would become 2); Instance 0 not serving (pod svc-a-engine-0-default-0 restarted, with no record of when the Instance entered Ready, Ready again for less than the 30s window (15s left))
+tick=5 pass result=after:3s
+tick=6 note twenty seconds on, Instance 0 has held Ready for 35 s, past the window; every Instance serves and the budget admits the split, whose source leaves the serving gate
+tick=6 apply clock.advance by=20s now=t+40s
+tick=6 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=6 row=3 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=nil op=op#1{type=Update step=Drain target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc strategy=RecreatePod started=t+40s lastProgressAt=t+40s deadline=t+30m40s} precondition=ok
+tick=6 event Normal RecreateUpdateStarted OMENative component=engine instance=3 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc, incarnation=2)
+tick=6 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the released source is out of rotation, so its rebuild may start
+tick=7 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+40s
+tick=7 row=3 write no-op precondition=no-change
+tick=7 pod delete name=svc-a-engine-3-default-0 grace=default
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the released source is gone and Instance 3 is rebuilt on v2
+tick=8 apply pod.deleted[source] pod=svc-a-engine-3-default-0 now=t+40s
+tick=8 row=3 write no-op precondition=no-change
+tick=8 pod create name=svc-a-engine-3-default-0 revision=c500c9bc incarnation=2 ordinal=0
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the rebuilt pod reports Ready and enters rotation; its promotion waits for the 30 s window like any new pod
+tick=9 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+40s
+tick=9 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+40s
+tick=9 row=3 write no-op precondition=no-change
+tick=9 pod status-patch name=svc-a-engine-3-default-0 serving=absent→True
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note thirty seconds later the rebuilt pod has held Ready for the window, so Instance 3 is Ready on v2 and the step's split is complete
+tick=10 apply clock.advance by=30s now=t+1m10s
+tick=10 row=3 write no-op precondition=no-change
+tick=10 row=3 write incarnation=2 phase=Ready runningRevision=svc-a-engine-c500c9bc readySince=t+1m10s op=nil precondition=ok
+tick=10 event Normal RecreateUpdateCompleted OMENative component=engine instance=3 recreate to revision svc-a-engine-c500c9bc complete
+tick=10 hold cleared
+tick=10 pass result=requeue

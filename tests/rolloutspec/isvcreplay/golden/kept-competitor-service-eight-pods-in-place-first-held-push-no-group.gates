@@ -1,0 +1,80 @@
+tick=1 now=t+0s
+tick=1 engine pods 13b31d83=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving]
+tick=1 engine replica current=13b31d83 update=13b31d83 replicas=2 ready=2 serving=2 updated=2
+tick=1 group phase=none run=unpinned
+tick=1 group-gate engine surge-start instance=0 pods-already-out=0 allow reason=""
+tick=1 group-gate engine surge-start instance=0 pods-already-out=1 allow reason=""
+tick=1 gate engine surge-start instance=0 pods-already-out=0 deny reason=""
+tick=1 group-gate engine surge-start instance=1 pods-already-out=0 allow reason=""
+tick=1 group-gate engine surge-start instance=1 pods-already-out=1 allow reason=""
+tick=1 gate engine surge-start instance=1 pods-already-out=0 deny reason=""
+tick=2 now=t+5s
+tick=2 engine pods 13b31d83=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving]
+tick=2 engine replica current=13b31d83 update=13b31d83 replicas=2 ready=2 serving=2 updated=2
+tick=2 group phase=none run=unpinned
+tick=2 group-gate engine surge-start instance=0 pods-already-out=0 allow reason=""
+tick=2 group-gate engine surge-start instance=0 pods-already-out=1 allow reason=""
+tick=2 gate engine surge-start instance=0 pods-already-out=0 deny reason=""
+tick=2 group-gate engine surge-start instance=1 pods-already-out=0 allow reason=""
+tick=2 group-gate engine surge-start instance=1 pods-already-out=1 allow reason=""
+tick=2 gate engine surge-start instance=1 pods-already-out=0 deny reason=""
+tick=3 now=t+10s
+tick=3 engine pods 13b31d83=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving]
+tick=3 engine replica current=13b31d83 update=dee93848 replicas=2 ready=2 serving=2 updated=0
+tick=3 group phase=none run=unpinned
+tick=3 group-gate engine surge-start instance=0 pods-already-out=0 allow reason=""
+tick=3 group-gate engine surge-start instance=0 pods-already-out=1 allow reason=""
+tick=3 gate engine surge-start instance=0 pods-already-out=0 allow reason=""
+tick=3 group-gate engine surge-start instance=1 pods-already-out=0 allow reason=""
+tick=3 group-gate engine surge-start instance=1 pods-already-out=1 allow reason=""
+tick=3 gate engine surge-start instance=1 pods-already-out=0 deny reason=""
+tick=4 now=t+15s
+tick=4 engine pods 13b31d83=[svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving] dee93848=[svc-a-engine-0-leader-0:notReady/notServing svc-a-engine-0-worker-0:notReady/notServing svc-a-engine-0-worker-1:notReady/notServing svc-a-engine-0-worker-2:notReady/notServing svc-a-engine-0-worker-3:notReady/notServing svc-a-engine-0-worker-4:notReady/notServing svc-a-engine-0-worker-5:notReady/notServing svc-a-engine-0-worker-6:notReady/notServing]
+tick=4 engine replica current=13b31d83 update=dee93848 replicas=2 ready=1 serving=1 updated=0
+tick=4 group phase=none run=unpinned
+tick=4 group-gate engine surge-start instance=0 pods-already-out=0 allow reason=""
+tick=4 group-gate engine surge-start instance=0 pods-already-out=1 allow reason=""
+tick=4 gate engine surge-start instance=0 pods-already-out=0 deny reason=""
+tick=4 group-gate engine surge-start instance=1 pods-already-out=0 allow reason=""
+tick=4 group-gate engine surge-start instance=1 pods-already-out=1 allow reason=""
+tick=4 gate engine surge-start instance=1 pods-already-out=0 deny reason=""
+tick=5 now=t+45s
+tick=5 engine pods 13b31d83=[svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving] dee93848=[svc-a-engine-0-leader-0:notReady/notServing svc-a-engine-0-worker-0:notReady/notServing svc-a-engine-0-worker-1:notReady/notServing svc-a-engine-0-worker-2:notReady/notServing svc-a-engine-0-worker-3:notReady/notServing svc-a-engine-0-worker-4:notReady/notServing svc-a-engine-0-worker-5:notReady/notServing svc-a-engine-0-worker-6:notReady/notServing]
+tick=5 engine replica current=13b31d83 update=dee93848 replicas=2 ready=1 serving=1 updated=0
+tick=5 group phase=none run=unpinned
+tick=5 group-gate engine surge-start instance=0 pods-already-out=0 allow reason=""
+tick=5 group-gate engine surge-start instance=0 pods-already-out=1 allow reason=""
+tick=5 gate engine surge-start instance=0 pods-already-out=0 deny reason=""
+tick=5 group-gate engine surge-start instance=1 pods-already-out=0 allow reason=""
+tick=5 group-gate engine surge-start instance=1 pods-already-out=1 allow reason=""
+tick=5 gate engine surge-start instance=1 pods-already-out=0 deny reason=""
+tick=6 now=t+1m15s
+tick=6 engine pods 13b31d83=[svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving] dee93848=[svc-a-engine-0-leader-0:notReady/notServing svc-a-engine-0-worker-0:notReady/notServing svc-a-engine-0-worker-1:notReady/notServing svc-a-engine-0-worker-2:notReady/notServing svc-a-engine-0-worker-3:notReady/notServing svc-a-engine-0-worker-4:notReady/notServing svc-a-engine-0-worker-5:notReady/notServing svc-a-engine-0-worker-6:notReady/notServing]
+tick=6 engine replica current=13b31d83 update=dee93848 replicas=2 ready=1 serving=1 updated=0
+tick=6 group phase=none run=unpinned
+tick=6 group-gate engine surge-start instance=0 pods-already-out=0 allow reason=""
+tick=6 group-gate engine surge-start instance=0 pods-already-out=1 allow reason=""
+tick=6 gate engine surge-start instance=0 pods-already-out=0 deny reason=""
+tick=6 group-gate engine surge-start instance=1 pods-already-out=0 allow reason=""
+tick=6 group-gate engine surge-start instance=1 pods-already-out=1 allow reason=""
+tick=6 gate engine surge-start instance=1 pods-already-out=0 deny reason=""
+tick=7 now=t+1m45s
+tick=7 engine pods 13b31d83=[svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving] dee93848=[svc-a-engine-0-leader-0:notReady/notServing svc-a-engine-0-worker-0:notReady/notServing svc-a-engine-0-worker-1:notReady/notServing svc-a-engine-0-worker-2:notReady/notServing svc-a-engine-0-worker-3:notReady/notServing svc-a-engine-0-worker-4:notReady/notServing svc-a-engine-0-worker-5:notReady/notServing svc-a-engine-0-worker-6:notReady/notServing]
+tick=7 engine replica current=13b31d83 update=dee93848 replicas=2 ready=1 serving=1 updated=0
+tick=7 group phase=none run=unpinned
+tick=7 group-gate engine surge-start instance=0 pods-already-out=0 allow reason=""
+tick=7 group-gate engine surge-start instance=0 pods-already-out=1 allow reason=""
+tick=7 gate engine surge-start instance=0 pods-already-out=0 deny reason=""
+tick=7 group-gate engine surge-start instance=1 pods-already-out=0 allow reason=""
+tick=7 group-gate engine surge-start instance=1 pods-already-out=1 allow reason=""
+tick=7 gate engine surge-start instance=1 pods-already-out=0 deny reason=""
+tick=8 now=t+2m5s
+tick=8 engine pods 13b31d83=[svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving] dee93848=[svc-a-engine-0-leader-0:notReady/notServing svc-a-engine-0-worker-0:notReady/notServing svc-a-engine-0-worker-1:notReady/notServing svc-a-engine-0-worker-2:notReady/notServing svc-a-engine-0-worker-3:notReady/notServing svc-a-engine-0-worker-4:notReady/notServing svc-a-engine-0-worker-5:notReady/notServing svc-a-engine-0-worker-6:notReady/notServing]
+tick=8 engine replica current=13b31d83 update=dee93848 replicas=2 ready=1 serving=1 updated=0
+tick=8 group phase=none run=unpinned
+tick=8 group-gate engine surge-start instance=0 pods-already-out=0 allow reason=""
+tick=8 group-gate engine surge-start instance=0 pods-already-out=1 allow reason=""
+tick=8 gate engine surge-start instance=0 pods-already-out=0 deny reason=""
+tick=8 group-gate engine surge-start instance=1 pods-already-out=0 allow reason=""
+tick=8 group-gate engine surge-start instance=1 pods-already-out=1 allow reason=""
+tick=8 gate engine surge-start instance=1 pods-already-out=0 deny reason=""

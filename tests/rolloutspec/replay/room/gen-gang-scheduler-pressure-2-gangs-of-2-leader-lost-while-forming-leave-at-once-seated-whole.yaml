@@ -1,0 +1,4 @@
+scenario: gen-gang-scheduler-pressure-2-gangs-of-2-leader-lost-while-forming-leave-at-once-seated-whole
+room:
+  places: 4
+  gang: whole

@@ -1,0 +1,99 @@
+# Two gangs roll to version 2. The operator asks the last one to leave node-2.
+# The rebuilt leader runs on node-4 and its worker runs on node-3.
+scenario: two-gangs-recreate-one-at-a-time-move-requested-at-the-last-old-gang
+intentional: The rollout puts the rebuilt pods off the requested node and completes the move at the same index.
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Update/Drain/spec.migrateRequest/before
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/boundary@T-drain-ready
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, node: node-0, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, node: node-1, ready: true, serving: true, routed: true}
+    - {index: 1, runner: leader, node: node-2, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, node: node-3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: both gangs serve version 1; nothing moves and nothing rolls
+  - tick: 2
+    note: "version 2 is pushed; the budget admits gang 0, whose leader leaves the serving gate ahead of the gang's rebuild, and holds the rest"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the leader of gang 0 leaves rotation, so both members are deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: both members of gang 0 are gone, so the gang is rebuilt on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: both rebuilt members of gang 0 are bound and report Ready, and the leader enters rotation, so gang 0 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-1}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: worker}}
+  - tick: 6
+    note: "the budget is free again, so the leader of gang 1 leaves the serving gate ahead of the gang's rebuild"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the operator asks gang 1 off node-2 as its leader leaves rotation: the request is declined without ownership while the gang is mid-rebuild, so the record stays Accepted; both members are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+      - spec.migrateRequest: {instance: 1, fromNode: node-2, reason: NodeDrain}
+  - tick: 8
+    note: both members of gang 1 are gone, so the gang is rebuilt on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 9
+    note: both rebuilt members of gang 1 are bound and report Ready, and the leader enters rotation, so gang 1 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-4}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-3}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: worker}}
+  - tick: 10
+    note: OME completes the move because the rebuilt leader runs on node-4
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: every instance serves version 2 and the move stays complete
+    events:
+      - clock.advance: 5s

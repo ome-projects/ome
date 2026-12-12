@@ -1,0 +1,95 @@
+scenario: eight-engines-canary-breach-gate-three-rolls-back
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Analysis/analysis.unavailable[noFreshSample]/before
+  - canary/Serving/Analysis/analysis.sample[passBaked]/before
+  - canary/Serving/Analysis/analysis.sample[failAtLimit]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[inFlight]/before
+  - run/Open/canary.rolledBack[settled]/before
+  - run/RejectedSticky/ctrl.resync/before
+intentional: >-
+  eight engines roll through a four-step canary (10, 30, 60 and 100 percent)
+  whose first three steps are gated on a metric read every 20 seconds with a
+  failure limit of one; the canary walks to step 2 and the unit's sample
+  breaches there, with no failing sample before it; the first failing sample
+  reaches the limit, so the gate itself records the rejection, the traffic
+  returns to version 1, which kept serving throughout, and once the version
+  2 pods are gone the unit reads RolledBack and the run closes RolledBack; a
+  breach on the stable revision never reaches this gate, whose query names
+  the canary revision alone, and this lane stages the gate's reading, not
+  the query
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "30%", traffic: 30, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "60%", traffic: 60, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines; the unit reads Stable with no run
+  - tick: 2
+    note: the engine template changes
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with the unit recorded at version 2; the record starts at step 0, which holds 7 Instances on version 1 and stages 1
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready on version 2; the split serves at 10 percent and the metric gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: thirty seconds on, the unit's sample passes at step 0; the step has no timed wait, so the record advances to step 1
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+  - tick: 6
+    note: the next pass projects step 1's partition, which stages 2 more Instances; the rebuild is still coming up
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: step 1's Instances are Ready on version 2; the split serves at 30 percent and the gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: thirty seconds on, the unit's sample passes at step 1; the step has no timed wait, so the record advances to step 2
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+  - tick: 9
+    note: the next pass projects step 2's partition, which stages 2 more Instances; the rebuild is still coming up
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: step 2's Instances are Ready on version 2; the split serves at 60 percent and the gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: thirty seconds into step 2's split the sample breaches the threshold; the failure limit is one, so the first failing sample records the rejection, the replica is pointed at the version 1 revision and the traffic returns to version 1
+    events:
+      - clock.advance: 30s
+      - analysis.sample[failAtLimit]: {component: engine, outcome: fail}
+  - tick: 12
+    note: a minute later the version 2 pods are gone; the pass projects partition 0 onto the replica and the revert's completion waits for the status to catch up with that write
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 13
+    note: the replica's status is fresh again; the revert is recorded complete and the unit reads RolledBack
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 14
+    note: the run layer reads the settled revert and closes the run RolledBack; the rejected revision is held out
+    events:
+      - ctrl.resync

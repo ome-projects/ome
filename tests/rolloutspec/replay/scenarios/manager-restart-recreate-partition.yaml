@@ -1,0 +1,66 @@
+# A partition of two holds two Instances on the old version while the third
+# rolls, and the manager restarts under the hold. The new manager reads the
+# partition from the spec and starts nothing until the partition is lowered.
+# The scenario names the Lease wait of 60s, a leader-election lease
+# duration; the driver invents no number.
+scenario: manager-restart-recreate-partition
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/ctrl.crash/before
+  - instance/Ready/spec.partition/before
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: "cold start materializes the three Instances on the starting revision"
+  - tick: 2
+    note: "every pod becomes Ready and enters rotation"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 3
+    note: "version 2 is pushed under a partition of two: Instances 0 and 1 are held on version 1 and only Instance 2 rolls"
+    events:
+      - spec.partition: {to: 2}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the old pod of Instance 2 leaves rotation, so it is deleted"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 5
+    note: "the old pod is gone, so the rebuild creates its pod at the next generation"
+    events:
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 6
+    note: "the rebuilt pod is Ready and enters rotation, so Instance 2 promotes onto version 2; the two held Instances stay on version 1"
+    events:
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 7
+    note: "the manager restarts under the partition; the new manager waits 60s for the Lease, reads the partition from the spec and starts nothing"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 8
+    note: "five minutes later nothing has moved under the partition"
+    events:
+      - clock.advance: 5m
+  - tick: 9
+    note: "the partition is lowered to zero, so the held Instances roll one at a time, Instance 0 first"
+    events:
+      - spec.partition: {to: 0}
+  - tick: 10
+    note: "a later pass carries the roll on"

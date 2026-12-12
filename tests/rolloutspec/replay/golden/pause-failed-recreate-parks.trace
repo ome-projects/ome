@@ -1,0 +1,56 @@
+tick=1 note the Create pass materializes the leader and its worker
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 2 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note both members report Ready and the leader enters rotation, so the Instance promotes as one
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-72a34684 readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (2 pod(s) serving)
+tick=2 pass result=none
+tick=3 note the pod template changes, so the roll drains the gang for a recreate
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=3 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-9af65970 reason=revision svc-a-engine-72a34684 -> svc-a-engine-9af65970 strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-72a34684 -> svc-a-engine-9af65970, incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=3 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the leader leaves rotation and the drained members are deleted, so the roll recreates them at the new revision
+tick=4 apply endpoint.rotationOut[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-leader-0 revision=9af65970 incarnation=2 ordinal=0
+tick=4 pod create name=svc-a-engine-0-worker-0 revision=9af65970 incarnation=2 ordinal=0
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the rebuilt gang never reports Ready and the deadline elapses, so the attempt is disposed; the operation is cleared and the row is Failed with no claim
+tick=5 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout} precondition=ok
+tick=5 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable); operation-specific recovery decides whether another attempt is safe
+tick=5 pass result=after:5s
+tick=6 note the operator pauses; the row claims nothing, so nothing is re-driven under the pause
+tick=6 apply spec.pauseTrue paused=true freeze=false generation=2 now=t+30m1s
+tick=6 pass result=none
+tick=7 note a further pass under pause starts nothing
+tick=7 pass result=none
+tick=8 note the unpause admits a fresh recreate at the same target, which no block denies because no retry ladder is configured; its drain deletes the pods of the failed attempt
+tick=8 apply spec.unpause paused=false freeze=false generation=3 now=t+30m1s
+tick=8 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-9af65970 reason=revision svc-a-engine-72a34684 -> svc-a-engine-9af65970 strategy=RecreatePod started=t+30m1s lastProgressAt=t+30m1s deadline=t+1h0m1s} lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout} precondition=ok
+tick=8 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-72a34684 -> svc-a-engine-9af65970, incarnation=3)
+tick=8 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=8 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=8 hold cleared
+tick=8 pass result=after:5s

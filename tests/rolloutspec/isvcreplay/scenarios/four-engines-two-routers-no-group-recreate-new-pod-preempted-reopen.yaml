@@ -1,0 +1,105 @@
+scenario: four-engines-two-routers-no-group-recreate-new-pod-preempted-reopen
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  four engines behind two routers with no rollout group serve version 1. The
+  operator pushes version 2 on the engine alone, and the engine rolls
+  drain-first one Instance at a time (RecreatePod, maxUnavailable 1). As the new
+  pod of Instance 0 is bound, the scheduler preempts it for a higher-priority
+  pod, and every node is closed to the service. The engine builds it again and
+  it finds no node. Intent: Instance 0 waits with reason Unschedulable, and the
+  engine takes no other Instance down while it waits: one engine Instance is out
+  and never two. Twenty seconds after the wait first shows, the nodes open again
+  and the pod that waited is placed. The roll goes on, every engine Instance
+  ends on version 2, the routers are not pushed and keep every pod, no run
+  opens, and every row ends Ready with nothing held.
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: four engines behind two routers serve version 1. No group is declared and no run is open."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The operator pushes version 2 on the engine alone. The routers are not pushed."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The pass reads the push with no group to coordinate it. No run opens."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The engine takes Instance 0 out of service, deletes its pod and builds the new one. As this first new pod is bound to its node, the scheduler preempts it for a higher-priority pod, and it is gone. From this moment every node is closed to the service's pods."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true}
+  - tick: 5
+    note: "The engine builds the new pod of Instance 0 again, and the scheduler finds no node for it. Instance 0 waits with reason Unschedulable, and the engine takes no other Instance down."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, waiting: Unschedulable}
+  - tick: 6
+    note: "Fifteen seconds on, the nodes are still closed and the wait stands with its reason. Three engines serve version 1 and the routers hold every pod."
+    events:
+      - clock.advance: 15s
+      - ctrl.resync
+  - tick: 7
+    note: "Twenty seconds after the wait first showed, the nodes open again. The new pod of engine Instance 0 is placed and reports Ready on version 2, so Instance 0 serves again."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 8
+    note: "The engine takes Instance 1 out of service, deletes its pod and builds the new one."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 9
+    note: "The new pod of engine Instance 1 is Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 10
+    note: "The engine takes Instance 2 out of service, deletes its pod and builds the new one."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 11
+    note: "The new pod of engine Instance 2 is Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 12
+    note: "The engine takes Instance 3 out of service, deletes its pod and builds the new one."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 13
+    note: "The new pod of engine Instance 3 is Ready on version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 14
+    note: "The engine has every Instance on version 2 and promotes it, with no group to read it."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 15
+    note: "A resync on the settled service changes nothing. The routers still hold the pods they started with."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

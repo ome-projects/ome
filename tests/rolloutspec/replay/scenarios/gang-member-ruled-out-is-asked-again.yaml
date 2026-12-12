@@ -1,0 +1,50 @@
+# The same gang, but the scheduler has ruled the worker out: the pod
+# carries PodScheduled=False with reason Unschedulable, the hold pass
+# records the Unschedulable hold and pauses the deadline clock. The ruling may be
+# the last word of a queue that has since lost the pod, and nothing on the
+# pod tells the two apart, so past the wait, measured from the ruling, the
+# worker is written as well; the hold stays on the row and the scheduler's
+# queue leaves a pod it still holds where it is. With no placement grace
+# set the hold lasts, and the writes stop at the cap.
+scenario: gang-member-ruled-out-is-asked-again
+cells:
+  - instance/Create/CreatePods/pod.unschedulable[source]/before
+  - instance/Create/CreatePods/pod.scheduled[source]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    schedulingRetry: {after: 2m, maxAttempts: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup and both members are created
+  - tick: 2
+    note: the leader is bound and the scheduler rules the worker out, which records the Unschedulable hold
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker}}
+  - tick: 3
+    note: inside the wait from the ruling the worker is left alone and the hold stands
+    events:
+      - clock.advance: 1m
+  - tick: 4
+    note: past the wait the worker is written once; the hold stays on the row and nothing is failed
+    events:
+      - clock.advance: 1m10s
+  - tick: 5
+    note: past twice the wait the worker is written a second time, the cap
+    events:
+      - clock.advance: 2m
+  - tick: 6
+    note: the cap is reached and the hold lasts with no placement grace set
+    events:
+      - clock.advance: 5m

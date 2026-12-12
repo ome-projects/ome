@@ -1,0 +1,104 @@
+# A surge whose replacement serves while the source drains. A pause comes and
+# goes, a move is requested against the draining source and waits for the roll
+# with the record and one event naming the roll it waits for, the source's gate
+# is observed off again, five operator-configuration edits land, and the
+# replacement runs without readiness past the grace before it recovers; none of
+# it moves the row, and the source is deleted and the attempt promoted once the
+# source has left rotation.
+scenario: surgedrain-edits-requests-and-config
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Update/SurgeDrain/spec.pauseTrue/before
+  - instance/Update/SurgeDrain/spec.migrateRequest/before
+  - instance/Update/SurgeDrain/pod.servingOff[source]/before
+  - instance/Update/SurgeDrain/config.changed[updateRetry]/before
+  - instance/Update/SurgeDrain/config.changed[forceDelete]/before
+  - instance/Update/SurgeDrain/config.changed[teardownDeadline]/before
+  - instance/Update/SurgeDrain/config.changed[scaleDownInterval]/before
+  - instance/Update/SurgeDrain/config.changed[autoMigrateBudget]/before
+  - instance/Update/SurgeDrain/pod.runningNotReady[target]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the source is bound to node-0, becomes Ready and enters rotation
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, ordinal: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: the pod template changes, so the rollout surges a replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement is serving and in rotation, so the step advances and the source leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: the operator pauses the rollout; the drain is held where it is
+    events:
+      - spec.pauseTrue: {}
+  - tick: 6
+    note: the pause is cleared and the drain waits on the source leaving rotation as before
+    events:
+      - spec.unpause: {}
+  - tick: 7
+    note: the operator asks the Instance off node-0; a row with an update in flight is not steady, so the request is recorded Accepted, and because the roll's surge is in flight the record and one MigrationDeferred event say the move waits for the roll's surge replacement to be released
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 8
+    note: the source's serving gate is observed off again, which the drain already wrote
+    events:
+      - pod.servingOff[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 9
+    note: the retry schedule is re-tuned; the attempt reads it only when it fails
+    events:
+      - config.changed[updateRetry]: {config: {updateRetry: {maxAttempts: 3, initialDelay: 5m, maxDelay: 10m, multiplier: 2}}}
+  - tick: 10
+    note: force delete is switched on; no pod of the attempt is Terminating
+    events:
+      - config.changed[forceDelete]: {config: {forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}}}
+  - tick: 11
+    note: the teardown deadline is re-tuned, which no update attempt reads
+    events:
+      - config.changed[teardownDeadline]: {config: {teardownDeadline: 10m}}
+  - tick: 12
+    note: the scale-down cadence is re-tuned, which no update attempt reads
+    events:
+      - config.changed[scaleDownInterval]: {config: {scaleDownRequeueInterval: 1m}}
+  - tick: 13
+    note: the relocation budget is re-tuned, which only a deadline decision reads
+    events:
+      - config.changed[autoMigrateBudget]: {config: {autoMigrateBudget: 2}}
+  - tick: 14
+    note: the replacement runs without readiness past the grace while the source still holds its endpoint; a running pod is not a terminal waiting reason, so the deadline stays the backstop
+    events:
+      - pod.runningNotReady[target]: {pod: {index: 0, ordinal: 1}, slack: 1s}
+  - tick: 15
+    note: the replacement reports Ready again
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 16
+    note: the source leaves rotation, so the drain deletes it
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 17
+    note: the source is gone, so the attempt promotes onto the replacement
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}

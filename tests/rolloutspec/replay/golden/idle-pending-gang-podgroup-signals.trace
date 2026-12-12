@@ -1,0 +1,39 @@
+tick=1 note the Pending gang sits with both members present and not yet Ready, so the Create pass creates nothing and the PodGroup pass writes its group
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 pass result=after:5s
+tick=2 note the gang's PodGroup is deleted outright; the PodGroup pass writes it again for the planned gang and the row is untouched
+tick=2 apply gang.podGroup[Deleted] podGroup=svc-a-engine-0 state=Deleted now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 podgroup create name=svc-a-engine-0
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the scheduler writes the PodGroup Failed; the PodGroup pass deletes it so the gang can be admitted again and says so once, and the row is not failed for it
+tick=3 apply gang.podGroup[PhaseFailed] podGroup=svc-a-engine-0 state=PhaseFailed now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 podgroup delete name=svc-a-engine-0 grace=default
+tick=3 row=0 write incarnation=1 phase=Pending runningRevision=svc-a-engine-f21a855c readySince=nil op=nil announced=[PodGroupReset@#1] precondition=ok
+tick=3 event Warning PodGroupReset OMENative component=engine: deleting PodGroup svc-a-engine-0 so the gang can be admitted again (PodGroup svc-a-engine-0 reported phase Failed: 2 of 2 members failed)
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the next pass writes the group again
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 podgroup create name=svc-a-engine-0
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the gang's PodGroup is deleted behind a finalizer; the row holds no operation to carry the wait, so nothing is written
+tick=5 apply gang.podGroup[Terminating] podGroup=svc-a-engine-0 state=Terminating now=t+0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the PodGroup's controller reference is rewritten to another owner; the row holds no attempt for the gang ownership check to end, so nothing is written
+tick=6 apply gang.podGroup[OwnershipConflict] podGroup=svc-a-engine-0 state=OwnershipConflict now=t+0s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note a tick with nothing changed re-reads the gang as it is
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 hold cleared
+tick=7 pass result=after:5s

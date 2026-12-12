@@ -1,0 +1,88 @@
+# Under a surge roll, the manager restarts while the first Instance's new
+# pod exists and is not yet Ready. The new manager reads the operation back
+# from status and creates no second pod; the roll finishes from there. The
+# scenario names the Lease wait of 60s, a leader-election lease duration;
+# the driver invents no number.
+scenario: manager-restart-surge-settling
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Update/Surge/ctrl.crash/before
+initial:
+  spec:
+    replicas: 3
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: "cold start materializes the three Instances on the starting revision"
+  - tick: 2
+    note: "every pod becomes Ready and enters rotation"
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 1, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 2, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 3
+    note: "version 2 is pushed; Instance 0 surges a replacement and Instances 1 and 2 wait on the surge budget of one"
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the manager restarts while the replacement of Instance 0 exists and is not yet Ready; the new manager waits 60s for the Lease, reads the operation back from status and creates no second pod"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 5
+    note: "the replacement of Instance 0 serves and enters rotation beside its source; the step advances and the source leaves the serving gate"
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 6
+    note: "the source of Instance 0 leaves rotation, so its drain has converged and it is deleted"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 7
+    note: "the source of Instance 0 is gone, so the Instance promotes onto its replacement"
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 8
+    note: "the surge budget is free again, so Instance 1 surges its replacement"
+  - tick: 9
+    note: "the replacement of Instance 1 serves and enters rotation beside its source; the step advances and the source leaves the serving gate"
+    events:
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 10
+    note: "the source of Instance 1 leaves rotation, so its drain has converged and it is deleted"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 11
+    note: "the source of Instance 1 is gone, so the Instance promotes onto its replacement"
+    events:
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 12
+    note: "the surge budget is free again, so Instance 2 surges its replacement"
+  - tick: 13
+    note: "the replacement of the last Instance serves and enters rotation beside its source; the step advances and the source leaves the serving gate"
+    events:
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 14
+    note: "the source of the last Instance leaves rotation, so its drain has converged and it is deleted"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 15
+    note: "the source of the last Instance is gone, so the Instance promotes onto its replacement; every Instance runs version 2"
+    events:
+      - pod.deleted[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 16
+    note: "a later pass finds nothing to do"

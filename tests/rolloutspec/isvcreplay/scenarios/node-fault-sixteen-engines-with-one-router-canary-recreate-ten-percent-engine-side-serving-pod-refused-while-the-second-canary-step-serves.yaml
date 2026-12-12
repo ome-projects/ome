@@ -1,0 +1,112 @@
+scenario: node-fault-sixteen-engines-with-one-router-canary-recreate-ten-percent-engine-side-serving-pod-refused-while-the-second-canary-step-serves
+cells:
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Serving/Timed/pod.stableGone[some]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  a reference shape seen whole: 16 engine Instances drain-first at
+  maxUnavailable 10%, 1 routers that keep their template; the pushed sides
+  roll under one 4-step timed canary (10%, 30%, 60%, 100%) with a 20 second
+  wait at each step; the node under a serving engine pod of the running
+  version refuses it and the pod is gone while the second step of the canary
+  serves its split; the canary keeps its steps through the loss and every
+  Instance of both sides ends on version 2 serving, the run closed Completed;
+  no side falls below its serving minimum beyond the Instance the loss took
+  and no side runs more pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 16, image: registry.example.com/runtime:v1}
+      router: {replicas: 1, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; 16 engine, 1 router pods serve version 1 and the unit reads Stable with no run
+  - tick: 2
+    note: version 2 is pushed on the engine template
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with the engine recorded at version 2; the canary starts at step 0, which holds 14 of 16 Instances of the first member on the stable revision
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the step's Instances are Ready on the engine; the 10 percent split serves and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the pause elapsed; the record advances to the next step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the next step's partition is projected; the pass waits for the replicas to publish it
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the step's Instances are Ready on the engine; the 30 percent split serves and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: "the node under the version 1 pod of engine Instance 10, one of the Instances the step holds on the stable revision, refuses it: the kubelet reports it Failed and the controller deletes it; the step keeps its split and the held Instance rolls with the rest when the final step releases it"
+    events:
+      - pod.stableGone: {component: engine, index: 10, gone: true}
+  - tick: 9
+    note: the pause elapsed; the record advances to the next step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 10
+    note: the next step's partition is projected; the pass waits for the replicas to publish it
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the step's Instances are Ready on the engine; the 60 percent split serves and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 12
+    note: the pause elapsed; the record advances to the next step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 13
+    note: the next step's partition is projected; the pass waits for the replicas to publish it
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the step's Instances are Ready on the engine; the 100 percent split serves and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 15
+    note: the window elapsed with the capacity standing; the held Instances are released and partition 0 projected
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: the released Instances rolled; every Instance of the engine stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 17
+    note: the replicas promote their current revision; every member serves on its target alone and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 18
+    note: the run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+  - tick: 19
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -1,0 +1,100 @@
+scenario: ten-gangs-recreate-whole-scaled-up-to-eleven-a-node-lost-while-settling
+cells:
+  - instance/Ready/spec.replicasUp/before
+  - instance/Ready/pod.nodeLost[UnreachableTaint]/before
+intentional: >-
+  a reference shape: 10 gangs of a leader and one worker, drain-first at
+  maxUnavailable 100%; the Component is scaled from 10 to 11 at steady state;
+  the new Instance comes up whole on the running revision and the others keep
+  their pods; restart policy RecreateInstanceOnPodRestart; the kubelet of the
+  node under one pod is stopped while the change is in flight and started
+  again once the loss has held for the settle window; the surge ceiling and
+  the serving minimum hold through the whole walk
+initial:
+  spec:
+    replicas: 10
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "100%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-w0}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-w0}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-w0}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3-w0}
+    - {index: 4, runner: leader, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 4, runner: worker, ready: true, serving: true, node: node-4-w0}
+    - {index: 5, runner: leader, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 5, runner: worker, ready: true, serving: true, node: node-5-w0}
+    - {index: 6, runner: leader, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 6, runner: worker, ready: true, serving: true, node: node-6-w0}
+    - {index: 7, runner: leader, ready: true, serving: true, routed: true, node: node-7}
+    - {index: 7, runner: worker, ready: true, serving: true, node: node-7-w0}
+    - {index: 8, runner: leader, ready: true, serving: true, routed: true, node: node-8}
+    - {index: 8, runner: worker, ready: true, serving: true, node: node-8-w0}
+    - {index: 9, runner: leader, ready: true, serving: true, routed: true, node: node-9}
+    - {index: 9, runner: worker, ready: true, serving: true, node: node-9-w0}
+timeline:
+  - tick: 1
+    note: 10 gangs serve version 1; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: the operator scales the Component from 10 to 11 at steady state; the engine creates pods for gang 10
+    events:
+      - clock.advance: 5s
+      - spec.replicasUp: {to: 11}
+  - tick: 3
+    note: "the kubelet of the node under the pod of gang 9 stops: the node is tainted unreachable, the pod leaves Ready and the endpoints, and the gang serves nothing until the node is back"
+    events:
+      - clock.advance: 5s
+      - pod.nodeLost[UnreachableTaint]: {pod: {index: 9, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 9, runner: leader}}
+  - tick: 4
+    note: the pods of gang 10 report Ready and enter rotation; the engine marks gang 10 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 10, runner: leader}, message: node-10}
+      - pod.ready[source]: {pod: {index: 10, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 10, runner: leader}}
+      - pod.scheduled[source]: {pod: {index: 10, runner: worker}, message: node-10}
+      - pod.ready[source]: {pod: {index: 10, runner: worker}}
+  - tick: 5
+    note: the kubelet is started again once the loss has held for the settle window; the pod of gang 9 reports Ready and re-enters rotation
+    events:
+      - clock.advance: 30s
+      - pod.ready[source]: {pod: {index: 9, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 9, runner: leader}}
+  - tick: 6
+    note: a quiet pass; 11 gangs serve version 1 and nothing is held
+    events:
+      - clock.advance: 5s

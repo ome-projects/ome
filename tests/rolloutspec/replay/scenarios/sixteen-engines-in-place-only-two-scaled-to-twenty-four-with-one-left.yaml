@@ -1,0 +1,313 @@
+scenario: sixteen-engines-in-place-only-two-scaled-to-twenty-four-with-one-left
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+  - instance/Empty/spec.replicasUp/boundary@T-empty-create
+intentional: >-
+  Sixteen single-pod Instances serve version 1 under InPlaceOnly with maxSurge
+  0 and maxUnavailable 2. Version 2 is pushed. The engine patches the image of
+  two pods at a time where they stand: it takes the pod out of rotation,
+  patches it, and lets it serve again once it reports Ready. In the last pair
+  the pod of Instance 15 reports Ready five seconds after its neighbour's. So
+  for five seconds Instance 15 is the one Instance still off version 2. One
+  second into that time, the operator raises the Instance count from sixteen
+  to twenty-four. The engine creates Instances 16 to 23 at once, on version 2,
+  and the roll goes on beside them. The walk ends with twenty-four Instances
+  on version 2 and no operation open. No more than 24 Instances' worth of pods
+  live at once, and at least fourteen Instances serve throughout. No Instance
+  starts toward version 2 twice. The clock is the walk's own choice, not a
+  cluster's. A pod is placed 5 s after it is created, its containers are ready
+  10 s after it, and it reports Ready 15 s after it. A deleted pod is gone 5 s
+  later.
+initial:
+  spec:
+    replicas: 16
+    strategy: InPlaceOnly
+    maxSurge: "0"
+    maxUnavailable: "2"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 4, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 5, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 6, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-7}
+    - {index: 8, ready: true, serving: true, routed: true, node: node-8}
+    - {index: 9, ready: true, serving: true, routed: true, node: node-9}
+    - {index: 10, ready: true, serving: true, routed: true, node: node-10}
+    - {index: 11, ready: true, serving: true, routed: true, node: node-11}
+    - {index: 12, ready: true, serving: true, routed: true, node: node-12}
+    - {index: 13, ready: true, serving: true, routed: true, node: node-13}
+    - {index: 14, ready: true, serving: true, routed: true, node: node-14}
+    - {index: 15, ready: true, serving: true, routed: true, node: node-15}
+timeline:
+  - tick: 1
+    note: "Sixteen single-pod Instances serve version 1, and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Version 2 is pushed. The engine starts to move Instances 0 and 1 to version 2. The engine takes the pods of Instances 0 and 1 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The pods of Instances 0 and 1 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 4
+    note: "The engine patches the image of the pods of Instances 0 and 1 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "The pods of Instances 0 and 1 report Ready on version 2. The engine lets the pods of Instances 0 and 1 serve again. The engine marks Instances 0 and 1 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 6
+    note: "The pods of Instances 0 and 1 are back in rotation. The engine starts to move Instances 2 and 3 to version 2. The engine takes the pods of Instances 2 and 3 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 7
+    note: "The pods of Instances 2 and 3 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 8
+    note: "The engine patches the image of the pods of Instances 2 and 3 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "The pods of Instances 2 and 3 report Ready on version 2. The engine lets the pods of Instances 2 and 3 serve again. The engine marks Instances 2 and 3 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - pod.ready[source]: {pod: {index: 3}}
+  - tick: 10
+    note: "The pods of Instances 2 and 3 are back in rotation. The engine starts to move Instances 4 and 5 to version 2. The engine takes the pods of Instances 4 and 5 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 11
+    note: "The pods of Instances 4 and 5 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 12
+    note: "The engine patches the image of the pods of Instances 4 and 5 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: "The pods of Instances 4 and 5 report Ready on version 2. The engine lets the pods of Instances 4 and 5 serve again. The engine marks Instances 4 and 5 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+  - tick: 14
+    note: "The pods of Instances 4 and 5 are back in rotation. The engine starts to move Instances 6 and 7 to version 2. The engine takes the pods of Instances 6 and 7 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 15
+    note: "The pods of Instances 6 and 7 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 16
+    note: "The engine patches the image of the pods of Instances 6 and 7 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: "The pods of Instances 6 and 7 report Ready on version 2. The engine lets the pods of Instances 6 and 7 serve again. The engine marks Instances 6 and 7 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+      - pod.ready[source]: {pod: {index: 7}}
+  - tick: 18
+    note: "The pods of Instances 6 and 7 are back in rotation. The engine starts to move Instances 8 and 9 to version 2. The engine takes the pods of Instances 8 and 9 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+  - tick: 19
+    note: "The pods of Instances 8 and 9 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 8}}
+      - endpoint.rotationOut[source]: {pod: {index: 9}}
+  - tick: 20
+    note: "The engine patches the image of the pods of Instances 8 and 9 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: "The pods of Instances 8 and 9 report Ready on version 2. The engine lets the pods of Instances 8 and 9 serve again. The engine marks Instances 8 and 9 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 8}}
+      - pod.ready[source]: {pod: {index: 9}}
+  - tick: 22
+    note: "The pods of Instances 8 and 9 are back in rotation. The engine starts to move Instances 10 and 11 to version 2. The engine takes the pods of Instances 10 and 11 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+  - tick: 23
+    note: "The pods of Instances 10 and 11 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 10}}
+      - endpoint.rotationOut[source]: {pod: {index: 11}}
+  - tick: 24
+    note: "The engine patches the image of the pods of Instances 10 and 11 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: "The pods of Instances 10 and 11 report Ready on version 2. The engine lets the pods of Instances 10 and 11 serve again. The engine marks Instances 10 and 11 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 10}}
+      - pod.ready[source]: {pod: {index: 11}}
+  - tick: 26
+    note: "The pods of Instances 10 and 11 are back in rotation. The engine starts to move Instances 12 and 13 to version 2. The engine takes the pods of Instances 12 and 13 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+      - endpoint.rotationIn[source]: {pod: {index: 11}}
+  - tick: 27
+    note: "The pods of Instances 12 and 13 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 12}}
+      - endpoint.rotationOut[source]: {pod: {index: 13}}
+  - tick: 28
+    note: "The engine patches the image of the pods of Instances 12 and 13 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 29
+    note: "The pods of Instances 12 and 13 report Ready on version 2. The engine lets the pods of Instances 12 and 13 serve again. The engine marks Instances 12 and 13 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 12}}
+      - pod.ready[source]: {pod: {index: 13}}
+  - tick: 30
+    note: "The pods of Instances 12 and 13 are back in rotation. The engine starts to move Instances 14 and 15 to version 2. The engine takes the pods of Instances 14 and 15 out of the serving gate. It records the event InPlaceUpdateStarted."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 12}}
+      - endpoint.rotationIn[source]: {pod: {index: 13}}
+  - tick: 31
+    note: "The pods of Instances 14 and 15 leave rotation."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 14}}
+      - endpoint.rotationOut[source]: {pod: {index: 15}}
+  - tick: 32
+    note: "The engine patches the image of the pods of Instances 14 and 15 to version 2 in place."
+    events:
+      - clock.advance: 5s
+  - tick: 33
+    note: "The pod of Instance 14 reports Ready on version 2. The engine lets the pod of Instance 14 serve again. The engine marks Instance 14 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 14}}
+  - tick: 34
+    note: "One second later, with Instance 15 still off version 2, the operator raises the Instance count from sixteen to twenty-four. The engine opens Instances 16 to 23. The engine creates the new pods of Instances 16 to 23 on version 2. It records the event InstanceCreated."
+    events:
+      - clock.advance: 1s
+      - spec.replicasUp: {to: 24}
+  - tick: 35
+    note: "The pod of Instance 15 reports Ready on version 2. The pod of Instance 14 is back in rotation. The engine lets the pod of Instance 15 serve again. The engine marks Instance 15 Ready on version 2. It records the event InPlaceUpdateCompleted."
+    events:
+      - clock.advance: 4s
+      - pod.ready[source]: {pod: {index: 15}}
+      - endpoint.rotationIn[source]: {pod: {index: 14}}
+  - tick: 36
+    note: "The scheduler places the new pods of Instances 16 to 23. The pod of Instance 15 is back in rotation."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 16}, message: node-16}
+      - pod.scheduled[source]: {pod: {index: 17}, message: node-17}
+      - pod.scheduled[source]: {pod: {index: 18}, message: node-18}
+      - pod.scheduled[source]: {pod: {index: 19}, message: node-19}
+      - pod.scheduled[source]: {pod: {index: 20}, message: node-20}
+      - pod.scheduled[source]: {pod: {index: 21}, message: node-21}
+      - pod.scheduled[source]: {pod: {index: 22}, message: node-22}
+      - pod.scheduled[source]: {pod: {index: 23}, message: node-23}
+      - endpoint.rotationIn[source]: {pod: {index: 15}}
+  - tick: 37
+    note: "The containers of the new pods of Instances 16 to 23 are ready. The engine opens the serving gate of the new pods of Instances 16 to 23."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 16}}
+      - pod.containersReady[source]: {pod: {index: 17}}
+      - pod.containersReady[source]: {pod: {index: 18}}
+      - pod.containersReady[source]: {pod: {index: 19}}
+      - pod.containersReady[source]: {pod: {index: 20}}
+      - pod.containersReady[source]: {pod: {index: 21}}
+      - pod.containersReady[source]: {pod: {index: 22}}
+      - pod.containersReady[source]: {pod: {index: 23}}
+  - tick: 38
+    note: "The new pods of Instances 16 to 23 report Ready and enter rotation. The engine marks Instances 16 to 23 Ready on version 2. It records the event InstanceReady."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 16}}
+      - endpoint.rotationIn[source]: {pod: {index: 16}}
+      - pod.ready[source]: {pod: {index: 17}}
+      - endpoint.rotationIn[source]: {pod: {index: 17}}
+      - pod.ready[source]: {pod: {index: 18}}
+      - endpoint.rotationIn[source]: {pod: {index: 18}}
+      - pod.ready[source]: {pod: {index: 19}}
+      - endpoint.rotationIn[source]: {pod: {index: 19}}
+      - pod.ready[source]: {pod: {index: 20}}
+      - endpoint.rotationIn[source]: {pod: {index: 20}}
+      - pod.ready[source]: {pod: {index: 21}}
+      - endpoint.rotationIn[source]: {pod: {index: 21}}
+      - pod.ready[source]: {pod: {index: 22}}
+      - endpoint.rotationIn[source]: {pod: {index: 22}}
+      - pod.ready[source]: {pod: {index: 23}}
+      - endpoint.rotationIn[source]: {pod: {index: 23}}
+  - tick: 39
+    note: "Nothing changes."
+    events:
+      - clock.advance: 5s
+  - tick: 40
+    note: "A last pass changes nothing: twenty-four Instances serve version 2 and no operation is open."
+    events:
+      - clock.advance: 5s

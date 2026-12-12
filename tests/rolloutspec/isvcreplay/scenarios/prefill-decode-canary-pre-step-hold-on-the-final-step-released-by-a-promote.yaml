@@ -1,0 +1,129 @@
+scenario: prefill-decode-canary-pre-step-hold-on-the-final-step-released-by-a-promote
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/pass.resync/before
+  - canary/Serving/Manual/plan.drift/before
+  - canary/Serving/Manual/plan.repin[raise]/before
+  - canary/PreHold/pass.resync/before
+  - canary/PreHold/capacity.reached[primary]/before
+  - canary/PreHold/capacity.reached[secondary]/before
+  - canary/PreHold/verb.promote[match]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  four engines and four decoders under a three-step manual canary: the
+  second step serves at 50 percent when the inline step list is shortened
+  to two steps and the run takes the new step list, clamping the record onto its last step,
+  whose 100 percent exceeds the weight on record, so the pre-step hold is
+  set while the final step's capacity converges; the operator's promote
+  releases the hold straight into the drain, 100 percent is written on both
+  members and the window opens, the held Instances are released once it
+  elapses, they roll and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {}}
+            - {capacity: "50%", traffic: 50, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of four engines and four decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds three Instances of each member on version 1 and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the engine's staged Instance is Ready on version 2 first; the decoder's is still coming up
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the decoder's staged Instance is Ready; the split serves at 10 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 6
+    note: the operator promotes; the record advances to the second step, which stages two Instances per member
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 7
+    note: the second step's partition is projected on both members and one more Instance of each starts rolling
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: the engine's two canary Instances are Ready; the decoder's second is still coming up
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 9
+    note: the decoder's two canary Instances are Ready; the split serves at 50 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 10
+    note: the inline step list is shortened to two steps; the kept plan continues and drift is reported
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine, decoder]
+              canary:
+                scaleDownDelaySeconds: 600
+                steps:
+                  - {capacity: "25%", traffic: 10, pause: {}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 11
+    note: the run takes the new step list; the record clamps onto its last step, whose 100 percent exceeds the recorded 50, so the pre-step hold is set and the split stays at 50 percent while the final step's capacity converges
+    events:
+      - clock.advance: 1m
+      - plan.repin[raise]
+  - tick: 12
+    note: the final step's partition is projected on both members; one more Instance of each starts rolling and one stays held on version 1
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the engine's three canary Instances are Ready; the decoder's third is still coming up and the hold stands
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 14
+    note: the decoder's three canary Instances are Ready; the final step's capacity stands on both members and the hold waits for a promote with the split still at 50 percent
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 15
+    note: the operator promotes with the canary revision's hash; the hold is released straight into the drain, 100 percent is written on both members and the window opens
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 16
+    note: the window elapsed with the capacity standing; the held Instances are released and partition 0 projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 17
+    note: the released Instances rolled; every Instance of both members stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 18
+    note: both replicas promote their current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 19
+    note: the run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

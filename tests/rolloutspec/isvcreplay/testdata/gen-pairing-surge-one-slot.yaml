@@ -1,0 +1,41 @@
+scenario: gen-pairing-second-prefill-start-held
+cells:
+  - revision/Settled/replica.targetBumped[spec]/before
+initial:
+  service:
+    components:
+      engine:
+        replicas: 6
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 3, maxUnavailable: 0}}
+      decoder:
+        replicas: 2
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+    groups: [{components: [engine, decoder], rollingUpdate: {maxSurge: 1}}]
+    pairingProtocol: pair-v1
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: Six prefill pods and two decode pods serve the original protocol.
+  - tick: 2
+    note: The operator removes the pairing protocol.
+    events:
+      - clock.advance: 5s
+      - spec.pairingProtocol: {protocol: null}
+  - tick: 3
+    note: Both replicas publish the new target.
+    events: [{clock.advance: 5s}]
+  - tick: 4
+    note: The first prefill replacement starts.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: The first replacement still occupies the group's one prefill slot.
+    events: [{clock.advance: 5s}]
+  - tick: 6
+    note: The walk attempts a second prefill start while the first replacement is still starting.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}

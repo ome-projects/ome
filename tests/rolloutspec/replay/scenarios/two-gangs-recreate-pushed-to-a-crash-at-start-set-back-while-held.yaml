@@ -1,0 +1,102 @@
+scenario: two-gangs-recreate-pushed-to-a-crash-at-start-set-back-while-held
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/pod.waiting[CrashLoopBackOff]/before
+  - instance/Update/Drain/pod.containerRestart/before
+  - instance/Update/Drain/timer.stuckPodGrace/before
+  - instance/Failed/Parked/spec.revision/before
+intentional: >-
+  two gangs of a leader and one worker under RecreatePod, maxSurge 0,
+  maxUnavailable 1: version 2 is pushed and carries a runner that dies at
+  every start into the push's first gang's leader; the old gang drains and is
+  rebuilt whole; the push's first gang's leader shows the break and never
+  turns Ready; the pod waits past the grace a waiting pod gets to come up, so
+  the attempt ends and the row is written Failed with the reason, and a retry
+  record sets the time of the next attempt; version 1 is set back on the pass
+  after the status first says why the roll is held; the broken pod of version
+  2 is removed and nothing of version 2 is created again; every Instance ends
+  Ready and serving on version 1 with no pod of version 2 left, the live pods
+  never exceed the ceiling, and nothing is held or left mid-operation
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "both gangs serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed and carries the break into its first pod"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the leader of gang 0 leaves rotation"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "the members of gang 0 on version 1 are gone"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: "the push's first pod shows the break: a runner that dies at every start"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+  - tick: 6
+    note: "the pod has held its waiting reason past the grace a waiting pod gets to come up, so the attempt ends and the row is written Failed with the reason"
+    events:
+      - clock.advance: 5s
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 7
+    note: "version 1 is set back on the pass after the status first says why the roll is held"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 8
+    note: "the members of gang 0 on version 2 are gone"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 9
+    note: "gang 0 comes back on version 1: both members report Ready and its leader enters rotation"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 10
+    note: "a quiet pass; nothing is left to drive"
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,152 @@
+tick=1 now=t+0s
+tick=1 engine current=f332566b update=f332566b generation=1 observedGeneration=1 parentGeneration=1 ready=True(AllInstancesReady,t+0s) rows=Ready@f332566b:2 partition=0
+tick=1 decoder current=f332566b update=f332566b generation=1 observedGeneration=1 parentGeneration=1 ready=True(AllInstancesReady,t+0s) rows=Ready@f332566b:2 partition=0
+tick=1 router current=0fe9d3c2 update=0fe9d3c2 generation=1 observedGeneration=1 parentGeneration=1 ready=True(AllInstancesReady,t+0s) rows=Ready@0fe9d3c2:2 partition=0
+tick=1 group phase=Idle composite=Idle current=nil previous=nil run=none
+tick=1 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate router recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 now=t+5s
+tick=2 engine current=f332566b update=46e64ada generation=2 observedGeneration=1 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=2 decoder current=f332566b update=46e64ada generation=2 observedGeneration=1 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=2 router current=0fe9d3c2 update=e0d68213 generation=2 observedGeneration=1 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@0fe9d3c2:2 partition=0
+tick=2 group phase=Surging composite=router.Surging current=router previous=nil run=none
+tick=2 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate router recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=3 now=t+10s
+tick=3 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=3 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=3 router current=0fe9d3c2 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@0fe9d3c2:2 partition=0
+tick=3 group phase=Surging composite=router.Surging current=router previous=nil run=active
+tick=3 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on router"
+tick=3 gate decoder recreate-start deny gate=Sequential reason="Sequential waiting on router"
+tick=3 gate router recreate-start allow reason=""
+tick=4 now=t+15s
+tick=4 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=4 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=4 router current=0fe9d3c2 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@0fe9d3c2:1,Updating@0fe9d3c2:1 partition=0
+tick=4 group phase=Surging composite=router.Surging current=router previous=nil run=active
+tick=4 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on router"
+tick=4 gate decoder recreate-start deny gate=Sequential reason="Sequential waiting on router"
+tick=4 gate router recreate-start allow reason=""
+tick=5 now=t+20s
+tick=5 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=5 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=5 router current=0fe9d3c2 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@0fe9d3c2:1,Ready@e0d68213:1 partition=0
+tick=5 group phase=Shifting composite=router.Shifting current=router previous=nil run=active
+tick=5 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on router"
+tick=5 gate decoder recreate-start deny gate=Sequential reason="Sequential waiting on router"
+tick=5 gate router recreate-start allow reason=""
+tick=6 now=t+25s
+tick=6 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=6 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=6 router current=0fe9d3c2 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@e0d68213:1,Updating@0fe9d3c2:1 partition=0
+tick=6 group phase=Shifting composite=router.Shifting current=router previous=nil run=active
+tick=6 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on router"
+tick=6 gate decoder recreate-start deny gate=Sequential reason="Sequential waiting on router"
+tick=6 gate router recreate-start allow reason=""
+tick=7 now=t+30s
+tick=7 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=7 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=7 router current=0fe9d3c2 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@e0d68213:2 partition=0
+tick=7 group phase=Surging composite=decoder.Surging current=decoder previous=router run=active
+tick=7 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=7 gate decoder recreate-start allow reason=""
+tick=7 gate router recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=8 now=t+35s
+tick=8 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=8 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=8 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=8 group phase=Surging composite=decoder.Surging current=decoder previous=router run=active
+tick=8 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=8 gate decoder recreate-start allow reason=""
+tick=8 gate router recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=9 now=t+40s
+tick=9 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=9 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:1,Updating@f332566b:1 partition=0
+tick=9 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=9 group phase=Surging composite=decoder.Surging current=decoder previous=router run=active
+tick=9 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=9 gate decoder recreate-start allow reason=""
+tick=9 gate router recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=10 now=t+45s
+tick=10 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=10 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@46e64ada:1,Ready@f332566b:1 partition=0
+tick=10 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=10 group phase=Shifting composite=decoder.Shifting current=decoder previous=router run=active
+tick=10 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=10 gate decoder recreate-start allow reason=""
+tick=10 gate router recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=11 now=t+50s
+tick=11 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=11 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@46e64ada:1,Updating@f332566b:1 partition=0
+tick=11 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=11 group phase=Shifting composite=decoder.Shifting current=decoder previous=router run=active
+tick=11 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=11 gate decoder recreate-start allow reason=""
+tick=11 gate router recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=12 now=t+55s
+tick=12 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=12 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@46e64ada:2 partition=0
+tick=12 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=12 group phase=Surging composite=engine.Surging current=engine previous=decoder run=active
+tick=12 gate engine recreate-start allow reason=""
+tick=12 gate decoder recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=12 gate router recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=13 now=t+1m0s
+tick=13 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:2 partition=0
+tick=13 decoder current=46e64ada update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+1m0s) rows=Ready@46e64ada:2 partition=0
+tick=13 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=13 group phase=Surging composite=engine.Surging current=engine previous=decoder run=active
+tick=13 gate engine recreate-start allow reason=""
+tick=13 gate decoder recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=13 gate router recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=14 now=t+1m5s
+tick=14 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@f332566b:1,Updating@f332566b:1 partition=0
+tick=14 decoder current=46e64ada update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+1m0s) rows=Ready@46e64ada:2 partition=0
+tick=14 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=14 group phase=Surging composite=engine.Surging current=engine previous=decoder run=active
+tick=14 gate engine recreate-start allow reason=""
+tick=14 gate decoder recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=14 gate router recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=15 now=t+1m10s
+tick=15 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@46e64ada:1,Ready@f332566b:1 partition=0
+tick=15 decoder current=46e64ada update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+1m0s) rows=Ready@46e64ada:2 partition=0
+tick=15 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=15 group phase=Shifting composite=engine.Shifting current=engine previous=decoder run=active
+tick=15 gate engine recreate-start allow reason=""
+tick=15 gate decoder recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=15 gate router recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=16 now=t+1m15s
+tick=16 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@46e64ada:1,Updating@f332566b:1 partition=0
+tick=16 decoder current=46e64ada update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+1m0s) rows=Ready@46e64ada:2 partition=0
+tick=16 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=16 group phase=Shifting composite=engine.Shifting current=engine previous=decoder run=active
+tick=16 gate engine recreate-start allow reason=""
+tick=16 gate decoder recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=16 gate router recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=17 now=t+1m20s
+tick=17 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=Unknown(RolloutInProgress,t+5s) rows=Ready@46e64ada:2 partition=0
+tick=17 decoder current=46e64ada update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+1m0s) rows=Ready@46e64ada:2 partition=0
+tick=17 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=17 group phase=Idle composite=Idle current=nil previous=nil run=active
+tick=17 gate engine recreate-start allow reason=""
+tick=17 gate decoder recreate-start allow reason=""
+tick=17 gate router recreate-start allow reason=""
+tick=18 now=t+1m25s
+tick=18 engine current=46e64ada update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+1m25s) rows=Ready@46e64ada:2 partition=0
+tick=18 decoder current=46e64ada update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+1m0s) rows=Ready@46e64ada:2 partition=0
+tick=18 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=18 group phase=Idle composite=Idle current=nil previous=nil run=none
+tick=18 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=18 gate router recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=19 now=t+1m30s
+tick=19 engine current=46e64ada update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+1m25s) rows=Ready@46e64ada:2 partition=0
+tick=19 decoder current=46e64ada update=46e64ada generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+1m0s) rows=Ready@46e64ada:2 partition=0
+tick=19 router current=e0d68213 update=e0d68213 generation=2 observedGeneration=2 parentGeneration=4 ready=True(AllInstancesReady,t+35s) rows=Ready@e0d68213:2 partition=0
+tick=19 group phase=Idle composite=Idle current=nil previous=nil run=none
+tick=19 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=19 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=19 gate router recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"

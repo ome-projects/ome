@@ -1,0 +1,87 @@
+scenario: four-instances-scale-to-five-pod-evicted-a-pass-later
+cells:
+  - instance/Ready/spec.replicasUp/before
+  - instance/Ready/pod.terminating[source]/before
+intentional: >-
+  four single-pod Instances serve version 1 under SurgeThenDrain with maxSurge
+  1 and maxUnavailable 0 and the default restart policy, which creates a pod
+  again when it is gone. The operator raises the count from four to five. One
+  pass later, after the engine has created Instance 4, the pod of Instance 0
+  is evicted through the Eviction API. The disruption budget still reads the
+  old count and admits it: all four pods are healthy and the budget keeps
+  three. Intent: the engine brings the new Instance up and creates the pod of
+  Instance 0 again; the other Instances serve throughout. At the end five
+  Instances are Ready and serving version 1, and nothing is held.
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "Four single-pod Instances serve version 1 and nothing rolls. The engine writes nothing."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The operator raises the count to five. The engine adds Instance 4 and creates the pod of the new Instance 4 on version 1."
+    events:
+      - clock.advance: 5s
+      - spec.replicasUp: {to: 5}
+  - tick: 3
+    note: "The pod of Instance 0 is evicted through the Eviction API: it is marked for deletion and leaves rotation. The pod of the new Instance 4 is placed. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.terminating[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 4}, message: node-4}
+  - tick: 4
+    note: "The evicted pod of Instance 0 is gone. The new pod of Instance 4 is still starting. The engine starts rebuilding Instance 0 and creates the pod of Instance 0 again on version 1."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "The new pod of Instance 4 reports Ready and enters rotation. The new pod of Instance 0 is placed. The engine marks Instance 4 Ready on version 1."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+  - tick: 6
+    note: "The new pod of Instance 0 is still starting. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "The new pod of Instance 0 reports Ready and enters rotation. The engine marks Instance 0 Ready on version 1."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 8
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s

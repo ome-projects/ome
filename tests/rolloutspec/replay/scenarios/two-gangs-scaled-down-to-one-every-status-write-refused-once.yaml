@@ -1,0 +1,71 @@
+# Two gangs of a leader and a worker serve version 1 and the operator lowers
+# the count to one while another writer keeps changing the owner. The write
+# that admits the extra gang into its Delete is refused once with a conflict
+# and re-applied from a fresh read in the same pass, and so is every later
+# write of the drain. Only the gang the scale-down owns is taken down, nothing
+# is created, the survivor keeps its pods, and it ends Ready with nothing
+# held.
+scenario: two-gangs-scaled-down-to-one-every-status-write-refused-once
+arrows:
+  - T-ready-scaledown
+  - T-delete-done
+cells:
+  - instance/Ready/api.conflict/boundary@T-ready-scaledown
+  - instance/Ready/spec.replicasDown/boundary@T-ready-scaledown
+  - instance/Delete/Drain/api.conflict/before
+  - instance/Delete/Drain/api.conflict/boundary@T-delete-done
+  - instance/Delete/Drain/pod.deleted[source]/boundary@T-delete-done
+  - instance/Ready/api.conflict/before
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: both gangs serve version 1; nothing rolls
+  - tick: 2
+    note: the count is lowered to one; the write that admits gang 1 into its Delete is refused once, re-applied from a fresh read and committed
+    events:
+      - clock.advance: 5s
+      - spec.replicasDown: {to: 1}
+      - api.conflict: {write: 1, count: 1}
+  - tick: 3
+    note: the retired gang's leader leaves rotation, so both members are deleted; the pass persists nothing, so there is no write to refuse
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 4
+    note: both members are gone; the pass's status write is refused once and re-applied
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+      - api.conflict: {write: 2, count: 1}
+  - tick: 5
+    note: the wave completes and the row is removed; the pass persists nothing, so there is no write to refuse
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: a pass that writes nothing; one gang serves version 1 on the pods it had and nothing is held
+    events:
+      - clock.advance: 5s

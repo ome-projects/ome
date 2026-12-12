@@ -1,0 +1,107 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=1 note a settled service; the unit reads Stable with no run
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=disabled
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-engine-rev-f332566b stage=dispatch
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=1 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=engine nil
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=none
+tick=1 pass result=none
+tick=2 note the template edit lands
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+0s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=2 pass cache=live generation=2
+tick=2 run outcome=none requeueAfter=10s policies=disabled
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 dispatch unit=engine state=Idle phase=Stable record=nil requeue=after:10s
+tick=2 traffic component=engine nil
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=after:10s
+tick=3 note the run opens and the unit starts at step 0, waiting for its capacity
+tick=3 apply ctrl.resync now=t+0s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 event Normal RolloutRunOpened run svc-a-2805f3e6cadc opened (rp1:12e6f4139c80)
+tick=3 run outcome=opened stateChanged=true requeueAfter=10s policies=disabled
+tick=3 run active id=svc-a-2805f3e6cadc openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:feaeb0a34064]
+tick=3 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=3 bind unit=engine record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s} phase=Pending
+tick=3 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=3 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} requeue=after:10s
+tick=3 traffic component=engine nil
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Pending
+tick=3 flush which=final result=written statusWrites=1 run=same groups=none
+tick=3 pass result=after:10s
+tick=4 note the run's record is lost before any Instance moved; the pass takes the canary over in place under a new run id
+tick=4 apply clock.advance by=1m0s now=t+1m0s
+tick=4 apply run.lost run=svc-a-2805f3e6cadc now=t+1m0s
+tick=4 pass cache=live generation=2
+tick=4 event Normal RolloutPlanRepinned run svc-a-4c9aa7cf730f adopted the in-flight rollout in place (plan pinned at the current step; no restart, no traffic movement)
+tick=4 run outcome=adopted stateChanged=true requeueAfter=10s policies=disabled
+tick=4 run active id=svc-a-4c9aa7cf730f openedAt=t+1m0s pinnedAt=t+1m0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:feaeb0a34064]
+tick=4 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=4 bind unit=engine record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} phase=Pending
+tick=4 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=4 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} requeue=after:10s
+tick=4 traffic component=engine nil
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Pending
+tick=4 flush which=final result=written statusWrites=1 run=same groups=none
+tick=4 pass result=after:10s
+tick=5 note the operator sets the template back to version 1; the pass that first sees the new generation waits for the projection
+tick=5 apply clock.advance by=1m0s now=t+2m0s
+tick=5 apply member.rollback component=engine image=registry.example.com/runtime:v1 generation=3 now=t+2m0s
+tick=5 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=5 pass cache=live generation=3
+tick=5 run outcome=none requeueAfter=10s policies=disabled
+tick=5 run active id=svc-a-4c9aa7cf730f openedAt=t+1m0s pinnedAt=t+1m0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:feaeb0a34064]
+tick=5 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=5 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v2→registry.example.com/runtime:v1 parentGen=2→3 generation=2→3
+tick=5 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:6f43a43685dd canary=46e64ada stable=f332566b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} requeue=after:10s
+tick=5 traffic component=engine nil
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Pending
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=after:10s
+tick=6 note the taken-over run reads its target back on version 1 with nothing trailing; it closes, no fresh run opens, and the executor ends the record it had taken over, so the unit reads Stable with no record
+tick=6 apply clock.advance by=1m0s now=t+3m0s
+tick=6 apply ctrl.resync now=t+3m0s
+tick=6 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=3 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=6 pass cache=live generation=3
+tick=6 event Normal RolloutRunClosed run svc-a-4c9aa7cf730f superseded by a new target revision; nothing diverges, so no run opens
+tick=6 run outcome=stateChanged stateChanged=true policies=disabled
+tick=6 run active=nil
+tick=6 run last outcome=Superseded openedAt=t+1m0s closedAt=t+3m0s targets=[engine=46e64ada/stable=f332566b]
+tick=6 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=6 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=6 event Normal CanaryTargetReverted engine canary toward revision 46e64ada ended: the spec returned to revision f332566b and every Instance already runs it, so nothing is left to roll
+tick=6 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=6 traffic component=engine nil
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=6 flush which=final result=written statusWrites=1 run=same groups=none
+tick=6 pass result=none
+tick=7 note a later pass finds the closed service and the idle unit; nothing changes
+tick=7 apply clock.advance by=1m0s now=t+4m0s
+tick=7 apply ctrl.resync now=t+4m0s
+tick=7 pass cache=live generation=3
+tick=7 run outcome=none policies=disabled
+tick=7 run active=nil
+tick=7 run last outcome=Superseded openedAt=t+1m0s closedAt=t+3m0s targets=[engine=46e64ada/stable=f332566b]
+tick=7 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=7 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=7 traffic component=engine nil
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none

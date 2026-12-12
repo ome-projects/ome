@@ -1,0 +1,86 @@
+# A gang surge's replacement takes over, the whole replacement gang dies behind the
+# drained source, and the loss closes the attempt on the pushed revision's
+# retry schedule. The operator then re-applies the starting revision while the
+# attempt is stopped. The rollback target is cleared, so the pair ends instead of
+# rebuilding the replacement when the retry schedule admits the next attempt: the
+# source gang, which still runs the starting revision, returns to rotation
+# and the surge record is removed; no pod of the retired revision is created
+# again, at the rollback or when the retry schedule's backoff comes due.
+scenario: gang-surgedrain-replacement-lost-rollback
+arrows:
+  - T-ready-surge
+  - T-surgedrain-gang-replacement-lost
+  - T-failedgangsurgedrain-withdrawn
+cells:
+  - instance/Update/SurgeDrain/pod.deleted[target]/before
+  - instance/Failed/GangSurgeDrain/spec.revision/before
+  - instance/Ready/timer.retryAt/before
+intentional: >-
+  a replacement gang is rebuilt only for a revision the roll still wants:
+  once the rollback retires the target revision the pair ends, the
+  source gang returns to rotation on the revision the roll is back on,
+  and no pod of the retired revision is created again
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-3}
+timeline:
+  - tick: 1
+    note: the template changes, so the first gang claims the free index as its replacement and the other gang waits on the surge budget
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 2
+    note: the replacement's PodGroup is announced before its first member, and both members are created
+  - tick: 3
+    note: both replacement members report Ready and the leader enters rotation, so the source advances to the drain and leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 4
+    note: the whole replacement gang dies behind the drained source; the loss closes the attempt, so the source is stamped Failed with its surge kept and the pushed revision's ladder counts the attempt
+    events:
+      - pod.deleted[target]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 2, runner: worker}}
+  - tick: 5
+    note: the operator re-applies the starting revision while the attempt is parked, which withdraws the pinned revision
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 6
+    note: a pass with nothing changed
+  - tick: 7
+    note: the ladder's backoff comes due with the pinned revision withdrawn
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 8
+    note: a pass with nothing changed
+  - tick: 9
+    note: the source leader is published again
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 10
+    note: the ladder's clock passes
+    events:
+      - clock.advance: 5m
+  - tick: 11
+    note: a pass with nothing changed

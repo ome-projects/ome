@@ -50,6 +50,7 @@ func twelveEightServing(t *testing.T) (*v1beta1.InferenceService, ReconcileInput
 	return isvc, in, rec
 }
 
+// Cells: canary/Serving/Timed/pod.stableGone[some]/before
 func TestReconcile_StableSideShortIsToldOnTwelvePrefillAndEightDecode(t *testing.T) {
 	isvc, in, rec := twelveEightServing(t)
 	// One stable engine pod crash-loops and another is deleted: eight of the
@@ -66,6 +67,7 @@ func TestReconcile_StableSideShortIsToldOnTwelvePrefillAndEightDecode(t *testing
 	}
 }
 
+// Cells: canary/Serving/Timed/pod.stableGone[some]/before, canary/Serving/Timed/pass.resync/before
 func TestReconcile_StableSideShortIsToldOnceWhileTheDipStands(t *testing.T) {
 	isvc, in, rec := twelveEightServing(t)
 	enginePods(&in, map[string]int32{"new": 2, "old": 8}, nil)
@@ -87,6 +89,7 @@ func TestReconcile_StableSideShortIsToldOnceWhileTheDipStands(t *testing.T) {
 	expectEvent(t, rec, EventReasonCanaryStableSideShort, "9 of 10 engine Instances Ready on stable revision old, canary share 18 percent above the split's 10 percent")
 }
 
+// Cells: canary/Serving/Timed/pass.resync/before
 func TestReconcile_WholeStableSideTellsNothing(t *testing.T) {
 	isvc, in, rec := twelveEightServing(t)
 	for i := 0; i < 3; i++ {
@@ -96,6 +99,7 @@ func TestReconcile_WholeStableSideTellsNothing(t *testing.T) {
 	expectNoEvent(t, rec, EventReasonCanaryStableSideShort)
 }
 
+// Cells: canary/Serving/Timed/pod.stableGone[some]/before
 func TestReconcile_StableSideShortNamesEachShortMember(t *testing.T) {
 	isvc, in, rec := twelveEightServing(t)
 	// Both members dip at once: the message lists the engine, then the
@@ -112,6 +116,7 @@ func TestReconcile_StableSideShortNamesEachShortMember(t *testing.T) {
 			"6 of 7 decoder Instances Ready on stable revision decold, canary share 14 percent above the split's 10 percent")
 }
 
+// Cells: canary/Serving/Timed/pod.stableGone[some]/before, canary/Serving/Timed/capacity.dropped[primary]/before
 func TestReconcile_StableSideShortWithTheCanaryDownTellsNothing(t *testing.T) {
 	isvc, in, rec := twelveEightServing(t)
 	// Both canary engine pods are down beside the two stable ones: the
@@ -122,6 +127,7 @@ func TestReconcile_StableSideShortWithTheCanaryDownTellsNothing(t *testing.T) {
 	expectNoEvent(t, rec, EventReasonCanaryStableSideShort)
 }
 
+// Cells: canary/Serving/Timed/pod.stableGone[some]/before, canary/Serving/Timed/timer.pauseElapsed[elapsed]/before, canary/Staging/pass.resync/before, canary/Staging/capacity.reached[primary]/before
 func TestReconcile_StableSideShortIsToldAgainWhenTheNextStepServes(t *testing.T) {
 	isvc, in, rec := twelveEightServing(t)
 	enginePods(&in, map[string]int32{"new": 2, "old": 8}, nil)
@@ -162,6 +168,7 @@ func TestReconcile_StableSideShortIsToldAgainWhenTheNextStepServes(t *testing.T)
 	expectNoEvent(t, rec, EventReasonCanaryStableSideShort)
 }
 
+// Cells: canary/Serving/Timed/pod.stableGone[last]/before
 func TestReconcile_AStableSideWithNothingReadyIsGoneNotShort(t *testing.T) {
 	isvc, in, rec := twelveEightServing(t)
 	// Every stable engine pod is lost: the split itself moves onto the

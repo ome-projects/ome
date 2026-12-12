@@ -1,0 +1,91 @@
+scenario: second-push-while-the-plan-is-held-waits-for-the-policy
+cells:
+  - run/Parked/spec.revision[new]/before
+  - run/Parked/ir.stale/before
+  - run/Parked/verb.repin[unchanged]/before
+  - run/Parked/ctrl.resync/before
+  - run/Parked/policy.resolved/before
+  - run/RepinPending/verb.repin[unchanged]/boundary@T-repin-noop
+  - run/Open/ir.converged/before
+intentional: >-
+  two engines behind a blueGreen policy. The operator deletes the policy,
+  pushes version 2, and the plan cannot be composed: RolloutPlanReady reads
+  False with the reason PolicyNotFound and version 1 keeps serving. A minute
+  later the operator pushes version 3 on top. The pass that first sees the
+  new generation waits for the projection, the next one attempts the open
+  again and is held again with the same reason, so nothing is written and no
+  second event is sent. A plan-reread annotation written under the hold is read
+  by nobody. When the operator restores the policy the run opens toward
+  version 3, never toward version 2, and the first pass under that run
+  removes the annotation as a cleanup because its render equals the plan just
+  recorded
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: bluegreen-policy, progression: blueGreen}
+  policies:
+    - name: bluegreen-policy
+      spec: {blueGreen: {}}
+  config: {requeue: 10s, parkedRequeue: 1m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; the policy resolves and no run is on file
+  - tick: 2
+    note: the operator deletes the policy while nothing rolls; nothing diverges, so nothing is held
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: bluegreen-policy}
+  - tick: 3
+    note: version 2 is pushed; the projection catches up one pass later
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the engine diverges but its plan cannot be composed; no run opens, RolloutPlanReady reads False with the reason PolicyNotFound and version 1 keeps serving
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: version 3 is pushed under the hold; the replica trails the new generation, so the pass makes no open decision and the condition stays as written
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: the open is attempted again toward version 3 and is held again for the same reason; nothing is written and no second event is sent
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator writes the plan-reread annotation while the plan is held; no run is open, so nobody reads it and it stays
+    events:
+      - clock.advance: 1m
+      - verb.repin[unchanged]
+  - tick: 8
+    note: the operator restores the policy; the plan composes and the run opens toward version 3, the annotation still on the service
+    events:
+      - clock.advance: 1m
+      - policy.resolved: {name: bluegreen-policy}
+  - tick: 9
+    note: the first pass under the run reads the annotation; the fresh render equals the recorded plan, so it is removed as a cleanup with no event and the recorded plan stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: every Instance stands Ready on version 3 and the old pods are gone
+    events:
+      - clock.advance: 1m
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 11
+    note: the replica promotes its current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 12
+    note: a resync after the close changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

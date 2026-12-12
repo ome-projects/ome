@@ -1,0 +1,84 @@
+scenario: two-engines-timed-canary-pushed-with-a-stale-promote-on-the-service-waits-out-its-first-step
+cells:
+  - canary/Idle/verb.promote[stale]/before
+  - canary/Serving/Timed/verb.promote[stale]/before
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/canary.completed/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+intentional: >-
+  two engines under a two-step timed canary: the operator leaves a promote
+  naming version 1's hash on the idle service and then pushes version 2; an
+  unarmed unit applies no promote, so the value is left in place, and once
+  the first step serves its split the value names no canary of this unit, so
+  the step waits out its full twenty seconds instead of advancing at once;
+  the advance clears the stale value and the canary completes
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the operator writes a promote naming version 1's hash on the idle service; no record exists to advance, so the value is left in place
+    events:
+      - verb.promote[stale]: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 3
+    note: the template edit lands
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the run opens and the unit starts at step 0; the stale promote is still on the service
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: the staged Instance is Ready; the split serves at 50 percent, the stale value opens nothing and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: ten seconds in, the timed wait holds
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 7
+    note: the pause elapsed; the record advances to the final step, which keeps one Instance of each member on the stable revision
+    events:
+      - clock.advance: 11s
+      - ctrl.resync
+  - tick: 8
+    note: the final step's capacity stands on every member; 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 9
+    note: the done mark is set; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 11
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 13
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
@@ -36,12 +35,8 @@ func (m *member) hasSinglePodInstances() bool {
 
 // The replica must have started the scheduled attempt for the same revision once its wait expired.
 func (d *driver) admittedSurgeRetry(ctx context.Context, member *member, event TimelineEvent) (*replicaPass, error) {
-	block := &member.retryBlock
-	if !member.hasSinglePodInstances() || block.State != types.RetryBlockBackoff || block.NextRetryAt == nil {
-		return nil, fmt.Errorf("replay: %s needs a scheduled single-pod retry", event.Key())
-	}
-	if d.clock.Now().Before(block.NextRetryAt.Time) {
-		return nil, fmt.Errorf("replay: %s cannot start before %s", member.component, block.NextRetryAt)
+	if err := d.checkSinglePodRetryDue(member, event); err != nil {
+		return nil, err
 	}
 	replica, err := d.replica(ctx, member.component)
 	if err != nil {
@@ -52,19 +47,37 @@ func (d *driver) admittedSurgeRetry(ctx context.Context, member *member, event T
 		return nil, err
 	}
 	revision := replica.Status.UpdateRevision
-	retry, ok := irprojector.RetryBlockFor(&pass.status, revision)
-	if !ok || retry.State != v1beta1.RetryBlockRetryInProgress || retry.AttemptsStarted != block.AttemptsStarted ||
-		pass.status.UpdateRevision != revision {
+	if !pass.startedRetry(revision, member.retryBlock.AttemptsStarted) {
 		return nil, fmt.Errorf("replay: the replica did not admit the scheduled retry of %s", revision)
 	}
 	return pass, nil
 }
 
+// A single-pod retry can start when the replay clock reaches its scheduled time.
+func (driver *driver) checkSinglePodRetryDue(member *member, event TimelineEvent) error {
+	block := &member.retryBlock
+	waiting := member.hasSinglePodInstances() && block.State == types.RetryBlockBackoff
+	if !waiting || block.NextRetryAt == nil {
+		return fmt.Errorf("replay: %s needs a scheduled single-pod retry", event.Key())
+	}
+	if driver.clock.Now().Before(block.NextRetryAt.Time) {
+		return fmt.Errorf("replay: %s cannot start before %s", member.component, block.NextRetryAt)
+	}
+	return nil
+}
+
+// The pass must report the same attempt in progress and still target the requested revision.
+func (pass *replicaPass) startedRetry(revision string, attemptsStarted int32) bool {
+	retry, ok := irprojector.RetryBlockFor(&pass.status, revision)
+	if !ok || retry.State != v1beta1.RetryBlockRetryInProgress {
+		return false
+	}
+	return retry.AttemptsStarted == attemptsStarted && pass.status.UpdateRevision == revision
+}
+
 // A fresh surge counts only if its Instance still wants that revision and has an identified failed pod.
 func (d *driver) failedSurgeReplacement(member *member, result v1beta1.OMENativeInstanceStatus, revision string) (*rowState, *podState) {
-	operation := result.Operation
-	if operation == nil || operation.Type != v1beta1.InstanceOperationUpdate || operation.Step != types.UpdateStepSurge ||
-		operation.TargetRevision != revision || !operation.StartedAt.Time.Equal(d.clock.Now()) {
+	if !d.surgeStartedThisPass(result.Operation, revision) {
 		return nil, nil
 	}
 	row := member.row(result.Index)
@@ -76,6 +89,17 @@ func (d *driver) failedSurgeReplacement(member *member, result v1beta1.OMENative
 		return nil, nil
 	}
 	return row, failed
+}
+
+// The replica starts a replacement by opening an update on that revision at the replay's current time.
+func (driver *driver) surgeStartedThisPass(operation *v1beta1.InstanceOperation, revision string) bool {
+	if operation == nil || operation.Type != v1beta1.InstanceOperationUpdate {
+		return false
+	}
+	if operation.Step != types.UpdateStepSurge || operation.TargetRevision != revision {
+		return false
+	}
+	return operation.StartedAt.Time.Equal(driver.clock.Now())
 }
 
 // Each failed pod enters deletion before its row takes the new attempt's start time and deadline.
@@ -103,23 +127,31 @@ func (d *driver) startRetriedReplacements(ctx context.Context, member *member, p
 
 // The failed pod keeps its name until Kubernetes finishes the delete the replica requested.
 func (d *driver) observeRetryDeletion(ctx context.Context, m *member, failed *podState, objects client.Reader) error {
-	key := client.ObjectKey{Namespace: d.opts.Namespace, Name: d.podName(m.component, *failed)}
-	pod := &corev1.Pod{}
-	err := objects.Get(ctx, key, pod)
-	if err == nil && (pod.UID != failed.failedUID || pod.DeletionTimestamp == nil) {
-		return fmt.Errorf("replay: the replica did not request deletion of failed pod %s", key.Name)
-	}
-	if err != nil && !apierrors.IsNotFound(err) {
+	if err := d.checkRetryDeleteRequest(ctx, m, failed, objects); err != nil {
 		return err
 	}
 	index := failed.index
 	if m.terminationGrace == nil || *m.terminationGrace <= 0 {
-		_, err = d.losePods(ctx, m, failed.version, TimelineEvent{Args: EventArgs{Index: &index, Gone: true}}, d.clock.Now())
+		gone := TimelineEvent{Args: EventArgs{Index: &index, Gone: true}}
+		_, err := d.losePods(ctx, m, failed.version, gone, d.clock.Now())
 		return err
 	}
 	ev := TimelineEvent{ID: SurgeRetryStarted, Args: EventArgs{Index: &index, GracePeriodSeconds: m.terminationGrace}}
-	_, err = d.beginPodDeletion(ctx, m, failed.version, ev)
+	_, err := d.beginPodDeletion(ctx, m, failed.version, ev)
 	return err
+}
+
+// The replica's copy must show the failed pod deleting or its name already free.
+func (driver *driver) checkRetryDeleteRequest(ctx context.Context, member *member, failed *podState, objects client.Reader) error {
+	key := client.ObjectKey{Namespace: driver.opts.Namespace, Name: driver.podName(member.component, *failed)}
+	pod := &corev1.Pod{}
+	if err := objects.Get(ctx, key, pod); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if pod.UID != failed.failedUID || pod.DeletionTimestamp == nil {
+		return fmt.Errorf("replay: the replica did not request deletion of failed pod %s", key.Name)
+	}
+	return nil
 }
 
 // A retry can reuse a name after the API has observed the failed pod disappear.

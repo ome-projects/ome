@@ -1,0 +1,89 @@
+scenario: gen-canary-broken-stable-service-configkey-kept-rollback-after-timeout
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.budgetSpent/before
+  - canary/Staging/pass.resync/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+  - canary/Failed/verb.rollback[stableServes]/before
+  - canary/RollingBack/pass.resync/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  Eight engines run version 1 under RecreatePod with one allowed down and
+  restart policy None. Engine 0 loses its ConfigMap key before the push and
+  the key stays away for the whole run. The operator pushes version 2 on the
+  annotation and the run opens toward a four-step timed canary with a
+  ninety-second ready timeout. The first step names the budget and engine 0
+  while the other 7 engines serve, and no engine pod starts on version 2.
+  The step stops Failed with CapacityTimeout at the timeout. The operator
+  rolls back after the stop. Nothing is on version 2, so the revert
+  rebuilds nothing. The run closes RolledBack with seven engines serving.
+  The service names engine 0 on version 1 after rollback.
+initial:
+  service:
+    containerName: ome-container
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1, restartPolicy: None, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+    groups:
+      - components: [engine]
+        canary:
+          readyTimeout: "90s"
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: All eight engines serve version 1 before the push.
+  - tick: 2
+    note: After two minutes on version 1, engine 0 stops serving because its runner cannot find the ConfigMap key.
+    events:
+      - clock.advance: 2m
+      - pod.canaryRestarted[primary]: {component: engine, index: 0, ordinal: 0, waiting: CreateContainerConfigError}
+      - member.capacityLost: {component: engine, index: 0}
+      - member.failed: {component: engine, index: 0, reason: CreateContainerConfigError}
+  - tick: 3
+    note: The operator pushes version 2 on the annotation while seven engines serve version 1.
+    events:
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2}}}
+  - tick: 4
+    note: The run opens toward version 2 and the first step begins.
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: The first step names the budget and engine 0; no pod starts on version 2.
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 6
+    note: The same wait keeps its start time and stops no second warning.
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 7
+    note: The 90-second readiness timeout stops the step with its explanation.
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 8
+    note: A minute later the stop stands and version 2 stays at zero traffic.
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: The operator rolls back after the stop; the rejection of version 2 is recorded.
+    events:
+      - verb.rollback[stableServes]
+  - tick: 10
+    note: The replica checks the stable pods after rollback and names engine 0 in its budget hold.
+    events:
+      - member.rolloutConsult: {component: engine}
+  - tick: 11
+    note: The run closes RolledBack with engine 0 still down on version 1.
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: A resync after the close opens nothing.
+    events:
+      - ctrl.resync

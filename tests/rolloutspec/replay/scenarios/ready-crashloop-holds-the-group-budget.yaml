@@ -1,0 +1,99 @@
+# The decode side of a 4 prefill and 4 decode service in one rollingUpdate
+# group: the group allows one decode Instance down and the Component's own
+# maxUnavailable allows two, under RecreatePod, restart policy None and a
+# 30 s minReadySeconds. The runner of Instance 3 dies and the kubelet
+# restarts it; the pod is Ready again a few seconds later and the replica
+# counts it as serving. Version 2 is pushed. Instance 3 has not held Ready
+# for the window, so it is the one Instance the group's budget allows down:
+# the starts on the three serving Instances are held under Budget naming
+# Instance 3, while the push lands on Instance 3 itself, whose start takes
+# over the slot its own outage holds and is not put to the gate. The
+# denials show on the gate's consult lines only; no Budget hold is
+# published, since the attempt on Instance 3 counts as the Component's
+# progress in every pass. The serving Instances wait until Instance 3 is
+# Ready on version 2 and has held Ready for the window; then the roll
+# goes on one Instance at a time.
+scenario: ready-crashloop-holds-the-group-budget
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/gate.allow/before
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+intentional: >-
+  the group's unavailability budget counts an Instance that is up only
+  between its crashes as down until it has held Ready for the proven
+  window, the reading the Component's own budget takes, so a push never
+  takes a second Instance down beside it under a group budget tighter
+  than the Component's, and the push lands on that Instance first
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "2"
+    restartPolicy: None
+    minReadySeconds: 30
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "1"
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: four decode Instances serve v1 beside the prefill side the group gate stands in for; nothing rolls
+  - tick: 2
+    note: ten minutes on, the runner of Instance 3 dies and the kubelet restarts it; the pod drops out of readiness and leaves rotation, and restart policy None rebuilds nothing
+    events:
+      - clock.advance: 10m
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - pod.containersNotReady[source]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 3
+    note: five seconds later the new run is Ready and the pod is back in rotation, so the replica counts four serving again
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 4
+    note: version 2 is pushed; Instance 3 has held Ready for 5 s of the 30 s window, so the group's budget of one is spent by it and the starts on Instances 0, 1 and 2 are held under Budget naming Instance 3; the start on Instance 3 itself takes over the slot its outage holds, is not put to the gate, and its pod leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: ten seconds on, the serving Instances are still held; the counters the last pass published still count Instance 3 as serving, and the gate reads its attempt in flight instead
+    events:
+      - clock.advance: 10s
+  - tick: 6
+    note: Instance 3's source is out of rotation, so its rebuild may start; the published counters now carry it as out of rotation and the serving Instances stay held
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 7
+    note: the source is gone and Instance 3 is rebuilt on v2
+    events:
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 8
+    note: the rebuilt pod reports Ready and enters rotation; its promotion waits for the 30 s window like any new pod, and the serving Instances wait with it
+    events:
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 9
+    note: thirty seconds later the rebuilt pod has held Ready for the window, so Instance 3 is Ready on v2; the published counters still count it as out of rotation, so the serving Instances wait one more pass
+    events:
+      - clock.advance: 30s
+  - tick: 10
+    note: the counters now count four serving and none down, so the group's budget of one admits the start on Instance 0 and holds the second; the roll goes on one Instance at a time
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,72 @@
+tick=1 note cold start
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the source becomes Ready, enters rotation and holds Ready for the availability window
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply clock.advance by=30s now=t+30s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+30s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=2 pass result=none
+tick=3 note the first protocol change moves the pod template, so the rollout surges a replacement
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+30s
+tick=3 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+30s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+30s lastProgressAt=t+30s deadline=t+30m30s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=3 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the replacement serves beside the source; the other side serves no pod of the new protocol yet, so the pairing gate holds the source in rotation
+tick=4 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+30s
+tick=4 apply endpoint.rotationIn[target] pod=svc-a-engine-0-default-1 now=t+30s
+tick=4 apply gate.deny[Pairing] pod=svc-a-engine-0-default-0 now=t+30s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod status-patch name=svc-a-engine-0-default-1 serving=absent→True
+tick=4 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+30s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c waiting=ReadinessWindow strategy=SurgeThenDrain started=t+30s lastProgressAt=t+30s deadline=t+30m30s} precondition=ok
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the availability window elapses; the pass asks the gate about the source and is held, so both pods keep serving
+tick=5 apply clock.advance by=30s now=t+1m0s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+30s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+30s lastProgressAt=t+30s deadline=t+30m30s} precondition=ok
+tick=5 gate consult drain pods=[svc-a-engine-0-default-0] verdict=deny gate=Pairing reason=the other side serves no pod of the new protocol yet
+tick=5 hold gate=Pairing target=svc-a-engine-6f8b1e6c reason=the other side serves no pod of the new protocol yet
+tick=5 pass result=after:5s
+tick=6 note the other side's new pod serves and its old pod has left rotation on the strength of this replacement, so the source may leave and the replacement may not; the second protocol change moves the roll target past the pinned revision, and the pass asks the gate before withdrawing the replacement, keeps it, and takes the source out of rotation instead
+tick=6 apply gate.allow pod=svc-a-engine-0-default-0 now=t+1m0s
+tick=6 apply gate.deny[Pairing] pod=svc-a-engine-0-default-1 now=t+1m0s
+tick=6 apply spec.revision image=registry.example.com/runtime:v3 generation=2 now=t+1m0s
+tick=6 gate consult drain pods=[svc-a-engine-0-default-1] verdict=deny gate=Pairing reason=the replacement is the only partner of the serving pods on the other side
+tick=6 row=0 write no-op precondition=no-change
+tick=6 gate consult drain pods=[svc-a-engine-0-default-0] verdict=allow
+tick=6 event Normal SurgeKeptForPairing OMENative component=engine instance=0 keeps its serving replacement on withdrawn revision svc-a-engine-6f8b1e6c in rotation, promotes to that revision, and only then rolls toward svc-a-engine-2dd013c9: the replacement is the only partner of the serving pods on the other side
+tick=6 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+30s op=op#2{type=Update step=SurgeDrain target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+30s lastProgressAt=t+1m0s deadline=t+30m30s} precondition=ok
+tick=6 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the source has drained out of the routed Service and is deleted; the replacement keeps serving its partner on the other side
+tick=7 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+1m0s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=0 write no-op precondition=no-change
+tick=7 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the source is gone, so the replacement is promoted on the pinned revision at its own slot
+tick=8 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+1m0s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6f8b1e6c activeOrdinal=1 readySince=t+1m0s op=nil precondition=ok
+tick=8 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c complete (activeOrdinal=1)
+tick=8 hold cleared
+tick=8 pass result=requeue
+tick=9 note the next pass surges toward the newest revision from the promoted one; the pair on the first new protocol serves until the newest serves on both sides
+tick=9 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=9 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-6f8b1e6c targetRevision=svc-a-engine-2dd013c9 activeOrdinal=1 readySince=t+1m0s op=op#3{type=Update step=Surge target=svc-a-engine-2dd013c9 strategy=SurgeThenDrain started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=9 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-2dd013c9 (newOrdinal=0)
+tick=9 pod create name=svc-a-engine-0-default-0 revision=2dd013c9 incarnation=1 ordinal=0
+tick=9 hold cleared
+tick=9 pass result=after:5s

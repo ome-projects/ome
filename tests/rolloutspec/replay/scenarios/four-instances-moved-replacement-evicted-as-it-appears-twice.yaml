@@ -1,0 +1,107 @@
+scenario: four-instances-moved-replacement-evicted-as-it-appears-twice
+cells:
+  - instance/Ready/spec.migrateRequest/boundary@T-ready-migrate
+  - instance/Migrate/CreateSurge/pod.terminating[target]/before
+intentional: >-
+  four Instances serve version 1 under restart policy None and the operator
+  asks Instance 0 off its node; as the replacement appears, before it is
+  Ready, the replacement pod is evicted through the Eviction API, as a node
+  drain would, and again once what it took has come back; the move re-creates
+  what the eviction took and finishes at index 4; the source keeps serving
+  until the replacement serves, and nothing exceeds one replacement at a time;
+  while the replacement is short the status says so
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+    migrationMode: Auto
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: four Instances have served version 1 for two minutes; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: the operator asks Instance 0 off node-0; the migrate pass records the request, claims index 4 for the replacement and creates it beside the serving pod
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 3
+    note: the replacement binds off node-0, on node-4; nothing reports Ready yet
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 4}, message: node-4}
+  - tick: 4
+    note: "the Eviction API grants the eviction of the replacement pod as it appears: it is marked for deletion"
+    events:
+      - clock.advance: 5s
+      - pod.terminating[target]: {pod: {index: 4}}
+  - tick: 5
+    note: "the evicted replacement is gone, so it returns through the drive's missing-pod diff and is created again from the source's revision"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 4}}
+  - tick: 6
+    note: the re-created replacement binds, reports Ready and enters rotation
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 4}, message: node-4}
+      - pod.ready[target]: {pod: {index: 4}}
+      - endpoint.rotationIn[target]: {pod: {index: 4}}
+  - tick: 7
+    note: "the replacement is back and serving, so the Eviction API is asked again and grants it: the pod is marked for deletion and leaves the endpoints"
+    events:
+      - clock.advance: 20s
+      - pod.terminating[target]: {pod: {index: 4}}
+      - endpoint.rotationOut[target]: {pod: {index: 4}}
+  - tick: 8
+    note: the second evicted replacement is gone, so it is created again
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 4}}
+  - tick: 9
+    note: the re-created replacement binds, reports Ready and enters rotation
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 4}, message: node-4}
+      - pod.ready[target]: {pod: {index: 4}}
+      - endpoint.rotationIn[target]: {pod: {index: 4}}
+  - tick: 10
+    note: the pass reads the replacement available, so the record advances and the source leaves the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: the source leaves rotation, so its pod is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 12
+    note: "the source pod is gone, so the replacement is promoted Ready at index 4 on the source's revision, the source row is removed and the record closes Completed"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 13
+    note: a pass that writes nothing; four Instances serve version 1, the moved one at its new index, and nothing is held
+    events:
+      - clock.advance: 5s

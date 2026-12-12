@@ -1,0 +1,94 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=1 note a settled service; the policy resolves and no run is on file
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=[bluegreen-policy:valid]
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 coordination group=0 before=nil after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil}
+tick=1 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=0:added
+tick=1 pass result=none
+tick=2 note the operator deletes the policy while nothing rolls
+tick=2 apply clock.advance by=1m0s now=t+1m0s
+tick=2 apply plan.unresolved policy=bluegreen-policy now=t+1m0s
+tick=2 pass cache=live generation=1
+tick=2 run outcome=none policies=[]
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil} after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil}
+tick=2 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 flush which=final result=written statusWrites=1 run=same groups=0:unchanged
+tick=2 pass result=none
+tick=3 note the template edit lands; the projection catches up one pass later
+tick=3 apply clock.advance by=1m0s now=t+2m0s
+tick=3 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+2m0s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 run outcome=none requeueAfter=10s policies=[]
+tick=3 run active=nil
+tick=3 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=3 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=3 event Normal CoordinationGroupSurging coordination group 0 surging: creating new-revision pods
+tick=3 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil} after={phase=Surging composite=Surging current=nil previous=nil transition=t+2m0s anchor=nil}
+tick=3 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 flush which=final result=written statusWrites=1 run=same groups=0:updated{phase:Idle→Surging composite:Idle→Surging transition:t+0s→t+2m0s}
+tick=3 pass result=after:10s
+tick=4 note the engine diverges but its plan cannot be composed; the push is held with RolloutPlanReady False PolicyNotFound
+tick=4 apply clock.advance by=1m0s now=t+3m0s
+tick=4 apply ctrl.resync now=t+3m0s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=4 pass cache=live generation=2
+tick=4 event Warning RolloutPlanParked rollout parked (PolicyNotFound): groups[0].policyRef "bluegreen-policy": RolloutPolicy not found in namespace ns-a — the new revision is held, the previous revision keeps serving
+tick=4 run outcome=parked requeueAfter=1m0s policies=[]
+tick=4 run active=nil
+tick=4 run conditions RolloutPlanReady=False(PolicyNotFound) RolloutPlanDrift=False(InSync)
+tick=4 coordination group=0 before={phase=Surging composite=Surging current=nil previous=nil transition=t+2m0s anchor=nil} after={phase=Surging composite=Surging current=nil previous=nil transition=t+2m0s anchor=nil}
+tick=4 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 flush which=final result=written statusWrites=1 run=same groups=0:unchanged
+tick=4 pass result=after:1m0s
+tick=5 note the operator sets the template back to version 1; the pass that first sees the new generation waits for the projection
+tick=5 apply clock.advance by=1m0s now=t+4m0s
+tick=5 apply member.rollback component=engine image=registry.example.com/runtime:v1 generation=3 now=t+4m0s
+tick=5 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=5 pass cache=live generation=3
+tick=5 run outcome=none requeueAfter=10s policies=[]
+tick=5 run active=nil
+tick=5 run conditions RolloutPlanReady=False(PolicyNotFound) RolloutPlanDrift=False(InSync)
+tick=5 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v2→registry.example.com/runtime:v1 parentGen=2→3 generation=2→3
+tick=5 event Normal CoordinationGroupCompleted coordination group 0 idle: no rollout in flight
+tick=5 coordination group=0 before={phase=Surging composite=Surging current=nil previous=nil transition=t+2m0s anchor=nil} after={phase=Idle composite=Idle current=nil previous=nil transition=t+4m0s anchor=nil}
+tick=5 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 flush which=final result=written statusWrites=1 run=same groups=0:updated{phase:Surging→Idle composite:Surging→Idle transition:t+2m0s→t+4m0s}
+tick=5 pass result=after:10s
+tick=6 note nothing diverges any more, so the hold ends with no run on file; RolloutPlanReady reads True NoActiveRun
+tick=6 apply clock.advance by=1m0s now=t+5m0s
+tick=6 apply ctrl.resync now=t+5m0s
+tick=6 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=3 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=6 pass cache=live generation=3
+tick=6 run outcome=none policies=[]
+tick=6 run active=nil
+tick=6 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=6 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+4m0s anchor=nil} after={phase=Idle composite=Idle current=nil previous=nil transition=t+4m0s anchor=nil}
+tick=6 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 flush which=final result=written statusWrites=1 run=same groups=0:unchanged
+tick=6 pass result=none
+tick=7 note a later pass writes nothing
+tick=7 apply clock.advance by=1m0s now=t+6m0s
+tick=7 apply ctrl.resync now=t+6m0s
+tick=7 pass cache=live generation=3
+tick=7 run outcome=none policies=[]
+tick=7 run active=nil
+tick=7 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=7 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+4m0s anchor=nil} after={phase=Idle composite=Idle current=nil previous=nil transition=t+4m0s anchor=nil}
+tick=7 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none

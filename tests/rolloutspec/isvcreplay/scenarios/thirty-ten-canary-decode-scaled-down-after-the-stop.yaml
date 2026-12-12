@@ -1,0 +1,71 @@
+scenario: thirty-ten-canary-decode-scaled-down-after-the-stop
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/Open/canary.failed/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+  - canary/Failed/spec.replicas[down]/before
+intentional: >-
+  Thirty engines and ten decoders are pushed from version 1 to version 2 in one
+  canary group. The plan has four steps at 10, 30, 60 and 100 percent, with a
+  20s wait at each step but the cutover. No node can pull the pushed decode
+  image, so the unit stops Failed at the first step's 90s ready timeout. The
+  decode side is scaled from 10 to 7 after the stop. The unit's record does not
+  move, and the new count is met on the version the side runs. The stop stands
+  with the run open. The member stand-in stages capacity by count, so the walk
+  reads the same under SurgeThenDrain and under RecreatePod.
+initial:
+  service:
+    components:
+      engine: {replicas: 30, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 10, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          readyTimeout: "90s"
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of thirty engines and ten decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit to version 2, the decode image one no node can pull; the pass that first sees the new generation projects the replicas and waits
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with the pushed members recorded at version 2; the bind writes the record at step 0, which stages three engines and one decoder and holds the rest on the version they run
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the engine's staged Instances are Ready on version 2 (three engines); the decoder's never come up, so the step keeps waiting on its capacity and no traffic moves
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the wait outlives the 90s ready timeout; the unit stops Failed with the reason CapacityTimeout, the roll is held where it stands and the traffic stays on version 1
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 6
+    note: a minute later the stop stands and the run stays open on it
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator scales the decode side from ten to seven after the stop; the unit's record does not move and the stop stands
+    events:
+      - clock.advance: 5s
+      - spec.replicas: {component: decoder, to: 7}
+  - tick: 8
+    note: a minute later the stop stands on the new count; nothing else changes
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: five minutes later nothing has changed; the stop stands and no run closes
+    events:
+      - clock.advance: 5m
+      - ctrl.resync

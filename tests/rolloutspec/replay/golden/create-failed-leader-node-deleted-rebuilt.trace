@@ -1,0 +1,39 @@
+tick=1 note the gang's PodGroup is written before its first member, and the Create pass materializes both
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-f21a855c started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 2 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=f21a855c incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=f21a855c incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the group's controller reference is rewritten to another owner; the PodGroup ownership check ends the attempt, Failed with its Create operation kept
+tick=2 apply gang.podGroup[OwnershipConflict] podGroup=svc-a-engine-0 state=OwnershipConflict now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold cleared
+tick=2 row=0 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-f21a855c started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=2 warn instanceFailed index=0 pod=nil reason=PodGroupOwnershipConflict: PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner
+tick=2 pass result=after:5s
+tick=3 note both members are bound and the Node under the leader is deleted; the pass reads the leader as gone and removes it, the lost-member trigger admits the kept Create claim, so the gang is rebuilt as a whole under a new generation and the surviving worker is drained
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0 now=t+0s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-1 now=t+0s
+tick=3 apply pod.nodeLost[NodeGone] pod=svc-a-engine-0-leader-0 node=node-0 evidence=gone now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 pod delete name=svc-a-engine-0-leader-0 grace=0 uidPrecondition=set
+tick=3 event Warning PodForceDeleted OMENative component=engine instance=0: force-deleted pod svc-a-engine-0-leader-0 bound to node node-0, which no longer exists
+tick=3 row=0 write incarnation=2 phase=Restarting runningRevision=nil readySince=nil op=op#2{type=Restart step=Drain target=svc-a-engine-f21a855c reason=gang member lost: 1 of 2 pods present started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=3 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: gang member lost: 1 of 2 pods present (incarnation=2)
+tick=3 pod delete name=svc-a-engine-0-worker-0 grace=default uidPrecondition=set
+tick=3 pass result=after:5s
+tick=4 note the drained worker is gone, which is the loss consumed once; the rebuild would render the whole gang on the name the other owner's group still holds, so the ownership check ends it again and the repair stops at Failed
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=0 write incarnation=2 phase=Failed runningRevision=nil readySince=nil op=op#2{type=Restart step=Drain target=svc-a-engine-f21a855c reason=gang member lost: 1 of 2 pods present started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=4 warn instanceFailed index=0 pod=nil reason=PodGroupOwnershipConflict: PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner
+tick=4 pass result=after:5s
+tick=5 note with no live pod left to resume or rebuild, the stopped repair is closed and its operation cleared
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=0 write incarnation=2 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=5 event Normal RepairClosed OMENative component=engine instance=0 repair parked after PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner closed: no live pod left to resume or rebuild; the Create pass rebuilds the Instance as a fresh start
+tick=5 pass result=after:5s

@@ -1,0 +1,53 @@
+scenario: gen-runtime-edits-three-decoders-recreate-still-at-idle
+cells:
+  - instance/Ready/ctrl.resync/before
+intentional: 3 single-pod Instances serve version 1 under RecreatePod with maxSurge 0 and maxUnavailable 1. The
+  service sets no restart policy. No runtime change reaches the replica. The service lane refuses it at admission. The walk observes
+  the settled fleet.
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxSurge: '0'
+    maxUnavailable: '1'
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+    component: decoder
+    ports:
+      - {name: http, containerPort: 8080, protocol: TCP}
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+    groupMaxUnavailable: 25%
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+timeline:
+  - tick: 1
+    note: The 3 pods were created 15 s ago and have just reported Ready on version 1. Nothing rolls.
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: The fleet has been Ready for 5 s when the fault lands.
+    events:
+      - clock.advance: 5s
+  - tick: 3
+    events:
+      - clock.advance: 15s
+  - tick: 4
+    events:
+      - clock.advance: 15s
+  - tick: 5
+    note: The observation window ends on the original revision.
+    events:
+      - clock.advance: 15s

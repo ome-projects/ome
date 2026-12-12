@@ -1,0 +1,226 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I1/below-floor[Create/CreatePods,Update/Drain]"
+    scenarios:
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+  - class: "I1/below-floor[Create/CreatePods,Update/GangSurgeTarget]"
+    scenarios:
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+  - class: "I1/below-floor[Create/CreatePods,Update/SurgeDrain]"
+    means: "a scale-up's new gang still coming up beside a surge step that drains a source whose replacement already serves; the new gang, not the drain, is missing from the raised serving minimum, and the count that serves stays at the count before the scale-up"
+    scenarios:
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+  - class: "I1/below-floor[Create/CreatePods]"
+    scenarios:
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    scenarios:
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+  - class: "I4/podcount-differs[Update/Drain]"
+    scenarios:
+      - three-gangs-of-four-recreate-push-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-four-recreate-push-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-four-recreate-push-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-four-recreate-push-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-four-recreate-set-back-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-four-recreate-set-back-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-four-recreate-set-back-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-four-recreate-set-back-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-four-recreate-worker-lost-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-four-recreate-worker-lost-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-four-recreate-worker-lost-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-four-recreate-worker-lost-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-two-recreate-push-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-recreate-push-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-recreate-push-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-recreate-push-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-two-recreate-set-back-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-recreate-set-back-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-recreate-set-back-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-recreate-set-back-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-two-recreate-worker-lost-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-recreate-worker-lost-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-recreate-worker-lost-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-recreate-worker-lost-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-recreate-push-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-recreate-push-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-recreate-push-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-recreate-push-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-recreate-worker-lost-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-recreate-worker-lost-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-recreate-worker-lost-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-recreate-worker-lost-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-recreate-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-recreate-set-back-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-recreate-set-back-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-recreate-set-back-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-recreate-set-back-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-recreate-worker-lost-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-recreate-worker-lost-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-recreate-worker-lost-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-recreate-worker-lost-tight-room-leave-in-turn-seated-whole
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    scenarios:
+      - three-gangs-of-four-surge-push-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-four-surge-push-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-four-surge-push-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-four-surge-push-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-four-surge-set-back-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-four-surge-set-back-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-four-surge-set-back-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-four-surge-set-back-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-four-surge-worker-lost-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-four-surge-worker-lost-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-four-surge-worker-lost-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-four-surge-worker-lost-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-two-surge-push-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-surge-push-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-surge-push-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-surge-push-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-two-surge-set-back-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-surge-set-back-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-surge-set-back-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-surge-set-back-tight-room-leave-in-turn-seated-whole
+      - three-gangs-of-two-surge-worker-lost-tight-room-leave-at-once-seated-by-pod
+      - three-gangs-of-two-surge-worker-lost-tight-room-leave-at-once-seated-whole
+      - three-gangs-of-two-surge-worker-lost-tight-room-leave-in-turn-seated-by-pod
+      - three-gangs-of-two-surge-worker-lost-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-surge-push-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-surge-push-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-surge-push-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-surge-push-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-surge-set-back-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-surge-set-back-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-surge-set-back-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-surge-set-back-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-four-surge-worker-lost-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-four-surge-worker-lost-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-four-surge-worker-lost-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-four-surge-worker-lost-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-surge-push-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-surge-push-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-surge-push-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-surge-push-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-surge-scaled-up-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-surge-set-back-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-surge-set-back-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-surge-set-back-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-surge-set-back-tight-room-leave-in-turn-seated-whole
+      - two-gangs-of-two-surge-worker-lost-tight-room-leave-at-once-seated-by-pod
+      - two-gangs-of-two-surge-worker-lost-tight-room-leave-at-once-seated-whole
+      - two-gangs-of-two-surge-worker-lost-tight-room-leave-in-turn-seated-by-pod
+      - two-gangs-of-two-surge-worker-lost-tight-room-leave-in-turn-seated-whole

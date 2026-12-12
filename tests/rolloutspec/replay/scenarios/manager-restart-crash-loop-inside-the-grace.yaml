@@ -1,0 +1,62 @@
+# One Instance serves version 1 under restart policy None and a start grace
+# of one minute. Thirty seconds after it came up its pod falls into a crash
+# loop; the pass that reads the loop finds the pod younger than the grace
+# and waits. The manager then restarts and waits 60s for the leader Lease.
+# The grace ran out during that wait, so the new manager's first pass opens
+# the repair at once: the grace is measured from the pod, not from the
+# manager's start, and nothing restarts the clock.
+scenario: manager-restart-crash-loop-inside-the-grace
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-crashloop-restart
+  - T-restart-ready
+cells:
+  - instance/Ready/ctrl.crash/boundary@T-ready-crashloop-restart
+intentional: >-
+  the repair opens on the new manager's first pass because the pod has been
+  in its crash loop for longer than the grace by then; without the restart
+  the pass at the end of the grace would have opened it thirty seconds
+  earlier, at the same point of the pod's life
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+timeline:
+  - tick: 1
+    note: "cold start opens the attempt on the Component's current revision"
+  - tick: 2
+    note: "the pod becomes Ready and enters rotation, so the Instance promotes"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: "thirty seconds later the pod falls into a crash loop and stops serving; it is younger than the grace, so the pass waits"
+    events:
+      - clock.advance: 30s
+      - pod.servingOff[source]: {pod: {index: 0}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0}, message: "back-off restarting failed container"}
+  - tick: 4
+    note: "the manager restarts and waits 60s for the leader Lease; the grace ran out during the wait, so the new manager's first pass opens the repair and takes the pod out of the serving gate"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 5
+    note: "the crashing pod leaves rotation, so the repair deletes it"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "the pod is gone, so the repair rebuilds it at the next generation"
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "the rebuilt pod becomes Ready and enters rotation, so the Instance promotes again on version 1"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

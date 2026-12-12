@@ -1,0 +1,58 @@
+scenario: prefill-decode-two-two-two-routers-no-group-scale-up-pod-evicted
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  two engines and two decoders behind two routers with no rollout group serve
+  version 1. The lane models single-pod Instances, so each engine and decoder
+  Instance here stands for a gang of a leader and one worker. The operator
+  scales the engine from two to three. In the same moment the leader of engine
+  Instance 0 is evicted through the Eviction API, as a node drain would. Intent:
+  the engine builds the new Instance 2 and rebuilds Instance 0, each on version
+  1, and never runs more than three pods. The decoders and the routers keep
+  every pod and never stand above their count, no run opens, and the engine ends
+  with three Instances Ready.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: two engines and two decoders behind two routers serve version 1. No group is declared and no run is open."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The operator scales the engine from two to three. In the same moment the leader of engine Instance 0 is evicted through the Eviction API and is gone. Instance 0 stops serving."
+    events:
+      - clock.advance: 5s
+      - spec.replicas[up]: {component: engine, to: 3}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 3
+    note: "The engine builds the new Instance 2: a pod, not yet Ready."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 4
+    note: "The engine rebuilds Instance 0 on its running revision: a new pod, not yet Ready."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "The pod of the new Instance 2 is Ready on version 1."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 6
+    note: "The rebuilt pod of Instance 0 is Ready on version 1, and all three engines serve."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 7
+    note: "A resync on the settled service changes nothing. The decoders hold their count and the routers still hold the pods they started with."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

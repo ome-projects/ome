@@ -1,0 +1,44 @@
+scenario: revert-before-any-pod-moved-closes-the-run
+cells:
+  - run/Open/spec.revision[revert]/before
+  - run/Closed/ctrl.resync/before
+intentional: >-
+  two engines in a blueGreen group; version 2 is pushed and the run opens,
+  but no new pod exists yet when the operator sets the template back to
+  version 1. Every Instance already runs version 1 and nothing trails, so
+  the run closes because its target moved on and no fresh run opens; the
+  service reads Closed and the group Idle
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service records no run and an idle group
+  - tick: 2
+    note: the template edit lands; the projection catches up one pass later
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the group reads Surging with no new pod yet
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the operator sets the template back to version 1; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 1m
+      - member.rollback: {component: engine}
+  - tick: 5
+    note: the target is back on the revision every Instance runs with nothing trailing; the run closes and no fresh run opens
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 6
+    note: a resync after the close changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

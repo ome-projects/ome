@@ -1,0 +1,301 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+  - reading: "I4/ready-row-dark"
+    means: "a Ready row keeps its phase until the restart policy or the terminating-pod grace moves it off Ready"
+  - reading: "I5/identity-writes"
+    means: "a pass writes first and the apiserver answers in the same pass, or one owner takes two steps in one pass"
+  - reading: "ceiling/live-pods-over"
+    means: "the live pods exceed replicas plus the allowance while the desired shape has just shrunk under pods already built (the scale-down deletes retired Instances one wave at a time, so their pods stand for a pass or two after replicas drops, and a gang narrowed under a surge or a move keeps the member built above the new width until the Instance is rebuilt), or while a move's replacement stands beside its source under a plan whose maxSurge is zero; driver pacing accounts for none of it"
+classes:
+  - class: "I1/below-floor[Create/CreatePods]"
+    means: "Instances created for the first time, or rebuilt from nothing after a loss, serve nothing until their pods come up"
+    scenarios:
+      - eight-inst-recreate-six-analysis-scaled-up-to-10-s1-held-pod-lost-s1-rp-recreate
+      - eight-inst-surge-capacity-ahead-scaled-up-to-10-once-rolled-new-pod-pull-waits
+      - eight-instances-in-place-two-step-scaled-up-to-10-at-step-0-held-crash-at-step-0
+      - eight-instances-recreate-manual-scaled-up-to-10-once-rolled
+      - eight-instances-surge-four-step-canary-node-gone-at-step-1
+      - eight-instances-surge-four-step-canary-pod-lost-at-step-1
+      - eight-instances-surge-four-step-held-pod-lost-at-step-1
+      - eight-instances-surge-four-step-scaled-up-to-10-at-step-1
+      - eight-instances-surge-manual-held-pod-lost-at-step-1
+      - three-gangs-surge-analysis-scaled-up-to-4-s2-can-leader-pod-lost-s2-rp-recreate
+      - three-gangs-surge-manual-canary-worker-pod-lost-at-step-1
+      - three-gangs-surge-manual-scaled-up-to-4-can-node-lost-once-rolled-rp-ri
+      - three-gangs-surge-six-step-paused-at-step-4-held-worker-pod-lost-at-step-4
+      - three-gangs-surge-six-step-scaled-up-to-4-s4-canary-pod-restarts-s4
+  - class: "I1/below-floor[Ready]"
+    means: "a promoted pod crashed under load and left rotation on its own, and the Instance reads Ready until the restart trigger or the retry schedule acts; or an in-place roll promoted its patched pods on the pass that read them Ready, one tick before the routed rotation lists them again, with the drain budget lowered meanwhile so no open attempt widens the serving minimum"
+    scenarios:
+      - eight-inst-surge-four-step-deeper-pause-once-rolled-canary-pod-restarts-in-drain
+      - eight-inst-surge-manual-re-push-once-rolled-new-pod-restarts-once-after-ready
+      - eight-instances-surge-four-step-canary-node-gone-at-step-1
+      - eight-instances-surge-four-step-canary-node-lost-at-step-1
+      - eight-instances-surge-four-step-canary-pod-restarts-at-step-1
+      - eight-instances-surge-four-step-held-readiness-dip-at-step-1
+      - eight-instances-surge-four-step-new-pod-restarts-once-after-ready
+      - eight-instances-surge-held-final-deeper-pause-s1-held-readiness-dip-s1
+      - eight-instances-surge-six-analysis-canary-node-lost-once-rolled-policy-recreate
+      - three-gangs-surge-four-step-paused-s2-canary-node-lost-s2-policy-recreate
+      - three-gangs-surge-four-step-rolled-back-at-step-2-canary-node-lost-at-step-2
+      - three-gangs-surge-held-final-rolled-back-at-step-2-held-readiness-dip-at-step-2
+      - three-gangs-surge-manual-scaled-up-to-4-can-node-lost-once-rolled-rp-ri
+      - three-gangs-surge-mixed-held-readiness-dip-at-step-1
+      - three-gangs-surge-six-step-canary-node-lost-at-step-3
+      - three-gangs-surge-six-step-scaled-up-to-4-s4-canary-pod-restarts-s4
+  - class: "I1/below-floor[Restart/Drain,Update/Drain]"
+    means: "a recreate's one allowed drain beside an Instance being rebuilt after its runner restarted; the restart, not the drain, took the set below the serving minimum"
+    scenarios:
+      - three-gangs-recreate-two-step-re-push-once-rolled-can-restart-in-drain-rp-ri
+  - class: "I1/below-floor[Restart/Drain,Update/InPlace]"
+    means: "an in-place attempt's one allowed pod out of rotation beside an Instance being rebuilt after its runner restarted; the restart, not the patch, took the set below the serving minimum"
+    scenarios:
+      - eight-inst-in-place-two-step-paused-once-rolled-new-restart-once-late-rp-ri
+  - class: "I1/below-floor[Restart/Drain]"
+    means: "a restart drains a pod that had already crashed out of rotation or could not start again, and the shortfall predates the drain; or under RecreateInstanceOnPodRestart the restart rebuilds an Instance whose restarted runner serves again, and that rebuild itself takes the serving pod out of rotation; or the restart rebuilds an Instance that lost a pod to a deletion from outside the engine, and what is left of a gang, its leader included, leaves rotation with the drain; when the deleted pod is the gang's leader, the gang already serves nothing before the drain; or a restart rebuilds an Instance whose pod the force-delete policy freed on a lost node, which on a gang also takes the members that are left, a serving leader among them, out of rotation until the rebuilt gang serves; or a restart rebuilds a gang that a stopped pass left partly created, and that gang served nothing before the drain"
+    scenarios:
+      - eight-instances-surge-capacity-ahead-held-crash-at-step-0-policy-recreate
+      - eight-instances-surge-four-step-held-crash-at-step-1
+      - eight-instances-surge-manual-rolled-back-s2-held-pod-lost-s2-policy-recreate
+      - eight-instances-surge-two-step-rolled-back-s0-held-pod-lost-s0-policy-recreate
+      - three-gangs-surge-analysis-deep-pause-s2-can-leader-lost-once-rolled-rp-recreate
+      - three-gangs-surge-analysis-scaled-up-to-4-s2-can-leader-pod-lost-s2-rp-recreate
+      - three-gangs-surge-held-final-held-worker-pod-lost-at-step-1-policy-recreate
+      - three-gangs-surge-held-final-paused-s3-canary-leader-pod-lost-s3-policy-recreate
+      - three-gangs-surge-manual-re-push-at-step-2-held-crash-at-step-2-policy-recreate
+      - three-gangs-surge-six-analysis-canary-leader-pod-lost-at-step-4-policy-recreate
+      - three-gangs-surge-six-analysis-re-push-s1-canary-leader-pod-lost-s1-rp-recreate
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    means: "the create pass made or replaced the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - eight-inst-recreate-six-analysis-scaled-up-to-10-s1-held-pod-lost-s1-rp-recreate
+      - eight-inst-surge-capacity-ahead-scaled-up-to-10-once-rolled-new-pod-pull-waits
+      - eight-instances-in-place-held-final-re-push-at-step-2-canary-pod-lost-at-step-2
+      - eight-instances-in-place-mixed-held-pod-lost-at-step-1
+      - eight-instances-in-place-six-analysis-deeper-pause-s0-held-pod-lost-s0
+      - eight-instances-in-place-two-step-scaled-up-to-10-at-step-0-held-crash-at-step-0
+      - eight-instances-recreate-manual-scaled-up-to-10-once-rolled
+      - eight-instances-surge-four-step-canary-node-gone-at-step-1
+      - eight-instances-surge-four-step-canary-pod-lost-at-step-1
+      - eight-instances-surge-four-step-held-pod-lost-at-step-1
+      - eight-instances-surge-four-step-scaled-up-to-10-at-step-1
+      - eight-instances-surge-manual-held-pod-lost-at-step-1
+      - three-gangs-in-place-hld-final-scaled-up-to-4-s0-new-restart-once-after-ready
+      - three-gangs-recreate-four-step-scaled-up-to-4-s2-held-readiness-dip-s2
+      - three-gangs-recreate-six-analysis-re-push-s4-held-worker-pod-lost-s4
+      - three-gangs-surge-analysis-scaled-up-to-4-s2-can-leader-pod-lost-s2-rp-recreate
+      - three-gangs-surge-manual-canary-worker-pod-lost-at-step-1
+      - three-gangs-surge-manual-scaled-up-to-4-can-node-lost-once-rolled-rp-ri
+      - three-gangs-surge-six-step-paused-at-step-4-held-worker-pod-lost-at-step-4
+      - three-gangs-surge-six-step-scaled-up-to-4-s4-canary-pod-restarts-s4
+  - class: "I4/podcount-differs[Ready]"
+    means: "the create pass force-deleted a Ready row's pod on a lost node this pass; the published count trails by one pass"
+    scenarios:
+      - eight-instances-surge-four-step-canary-node-gone-at-step-1
+  - class: "I4/podcount-differs[Restart/Drain]"
+    means: "the restart deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - eight-inst-in-place-cap-ahead-re-push-once-rolled-can-lost-once-rolled-rp-ri
+      - eight-inst-in-place-manual-rolled-back-once-rolled-new-restart-once-late-rp-ri
+      - eight-inst-in-place-two-step-paused-once-rolled-new-restart-once-late-rp-ri
+      - eight-inst-recreate-held-final-paused-s3-canary-pod-restarts-s3-policy-recreate
+      - eight-inst-recreate-six-analysis-scaled-up-to-10-s1-held-pod-lost-s1-rp-recreate
+      - eight-instances-in-place-analysis-held-pod-lost-at-step-2-policy-recreate
+      - eight-instances-in-place-capacity-ahead-paused-at-step-0-held-crash-at-step-0
+      - eight-instances-in-place-two-step-scaled-up-to-10-at-step-0-held-crash-at-step-0
+      - eight-instances-recreate-four-step-canary-pod-lost-at-step-1-policy-recreate
+      - eight-instances-recreate-four-step-deeper-pause-s2-held-crash-s2-policy-recreate
+      - eight-instances-recreate-four-step-held-pod-lost-at-step-1-policy-recreate
+      - eight-instances-recreate-mixed-held-pod-lost-at-step-1-policy-recreate
+      - eight-instances-recreate-mixed-new-pod-restarts-once-after-ready-policy-recreate
+      - eight-instances-surge-capacity-ahead-held-crash-at-step-0-policy-recreate
+      - eight-instances-surge-four-step-held-crash-at-step-1
+      - eight-instances-surge-manual-rolled-back-s2-held-pod-lost-s2-policy-recreate
+      - eight-instances-surge-two-step-rolled-back-s0-held-pod-lost-s0-policy-recreate
+      - three-gangs-in-place-capacity-ahead-paused-s0-canary-pod-restarts-s0-rp-recreate
+      - three-gangs-in-place-manual-canary-leader-pod-lost-at-step-1-policy-recreate
+      - three-gangs-in-place-mixed-canary-pod-restarts-at-step-1-policy-recreate
+      - three-gangs-recreate-analysis-rolled-back-early-can-leader-lost-s0-rp-recreate
+      - three-gangs-recreate-four-step-new-pod-restarts-once-after-ready-policy-recreate
+      - three-gangs-recreate-mixed-canary-leader-pod-lost-at-step-1-policy-recreate
+      - three-gangs-recreate-two-step-re-push-once-rolled-can-restart-in-drain-rp-ri
+      - three-gangs-surge-analysis-deep-pause-s2-can-leader-lost-once-rolled-rp-recreate
+      - three-gangs-surge-analysis-scaled-up-to-4-s2-can-leader-pod-lost-s2-rp-recreate
+      - three-gangs-surge-held-final-held-worker-pod-lost-at-step-1-policy-recreate
+      - three-gangs-surge-held-final-paused-s3-canary-leader-pod-lost-s3-policy-recreate
+      - three-gangs-surge-manual-re-push-at-step-2-held-crash-at-step-2-policy-recreate
+      - three-gangs-surge-six-analysis-canary-leader-pod-lost-at-step-4-policy-recreate
+      - three-gangs-surge-six-analysis-re-push-s1-canary-leader-pod-lost-s1-rp-recreate
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - eight-inst-recreate-cap-ahead-scaled-down-to-6-once-rolled-new-restart-once-late
+      - eight-inst-recreate-held-final-paused-s3-canary-pod-restarts-s3-policy-recreate
+      - eight-inst-recreate-six-analysis-scaled-up-to-10-s1-held-pod-lost-s1-rp-recreate
+      - eight-inst-recreate-six-step-re-push-once-rolled-can-node-lost-once-rolled-rp-ri
+      - eight-instances-recreate-capacity-ahead
+      - eight-instances-recreate-capacity-ahead-deeper-pause-s1-new-pod-pull-waits
+      - eight-instances-recreate-four-step
+      - eight-instances-recreate-four-step-canary-pod-lost-at-step-1-policy-recreate
+      - eight-instances-recreate-four-step-deeper-pause-s2-held-crash-s2-policy-recreate
+      - eight-instances-recreate-four-step-held-pod-lost-at-step-1-policy-recreate
+      - eight-instances-recreate-manual-canary-pod-restarts-at-step-2
+      - eight-instances-recreate-manual-scaled-up-to-10-once-rolled
+      - eight-instances-recreate-mixed-canary-node-lost-at-step-1
+      - eight-instances-recreate-mixed-held-pod-lost-at-step-1-policy-recreate
+      - eight-instances-recreate-mixed-new-pod-restarts-once-after-ready-policy-recreate
+      - eight-instances-recreate-six-step-held-readiness-dip-at-step-1
+      - eight-instances-recreate-six-step-rolled-back-at-step-4-policy-recreate
+      - three-gangs-in-place-analysis-re-push-at-step-0-policy-recreate
+      - three-gangs-in-place-cap-ahead-rolled-back-can-node-lost-once-rolled-rp-ri
+      - three-gangs-in-place-capacity-ahead-paused-s0-canary-pod-restarts-s0-rp-recreate
+      - three-gangs-in-place-four-step-fixed-after-the-stop-new-pod-dies-at-start
+      - three-gangs-in-place-four-step-re-push-at-step-2-new-pod-pull-waits
+      - three-gangs-in-place-four-step-rolled-back-s1-canary-pod-restarts-s1
+      - three-gangs-in-place-held-final-rolled-back-then-resumed-policy-recreate
+      - three-gangs-in-place-hld-final-scaled-up-to-4-s0-new-restart-once-after-ready
+      - three-gangs-in-place-manual-canary-leader-pod-lost-at-step-1-policy-recreate
+      - three-gangs-in-place-mixed-canary-pod-restarts-at-step-1-policy-recreate
+      - three-gangs-in-place-six-step-deeper-pause-s4-new-pod-restarts-once-after-ready
+      - three-gangs-in-place-six-step-new-pod-restarts-once-after-ready
+      - three-gangs-in-place-two-step-scaled-down-to-2-once-rolled-policy-recreate
+      - three-gangs-recreate-analysis-deeper-pause-at-step-2-policy-recreate
+      - three-gangs-recreate-analysis-rolled-back-early-can-leader-lost-s0-rp-recreate
+      - three-gangs-recreate-capacity-ahead-policy-recreate
+      - three-gangs-recreate-four-step-new-pod-restarts-once-after-ready-policy-recreate
+      - three-gangs-recreate-four-step-scaled-up-to-4-s2-held-readiness-dip-s2
+      - three-gangs-recreate-held-final-fixed-after-the-stop-new-pod-dies-at-start
+      - three-gangs-recreate-manual-held-readiness-dip-at-step-2
+      - three-gangs-recreate-manual-re-push-at-step-0-held-readiness-dip-at-step-0
+      - three-gangs-recreate-mixed-canary-leader-pod-lost-at-step-1-policy-recreate
+      - three-gangs-recreate-six-analysis-paused-at-step-4
+      - three-gangs-recreate-six-analysis-re-push-s4-held-worker-pod-lost-s4
+      - three-gangs-recreate-six-analysis-rolled-back-early-new-pod-pull-waits
+      - three-gangs-recreate-six-step-policy-recreate
+      - three-gangs-recreate-two-step-deeper-pause-at-step-0-canary-node-lost-at-step-0
+      - three-gangs-recreate-two-step-new-pod-pull-waits
+      - three-gangs-recreate-two-step-re-push-once-rolled-can-restart-in-drain-rp-ri
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - three-gangs-surge-analysis-deep-pause-s2-can-leader-lost-once-rolled-rp-recreate
+      - three-gangs-surge-analysis-scaled-up-to-4-s2-can-leader-pod-lost-s2-rp-recreate
+      - three-gangs-surge-four-step-paused-s2-canary-node-lost-s2-policy-recreate
+      - three-gangs-surge-four-step-policy-recreate
+      - three-gangs-surge-four-step-rolled-back-at-step-2-canary-node-lost-at-step-2
+      - three-gangs-surge-held-final-held-worker-pod-lost-at-step-1-policy-recreate
+      - three-gangs-surge-held-final-paused-s3-canary-leader-pod-lost-s3-policy-recreate
+      - three-gangs-surge-held-final-rolled-back-at-step-2-held-readiness-dip-at-step-2
+      - three-gangs-surge-manual-canary-worker-pod-lost-at-step-1
+      - three-gangs-surge-manual-re-push-at-step-2-held-crash-at-step-2-policy-recreate
+      - three-gangs-surge-manual-scaled-up-to-4-can-node-lost-once-rolled-rp-ri
+      - three-gangs-surge-mixed-held-readiness-dip-at-step-1
+      - three-gangs-surge-six-analysis-canary-leader-pod-lost-at-step-4-policy-recreate
+      - three-gangs-surge-six-analysis-re-push-s1-canary-leader-pod-lost-s1-rp-recreate
+      - three-gangs-surge-six-step-canary-node-lost-at-step-3
+      - three-gangs-surge-six-step-paused-at-step-4-held-worker-pod-lost-at-step-4
+      - three-gangs-surge-six-step-scaled-up-to-4-s4-canary-pod-restarts-s4
+      - three-gangs-surge-two-step-fixed-after-the-stop-new-pod-dies-at-start
+      - three-gangs-surge-two-step-re-push-s0-then-rolled-back-after-the-first-split
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - eight-inst-surge-capacity-ahead-scaled-up-to-10-once-rolled-new-pod-pull-waits
+      - eight-inst-surge-four-step-deeper-pause-once-rolled-canary-pod-restarts-in-drain
+      - eight-inst-surge-manual-re-push-once-rolled-new-pod-restarts-once-after-ready
+      - eight-instances-surge-analysis
+      - eight-instances-surge-analysis-deeper-pause-at-step-1
+      - eight-instances-surge-analysis-gate-rolls-back
+      - eight-instances-surge-analysis-paused-at-step-1-new-pod-pull-waits
+      - eight-instances-surge-capacity-ahead
+      - eight-instances-surge-capacity-ahead-fixed-after-the-stop-new-pod-dies-at-start
+      - eight-instances-surge-capacity-ahead-held-crash-at-step-0-policy-recreate
+      - eight-instances-surge-four-step
+      - eight-instances-surge-four-step-canary-node-gone-at-step-1
+      - eight-instances-surge-four-step-canary-node-lost-at-step-1
+      - eight-instances-surge-four-step-canary-pod-lost-at-step-1
+      - eight-instances-surge-four-step-canary-pod-restarts-at-step-1
+      - eight-instances-surge-four-step-deeper-pause-at-step-1
+      - eight-instances-surge-four-step-fixed-after-the-stop-new-pod-dies-at-start
+      - eight-instances-surge-four-step-held-crash-at-step-1
+      - eight-instances-surge-four-step-held-pod-lost-at-step-1
+      - eight-instances-surge-four-step-held-readiness-dip-at-step-1
+      - eight-instances-surge-four-step-new-pod-pull-waits
+      - eight-instances-surge-four-step-new-pod-restarts-once-after-ready
+      - eight-instances-surge-four-step-paused-at-step-0
+      - eight-instances-surge-four-step-paused-at-step-1
+      - eight-instances-surge-four-step-paused-at-step-2
+      - eight-instances-surge-four-step-paused-once-rolled
+      - eight-instances-surge-four-step-policy-recreate
+      - eight-instances-surge-four-step-re-push-at-step-1
+      - eight-instances-surge-four-step-rolled-back-at-step-1
+      - eight-instances-surge-four-step-rolled-back-then-resumed
+      - eight-instances-surge-four-step-scaled-up-to-10-at-step-1
+      - eight-instances-surge-held-final
+      - eight-instances-surge-held-final-deeper-pause-s1-held-readiness-dip-s1
+      - eight-instances-surge-manual
+      - eight-instances-surge-manual-fixed-after-stop-new-pod-dies-policy-recreate
+      - eight-instances-surge-manual-held-pod-lost-at-step-1
+      - eight-instances-surge-manual-rolled-back-s2-held-pod-lost-s2-policy-recreate
+      - eight-instances-surge-manual-scaled-down-to-6-once-rolled-new-pod-pull-waits
+      - eight-instances-surge-mixed
+      - eight-instances-surge-six-analysis
+      - eight-instances-surge-six-analysis-canary-node-lost-once-rolled-policy-recreate
+      - eight-instances-surge-six-step
+      - eight-instances-surge-two-step
+      - eight-instances-surge-two-step-rolled-back-s0-held-pod-lost-s0-policy-recreate
+  - class: "I4/ready-row-dark[no-pods]"
+    means: "a Ready row whose pods are all gone within one pass: the update was refused and the pass ended on the error, or a surge given up returned the row to Ready after its source was force-deleted, a pass before the fresh surge"
+    scenarios:
+      - eight-instances-surge-four-step-canary-node-gone-at-step-1
+  - class: "I4/ready-row-dark[pod-ready-pending]"
+    means: "the engine promotes on ContainersReady plus its own serving mark; the kubelet folds the gate into PodReady a pass later"
+    scenarios:
+      - eight-inst-recreate-six-step-re-push-once-rolled-can-node-lost-once-rolled-rp-ri
+      - eight-instances-in-place-held-final-canary-node-lost-at-step-1
+      - eight-instances-recreate-mixed-canary-node-lost-at-step-1
+      - eight-instances-surge-four-step-canary-node-gone-at-step-1
+      - eight-instances-surge-four-step-canary-node-lost-at-step-1
+      - eight-instances-surge-six-analysis-canary-node-lost-once-rolled-policy-recreate
+  - class: "I4/ready-row-dark[pods-not-serving]"
+    means: "a Ready row whose pod lost readiness, went Unknown, came back under a new UID or left rotation; a Ready row leaves Ready only when the restart policy or the terminating-pod grace says so"
+    scenarios:
+      - eight-inst-recreate-cap-ahead-scaled-down-to-6-once-rolled-new-restart-once-late
+      - eight-inst-surge-four-step-deeper-pause-once-rolled-canary-pod-restarts-in-drain
+      - eight-inst-surge-manual-re-push-once-rolled-new-pod-restarts-once-after-ready
+      - eight-instances-in-place-capacity-ahead-held-readiness-dip-at-step-0
+      - eight-instances-in-place-held-final-canary-pod-restarts-at-step-1
+      - eight-instances-in-place-two-step-paused-at-step-0-held-readiness-dip-at-step-0
+      - eight-instances-recreate-manual-canary-pod-restarts-at-step-2
+      - eight-instances-recreate-six-step-held-readiness-dip-at-step-1
+      - eight-instances-surge-four-step-canary-pod-restarts-at-step-1
+      - eight-instances-surge-four-step-held-readiness-dip-at-step-1
+      - eight-instances-surge-four-step-new-pod-restarts-once-after-ready
+      - eight-instances-surge-held-final-deeper-pause-s1-held-readiness-dip-s1
+  - class: "I5/identity-writes[Failed>Failed>removed]"
+    means: "a replacement row failed beside its source by the attempt's deadline takes the cleanup claim once the roll target moved off its revision and, with its members already gone, is removed in the same pass"
+    scenarios:
+      - three-gangs-surge-two-step-fixed-after-the-stop-new-pod-dies-at-start
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain]"
+    means: "replicas dropped while a gang was being rebuilt; the serving gang the scale retires is admitted to delete only once the rebuilt gang serves, so its pods stand beside the kept gangs' for the length of its drain; or a plain scale-down whose retired Instances drain beyond the new count plus maxSurge; a scale-down transient, not a defect"
+    scenarios:
+      - eight-inst-recreate-cap-ahead-scaled-down-to-6-once-rolled-new-restart-once-late
+      - eight-instances-surge-manual-scaled-down-to-6-once-rolled-new-pod-pull-waits
+      - three-gangs-in-place-two-step-scaled-down-to-2-once-rolled-policy-recreate

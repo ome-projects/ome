@@ -1,0 +1,113 @@
+scenario: prefill-decode-eight-eight-no-group-beside-two-routers-engine-pushed-a-decoder-pod-lost-as-the-push-lands
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  eight engines, eight decoders and two routers with no rollout group; version 2 is pushed on the engine alone and as the push lands, before any engine pod of version 2 exists
+  the pod of decoder Instance 0 is deleted by hand. The decoder is not pushed, so its Instance is rebuilt on the revision it ran
+  while the engine rolls one Instance at a time; no run opens for an ungrouped Component, the decoder's record never
+  names a new revision, and the service settles with every engine Instance on version 2 and every decoder Instance on version 1
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service with no rollout group records no run; the routers stay as they are throughout"
+    events:
+      - clock.advance: 5s
+  - tick: 2
+    note: "the engine template edit lands and the projection records the new generation"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the next pass reads the fresh replica pair; with no group there is no run to open; the pod of decoder Instance 0 is deleted by hand, so the decoder reads one Instance short"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+      - member.capacityLost: {component: decoder, index: 0, gone: true}
+  - tick: 4
+    note: "the first engine replacement pod exists; the rows still count on version 1"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "the first engine Instance stands Ready on version 2 and the record moves; the decoder's Instance 0 gets a fresh pod on its own revision"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 6
+    note: "the first old engine pod is gone; the rebuilt decoder pod reports Ready"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 7
+    note: "decoder Instance 0 is whole again on version 1 and the decoder's record stays on it"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 8
+    note: "engine Instance 1 rolls onto version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 9
+    note: "engine Instance 2 rolls onto version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 10
+    note: "engine Instance 3 rolls onto version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 11
+    note: "engine Instance 4 rolls onto version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 12
+    note: "engine Instance 5 rolls onto version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 13
+    note: "engine Instance 6 rolls onto version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 14
+    note: "engine Instance 7 rolls onto version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 15
+    note: "the engine replica promotes its current revision; the decoder never moved"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 16
+    note: "a pass on the settled service writes nothing; the decoder and the routers never rolled"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

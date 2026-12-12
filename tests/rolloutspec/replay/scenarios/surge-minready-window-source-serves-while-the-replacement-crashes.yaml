@@ -1,0 +1,96 @@
+# Four Instances serve a revision under a minReadySeconds window of 40
+# seconds, with none allowed out of rotation. A push to a revision whose
+# runner passes readiness and dies 20 seconds later surges a replacement
+# for Instance 0. The replacement reports Ready and enters rotation, and
+# the source keeps serving because the window has not elapsed on the
+# replacement; the runner then exits, the kubelet puts it in
+# CrashLoopBackOff, the operation deadline ends the attempt on the
+# revision's retry record, and the source serves throughout. The retry
+# requests deletion of the crashed pod. Its endpoint briefly returns
+# during deletion. The four original pods keep serving.
+scenario: surge-minready-window-source-serves-while-the-replacement-crashes
+arrows:
+  - T-ready-surge
+  - T-surge-deadline
+cells:
+  - instance/Update/Surge/pod.containersNotReady[target]/before
+  - instance/Update/Surge/pod.waiting[CrashLoopBackOff]/before
+  - instance/Update/Surge/timer.operationDeadline/before
+intentional: >-
+  the window is what keeps the serving minimum under a runner that crashes after it
+  has served: the source is retired only once the replacement has held
+  Ready for the window, so a crash inside it shows while the source still
+  serves and costs the fleet nothing; without the window the source would
+  be retired on readiness alone and the crash would take the Instance out
+  of service until the restart policy rebuilt it
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    minReadySeconds: 40
+    instanceReadyTimeout: 3m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: the four pods have served past their own window
+    events:
+      - clock.advance: 1m
+  - tick: 2
+    note: v2 is pushed, so Instance 0 surges a replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replacement is bound, reports Ready and enters rotation; the source holds its drain until the window has elapsed on the replacement, so five pods serve
+    events:
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}, message: node-4}
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 4
+    note: 20 seconds later the replacement's runner exits under load, its readiness drops and its endpoint leaves rotation; the window had not elapsed, so the source still serves and four pods are in rotation
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: two minutes on the kubelet reports the runner in CrashLoopBackOff; with no grace configured nothing escalates yet, and the source serves on
+    events:
+      - clock.advance: 2m
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+  - tick: 6
+    note: the operation deadline elapses, so the attempt ends and counts on the revision's retry record; the source serves on
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 7
+    note: The retry starts on instance 0. OME requests deletion of the crashed replacement before it can create another. The source keeps serving.
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 8
+    note: The kubelet reports the same pod Ready and its endpoint reappears while deletion is pending. OME keeps the source serving.
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 9
+    note: After 20 seconds the same runner exits and its endpoint leaves. The four original pods still serve.
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}

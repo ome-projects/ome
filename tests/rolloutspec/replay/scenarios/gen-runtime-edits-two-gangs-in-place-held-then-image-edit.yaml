@@ -1,0 +1,167 @@
+scenario: gen-runtime-edits-two-gangs-in-place-held-then-image-edit
+cells:
+  - instance/Ready/spec.revision/before
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+intentional: 2 gangs of a leader and one worker serve version 1 under InPlaceIfPossible with maxSurge 0 and maxUnavailable
+  1. The service sets no restart policy. An earlier runtime edit cannot be pulled, so the roll holds after three
+  failed attempts. The corrective edit (a new image) lands at once and every Instance ends on version 3.
+initial:
+  spec:
+    replicas: 2
+    strategy: InPlaceIfPossible
+    maxSurge: '0'
+    maxUnavailable: '1'
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+    workers: 1
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: The fleet was created 15 s ago and has just reported Ready on version 1. Nothing rolls.
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: 'The operator edits the runtime the service inherits: a new image, which is version 2. The new image cannot
+      be pulled.'
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: 'registry.example.com/runtime:v2', renderedFrom: runtime}
+  - tick: 3
+    note: The version 1 leader of gang 0 leaves the endpoints. The engine deletes the version 1 pods of gang 0.
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: The version 1 pods of gang 0 are gone. The engine creates the version 2 pods of gang 0.
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: The rebuilt pods cannot pull their image and sit in imagepullbackoff; the old pods keep serving.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, runner: leader}, message: manifest unknown}
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, runner: worker}, message: manifest unknown}
+  - tick: 6
+    note: 'The wait holds past the grace: the attempt ends and the retry record counts attempt 1.'
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 7
+    note: The retry record comes due, so the attempt starts again toward the same revision.
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 8
+    note: The broken pods are gone, so gang 0 is rebuilt on version 2 again.
+    events:
+      - clock.advance: 5s
+      - &id001
+        pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - &id002
+        pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 9
+    note: The rebuilt pods cannot pull their image and sit in imagepullbackoff; the old pods keep serving.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, runner: leader}, message: manifest unknown}
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, runner: worker}, message: manifest unknown}
+  - tick: 10
+    note: 'The wait holds past the grace: the attempt ends and the retry record counts attempt 2.'
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 11
+    note: The retry record comes due, so the attempt starts again toward the same revision.
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 12
+    note: The broken pods are gone, so gang 0 is rebuilt on version 2 again.
+    events:
+      - clock.advance: 5s
+      - *id001
+      - *id002
+  - tick: 13
+    note: The rebuilt pods cannot pull their image and sit in imagepullbackoff; the old pods keep serving.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, runner: leader}, message: manifest unknown}
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, runner: worker}, message: manifest unknown}
+  - tick: 14
+    note: 'The wait holds past the grace: the attempt ends and the record is spent. The revision is held after three
+      failed attempts; only a new revision ends it.'
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 15
+    note: 'The held roll takes the corrective edit at once: the operator edits the runtime again, a new image, which
+      is version 3. Nothing of version 2 is created again.'
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: 'registry.example.com/runtime:v3', renderedFrom: runtime}
+  - tick: 16
+    note: The broken pods of gang 0 are gone. The engine creates the version 3 pods of gang 0.
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 17
+    note: The scheduler binds the version 3 pods of gang 0 to their nodes.
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-2}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-3}
+  - tick: 18
+    note: The version 3 pods of gang 0 report Ready and the leader enters the endpoints.
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 19
+    note: The version 1 leader of gang 1 leaves the endpoints. The engine deletes the version 1 pods of gang 1.
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 20
+    note: The version 1 pods of gang 1 are gone. The engine creates the version 3 pods of gang 1.
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 21
+    note: The scheduler binds the new pods of gang 1 to their nodes.
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-1-2}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-1-3}
+  - tick: 22
+    note: The version 3 pods of gang 1 report Ready and the leader enters the endpoints. Gang 1 now runs version
+      3.
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 23
+    note: A last pass on the settled Component changes nothing.
+    events:
+      - clock.advance: 5s

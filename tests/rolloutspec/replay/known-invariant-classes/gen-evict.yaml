@@ -1,0 +1,256 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+  - reading: "I5/identity-writes"
+    means: "a pass writes first and the apiserver answers in the same pass, or one owner takes two steps in one pass"
+classes:
+  - class: "I1/below-floor[Create/CreatePods,Ready]"
+    means: "an Instance whose pod set a break put out of rotation while its row stays Ready, beside a scale-up still coming up; the break took the set below the serving minimum and the new Instance adds nothing until its pod serves"
+    scenarios:
+      - four-instances-scale-to-five-pod-evicted-a-pass-later
+      - four-instances-scale-to-five-pod-evicted-in-the-same-pass
+      - two-gangs-scale-to-three-leader-evicted-a-pass-later
+      - two-gangs-scale-to-three-leader-evicted-in-the-same-pass
+  - class: "I1/below-floor[Create/CreatePods,Restart/Drain]"
+    means: "an Instance rebuilt after losing its pod beside a scale-up still coming up; the loss took the set below the serving minimum"
+    scenarios:
+      - two-gangs-scale-to-three-leader-evicted-a-pass-later
+      - two-gangs-scale-to-three-leader-evicted-in-the-same-pass
+  - class: "I1/below-floor[Create/CreatePods]"
+    means: "Instances created for the first time, or rebuilt from nothing after a loss, serve nothing until their pods come up"
+    scenarios:
+      - four-instances-pod-evicted-once-at-rest-policy-none
+      - four-instances-rollback-pod-evicted-a-pass-later
+      - four-instances-rollback-pod-evicted-a-pass-later-and-once-more
+      - four-instances-rollback-pod-evicted-in-the-same-pass
+      - four-instances-rollback-pod-evicted-in-the-same-pass-and-once-more
+      - four-instances-scale-to-five-pod-evicted-a-pass-later
+      - four-instances-scale-to-five-pod-evicted-after-the-new-instance-serves
+      - four-instances-scale-to-five-pod-evicted-in-the-same-pass
+      - four-instances-scale-to-three-pod-evicted-a-pass-later
+      - four-instances-scale-to-three-pod-evicted-a-pass-later-and-once-more
+      - four-instances-scale-to-three-pod-evicted-in-the-same-pass-and-once-more
+      - two-gangs-leader-evicted-once-at-rest-policy-none
+      - two-gangs-scale-to-three-leader-evicted-a-pass-later
+      - two-gangs-scale-to-three-leader-evicted-after-the-new-gang-serves
+  - class: "I1/below-floor[Delete/Drain,Pending]"
+    means: "a scale-down draining its retired Instance beside a kept Instance written Pending for losing its only pod; the loss, not the retirement, took the set below the serving minimum, and the kept Instance is rebuilt once the wave is done"
+    scenarios:
+      - four-instances-scale-to-three-pod-evicted-a-pass-later
+      - four-instances-scale-to-three-pod-evicted-a-pass-later-and-once-more
+  - class: "I1/below-floor[Delete/Drain,Ready]"
+    means: "an Instance leaving at a scale-down beside one whose pod went with its node: the loss took the set below the serving minimum until the kubelet came back; the scale-down removed no serving pod"
+    scenarios:
+      - four-instances-scale-to-three-pod-evicted-a-pass-later
+      - four-instances-scale-to-three-pod-evicted-a-pass-later-and-once-more
+      - two-gangs-scale-to-one-leader-evicted-a-pass-later
+      - two-gangs-scale-to-one-leader-evicted-a-pass-later-and-once-more
+  - class: "I1/below-floor[Pending]"
+    means: "a kept Instance written Pending for losing its only pod is the one Instance short of the serving minimum once the scale-down wave has removed the retired Instance; the Create pass rebuilds it on the next pass"
+    scenarios:
+      - four-instances-rollback-pod-evicted-in-the-same-pass
+      - four-instances-rollback-pod-evicted-in-the-same-pass-and-once-more
+      - four-instances-runtime-edit-pod-evicted-a-pass-later-and-once-more
+      - four-instances-runtime-edit-pod-evicted-in-the-same-pass-and-once-more
+      - four-instances-scale-to-three-pod-evicted-a-pass-later
+      - four-instances-scale-to-three-pod-evicted-a-pass-later-and-once-more
+  - class: "I1/below-floor[Ready]"
+    means: "A pod on the new version can crash or the cluster can evict it. The instance still reads Ready until its repair or retry acts. An in-place update can also finish one pass before its Ready pods enter rotation. A lower drain budget then leaves no open update to explain the shortfall."
+    scenarios:
+      - four-instances-pod-evicted-once-at-rest-policy-none
+      - four-instances-pod-evicted-once-at-rest-recreate-on-restart
+      - four-instances-promoted-pod-evicted-while-peers-roll-recreate-on-restart
+      - four-instances-rollback-pod-evicted-a-pass-later
+      - four-instances-rollback-pod-evicted-a-pass-later-and-once-more
+      - four-instances-rollback-pod-evicted-in-the-same-pass-and-once-more
+      - four-instances-runtime-edit-pod-evicted-a-pass-later-and-once-more
+      - four-instances-runtime-edit-pod-evicted-in-the-same-pass-and-once-more
+      - four-instances-scale-to-five-pod-evicted-after-the-new-instance-serves
+      - four-instances-scale-to-three-pod-evicted-a-pass-later-and-once-more
+      - four-instances-scale-to-three-pod-evicted-in-the-same-pass-and-once-more
+      - two-gangs-leader-evicted-once-at-rest-policy-none
+      - two-gangs-leader-evicted-once-at-rest-recreate-on-restart
+      - two-gangs-rollback-leader-evicted-a-pass-later
+      - two-gangs-rollback-leader-evicted-a-pass-later-and-once-more
+      - two-gangs-rollback-leader-evicted-in-the-same-pass
+      - two-gangs-rollback-leader-evicted-in-the-same-pass-and-once-more
+      - two-gangs-scale-to-one-leader-evicted-a-pass-later
+      - two-gangs-scale-to-one-leader-evicted-a-pass-later-and-once-more
+      - two-gangs-scale-to-one-leader-evicted-in-the-same-pass-and-once-more
+      - two-gangs-scale-to-three-leader-evicted-after-the-new-gang-serves
+  - class: "I1/below-floor[Restart/Drain]"
+    means: "a restart drains a pod that had already crashed out of rotation or could not start again, and the shortfall predates the drain; or under RecreateInstanceOnPodRestart the restart rebuilds an Instance whose restarted runner serves again, and that rebuild itself takes the serving pod out of rotation; or the restart rebuilds an Instance that lost a pod to a deletion from outside the engine, and what is left of a gang, its leader included, leaves rotation with the drain; when the deleted pod is the gang's leader, the gang already serves nothing before the drain; or a restart rebuilds an Instance whose pod the force-delete policy freed on a lost node, which on a gang also takes the members that are left, a serving leader among them, out of rotation until the rebuilt gang serves; or a restart rebuilds a gang that a stopped pass left partly created, and that gang served nothing before the drain"
+    scenarios:
+      - four-instances-pod-evicted-once-at-rest-recreate-on-restart
+      - four-instances-promoted-pod-evicted-while-peers-roll-recreate-on-restart
+      - two-gangs-leader-evicted-once-at-rest-recreate-on-restart
+      - two-gangs-rollback-leader-evicted-a-pass-later
+      - two-gangs-rollback-leader-evicted-a-pass-later-and-once-more
+      - two-gangs-rollback-leader-evicted-in-the-same-pass
+      - two-gangs-rollback-leader-evicted-in-the-same-pass-and-once-more
+      - two-gangs-scale-to-one-leader-evicted-a-pass-later
+      - two-gangs-scale-to-one-leader-evicted-a-pass-later-and-once-more
+      - two-gangs-scale-to-one-leader-evicted-in-the-same-pass-and-once-more
+      - two-gangs-scale-to-three-leader-evicted-a-pass-later
+      - two-gangs-scale-to-three-leader-evicted-after-the-new-gang-serves
+      - two-gangs-scale-to-three-leader-evicted-in-the-same-pass
+      - two-gangs-worker-evicted-once-at-rest-recreate-on-restart
+  - class: "I1/below-floor[Update/Drain,Update/GangSurgeTarget,Update/Surge]"
+    means: "OME starts draining a gang while both gangs serve. One pass later the other gang loses its old leader before its replacement serves."
+    scenarios:
+      - two-gangs-switch-to-recreate-leader-evicted-a-pass-later
+      - two-gangs-switch-to-recreate-leader-evicted-a-pass-later-and-at-the-end
+  - class: "I1/below-floor[Update/Drain,Update/Surge]"
+    means: "OME starts draining a pod while all four instances serve. One pass later another instance loses its old pod before its replacement serves."
+    scenarios:
+      - four-instances-switch-to-recreate-pod-evicted-a-pass-later
+      - four-instances-switch-to-recreate-pod-evicted-a-pass-later-and-last-new-pod
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/Surge]"
+    means: "a surging gang source whose leader was lost while its replacement gang comes up; the loss, not the surge, took the set below the serving minimum, and the source is replaced whole once the replacement serves"
+    scenarios:
+      - two-gangs-runtime-edit-leader-evicted-a-pass-later
+      - two-gangs-runtime-edit-leader-evicted-a-pass-later-and-once-more
+      - two-gangs-runtime-edit-leader-evicted-in-the-same-pass
+      - two-gangs-runtime-edit-leader-evicted-in-the-same-pass-and-once-more
+      - two-gangs-surge-push-leader-evicted-as-the-new-gang-appears-policy-none
+      - two-gangs-surge-push-leader-evicted-as-the-new-gang-appears-recreate-on-restart
+  - class: "I1/below-floor[Update/GangSurgeTargetCleanup,Update/Surge]"
+    means: "a gang whose leader was lost while its surge is set back: the row still carries the surge and its replacement gang is being taken down, so the loss, not the roll, holds the set below the serving minimum"
+    scenarios:
+      - two-gangs-rollback-leader-evicted-in-the-same-pass
+      - two-gangs-rollback-leader-evicted-in-the-same-pass-and-once-more
+  - class: "I1/below-floor[Update/Surge]"
+    means: "a crashed Instance re-surges toward the fix; its slot served nothing when the surge opened"
+    scenarios:
+      - four-instances-rollback-pod-evicted-in-the-same-pass
+      - four-instances-rollback-pod-evicted-in-the-same-pass-and-once-more
+      - four-instances-runtime-edit-pod-evicted-a-pass-later
+      - four-instances-runtime-edit-pod-evicted-a-pass-later-and-once-more
+      - four-instances-runtime-edit-pod-evicted-in-the-same-pass
+      - four-instances-runtime-edit-pod-evicted-in-the-same-pass-and-once-more
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    means: "the create pass made or replaced the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-pod-evicted-once-at-rest-policy-none
+      - four-instances-rollback-pod-evicted-a-pass-later
+      - four-instances-rollback-pod-evicted-a-pass-later-and-once-more
+      - four-instances-rollback-pod-evicted-in-the-same-pass
+      - four-instances-rollback-pod-evicted-in-the-same-pass-and-once-more
+      - four-instances-runtime-edit-pod-evicted-a-pass-later-and-once-more
+      - four-instances-runtime-edit-pod-evicted-in-the-same-pass-and-once-more
+      - four-instances-scale-to-five-pod-evicted-a-pass-later
+      - four-instances-scale-to-five-pod-evicted-after-the-new-instance-serves
+      - four-instances-scale-to-five-pod-evicted-in-the-same-pass
+      - four-instances-scale-to-three-pod-evicted-a-pass-later
+      - four-instances-scale-to-three-pod-evicted-a-pass-later-and-once-more
+      - four-instances-scale-to-three-pod-evicted-in-the-same-pass-and-once-more
+      - four-instances-switch-to-recreate-last-pod-evicted-as-it-starts-and-once-more
+      - two-gangs-leader-evicted-once-at-rest-policy-none
+      - two-gangs-scale-to-three-leader-evicted-a-pass-later
+      - two-gangs-scale-to-three-leader-evicted-after-the-new-gang-serves
+      - two-gangs-scale-to-three-leader-evicted-in-the-same-pass
+      - two-gangs-worker-evicted-once-at-rest-policy-none
+  - class: "I4/podcount-differs[Restart/Drain]"
+    means: "the restart deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-pod-evicted-once-at-rest-recreate-on-restart
+      - four-instances-promoted-pod-evicted-while-peers-roll-recreate-on-restart
+      - two-gangs-leader-evicted-once-at-rest-recreate-on-restart
+      - two-gangs-rollback-leader-evicted-a-pass-later
+      - two-gangs-rollback-leader-evicted-a-pass-later-and-once-more
+      - two-gangs-rollback-leader-evicted-in-the-same-pass
+      - two-gangs-rollback-leader-evicted-in-the-same-pass-and-once-more
+      - two-gangs-scale-to-one-leader-evicted-a-pass-later
+      - two-gangs-scale-to-one-leader-evicted-a-pass-later-and-once-more
+      - two-gangs-scale-to-one-leader-evicted-in-the-same-pass-and-once-more
+      - two-gangs-scale-to-three-leader-evicted-a-pass-later
+      - two-gangs-scale-to-three-leader-evicted-after-the-new-gang-serves
+      - two-gangs-scale-to-three-leader-evicted-in-the-same-pass
+      - two-gangs-switch-to-recreate-leader-evicted-a-pass-later-and-at-the-end
+      - two-gangs-switch-to-recreate-leader-evicted-after-the-roll
+      - two-gangs-switch-to-recreate-leader-evicted-after-the-roll-and-once-more
+      - two-gangs-switch-to-recreate-leader-evicted-in-the-same-pass-and-at-the-end
+      - two-gangs-worker-evicted-once-at-rest-recreate-on-restart
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-recreate-push-new-pod-evicted-as-it-appears-policy-none
+      - four-instances-recreate-push-new-pod-evicted-as-it-appears-recreate-on-restart
+      - four-instances-switch-to-recreate-last-pod-evicted-as-it-starts
+      - four-instances-switch-to-recreate-last-pod-evicted-as-it-starts-and-once-more
+      - four-instances-switch-to-recreate-pod-evicted-a-pass-later
+      - four-instances-switch-to-recreate-pod-evicted-a-pass-later-and-last-new-pod
+      - four-instances-switch-to-recreate-pod-evicted-again-between-two-recreations
+      - four-instances-switch-to-recreate-pod-evicted-between-two-recreations
+      - four-instances-switch-to-recreate-pod-evicted-in-the-same-pass
+      - four-instances-switch-to-recreate-pod-evicted-in-the-same-pass-and-last-new-pod
+      - two-gangs-recreate-push-new-leader-evicted-as-it-appears-policy-none
+      - two-gangs-recreate-push-new-leader-evicted-as-it-appears-recreate-on-restart
+      - two-gangs-switch-to-recreate-leader-evicted-a-pass-later
+      - two-gangs-switch-to-recreate-leader-evicted-a-pass-later-and-at-the-end
+      - two-gangs-switch-to-recreate-leader-evicted-after-the-roll
+      - two-gangs-switch-to-recreate-leader-evicted-after-the-roll-and-once-more
+      - two-gangs-switch-to-recreate-leader-evicted-in-the-same-pass
+      - two-gangs-switch-to-recreate-leader-evicted-in-the-same-pass-and-at-the-end
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - two-gangs-rollback-leader-evicted-a-pass-later
+      - two-gangs-rollback-leader-evicted-a-pass-later-and-once-more
+      - two-gangs-rollback-leader-evicted-in-the-same-pass
+      - two-gangs-rollback-leader-evicted-in-the-same-pass-and-once-more
+      - two-gangs-runtime-edit-leader-evicted-a-pass-later
+      - two-gangs-runtime-edit-leader-evicted-a-pass-later-and-once-more
+      - two-gangs-runtime-edit-leader-evicted-in-the-same-pass
+      - two-gangs-runtime-edit-leader-evicted-in-the-same-pass-and-once-more
+      - two-gangs-surge-push-leader-evicted-as-the-new-gang-appears-policy-none
+      - two-gangs-surge-push-leader-evicted-as-the-new-gang-appears-recreate-on-restart
+      - two-gangs-switch-to-recreate-leader-evicted-a-pass-later
+      - two-gangs-switch-to-recreate-leader-evicted-a-pass-later-and-at-the-end
+      - two-gangs-switch-to-recreate-leader-evicted-after-the-roll
+      - two-gangs-switch-to-recreate-leader-evicted-after-the-roll-and-once-more
+      - two-gangs-switch-to-recreate-leader-evicted-in-the-same-pass
+      - two-gangs-switch-to-recreate-leader-evicted-in-the-same-pass-and-at-the-end
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-promoted-pod-evicted-while-peers-roll-recreate-on-restart
+      - four-instances-rollback-pod-evicted-a-pass-later
+      - four-instances-rollback-pod-evicted-a-pass-later-and-once-more
+      - four-instances-rollback-pod-evicted-in-the-same-pass
+      - four-instances-rollback-pod-evicted-in-the-same-pass-and-once-more
+      - four-instances-runtime-edit-pod-evicted-a-pass-later
+      - four-instances-runtime-edit-pod-evicted-a-pass-later-and-once-more
+      - four-instances-runtime-edit-pod-evicted-in-the-same-pass
+      - four-instances-runtime-edit-pod-evicted-in-the-same-pass-and-once-more
+      - four-instances-surge-push-new-pod-evicted-as-it-appears-policy-none
+      - four-instances-surge-push-new-pod-evicted-as-it-appears-recreate-on-restart
+      - four-instances-switch-to-recreate-last-pod-evicted-as-it-starts
+      - four-instances-switch-to-recreate-last-pod-evicted-as-it-starts-and-once-more
+      - four-instances-switch-to-recreate-pod-evicted-a-pass-later
+      - four-instances-switch-to-recreate-pod-evicted-a-pass-later-and-last-new-pod
+      - four-instances-switch-to-recreate-pod-evicted-again-between-two-recreations
+      - four-instances-switch-to-recreate-pod-evicted-between-two-recreations
+      - four-instances-switch-to-recreate-pod-evicted-in-the-same-pass
+      - four-instances-switch-to-recreate-pod-evicted-in-the-same-pass-and-last-new-pod
+  - class: "I5/identity-writes[Update/Surge>Ready>Pending]"
+    means: "the force-delete sweep ends the surge a newer target replaced and returns the source Ready, then the status publication writes it Pending in the same tick because no pod is left to back it"
+    scenarios:
+      - four-instances-rollback-pod-evicted-in-the-same-pass
+      - four-instances-rollback-pod-evicted-in-the-same-pass-and-once-more

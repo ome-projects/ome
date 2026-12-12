@@ -1,0 +1,109 @@
+# Two gangs of a leader and one worker serve version 1 under RecreatePod with maxSurge 1 and
+# maxUnavailable 1. Version 2 is pushed and the operator switches the
+# strategy to SurgeThenDrain right after the push. The attempt already open on
+# gang 0 finishes as a rebuild; every later start runs as a surge.
+# The set never holds more than N+1 Instances' worth of pods and never
+# fewer than N-1 serving, and every Instance ends on version 2 with nothing held.
+scenario: two-gangs-recreate-to-surge-as-the-push-lands
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-surge-target-ready
+  - T-surgedrain-gang-complete
+  - T-gangtarget-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/spec.strategy/before
+  - instance/Update/Drain/spec.strategy/before
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, node: node-0, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, node: node-1, ready: true, serving: true, routed: true}
+    - {index: 1, runner: leader, node: node-2, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, node: node-3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "both gangs serve version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 is pushed; the budget admits gang 0 under RecreatePod and holds the rest"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the operator switches the update strategy from RecreatePod to SurgeThenDrain right after the push. The attempt already open on gang 0 keeps RecreatePod, and every later start runs under SurgeThenDrain. The budget admits gang 1 in this same pass, under SurgeThenDrain, and gang 1 takes the spare slot at index 2 for its replacement gang"
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {strategy: SurgeThenDrain}
+  - tick: 4
+    note: "the leader of gang 0 leaves rotation, so both members are deleted. The PodGroup of gang 1's replacement gang and both of its members are created at index 2 in this same pass"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: "both members of gang 0 are gone, so the gang is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 6
+    note: "both rebuilt members of gang 0 are bound and report Ready, and the leader enters rotation, so gang 0 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-1}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: worker}}
+  - tick: 7
+    note: "a quiet pass: the engine writes nothing while the two replacement pods of gang 1 at index 2 wait to be bound"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "another quiet pass: the engine writes nothing while the two replacement pods of gang 1 at index 2 still wait to be bound"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "both replacement members are bound and report Ready, and the leader enters rotation, so gang 1 advances to its drain and leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 2, runner: leader}, message: node-4}
+      - pod.scheduled[target]: {pod: {index: 2, runner: worker}, message: node-5}
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: worker}}
+  - tick: 10
+    note: "the source leader of gang 1 leaves rotation, so the drain has converged and the source pods are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 11
+    note: "the source pods of gang 1 are gone, so the gang is promoted at index 2 on version 2 and the source row is removed"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 12
+    note: "a quiet pass; every Instance serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

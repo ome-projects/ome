@@ -1,0 +1,72 @@
+tick=1 note Three gangs of one leader and seven workers serve version 1, and nothing rolls.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 podgroup create name=svc-a-engine-2
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The operator lowers the gang count from three to two. The engine starts to remove gang 2.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.replicasDown replicas=2 generation=1 now=t+2m5s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 row=2 write incarnation=1 phase=Deleting runningRevision=svc-a-engine-376b3902 readySince=t+0s op=op#1{type=Delete step=Drain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 pass result=requeue
+tick=3 note The engine takes gang 2 out of the serving gate.
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=2 write no-op precondition=no-change
+tick=3 pod status-patch name=svc-a-engine-2-leader-0 serving=True→False
+tick=3 pod status-patch name=svc-a-engine-2-worker-0 serving=True→False
+tick=3 pod status-patch name=svc-a-engine-2-worker-1 serving=True→False
+tick=3 pod status-patch name=svc-a-engine-2-worker-2 serving=True→False
+tick=3 pod status-patch name=svc-a-engine-2-worker-3 serving=True→False
+tick=3 pod status-patch name=svc-a-engine-2-worker-4 serving=True→False
+tick=3 pod status-patch name=svc-a-engine-2-worker-5 serving=True→False
+tick=3 pod status-patch name=svc-a-engine-2-worker-6 serving=True→False
+tick=3 pass result=after:5s
+tick=4 note The leader of gang 2 leaves rotation. The engine deletes all eight pods of gang 2.
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply endpoint.rotationOut[source] pod=svc-a-engine-2-leader-0 now=t+2m15s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=2 write no-op precondition=no-change
+tick=4 pod delete name=svc-a-engine-2-leader-0 grace=default uidPrecondition=set
+tick=4 pod delete name=svc-a-engine-2-worker-0 grace=default uidPrecondition=set
+tick=4 pod delete name=svc-a-engine-2-worker-1 grace=default uidPrecondition=set
+tick=4 pod delete name=svc-a-engine-2-worker-2 grace=default uidPrecondition=set
+tick=4 pod delete name=svc-a-engine-2-worker-3 grace=default uidPrecondition=set
+tick=4 pod delete name=svc-a-engine-2-worker-4 grace=default uidPrecondition=set
+tick=4 pod delete name=svc-a-engine-2-worker-5 grace=default uidPrecondition=set
+tick=4 pod delete name=svc-a-engine-2-worker-6 grace=default uidPrecondition=set
+tick=4 pass result=after:5s
+tick=5 note All eight pods of gang 2 are gone. The engine drops the record of index 2.
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-2-leader-0 now=t+2m20s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-2-worker-0 now=t+2m20s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-2-worker-1 now=t+2m20s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-2-worker-2 now=t+2m20s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-2-worker-3 now=t+2m20s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-2-worker-4 now=t+2m20s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-2-worker-5 now=t+2m20s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-2-worker-6 now=t+2m20s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=2 remove incarnation=1 phase=Deleting runningRevision=svc-a-engine-376b3902 readySince=t+0s op=op#1{type=Delete step=Drain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=5 pass result=requeue
+tick=6 note Nothing changes.
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note A last pass changes nothing: two gangs serve version 1 and no operation is open.
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pass result=none

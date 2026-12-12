@@ -1,0 +1,276 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=1 note a settled service; the group is first observed Idle
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=disabled
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 coordination group=0 before=nil after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil}
+tick=1 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=0:added
+tick=1 pass result=none
+tick=2 note the template edit lands; the group reads Surging
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+0s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=2 pass cache=live generation=2
+tick=2 run outcome=none requeueAfter=10s policies=disabled
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 event Normal CoordinationGroupSurging coordination group 0 surging: creating new-revision pods
+tick=2 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil} after={phase=Surging composite=Surging current=nil previous=nil transition=t+0s anchor=nil}
+tick=2 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 flush which=final result=written statusWrites=1 run=same groups=0:updated{phase:Idle→Surging composite:Idle→Surging}
+tick=2 pass result=after:10s
+tick=3 note the run opens; nothing changes for the group
+tick=3 apply ctrl.resync now=t+0s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 event Normal RolloutRunOpened run svc-a-e2931de6a354 opened (rp1:8aa97d86f011)
+tick=3 run outcome=opened stateChanged=true requeueAfter=10s policies=disabled
+tick=3 run active id=svc-a-e2931de6a354 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:cca45ec1fb0f]
+tick=3 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=3 flush which=boundary result=written statusWrites=1 run=desired groups=0:unchanged
+tick=3 coordination group=0 before={phase=Surging composite=Surging current=nil previous=nil transition=t+0s anchor=nil} after={phase=Surging composite=Surging current=nil previous=nil transition=t+0s anchor=nil}
+tick=3 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 flush which=final result=written statusWrites=1 run=same groups=0:unchanged
+tick=3 pass result=after:10s
+tick=4 note the group is edited away while Surging; its entry is pruned at once while the run keeps its revisions and reports the edit as drift
+tick=4 apply spec.planEdit groups=0 generation=3 now=t+0s
+tick=4 pass cache=live generation=3
+tick=4 run outcome=none requeueAfter=10s policies=disabled
+tick=4 run active id=svc-a-e2931de6a354 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:cca45ec1fb0f]
+tick=4 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=4 ir patch name=svc-a-engine stage=project parentGen=2→3
+tick=4 coordination conditions RolloutCoordinationReady=True(NoCoordinationGroups)
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 flush which=final result=written statusWrites=1 run=same groups=0:removed
+tick=4 pass result=after:10s
+tick=5 note the operator asks the run to read the edited plan; an empty plan closes the run
+tick=5 apply verb.repin value=now now=t+0s
+tick=5 pass cache=live generation=3
+tick=5 event Normal RolloutRunClosed run svc-a-e2931de6a354 closed by repin to an empty plan
+tick=5 isvc patch name=svc-a stage=run annotations=[ome.io/rollout-repin:now→nil]
+tick=5 run outcome=stateChanged stateChanged=true requeueAfter=10s policies=disabled
+tick=5 run active=nil
+tick=5 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=5 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=5 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=5 coordination conditions RolloutCoordinationReady=True(NoCoordinationGroups)
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 flush which=final result=written statusWrites=1 run=same groups=none
+tick=5 pass result=after:10s
+tick=6 note the group is declared again; it starts Unobserved and is written Surging
+tick=6 apply spec.planEdit groups=1 generation=4 now=t+0s
+tick=6 pass cache=live generation=4
+tick=6 run outcome=none requeueAfter=10s policies=disabled
+tick=6 run active=nil
+tick=6 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=6 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=6 ir patch name=svc-a-engine stage=project parentGen=3→4
+tick=6 event Normal CoordinationGroupSurging coordination group 0 surging: creating new-revision pods
+tick=6 coordination group=0 before=nil after={phase=Surging composite=Surging current=nil previous=nil transition=t+0s anchor=nil}
+tick=6 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 flush which=final result=written statusWrites=1 run=same groups=0:added
+tick=6 pass result=after:10s
+tick=7 note Instance 1 is rebuilt on the new revision with its pod not Ready; the group reads Waiting
+tick=7 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+0s
+tick=7 apply member.oldPodsGone component=engine instance=1 removed=1 now=t+0s
+tick=7 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=1 serving=1 updated=1 updatedReady=0 rows=[0:Ready@f332566b 1:Pending@46e64ada]
+tick=7 pass cache=live generation=4
+tick=7 event Normal RolloutRunOpened run svc-a-43d266e48086 opened (rp1:8aa97d86f011)
+tick=7 run outcome=opened stateChanged=true requeueAfter=10s policies=disabled
+tick=7 run active id=svc-a-43d266e48086 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:cca45ec1fb0f]
+tick=7 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=7 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=7 flush which=boundary result=written statusWrites=1 run=desired groups=0:unchanged
+tick=7 service create name=svc-a-engine-rev-46e64ada stage=coordination
+tick=7 service create name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=7 coordination group=0 before={phase=Surging composite=Surging current=nil previous=nil transition=t+0s anchor=nil} after={phase=Waiting composite=Waiting current=nil previous=nil transition=t+0s anchor=nil}
+tick=7 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=7 flush which=final result=written statusWrites=1 run=same groups=0:updated{phase:Surging→Waiting composite:Surging→Waiting}
+tick=7 pass result=after:10s
+tick=8 note the group is edited away while Waiting; its entry is pruned at once while the run keeps its revisions
+tick=8 apply spec.planEdit groups=0 generation=5 now=t+0s
+tick=8 pass cache=live generation=5
+tick=8 run outcome=none requeueAfter=10s policies=disabled
+tick=8 run active id=svc-a-43d266e48086 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:cca45ec1fb0f]
+tick=8 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=8 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=8 ir patch name=svc-a-engine stage=project parentGen=4→5
+tick=8 coordination conditions RolloutCoordinationReady=True(NoCoordinationGroups)
+tick=8 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=8 flush which=final result=written statusWrites=1 run=same groups=0:removed
+tick=8 pass result=after:10s
+tick=9 note the operator asks the run to read the edited plan; the run closes
+tick=9 apply verb.repin value=now now=t+0s
+tick=9 pass cache=live generation=5
+tick=9 event Normal RolloutRunClosed run svc-a-43d266e48086 closed by repin to an empty plan
+tick=9 isvc patch name=svc-a stage=run annotations=[ome.io/rollout-repin:now→nil]
+tick=9 run outcome=stateChanged stateChanged=true requeueAfter=10s policies=disabled
+tick=9 run active=nil
+tick=9 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=9 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=9 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=9 coordination conditions RolloutCoordinationReady=True(NoCoordinationGroups)
+tick=9 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=9 flush which=final result=written statusWrites=1 run=same groups=none
+tick=9 pass result=after:10s
+tick=10 note the group is declared again; it starts Unobserved and is written Waiting
+tick=10 apply spec.planEdit groups=1 generation=6 now=t+0s
+tick=10 pass cache=live generation=6
+tick=10 run outcome=none requeueAfter=10s policies=disabled
+tick=10 run active=nil
+tick=10 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=10 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=10 ir patch name=svc-a-engine stage=project parentGen=5→6
+tick=10 coordination group=0 before=nil after={phase=Waiting composite=Waiting current=nil previous=nil transition=t+0s anchor=nil}
+tick=10 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=10 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=10 flush which=final result=written statusWrites=1 run=same groups=0:added
+tick=10 pass result=after:10s
+tick=11 note the new pod is Ready while Instance 0 still serves the old revision; the group reads Shifting
+tick=11 apply member.readyOnTarget component=engine pods=1 now=t+0s
+tick=11 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=1 updatedReady=1 rows=[0:Ready@f332566b 1:Ready@46e64ada]
+tick=11 pass cache=live generation=6
+tick=11 event Normal RolloutRunOpened run svc-a-78a687c796eb opened (rp1:8aa97d86f011)
+tick=11 run outcome=opened stateChanged=true requeueAfter=10s policies=disabled
+tick=11 run active id=svc-a-78a687c796eb openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:cca45ec1fb0f]
+tick=11 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=11 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=11 flush which=boundary result=written statusWrites=1 run=desired groups=0:unchanged
+tick=11 event Normal CoordinationGroupShifting coordination group 0 shifting: shifting traffic; old-revision pods still serving
+tick=11 coordination group=0 before={phase=Waiting composite=Waiting current=nil previous=nil transition=t+0s anchor=nil} after={phase=Shifting composite=Shifting current=nil previous=nil transition=t+0s anchor=nil}
+tick=11 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=11 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=11 flush which=final result=written statusWrites=1 run=same groups=0:updated{phase:Waiting→Shifting composite:Waiting→Shifting}
+tick=11 pass result=after:10s
+tick=12 note the group is edited away while Shifting; its entry is pruned at once while the run keeps its revisions
+tick=12 apply spec.planEdit groups=0 generation=7 now=t+0s
+tick=12 pass cache=live generation=7
+tick=12 run outcome=none requeueAfter=10s policies=disabled
+tick=12 run active id=svc-a-78a687c796eb openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:cca45ec1fb0f]
+tick=12 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=12 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=12 ir patch name=svc-a-engine stage=project parentGen=6→7
+tick=12 coordination conditions RolloutCoordinationReady=True(NoCoordinationGroups)
+tick=12 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=12 flush which=final result=written statusWrites=1 run=same groups=0:removed
+tick=12 pass result=after:10s
+tick=13 note the operator asks the run to read the edited plan; the run closes
+tick=13 apply verb.repin value=now now=t+0s
+tick=13 pass cache=live generation=7
+tick=13 event Normal RolloutRunClosed run svc-a-78a687c796eb closed by repin to an empty plan
+tick=13 isvc patch name=svc-a stage=run annotations=[ome.io/rollout-repin:now→nil]
+tick=13 run outcome=stateChanged stateChanged=true requeueAfter=10s policies=disabled
+tick=13 run active=nil
+tick=13 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=13 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=13 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=13 coordination conditions RolloutCoordinationReady=True(NoCoordinationGroups)
+tick=13 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=13 flush which=final result=written statusWrites=1 run=same groups=none
+tick=13 pass result=after:10s
+tick=14 note the group is declared again; it starts Unobserved and is written Shifting
+tick=14 apply spec.planEdit groups=1 generation=8 now=t+0s
+tick=14 pass cache=live generation=8
+tick=14 run outcome=none requeueAfter=10s policies=disabled
+tick=14 run active=nil
+tick=14 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=14 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=14 ir patch name=svc-a-engine stage=project parentGen=7→8
+tick=14 event Normal CoordinationGroupShifting coordination group 0 shifting: shifting traffic; old-revision pods still serving
+tick=14 coordination group=0 before=nil after={phase=Shifting composite=Shifting current=nil previous=nil transition=t+0s anchor=nil}
+tick=14 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=14 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=14 flush which=final result=written statusWrites=1 run=same groups=0:added
+tick=14 pass result=after:10s
+tick=15 note Instance 0 stands Ready on the new revision and no old pod remains; the group reads ScalingDown
+tick=15 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+0s
+tick=15 apply member.readyOnTarget component=engine pods=1 now=t+0s
+tick=15 apply member.oldPodsGone component=engine instance=0 removed=1 now=t+0s
+tick=15 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@46e64ada 1:Ready@46e64ada]
+tick=15 pass cache=live generation=8
+tick=15 event Normal RolloutRunOpened run svc-a-3e2a8fedbaf3 opened (rp1:8aa97d86f011)
+tick=15 run outcome=opened stateChanged=true requeueAfter=10s policies=disabled
+tick=15 run active id=svc-a-3e2a8fedbaf3 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:cca45ec1fb0f]
+tick=15 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=15 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=15 flush which=boundary result=written statusWrites=1 run=desired groups=0:unchanged
+tick=15 service delete name=svc-a-engine-rev-f332566b stage=coordination
+tick=15 service delete name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=15 coordination group=0 before={phase=Shifting composite=Shifting current=nil previous=nil transition=t+0s anchor=nil} after={phase=ScalingDown composite=ScalingDown current=nil previous=nil transition=t+0s anchor=nil}
+tick=15 coordination conditions RolloutCoordinationReady=False(InProgress)
+tick=15 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=15 flush which=final result=written statusWrites=1 run=same groups=0:updated{phase:Shifting→ScalingDown composite:Shifting→ScalingDown}
+tick=15 pass result=after:10s
+tick=16 note the replica promotes its current revision in the pass the group is edited away; its entry is pruned at once while the run keeps its revisions
+tick=16 apply spec.planEdit groups=0 generation=9 now=t+0s
+tick=16 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@46e64ada 1:Ready@46e64ada]
+tick=16 pass cache=live generation=9
+tick=16 run outcome=none requeueAfter=10s policies=disabled
+tick=16 run active id=svc-a-3e2a8fedbaf3 openedAt=t+0s pinnedAt=t+0s targets=[engine=46e64ada/stable=f332566b] digests=[Inline:rp1:cca45ec1fb0f]
+tick=16 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=16 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=16 ir patch name=svc-a-engine stage=project parentGen=8→9
+tick=16 coordination conditions RolloutCoordinationReady=True(NoCoordinationGroups)
+tick=16 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=16 flush which=final result=written statusWrites=1 run=same groups=0:removed
+tick=16 pass result=after:10s
+tick=17 note the operator asks the run to read the edited plan; the run closes
+tick=17 apply verb.repin value=now now=t+0s
+tick=17 pass cache=live generation=9
+tick=17 event Normal RolloutRunClosed run svc-a-3e2a8fedbaf3 closed by repin to an empty plan
+tick=17 isvc patch name=svc-a stage=run annotations=[ome.io/rollout-repin:now→nil]
+tick=17 run outcome=stateChanged stateChanged=true requeueAfter=10s policies=disabled
+tick=17 run active=nil
+tick=17 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=17 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=17 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=17 coordination conditions RolloutCoordinationReady=True(NoCoordinationGroups)
+tick=17 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=17 flush which=final result=written statusWrites=1 run=same groups=none
+tick=17 pass result=after:10s
+tick=18 note the group is declared again; it starts Unobserved and, with the pair agreed, is written Idle
+tick=18 apply spec.planEdit groups=1 generation=10 now=t+0s
+tick=18 pass cache=live generation=10
+tick=18 run outcome=none requeueAfter=10s policies=disabled
+tick=18 run active=nil
+tick=18 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=18 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=18 ir patch name=svc-a-engine stage=project parentGen=9→10
+tick=18 coordination group=0 before=nil after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil}
+tick=18 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=18 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=18 flush which=final result=written statusWrites=1 run=same groups=0:added
+tick=18 pass result=after:10s
+tick=19 note the converged reading changes nothing; the group reads Idle
+tick=19 apply member.converged component=engine revision=registry.example.com/runtime:v2 now=t+0s
+tick=19 pass cache=live generation=10
+tick=19 run outcome=none policies=disabled
+tick=19 run active=nil
+tick=19 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=19 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=19 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil} after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil}
+tick=19 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=19 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=19 flush which=final result=written statusWrites=1 run=same groups=0:unchanged
+tick=19 pass result=none
+tick=20 note a resync after the roll changes nothing
+tick=20 apply ctrl.resync now=t+0s
+tick=20 pass cache=live generation=10
+tick=20 run outcome=none policies=disabled
+tick=20 run active=nil
+tick=20 run last outcome=Superseded openedAt=t+0s closedAt=t+0s targets=[engine=46e64ada/stable=f332566b]
+tick=20 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=20 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil} after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil}
+tick=20 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=20 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=20 flush which=final result=short-circuit
+tick=20 pass result=none

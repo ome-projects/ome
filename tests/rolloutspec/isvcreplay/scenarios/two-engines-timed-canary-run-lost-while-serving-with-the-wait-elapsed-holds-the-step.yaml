@@ -1,0 +1,76 @@
+scenario: two-engines-timed-canary-run-lost-while-serving-with-the-wait-elapsed-holds-the-step
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - run/NoRun/ctrl.runLost/before
+  - canary/Serving/Timed/run.adopted/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/canary.completed/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+intentional: >-
+  A service has two engines. Its rollout record disappears after the first
+  step has served 50 percent of traffic for 20 seconds. OME restores the
+  run at that step. The following pass advances and the rollout finishes.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: two engines serve version 1 before the rollout
+  - tick: 2
+    note: the operator requests version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: OME opens the run and asks one engine to update
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: one engine now serves each version and the 20-second wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the wait has elapsed when the run disappears and OME restores it at the same step
+    events:
+      - clock.advance: 21s
+      - run.lost
+  - tick: 6
+    note: the next pass advances the canary to its final step
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 7
+    note: version 2 receives all traffic while the last version 1 engine stays available
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: OME records that it can release the last version 1 engine
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: OME sets the replica partition to zero so the last version 1 engine may roll
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the last engine rolls to version 2 and OME records both engines serving that version
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 11
+    note: the replica reports version 2 as current and OME closes the replacement run
+    events:
+      - member.converged: {component: engine}
+  - tick: 12
+    note: the service stays on version 2 after another minute
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

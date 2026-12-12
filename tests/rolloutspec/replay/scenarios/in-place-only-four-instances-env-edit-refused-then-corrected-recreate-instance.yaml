@@ -1,0 +1,130 @@
+scenario: in-place-only-four-instances-env-edit-refused-then-corrected-recreate-instance
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-inplaceonly-reject
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+intentional: >-
+  four single-pod Instances serve version 1 under InPlaceOnly with maxSurge 0
+  and maxUnavailable 1, under restart policy RecreateInstanceOnPodRestart,
+  which drains and rebuilds an Instance whose runner restarted or whose pod is
+  gone; the edit rewrites the runner's environment, a diff beyond the
+  container images, which InPlaceOnly refuses on a single pod: every pass
+  records an InPlaceUpdateNotPossible warning naming the Instance it would
+  take first and ends in an error, no row is written, no pod is deleted,
+  patched or created, and all four Instances keep serving version 1 through
+  the hold; the corrective push puts the environment back and adds a template
+  annotation, a diff of the pod's metadata alone, which the engine patches
+  onto each pod where it stands, one Instance at a time, inside the budget,
+  promoting the Instance on the pass after the patch with no restart of the
+  container; nothing restarts, and every Instance ends on the corrective
+  revision serving
+initial:
+  spec:
+    replicas: 4
+    strategy: InPlaceOnly
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    env: {LOG_LEVEL: info}
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "four Instances have served version 1 for two minutes; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the environment edit lands; the diff reaches past the container images, so InPlaceOnly refuses it: the pass records an InPlaceUpdateNotPossible warning naming Instance 0, ends in an error and writes no row"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {env: {LOG_LEVEL: debug}}
+  - tick: 3
+    note: "the next pass refuses the same diff again; no pod is deleted, patched or created and all four Instances keep serving version 1"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "a minute and a half later the push is still held: the pass refuses the diff once more and nothing has moved"
+    events:
+      - clock.advance: 90s
+  - tick: 5
+    note: "the corrective push puts the environment back and adds a template annotation, a diff of the pod metadata alone, which the engine applies in place: the roll takes Instance 0 and the engine takes it out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {env: {LOG_LEVEL: info}, annotations: {example.com/corrective-push: "1"}}
+  - tick: 6
+    note: "the pod of Instance 0 leaves rotation and the annotation patch lands on it where it stands"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "the pod of Instance 0 carries the metadata of the corrective revision and never left Ready, so Instance 0 promotes onto the corrective revision with no restart of its container"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "the endpoint of Instance 0 follows the pod back into rotation on the corrective revision; the roll takes Instance 1 in place and the engine takes it out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 9
+    note: "the pod of Instance 1 leaves rotation and the annotation patch lands on it where it stands"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 10
+    note: "the pod of Instance 1 carries the metadata of the corrective revision and never left Ready, so Instance 1 promotes onto the corrective revision with no restart of its container"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the endpoint of Instance 1 follows the pod back into rotation on the corrective revision; the roll takes Instance 2 in place and the engine takes it out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 12
+    note: "the pod of Instance 2 leaves rotation and the annotation patch lands on it where it stands"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 13
+    note: "the pod of Instance 2 carries the metadata of the corrective revision and never left Ready, so Instance 2 promotes onto the corrective revision with no restart of its container"
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "the endpoint of Instance 2 follows the pod back into rotation on the corrective revision; the roll takes Instance 3 in place and the engine takes it out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 15
+    note: "the pod of Instance 3 leaves rotation and the annotation patch lands on it where it stands"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 16
+    note: "the pod of Instance 3 carries the metadata of the corrective revision and never left Ready, so Instance 3 promotes onto the corrective revision with no restart of its container"
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: "the endpoint of Instance 3 follows the pod back into rotation on the corrective revision"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 18
+    note: "a quiet pass; every Instance serves the corrective revision and nothing is held"
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,124 @@
+# Four single-pod Instances roll in place under an unavailability budget of
+# one and restart policy RecreateInstanceOnPodRestart, with no rollout group
+# in front of them. Instance 0's in-place step is open when the node of
+# Instance 3, which the roll has not reached, refuses its pod: the kubelet
+# reports it Failed with OutOfcpu and the object stays, holding the
+# Instance's pod name. The budget of one holds a start on Instance 3 while
+# Instance 0 is in flight, and nothing can serve in a terminal pod, so the
+# status publication writes the row Pending. The row is off the roll target,
+# so the restart pass leaves it to the roll; the roll's rebuild of a row
+# with no live pod is the Create pass's under every restart policy: it
+# deletes the refused pod, naming it and its reason, and rebuilds the
+# Instance on version 2 under the slot its own outage already holds. Once
+# the rebuilt pod serves, the roll takes Instances 1 and 2 in turn and every
+# Instance ends on version 2.
+scenario: ready-pod-refused-before-its-turn-rebuilt-at-the-target
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+  - T-pending-create
+  - T-create-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+  - instance/Ready/pod.admissionRejected[OutOfResource]/before
+  - instance/Ready/gate.deny[Budget]/before
+  - instance/Update/InPlace/endpoint.rotationOut[source]/before
+initial:
+  spec:
+    replicas: 4
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: all four Instances serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the budget of one admits Instance 0's in-place step, whose pod leaves the serving gate, and holds the other three
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: Instance 0's pod leaves rotation, so the in-place transition is recorded on it; in the same pass the node of Instance 3 refuses its pod, which reads Failed with OutOfcpu and keeps its name, the budget holds a start on Instance 3 behind Instance 0's open step, and the status publication writes the row Pending because a terminal pod backs nothing
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - pod.admissionRejected[OutOfResource]: {pod: {index: 3}, resource: cpu, message: "Node didn't have enough resource: cpu, requested: 4000, used: 30000, capacity: 32000"}
+  - tick: 4
+    note: the image patch lands on Instance 0's pod; the Create pass takes Instance 3's Pending row, deletes the refused pod with an event naming it and its reason, and waits for the name to free
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: the refused pod is gone, so the Create pass creates Instance 3's version 2 pod under the same name
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 6
+    note: Instance 0's patched pod reports Ready on version 2 and returns to rotation, so Instance 0 promotes
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 7
+    note: Instance 3's rebuilt pod reports Ready and enters rotation, so Instance 3 promotes on version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 8
+    note: the budget is free, so Instance 1's in-place step opens and its pod leaves the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: Instance 1's pod leaves rotation, so the in-place transition is recorded on it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 10
+    note: the image patch lands on Instance 1's pod
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: Instance 1's patched pod reports Ready on version 2 and returns to rotation, so Instance 1 promotes
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 12
+    note: the budget is free, so Instance 2's in-place step opens and its pod leaves the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: Instance 2's pod leaves rotation, so the in-place transition is recorded on it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 14
+    note: the image patch lands on Instance 2's pod
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: Instance 2's patched pod reports Ready on version 2 and returns to rotation, so Instance 2 promotes and the roll is complete
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 16
+    note: a quiet pass; every Instance serves version 2 and nothing is held
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,64 @@
+tick=0 publish component=engine current=svc-a-engine-adf0ca5b update=svc-a-engine-adf0ca5b observedGeneration=1 replicas=3 ready=3 serving=3 updated=3 updatedReady=3 rows=[0:Ready@adf0ca5b 1:Ready@adf0ca5b 2:Ready@adf0ca5b]
+tick=0 publish component=decoder current=svc-a-decoder-adf0ca5b update=svc-a-decoder-adf0ca5b observedGeneration=1 replicas=3 ready=3 serving=3 updated=3 updatedReady=3 rows=[0:Ready@adf0ca5b 1:Ready@adf0ca5b 2:Ready@adf0ca5b]
+tick=1 note A settled service serves version 1 on the runtime's image.
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=disabled
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-engine-rev-adf0ca5b stage=coordination
+tick=1 service create name=svc-a-engine-rev-adf0ca5b-headless stage=coordination
+tick=1 service create name=svc-a-decoder-rev-adf0ca5b stage=coordination
+tick=1 service create name=svc-a-decoder-rev-adf0ca5b-headless stage=coordination
+tick=1 coordination group=0 before=nil after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil}
+tick=1 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=1 revisions component=engine ready=adf0ca5b latest=adf0ca5b previous=nil phase=nil
+tick=1 revisions component=decoder ready=adf0ca5b latest=adf0ca5b previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=0:added
+tick=1 pass result=none
+tick=2 note The operator names an accelerator class that does not exist. The webhook refuses the write.
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply runtime.editRefused image=registry.example.com/runtime:v1 pieces=all reason=unknown accelerator classes referenced in AcceleratorRequirements: [runtime-a-no-such-class] live=8e8deee3 now=t+5s
+tick=2 pass cache=live generation=1
+tick=2 run outcome=none policies=disabled
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil} after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil}
+tick=2 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=2 revisions component=engine ready=adf0ca5b latest=adf0ca5b previous=nil phase=nil
+tick=2 revisions component=decoder ready=adf0ca5b latest=adf0ca5b previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 apply clock.advance by=15s now=t+20s
+tick=3 pass cache=live generation=1
+tick=3 run outcome=none policies=disabled
+tick=3 run active=nil
+tick=3 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=3 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil} after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil}
+tick=3 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=3 revisions component=engine ready=adf0ca5b latest=adf0ca5b previous=nil phase=nil
+tick=3 revisions component=decoder ready=adf0ca5b latest=adf0ca5b previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 apply clock.advance by=15s now=t+35s
+tick=4 pass cache=live generation=1
+tick=4 run outcome=none policies=disabled
+tick=4 run active=nil
+tick=4 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=4 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil} after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil}
+tick=4 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=4 revisions component=engine ready=adf0ca5b latest=adf0ca5b previous=nil phase=nil
+tick=4 revisions component=decoder ready=adf0ca5b latest=adf0ca5b previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note The observation window ends on the original revision.
+tick=5 apply clock.advance by=15s now=t+50s
+tick=5 pass cache=live generation=1
+tick=5 run outcome=none policies=disabled
+tick=5 run active=nil
+tick=5 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=5 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil} after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor=nil}
+tick=5 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=5 revisions component=engine ready=adf0ca5b latest=adf0ca5b previous=nil phase=nil
+tick=5 revisions component=decoder ready=adf0ca5b latest=adf0ca5b previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none

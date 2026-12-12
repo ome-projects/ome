@@ -1,0 +1,10 @@
+scenario: two-gangs-surge-push-nodes-close-mid-roll-stay-closed-policy-none
+room:
+  # The nodes close on tick 4, after the first replacement gang is placed on
+  # that tick, and they stay closed to the end of the walk. Before that the
+  # cluster's spare room is left alone, so the walk names no number of
+  # places.
+  others:
+    - who: the fillers and the NoSchedule taint that close every node to the service's pods
+      takes: all
+      from: 4

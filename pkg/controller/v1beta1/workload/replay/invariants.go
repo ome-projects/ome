@@ -251,17 +251,43 @@ func CheckLabelTruth(view TickView) []Finding {
 }
 
 // PodTemplateDisagreement says how a pod differs from the template its label
-// names, empty when it does not. The labels the workload stamps and the
-// in-place transition marker are not template.
+// names, empty when it does not. It reports the first group that differs:
+// pairing label, container images, labels, then annotations.
 func PodTemplateDisagreement(pod *corev1.Pod, template RevisionTemplate) string {
+	if why := pairingLabelDisagreement(pod, template.PairingProtocol); why != "" {
+		return why
+	}
+	if why := containerImageDisagreement(pod, templateImagesForPod(pod, template)); why != "" {
+		return why
+	}
+	if why := templateMetadataDisagreement("label", pod.Labels, template.Labels, query.WorkloadOwnedLabel); why != "" {
+		return why
+	}
+	return templateMetadataDisagreement("annotation", pod.Annotations, template.Annotations, query.WorkloadOwnedPodAnnotation)
+}
+
+// pairingLabelDisagreement checks the pairing label's value and presence.
+// A revision with no protocol asks for no label, not an empty one.
+func pairingLabelDisagreement(pod *corev1.Pod, specified string) string {
 	token, present := pod.Labels[query.LabelPairingProtocol]
-	if token != template.PairingProtocol || present != (template.PairingProtocol != "") {
-		return fmt.Sprintf("carries pairing label %q (present=%t) where its revision specifies %q", token, present, template.PairingProtocol)
+	if token == specified && present == (specified != "") {
+		return ""
 	}
-	images := template.Images
+	return fmt.Sprintf("carries pairing label %q (present=%t) where its revision specifies %q", token, present, specified)
+}
+
+// templateImagesForPod picks the worker images for a worker pod when the
+// template carries a worker set. Every other pod reads the main set.
+func templateImagesForPod(pod *corev1.Pod, template RevisionTemplate) map[string]string {
 	if pod.Labels[query.LabelRunner] == RunnerWorker && template.WorkerImages != nil {
-		images = template.WorkerImages
+		return template.WorkerImages
 	}
+	return template.Images
+}
+
+// containerImageDisagreement reports the first template container, in name
+// order, whose image differs from the pod's. Extra containers are ignored.
+func containerImageDisagreement(pod *corev1.Pod, images map[string]string) string {
 	running := make(map[string]string, len(pod.Spec.Containers))
 	for _, container := range pod.Spec.Containers {
 		running[container.Name] = container.Image
@@ -271,20 +297,19 @@ func PodTemplateDisagreement(pod *corev1.Pod, template RevisionTemplate) string 
 			return fmt.Sprintf("runs container %s at %s where that revision's template has %s", name, orNil(got), images[name])
 		}
 	}
-	for _, key := range sortedKeys(template.Labels) {
-		if query.WorkloadOwnedLabel(key) {
+	return ""
+}
+
+// templateMetadataDisagreement reports the first template label or
+// annotation, in key order, whose value differs from the pod's. Keys the
+// workload writes itself are not template and are skipped.
+func templateMetadataDisagreement(kind string, actual, specified map[string]string, workloadOwned func(string) bool) string {
+	for _, key := range sortedKeys(specified) {
+		if workloadOwned(key) {
 			continue
 		}
-		if got := pod.Labels[key]; got != template.Labels[key] {
-			return fmt.Sprintf("carries label %s=%s where that revision's template has %s", key, orNil(got), template.Labels[key])
-		}
-	}
-	for _, key := range sortedKeys(template.Annotations) {
-		if query.WorkloadOwnedPodAnnotation(key) {
-			continue
-		}
-		if got := pod.Annotations[key]; got != template.Annotations[key] {
-			return fmt.Sprintf("carries annotation %s=%s where that revision's template has %s", key, orNil(got), template.Annotations[key])
+		if got := actual[key]; got != specified[key] {
+			return fmt.Sprintf("carries %s %s=%s where that revision's template has %s", kind, key, orNil(got), specified[key])
 		}
 	}
 	return ""
@@ -506,43 +531,74 @@ func CheckStatusTruth(view TickView) []Finding {
 	for i := range view.Rows {
 		row := &view.Rows[i]
 		pods := view.Pods[row.Index]
-		var serving []string
-		for _, pod := range pods {
-			if !query.IsTerminalPod(pod) && podreadiness.ReadyAndServing(pod) {
-				serving = append(serving, pod.Name)
-			}
+		if finding, ok := rowPhaseFinding(row, pods, servingPodNames(pods)); ok {
+			findings = append(findings, finding)
 		}
-		switch row.Phase {
-		case types.InstancePhaseReady:
-			if len(serving) == 0 {
-				findings = append(findings, Finding{
-					Invariant: InvariantStatusTruth,
-					Index:     row.Index,
-					Class:     fmt.Sprintf("%s/ready-row-dark[%s]", InvariantStatusTruth, darkReason(pods)),
-					Detail:    fmt.Sprintf("index %d is Ready with %d pod(s) and none Ready and serving", row.Index, len(pods)),
-				})
-			}
-		case types.InstancePhaseFailed:
-			if len(serving) > 0 && !failureNamesReplacement(row, serving) {
-				findings = append(findings, Finding{
-					Invariant: InvariantStatusTruth,
-					Index:     row.Index,
-					Class:     fmt.Sprintf("%s/failed-row-serving[%s]", InvariantStatusTruth, operationLabel(row.Operation)),
-					Detail: fmt.Sprintf("index %d is Failed while %s serve(s); lastFailure names %q",
-						row.Index, strings.Join(serving, ","), failedPodName(row)),
-				})
-			}
-		}
-		if row.PodCount != int32(len(pods)) {
-			findings = append(findings, Finding{
-				Invariant: InvariantStatusTruth,
-				Index:     row.Index,
-				Class:     fmt.Sprintf("%s/podcount-differs[%s]", InvariantStatusTruth, stateLabel(row)),
-				Detail:    fmt.Sprintf("index %d publishes podCount=%d but the apiserver lists %d pod(s)", row.Index, row.PodCount, len(pods)),
-			})
+		if finding, ok := podCountFinding(row, pods); ok {
+			findings = append(findings, finding)
 		}
 	}
 	return findings
+}
+
+// servingPodNames lists the pods that are Ready and serving, in listed
+// order. A terminal pod serves nothing, whatever its conditions read.
+func servingPodNames(pods []*corev1.Pod) []string {
+	var serving []string
+	for _, pod := range pods {
+		if !query.IsTerminalPod(pod) && podreadiness.ReadyAndServing(pod) {
+			serving = append(serving, pod.Name)
+		}
+	}
+	return serving
+}
+
+func rowPhaseFinding(row *types.InstanceStatus, pods []*corev1.Pod, serving []string) (Finding, bool) {
+	switch row.Phase {
+	case types.InstancePhaseReady:
+		return readyRowFinding(row, pods, serving)
+	case types.InstancePhaseFailed:
+		return failedRowFinding(row, serving)
+	}
+	return Finding{}, false
+}
+
+func readyRowFinding(row *types.InstanceStatus, pods []*corev1.Pod, serving []string) (Finding, bool) {
+	if len(serving) > 0 {
+		return Finding{}, false
+	}
+	return Finding{
+		Invariant: InvariantStatusTruth,
+		Index:     row.Index,
+		Class:     fmt.Sprintf("%s/ready-row-dark[%s]", InvariantStatusTruth, darkReason(pods)),
+		Detail:    fmt.Sprintf("index %d is Ready with %d pod(s) and none Ready and serving", row.Index, len(pods)),
+	}, true
+}
+
+// A Failed row can still have serving pods when its last failure names a different pod.
+func failedRowFinding(row *types.InstanceStatus, serving []string) (Finding, bool) {
+	if len(serving) == 0 || failureNamesReplacement(row, serving) {
+		return Finding{}, false
+	}
+	return Finding{
+		Invariant: InvariantStatusTruth,
+		Index:     row.Index,
+		Class:     fmt.Sprintf("%s/failed-row-serving[%s]", InvariantStatusTruth, operationLabel(row.Operation)),
+		Detail: fmt.Sprintf("index %d is Failed while %s serve(s); lastFailure names %q",
+			row.Index, strings.Join(serving, ","), failedPodName(row)),
+	}, true
+}
+
+func podCountFinding(row *types.InstanceStatus, pods []*corev1.Pod) (Finding, bool) {
+	if row.PodCount == int32(len(pods)) {
+		return Finding{}, false
+	}
+	return Finding{
+		Invariant: InvariantStatusTruth,
+		Index:     row.Index,
+		Class:     fmt.Sprintf("%s/podcount-differs[%s]", InvariantStatusTruth, stateLabel(row)),
+		Detail:    fmt.Sprintf("index %d publishes podCount=%d but the apiserver lists %d pod(s)", row.Index, row.PodCount, len(pods)),
+	}, true
 }
 
 // darkReason says why a Ready row has no pod that is Ready and serving:
@@ -599,54 +655,100 @@ func failedPodName(row *types.InstanceStatus) string {
 // counters or the waiting token is a stamp and does not count; a mutation
 // that did not commit wrote nothing.
 func CheckSingleOwner(view TickView) []Finding {
-	type track struct {
-		changes int
-		path    []string
-		opTypes map[string]struct{}
-	}
-	byIndex := map[int32]*track{}
-	var order []int32
-	for _, commit := range view.Commits {
+	return reportIdentityWrites(collectIdentityWrites(view.Commits))
+}
+
+// identityWrites records one index's committed writes that changed its
+// phase or operation identity: how many, the states they moved through,
+// and the operation types they belonged to.
+type identityWrites struct {
+	changes        int
+	path           []string
+	operationTypes map[string]struct{}
+}
+
+// identityWritesTable keeps the order in which committed writes first
+// mentioned each index.
+type identityWritesTable struct {
+	byIndex map[int32]*identityWrites
+	order   []int32
+}
+
+func collectIdentityWrites(commits []RowCommit) *identityWritesTable {
+	table := &identityWritesTable{byIndex: map[int32]*identityWrites{}}
+	for _, commit := range commits {
 		if commit.Outcome != PreconditionOK {
 			continue
 		}
-		t := byIndex[commit.Index]
-		if t == nil {
-			t = &track{opTypes: map[string]struct{}{}, path: []string{stateLabel(commit.Before)}}
-			byIndex[commit.Index] = t
-			order = append(order, commit.Index)
-		}
-		if !identityChanged(commit.Before, commit.After) {
-			continue
-		}
-		t.changes++
-		t.path = append(t.path, afterLabel(commit))
-		if verb := writtenUnder(commit); verb != "" {
-			t.opTypes[verb] = struct{}{}
+		writes := table.findOrStartIndexHistory(commit)
+		if identityChanged(commit.Before, commit.After) {
+			writes.recordChange(commit)
 		}
 	}
-	var findings []Finding
-	for _, index := range order {
-		t := byIndex[index]
-		if t.changes > 1 {
-			findings = append(findings, Finding{
-				Invariant: InvariantSingleOwner,
-				Index:     index,
-				Class:     fmt.Sprintf("%s/identity-writes[%s]", InvariantSingleOwner, strings.Join(t.path, ">")),
-				Detail: fmt.Sprintf("index %d took %d committed writes changing its phase or operation in one tick: %s",
-					index, t.changes, strings.Join(t.path, " > ")),
-			})
+	return table
+}
+
+// The first committed write sets the starting state and the report order for its index.
+func (table *identityWritesTable) findOrStartIndexHistory(commit RowCommit) *identityWrites {
+	writes := table.byIndex[commit.Index]
+	if writes == nil {
+		writes = &identityWrites{
+			operationTypes: map[string]struct{}{},
+			path:           []string{stateLabel(commit.Before)},
 		}
-		if len(t.opTypes) > 1 {
-			findings = append(findings, Finding{
-				Invariant: InvariantSingleOwner,
-				Index:     index,
-				Class:     fmt.Sprintf("%s/two-operation-types[%s]", InvariantSingleOwner, joinSorted(t.opTypes)),
-				Detail:    fmt.Sprintf("index %d was written under operation types %s in one tick", index, joinSorted(t.opTypes)),
-			})
+		table.byIndex[commit.Index] = writes
+		table.order = append(table.order, commit.Index)
+	}
+	return writes
+}
+
+func (writes *identityWrites) recordChange(commit RowCommit) {
+	writes.changes++
+	writes.path = append(writes.path, afterLabel(commit))
+	if operationType := writtenUnder(commit); operationType != "" {
+		writes.operationTypes[operationType] = struct{}{}
+	}
+}
+
+// reportIdentityWrites reports each index in first-committed order: its
+// identity-writes finding first, then its operation-types finding.
+func reportIdentityWrites(table *identityWritesTable) []Finding {
+	var findings []Finding
+	for _, index := range table.order {
+		writes := table.byIndex[index]
+		if finding, ok := identityWritesFinding(index, writes); ok {
+			findings = append(findings, finding)
+		}
+		if finding, ok := operationTypesFinding(index, writes); ok {
+			findings = append(findings, finding)
 		}
 	}
 	return findings
+}
+
+func identityWritesFinding(index int32, writes *identityWrites) (Finding, bool) {
+	if writes.changes <= 1 {
+		return Finding{}, false
+	}
+	return Finding{
+		Invariant: InvariantSingleOwner,
+		Index:     index,
+		Class:     fmt.Sprintf("%s/identity-writes[%s]", InvariantSingleOwner, strings.Join(writes.path, ">")),
+		Detail: fmt.Sprintf("index %d took %d committed writes changing its phase or operation in one tick: %s",
+			index, writes.changes, strings.Join(writes.path, " > ")),
+	}, true
+}
+
+func operationTypesFinding(index int32, writes *identityWrites) (Finding, bool) {
+	if len(writes.operationTypes) <= 1 {
+		return Finding{}, false
+	}
+	return Finding{
+		Invariant: InvariantSingleOwner,
+		Index:     index,
+		Class:     fmt.Sprintf("%s/two-operation-types[%s]", InvariantSingleOwner, joinSorted(writes.operationTypes)),
+		Detail:    fmt.Sprintf("index %d was written under operation types %s in one tick", index, joinSorted(writes.operationTypes)),
+	}, true
 }
 
 // CheckOwnership reports operations that write the same Instance in one tick.

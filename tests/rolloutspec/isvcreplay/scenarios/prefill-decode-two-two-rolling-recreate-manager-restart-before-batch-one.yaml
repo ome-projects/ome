@@ -1,0 +1,95 @@
+scenario: prefill-decode-two-two-rolling-recreate-manager-restart-before-batch-one
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ctrl.crash/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.readyOnTarget/before
+intentional: >-
+  2 prefill and 2 decode behind 2 routers in one rollingUpdate group over engine
+  and decoder, every member RecreatePod at maxUnavailable 1, so each batch deletes
+  the old pod first and builds the new one in its place; version 2 is pushed on
+  both sides and the manager pod is deleted once, before batch 1 starts; the new
+  manager waits 60 seconds for the leader Lease, reads the open run and both
+  replicas back from status and carries the roll on from the batch it finds, so
+  nothing is started twice and nothing is deleted twice; 2 batches roll both sides
+  one Instance at a time, every Instance ends on version 2 serving, the group reads
+  Idle and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: 1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 2 prefill and 2 decode pods and 2 router pods serve version 1; the group is first observed Idle"
+  - tick: 2
+    note: "version 2 is pushed on the prefill and decode templates; the replica specs move and the group reads Surging"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens and records the plan; no replacement starts before that"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "the manager pod is deleted before batch 1 starts; the new manager waits 60 seconds for the leader Lease, then reads the open run and both replicas back from status and opens batch 1 from the record, nothing started twice"
+    events:
+      - clock.advance: 5s
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 5
+    note: "batch 1 opens: the old pod of decode Instance 0 is deleted and its new pod created, not Ready yet; the old pod of prefill Instance 0 is deleted and its new pod created, not Ready yet"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 6
+    note: "the new pod of decode Instance 0 is Ready; the new pod of prefill Instance 0 is Ready"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 7
+    note: "decode Instance 0 serves version 2 again; prefill Instance 0 serves version 2 again"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 8
+    note: "batch 2 opens: the old pod of decode Instance 1 is deleted and its new pod created, not Ready yet; the old pod of prefill Instance 1 is deleted and its new pod created, not Ready yet"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 9
+    note: "the new pod of decode Instance 1 is Ready; the new pod of prefill Instance 1 is Ready"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 10
+    note: "decode Instance 1 serves version 2 again; prefill Instance 1 serves version 2 again"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 11
+    note: "every pushed replica promotes its current revision; the group reads Idle again and the run closes Completed"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 12
+    note: "a quiet pass after the promotion changes nothing"
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,56 @@
+scenario: runtime-drift-waits-for-the-sync-annotation
+cells:
+  - revision/Settled/runtime.drifted/before
+  - revision/Settled/runtime.synced[annotation]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+intentional: >-
+  six engines rendering a recorded revision of the runtime the service
+  names (spec.runtime.autoSync false). An edit of the live runtime is a
+  drift: no template moves, and the controller ends every pass before the
+  rollout stages while the drift stands, which the lane records as a
+  skipped pass. The operator accepts the drift with a new
+  ome.io/runtime-sync value: the recorded revision advances to the live
+  spec, the projection carries the new template, the run opens on the next
+  pass and the service rolls onto the edited runtime
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1, autoSync: false}
+    components:
+      engine: {replicas: 6}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service that renders a recorded revision of its runtime records no run and an idle group
+  - tick: 2
+    note: the live runtime's image changes while the service renders its recorded revision; the live hash moves off the recorded one and no pass runs
+    events:
+      - runtime.drifted: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: a resync while the drift stands runs no pass either
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the operator writes a new ome.io/runtime-sync value; the recorded revision advances to the live spec and the projection carries the new template at the service's unchanged generation
+    events:
+      - runtime.synced[annotation]
+  - tick: 5
+    note: the replica records the projected template as its update revision; the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 6
+    note: the new-revision pods exist but are not Ready
+    events:
+      - member.surgePodCreated: {component: engine}
+  - tick: 7
+    note: every Instance stands Ready on the target and the old pods are gone
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 8
+    note: the replica promotes its current revision; the group reads Idle and the run closes Completed
+    events:
+      - member.converged: {component: engine}

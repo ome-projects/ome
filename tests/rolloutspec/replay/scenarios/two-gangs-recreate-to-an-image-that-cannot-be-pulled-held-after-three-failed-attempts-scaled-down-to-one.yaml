@@ -1,0 +1,128 @@
+scenario: two-gangs-recreate-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-scaled-down-to-one
+cells:
+  - instance/Ready/spec.revision/before
+  - instance/Update/Drain/pod.waiting[ImagePullBackOff]/before
+  - instance/Update/Drain/timer.stuckPodGrace/before
+  - instance/Failed/Parked/timer.retryAt/before
+  - instance/Failed/Parked/spec.replicasDown/before
+intentional: >-
+  two gangs of a leader and one worker under RecreatePod pushed onto an image
+  that cannot be pulled; the roll takes each set down and rebuilds it, three
+  attempts fail in turn and the revision is held: the record is spent and only
+  a new revision or a release ends it; the operator then scales from 2 to 1:
+  an Instance whose row is not Ready goes before a healthy one, the survivors
+  keep their pods on version 1 and keep serving, nothing is rebuilt by the
+  scale and nothing surges above the ceiling
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: two gangs have served version 1 for two minutes; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: version 2 is pushed and carries an image that cannot be pulled on its pods; the roll takes gang 0 first and takes its pod set down to rebuild it
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the leader of gang 0 leaves rotation, so its set is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: the old set is gone, so gang 0 is rebuilt on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: "the rebuilt gang's leader cannot pull its image and sits in ImagePullBackOff; the old pods keep serving"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, runner: leader}, message: "manifest unknown"}
+  - tick: 6
+    note: "the wait has held past the grace a pod gets to come up: the attempt ends, the row is written Failed with the reason and the revision's retry record counts one attempt with a minute's pause before the next; the old pods keep serving"
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 7
+    note: the retry record comes due, so the attempt starts again toward the same revision and the broken set is deleted
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 8
+    note: the broken set is gone, so gang 0 is rebuilt on version 2 again
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 9
+    note: "the rebuilt gang's leader cannot pull its image and sits in ImagePullBackOff; the old pods keep serving"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, runner: leader}, message: "manifest unknown"}
+  - tick: 10
+    note: "the wait has held past the grace a pod gets to come up: the attempt ends, the row is written Failed again and the record counts two attempts with a two-minute pause before the last; the old pods keep serving"
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 11
+    note: the retry record comes due, so the attempt starts again toward the same revision and the broken set is deleted
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 12
+    note: the broken set is gone, so gang 0 is rebuilt on version 2 again
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 13
+    note: "the rebuilt gang's leader cannot pull its image and sits in ImagePullBackOff; the old pods keep serving"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, runner: leader}, message: "manifest unknown"}
+  - tick: 14
+    note: "the wait has held past the grace a pod gets to come up: the attempt ends, the row is written Failed and the record is spent: the revision is held after three failed attempts, and only a new revision or a release ends it; the old pods keep serving"
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 15
+    note: "while the revision is held after three failed attempts the operator scales from 2 to 1: the broken gang 0 goes first; the survivors keep their pods on version 1 and keep serving"
+    events:
+      - spec.replicasDown: {to: 1}
+  - tick: 16
+    note: "nothing of gang 0's broken set is in rotation, so the next pass deletes it; nothing else is retired"
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: every retired pod is gone and the retired rows leave the status; the one surviving gang kept its pods throughout
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 18
+    note: "a quiet pass: one gang serve version 1, nothing is mid-operation, nothing surged above the ceiling and nothing was rebuilt by the scale; the status still reports the push that has not landed"
+    events:
+      - clock.advance: 5s

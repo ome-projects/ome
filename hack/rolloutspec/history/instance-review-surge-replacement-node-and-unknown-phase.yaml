@@ -1,0 +1,40 @@
+# Rules for the instance-machine cells below.
+#
+# A disposed surge attempt is steered off the replacement's node. The
+# relocation reads the attempt's own pods, not every pod in the Instance's
+# bucket: a single-pod surge keeps its serving source and its replacement
+# in that bucket, and the source shares the index, not the attempt.
+# Evidence never selects the dispose branch, and relocation keeps the
+# first try.
+#
+# A surge replacement whose kubelet has stopped reporting is in phase
+# Unknown. Unknown is not terminal, so the name is never recycled the way
+# a Failed or Succeeded occupant is. The replacement goes to the
+# force-delete sweep, which frees it only on proven node death under a
+# configured force-delete policy, and the same attempt rebuilds the
+# replacement at its ordinal. The source is not touched. Without a policy
+# the row waits, and the wait is a held one: the hold pass records the
+# NodeUnknown token, and for a single-pod surge the hold's target set
+# includes the surge ordinal beside the active one.
+#
+# The three surge shapes take the same reading: the per-pod surge, the
+# gang surge and the migration surge. On Update/GangSurgeTarget x
+# pod.phaseTerminal the Failed and Succeeded variants are a definite
+# failure the row waits out to the deadline, and the Unknown variant
+# carries its own cell.
+#
+# Selectors match the cells files exactly: an empty variants, windows or
+# transition matches all of them.
+history:
+  - {state: Update/Surge, event: timer.operationDeadline, variants: [], windows: [before], transition: "", decision: "When a surge attempt runs out its deadline, OME moves the next attempt off the replacement pod's node, not off the node of the old pod that still serves."}
+
+
+  # --- cells-update-surge.yaml ---
+  - {state: Update/Surge, event: pod.phaseTerminal, variants: [Unknown], windows: [], transition: "", decision: "A surge replacement in phase Unknown may come back, so OME keeps its name and never touches the old pod. It force-deletes the replacement only when policy allows and the node is proven gone, then rebuilds it in the same attempt. With no such policy the Instance waits and reports that the node is unknown."}
+
+  # --- cells-update-gang.yaml ---
+  - {state: Update/GangSurgeTarget, event: pod.phaseTerminal, variants: [Unknown], windows: [], transition: "", decision: "A surge replacement in phase Unknown may come back, so OME keeps its name and never touches the old pod. It force-deletes the replacement only when policy allows and the node is proven gone, then rebuilds it in the same attempt. With no such policy the Instance waits and reports that the node is unknown."}
+
+  # --- cells-migrate.yaml ---
+  - {state: Migrate/CreateSurge, event: pod.phaseTerminal, variants: [Unknown], windows: [], transition: "", decision: "A surge replacement in phase Unknown may come back, so OME keeps its name and never touches the old pod. It force-deletes the replacement only when policy allows and the node is proven gone, then rebuilds it in the same attempt. With no such policy the Instance waits and reports that the node is unknown."}
+  - {state: Migrate/SurgeTarget, event: pod.phaseTerminal, variants: [Unknown], windows: [], transition: "", decision: "A surge replacement in phase Unknown may come back, so OME keeps its name and never touches the old pod. It force-deletes the replacement only when policy allows and the node is proven gone, then rebuilds it in the same attempt. With no such policy the Instance waits and reports that the node is unknown."}

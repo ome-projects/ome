@@ -1,0 +1,35 @@
+scenario: engine-two-behind-two-routers-router-instance-zero-failed-engine-scaled-down-to-one
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  a service with no rollout group whose router's Instance 0 is broken by a
+  crash at every start while the operator scales the engine from 2 to 1: the
+  engine is the negative control of the router's break, the scale is its only
+  change, nothing rotates or surges on the router, the router's Instance 0
+  serves again once the repair rebuilt it or the cause is removed, and every
+  row settles Ready with no operation open
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service with no rollout group; two engines, two routers serve version 1
+  - tick: 2
+    note: "the router's Instance 0 crashes at every start: its row reads Failed naming CrashLoopBackOff; the engine is untouched"
+    events:
+      - member.failed: {component: router, index: 0, reason: CrashLoopBackOff}
+  - tick: 3
+    note: "once the status reports the router's Instance 0 broken the operator scales the engine from 2 to 1; the break is the router's and not the scale's to take, and nothing rotates or surges on the router"
+    events:
+      - spec.replicas[down]: {component: engine, to: 1}
+  - tick: 4
+    note: "the router's Instance 0 serves again on its running revision, rebuilt by the repair or serving again once the cause is removed; the router's other Instances kept their pods throughout"
+    events:
+      - member.recovered: {component: router, index: 0}
+  - tick: 5
+    note: "a resync after the scale changes nothing: every row Ready with no operation open and no run open"
+    events:
+      - ctrl.resync

@@ -1,0 +1,60 @@
+scenario: canary-first-step-waits-behind-the-budget-a-down-stable-instance-spends
+cells:
+  - canary/Staging/capacity.budgetSpent/before
+  - canary/Staging/pass.resync/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+intentional: >-
+  One of eight engines on version 1 cannot read its ConfigMap key. The operator
+  allows one engine down and pushes version 2. The first step keeps traffic on
+  version 1 and reports which instance already uses the allowance. The warning
+  appears once. At the readiness timeout the stopped step keeps its explanation.
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}}
+    groups:
+      - components: [engine]
+        canary:
+          readyTimeout: 90s
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: All eight engines serve version 1 before the push.
+  - tick: 2
+    note: Engine 0 loses its ConfigMap key and stops serving.
+    events:
+      - member.capacityLost: {component: engine, index: 0}
+      - member.failed: {component: engine, index: 0, reason: CreateContainerConfigError}
+  - tick: 3
+    note: The operator pushes version 2 while seven engines serve version 1.
+    events:
+      - spec.templateAnnotations: {annotations: {engine: {release: "two"}}}
+  - tick: 4
+    note: The service opens the run that lets the replica evaluate the new revision.
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: The replica reports which engine prevents another start.
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 6
+    note: The same wait keeps its start time and emits no second warning.
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 7
+    note: The 90-second readiness timeout stops the step with its explanation.
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 8
+    note: The stopped step keeps traffic on version 1.
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

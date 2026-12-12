@@ -1,0 +1,252 @@
+scenario: eight-instances-canary-cannot-pull-fix-push
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/timer.stuckPodGrace/before
+  - instance/Ready/spec.partition/before
+  - instance/Update/Surge/pod.ready[target]/boundary@T-surge-target-ready
+  - instance/Update/SurgeDrain/pod.deleted[source]/before
+intentional: >-
+  eight single-pod Instances serve version 1 under SurgeThenDrain with
+  maxSurge 1 and restart policy None, under a canary step that holds all but
+  the highest Instance; version 2 is pushed and its first pod cannot pull its
+  image; a minute after the pod was created the escalation ends the attempt
+  with the row Failed naming the reason, and the canary stops at its ninety-
+  second ready timeout with nothing of version 2 serving, holding every
+  Instance where it stands while the stable side keeps serving every Instance
+  the broken revision had not replaced; the operator pushes version 3 without
+  the broken runner: a fresh run starts at step 0, the broken pod is replaced
+  on version 3, and the steps land version 3 on every Instance, one at a time,
+  with nothing left on version 2
+initial:
+  spec:
+    replicas: 8
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    canaryPartition: 7
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, node: node-0, ready: true, serving: true, routed: true}
+    - {index: 1, node: node-1, ready: true, serving: true, routed: true}
+    - {index: 2, node: node-2, ready: true, serving: true, routed: true}
+    - {index: 3, node: node-3, ready: true, serving: true, routed: true}
+    - {index: 4, node: node-4, ready: true, serving: true, routed: true}
+    - {index: 5, node: node-5, ready: true, serving: true, routed: true}
+    - {index: 6, node: node-6, ready: true, serving: true, routed: true}
+    - {index: 7, node: node-7, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "all eight Instances serve version 1 under the step's partition of seven; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; the step releases Instance 7 alone, which surges a replacement, and holds the seven below it"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the replacement comes up and the image cannot be pulled, so the pod waits in ImagePullBackOff; the old pod keeps serving version 1"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 7, ordinal: 1}, message: "manifest unknown"}
+  - tick: 4
+    note: "a minute after it was created the pod still cannot start: the escalation ends the attempt, the row is written Failed with the reason and the revision's retry record starts its delay; the broken pod is left where it is and the old pod serves"
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 5
+    note: "the canary's ninety-second ready timeout ends with nothing of version 2 serving; the unit stops Failed and projects its whole count as the partition, so every Instance is held where it stands"
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 8, canary: true}
+  - tick: 6
+    note: "the operator pushes version 3, the fix without the broken runner; a fresh run starts at step 0, which releases the highest Instance again and holds the rest"
+    events:
+      - clock.advance: 10s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+      - spec.partition: {to: 7, canary: true}
+  - tick: 7
+    note: "the pass deletes the broken replacement and, once it is gone, creates a replacement on version 3 for Instance 7"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 8
+    note: "the version 3 replacement of Instance 7 reports Ready and enters rotation, so its source leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 7, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 9
+    note: "the source of Instance 7 leaves rotation, so the drain has converged and the source is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 10
+    note: "the source of Instance 7 is gone, so Instance 7 promotes onto version 3 and the step serves"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 11
+    note: "the second step's partition drops to 5, so the roll may take Instances 5 and 6; the surge budget of 1 admits one replacement at a time"
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 5, canary: true}
+  - tick: 12
+    note: "the replacement of Instance 5 reports Ready and enters rotation, so its source leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 5, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 5, ordinal: 1}}
+  - tick: 13
+    note: "the source of Instance 5 leaves rotation, so the drain has converged and the source is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 14
+    note: "the source of Instance 5 is gone, so Instance 5 promotes onto version 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 15
+    note: "the budget is free again, so the next pass surges Instance 6's replacement"
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "the replacement of Instance 6 reports Ready and enters rotation, so its source leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 6, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 6, ordinal: 1}}
+  - tick: 17
+    note: "the source of Instance 6 leaves rotation, so the drain has converged and the source is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 18
+    note: "the source of Instance 6 is gone, so Instance 6 promotes onto version 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 19
+    note: "the third step's partition drops to 3, so the roll may take Instances 3 and 4; the surge budget of 1 admits one replacement at a time"
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 3, canary: true}
+  - tick: 20
+    note: "the replacement of Instance 3 reports Ready and enters rotation, so its source leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 21
+    note: "the source of Instance 3 leaves rotation, so the drain has converged and the source is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 22
+    note: "the source of Instance 3 is gone, so Instance 3 promotes onto version 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 23
+    note: "the budget is free again, so the next pass surges Instance 4's replacement"
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: "the replacement of Instance 4 reports Ready and enters rotation, so its source leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 4, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 4, ordinal: 1}}
+  - tick: 25
+    note: "the source of Instance 4 leaves rotation, so the drain has converged and the source is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 26
+    note: "the source of Instance 4 is gone, so Instance 4 promotes onto version 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 27
+    note: "the final step's partition drops to 0, so the roll may take Instances 0, 1 and 2; the surge budget of 1 admits one replacement at a time"
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 0, canary: true}
+  - tick: 28
+    note: "the replacement of Instance 0 reports Ready and enters rotation, so its source leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 29
+    note: "the source of Instance 0 leaves rotation, so the drain has converged and the source is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 30
+    note: "the source of Instance 0 is gone, so Instance 0 promotes onto version 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 31
+    note: "the budget is free again, so the next pass surges Instance 1's replacement"
+    events:
+      - clock.advance: 5s
+  - tick: 32
+    note: "the replacement of Instance 1 reports Ready and enters rotation, so its source leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 33
+    note: "the source of Instance 1 leaves rotation, so the drain has converged and the source is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 34
+    note: "the source of Instance 1 is gone, so Instance 1 promotes onto version 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 35
+    note: "the budget is free again, so the next pass surges Instance 2's replacement"
+    events:
+      - clock.advance: 5s
+  - tick: 36
+    note: "the replacement of Instance 2 reports Ready and enters rotation, so its source leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 37
+    note: "the source of Instance 2 leaves rotation, so the drain has converged and the source is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 38
+    note: "the source of Instance 2 is gone, so Instance 2 promotes onto version 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 39
+    note: "a pass that writes nothing; every Instance serves version 3, no row is mid-operation and nothing is held"
+    events:
+      - clock.advance: 5s

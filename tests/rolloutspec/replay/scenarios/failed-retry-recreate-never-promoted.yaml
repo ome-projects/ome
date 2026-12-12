@@ -1,0 +1,44 @@
+# A fresh Instance never comes up: its first pod cannot pull an image the
+# registry cannot serve, and with a retry budget configured the revision
+# goes into Backoff rather than being held. The broken pod is left
+# standing. When the block comes due the Instance has never been promoted,
+# so there is no serving source for a surge to keep: the roll re-enters as
+# a recreate, draining the broken pod and rebuilding the set at the bumped
+# incarnation.
+scenario: failed-retry-recreate-never-promoted
+arrows:
+  - T-empty-create
+  - T-create-stuckgrace
+  - T-failed-retry-recreate
+cells:
+  - instance/Failed/timer.retryAt/before
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 5m
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pull wedges immediately, but the pod is younger than the grace, so the attempt keeps polling
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0}, message: "manifest unknown"}
+  - tick: 3
+    note: the grace elapses, and with a retry budget the revision goes into Backoff instead of being held; the wedged pod stays where it is
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 4
+    note: the block comes due; the Instance was never promoted, so the roll re-enters as a recreate and deletes the wedged pod
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 5
+    note: the wedged pod is gone, so the rebuild lands at the bumped incarnation
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}

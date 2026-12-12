@@ -1,0 +1,314 @@
+scenario: pairing-two-prefill-six-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-set-slow-decode-in-one-group
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/Shifting/member.converged/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/Shifting/member.readyOnTarget/before
+  - coordination/Shifting/member.surgePodCreated/before
+  - coordination/Shifting/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - revision/Settled/replica.targetBumped[spec]/before
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  One cell of the pairing matrix: 2 prefill Instances that are
+  rebuilt and 6 decode Instances that are rebuilt in one blueGreen group; the
+  prefill side and the decode side move one Instance at a time (maxUnavailable
+  1); the pairing protocol pair-v1 is set on both templates, which had none.
+  Under the chart's rules, the ratio rule at a tolerance of 5 with no side
+  named first, both sides may start a batch together. The stand-in stages what
+  the engine's own gates admit, consulted the way one pass consults them. The
+  decode side starts late: a new decode pod is Ready eight ticks after it is
+  made, 40 seconds on the walk's clock, and a new prefill pod on the tick
+  after it is made. The walk shows: under the ratio rule the prefill side
+  waits for the other side's starts to serve before the next of its own. Every
+  side keeps its pairable minimum, desired less maxUnavailable, at every tick.
+  The prefill side runs at most 2 pods and the decode side at most 6; a
+  rebuilt Instance's old pod is deleted in the tick its replacement is
+  created, so neither side runs more than its count. The roll ends with every
+  Instance on pair-v1 and the group Idle. The matrix runs this cell with no
+  side slow to start. On a cluster one side's new pods are still Ready first,
+  and this walk stages the order with the decode side later.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+      decoder: {replicas: 6, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: a settled service; 2 prefill pod(s) and 6 decode pod(s) serve version 1 on no protocol and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates with the pairing protocol pair-v1 set for the first time
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v1}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2, protocol: pair-v1}
+  - tick: 3
+    note: nothing moves while the pods created on the last tick start
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "decoder 0 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts; the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "new decode pod 0 is Ready on pair-v1 and decoder 0 promotes; the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 13
+    note: "prefill 0 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts; decoder 1 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 14
+    note: new prefill pod 0 is Ready on pair-v1 and prefill 0 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 15
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: "new decode pod 1 is Ready on pair-v1 and decoder 1 promotes; the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 22
+    note: "decoder 2 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts; the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 23
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 26
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 29
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 30
+    note: "new decode pod 2 is Ready on pair-v1 and decoder 2 promotes; the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 31
+    note: "decoder 3 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts; the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 32
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 33
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 34
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 35
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 36
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 37
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 38
+    note: "the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+  - tick: 39
+    note: "new decode pod 3 is Ready on pair-v1 and decoder 3 promotes; the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 40
+    note: "prefill 1 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts; decoder 4 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 4, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 41
+    note: new prefill pod 1 is Ready on pair-v1 and prefill 1 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 42
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 43
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 44
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 45
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 46
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 47
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 48
+    note: new decode pod 4 is Ready on pair-v1 and decoder 4 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 49
+    note: "decoder 5 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 5, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 50
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 51
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 52
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 53
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 54
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 55
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 56
+    note: "nothing moves while the decode side's new pods, which start late, come up"
+    events:
+      - clock.advance: 5s
+  - tick: 57
+    note: new decode pod 5 is Ready on pair-v1 and decoder 5 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 58
+    note: both sides converge and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 59
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

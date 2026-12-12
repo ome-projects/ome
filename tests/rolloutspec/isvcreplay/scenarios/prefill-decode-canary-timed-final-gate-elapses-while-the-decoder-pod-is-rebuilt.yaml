@@ -1,0 +1,98 @@
+scenario: prefill-decode-canary-timed-final-gate-elapses-while-the-decoder-pod-is-rebuilt
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/Held/capacity.dropped[secondary]/before
+  - canary/Draining/Held/timer.pauseElapsed[short]/before
+  - canary/Draining/ShortInWindow/timer.drainElapsed/before
+  - canary/Draining/ShortElapsed/capacity.reached[secondary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  two engines and two decoders under a two-step canary whose final step
+  pauses for five minutes at 100 percent: a minute into the timed pause the
+  decoder's canary pod leaves readiness behind the held gate, so the wait is
+  clocked and 100 percent moves back onto the held version 1 Instances; the
+  timed pause elapses with the pod still being rebuilt, and the drain is exempt
+  from the capacity hold, so the gate opens and the drain continues short;
+  the window then elapses with the capacity still short and the release
+  waits, and the pass that counts the decoder's pod serving again releases
+  the held Instances; the roll completes
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100, pause: {duration: 5m}}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of two engines and two decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds one Instance of each member on version 1 and stages the other
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instance is Ready on version 2 first; the engine's is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instance is Ready; the split serves at 10 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: the operator promotes; the record advances to the final step, whose capacity already stands on both members since the final step keeps one Instance of each member
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 7
+    note: 100 percent shifts onto version 2 on both members and the final gate's five-minute timed pause starts from the shift; the held version 1 Instances stay behind the gate
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: a minute into the timed pause the decoder's canary pod leaves readiness behind the held gate; the wait is clocked and 100 percent moves back onto the held version 1 Instances of both members
+    events:
+      - clock.advance: 1m
+      - capacity.dropped: {component: decoder, index: 1}
+  - tick: 9
+    note: the timed pause elapsed with the pod still being rebuilt; the drain is exempt from the capacity hold, so the gate opens and the drain continues short with the wait still running
+    events:
+      - clock.advance: 4m1s
+      - ctrl.resync
+  - tick: 10
+    note: the window elapsed while the capacity is still short; the release waits for the capacity with the stable Instances still held, inside the ready timeout
+    events:
+      - clock.advance: 5m
+      - ctrl.resync
+  - tick: 11
+    note: the decoder's canary pod serves again; the pass reads the capacity back, releases the held Instances and projects partition 0
+    events:
+      - clock.advance: 20s
+      - capacity.reached: {component: decoder}
+  - tick: 12
+    note: the released Instances rolled; every Instance of both members stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 13
+    note: both replicas promote their current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

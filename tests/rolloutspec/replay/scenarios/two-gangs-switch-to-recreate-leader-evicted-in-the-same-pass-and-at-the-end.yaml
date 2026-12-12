@@ -1,0 +1,183 @@
+# The eviction uses the one allowed outage. The other gang keeps serving.
+scenario: two-gangs-switch-to-recreate-leader-evicted-in-the-same-pass-and-at-the-end
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/spec.strategy/before
+  - instance/Ready/spec.strategy/before
+  - instance/Update/Surge/pod.terminating[source]/before
+  - instance/Ready/pod.terminating[source]/before
+intentional: >-
+  two gangs of a leader and one worker serve version 1 under SurgeThenDrain
+  with maxSurge 1 and maxUnavailable 1 and the default restart policy of a
+  gang, which rebuilds the whole gang when a member is gone. Version 2 is
+  pushed; the engine opens a surge for gang 0 and creates a replacement gang
+  at index 2. As the new members appear the operator switches the strategy to
+  RecreatePod with maxUnavailable 1. In the same pass the leader of gang 0,
+  which serves version 1, is evicted through the Eviction API. The disruption
+  budget admits it: all four pods are healthy and the budget keeps three. The
+  surge of gang 0 stays open and its replacement gang takes its place when
+  Ready. The engine leaves gang 1 in service in that pass: gang 0 has no pod
+  in rotation while it surges, so it is the one gang maxUnavailable allows
+  out, and gang 1 is recreated once the replacement gang serves. One of the
+  two gangs serves from the eviction on. Once the replacement gang has taken
+  gang 0's place and both gangs serve version 2, a second eviction takes the
+  leader of gang 1. The engine records a restart of gang 1 and rebuilds it
+  whole. The roll recreates gang 1 on version 2, and both gangs end Ready on
+  version 2 with nothing held.
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    ports: [{name: http, containerPort: 8080, protocol: TCP}]
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "Two gangs of a leader and one worker serve version 1 and nothing rolls. The engine writes nothing."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Version 2 is pushed. The engine opens a surge for gang 0 with a replacement gang at index 2."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The engine creates both members of the replacement gang at index 2 on version 2."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The members of the replacement gang at index 2 are placed on their nodes. The operator switches the strategy to RecreatePod with maxUnavailable 1 as the first new pod exists. The leader of gang 0 is evicted through the Eviction API (the first of two evictions): it is marked for deletion and leaves rotation. The engine starts no other recreation: gang 0 has no pod in rotation while it surges, so it is the one gang maxUnavailable allows out. The status carries the Budget hold that names gang 0."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 2, runner: leader}, message: node-2-0}
+      - pod.scheduled[target]: {pod: {index: 2, runner: worker}, message: node-2-1}
+      - spec.strategy: {strategy: RecreatePod, maxSurge: "0", maxUnavailable: "1"}
+      - pod.terminating[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: "The evicted leader of gang 0 is gone. The members of the replacement gang at index 2 pass their probes, so the engine opens their serving gates. The roll waits for them. The status carries the Budget hold that names gang 0."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[target]: {pod: {index: 2, runner: leader}}
+      - pod.containersReady[target]: {pod: {index: 2, runner: worker}}
+  - tick: 6
+    note: "The kubelet reports both pods of gang 2 Ready. The routing Service has yet to list the leader."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+  - tick: 7
+    note: "The routing Service lists the leader of gang 2. OME starts recreating gang 1."
+    events:
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 8
+    note: "The worker of gang 0 is gone. The engine marks the replacement gang at index 2 Ready on version 2, in place of gang 0. The engine removes the row of gang 0."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 9
+    note: "The leader of gang 1 leaves rotation. The engine deletes both members of gang 1."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 10
+    note: "Every member of gang 1 is gone. The engine creates both members of gang 1 again on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 11
+    note: "The new members of gang 1 are placed. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-1-0}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-1-1}
+  - tick: 12
+    note: "The members of gang 1 pass their probes. The engine opens their serving gates."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+  - tick: 13
+    note: "The kubelet reports both pods of gang 1 Ready. The routing Service has yet to list the leader."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+  - tick: 14
+    note: "The routing Service lists the leader of gang 1."
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 15
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "The leader of gang 1 is evicted through the Eviction API (the second eviction): it is marked for deletion and leaves rotation. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.terminating[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 17
+    note: "The evicted leader of gang 1 is gone. The engine records a restart of gang 1, then takes the worker of gang 1 out of service and deletes it."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+  - tick: 18
+    note: "The worker of gang 1 is gone. The engine creates both members of gang 1 again on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 19
+    note: "The new members of gang 1 are placed. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-1-0}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-1-1}
+  - tick: 20
+    note: "The rebuilt members of gang 1 pass their probes. The engine opens their serving gates."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+  - tick: 21
+    note: "The kubelet reports both pods of gang 1 Ready. The routing Service has yet to list the leader."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+  - tick: 22
+    note: "The routing Service lists the leader of gang 1."
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 23
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s

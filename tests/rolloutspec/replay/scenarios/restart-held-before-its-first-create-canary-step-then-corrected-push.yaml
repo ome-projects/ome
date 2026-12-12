@@ -1,0 +1,151 @@
+# Four single-pod Instances serve version 1 under RecreateInstanceOnPodRestart
+# and a recreate roll with an unavailability budget of one; a canary step
+# holds Instances 0 and 1 on version 1 (partition 2) and the retry record
+# allows one attempt. Version 2 is pushed and the step takes Instances 2
+# and 3 one at a time. Twenty seconds after it served, Instance 2's runner
+# dies: the first death after Ready is the policy's free rebuild. Instance
+# 3's runner then dies the same way, so its repair opens and its pod
+# leaves traffic. While that pod is still on its way out, Instance 2's
+# rebuilt runner dies again: that set was built right after the failure before it, so
+# the death spends the record's one attempt and version 2 is held. Instance
+# 3's pod is gone on the next pass with the hold standing: the open repair
+# reads the record before its first create and builds nothing, so the row
+# is written Failed with no operation and the warning names the hold. A
+# corrected version 3 is then pushed under the same step: it takes the
+# podless Instance 3 first, then Instance 2, and the step's two Instances
+# serve version 3 while Instances 0 and 1 stay on version 1.
+scenario: restart-held-before-its-first-create-canary-step-then-corrected-push
+arrows:
+  - T-ready-recreate
+  - T-ready-restart-crash
+  - T-restart-ready
+  - T-restart-revision-held
+  - T-failed-corrective-recreate
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/gate.deny[Held]/before
+  - instance/Restart/Drain/gate.deny[Held]/before
+  - instance/Restart/Drain/gate.deny[Held]/boundary@T-restart-revision-held
+  - instance/Restart/Drain/gate.deny[Held]/after@T-restart-revision-held
+  - instance/Failed/gate.deny[Held]/before
+  - instance/Failed/spec.revision/before
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    partition: 2
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 1, initialDelay: 5s, maxDelay: 20s, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: four pods serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed under the canary step; the budget of one takes Instance 2 out of rotation and holds Instance 3
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: old pod 2 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 4
+    note: old pod 2 is gone and new pod 2 is created on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 5
+    note: new pod 2 reports Ready and enters rotation, so Instance 2 is Ready on version 2 and the budget takes Instance 3 out of rotation
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 6
+    note: old pod 3 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 7
+    note: old pod 3 is gone and new pod 3 is created on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 8
+    note: new pod 3 reports Ready and enters rotation; the canary step is complete with Instances 2 and 3 on version 2 and the partition holding 0 and 1
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 9
+    note: twenty seconds in, Instance 2's runner dies and the kubelet starts it again; the first death after Ready is the policy's free rebuild, so the repair opens and takes the pod out of traffic
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 2}, message: Error}
+  - tick: 10
+    note: pod 2 is gone, so the rebuild creates it anew
+    events:
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 11
+    note: the rebuilt pod 2 reports Ready and enters rotation, so the repair completes
+    events:
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 12
+    note: twenty seconds later Instance 3's runner dies for the first time; the record has no failure yet, so this is the policy's free rebuild, and Instance 3's repair opens and takes its pod out of traffic
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+  - tick: 13
+    note: pod 3 is still on its way out when Instance 2's rebuilt runner dies; that set was built right after the failure before it, so the death spends the record's one attempt and version 2 is held
+    events:
+      - pod.containerRestart: {pod: {index: 2}, message: Error}
+  - tick: 14
+    note: pod 3 is gone with the hold standing; the open repair reads the record before its first create and builds nothing, so the row is written Failed with no operation and the warning names the hold
+    events:
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 15
+    note: a steady pass five seconds later changes nothing; Instances 2 and 3 wait on the held record while 0 and 1 serve version 1
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: the operator pushes the corrected version 3 under the same step; Instance 3, Failed with no pod, is taken first and its pod is created on version 3
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 17
+    note: new pod 3 reports Ready and enters rotation, so Instance 3 serves version 3 and the budget frees for Instance 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 18
+    note: pod 2 is gone, so the roll rebuilds Instance 2 on version 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 19
+    note: new pod 2 reports Ready and enters rotation; the step's two Instances serve version 3 and Instances 0 and 1 stay on version 1
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}

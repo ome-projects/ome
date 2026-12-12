@@ -1,0 +1,76 @@
+// The gen-budget-edit family's rows of the table, written from the walks' facts.
+
+package isvcreplay_test
+
+import "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+
+// The same walks: per pushed member, the most live pods the golden shows
+// and the fewest serving once every Instance of its count had served,
+// tightened to what the golden shows.
+var serviceBudgetScenariosGenBudgetEdit = []serviceBudget{
+	{"four-engine-gangs-blue-green-group-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {5, 4}}},
+	{"four-engine-gangs-rolling-group-in-place-max-unavailable-one-to-twenty-five-percent-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {4, 3}}},
+	{"four-engine-gangs-rolling-group-in-place-max-unavailable-one-to-twenty-five-percent-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {4, 3}}},
+	{"four-engine-gangs-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {4, 3}}},
+	{"four-engine-gangs-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {4, 3}}},
+	{"four-engine-gangs-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {4, 3}}},
+	{"four-engine-gangs-rolling-group-in-place-max-unavailable-two-to-one-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {4, 2}}},
+	{"four-engine-gangs-rolling-group-in-place-max-unavailable-two-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {4, 2}}},
+	{"four-engine-gangs-rolling-group-recreate-max-unavailable-one-to-twenty-five-percent-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {4, 3}}},
+	{"four-engine-gangs-rolling-group-recreate-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {4, 2}}},
+	{"four-engine-gangs-rolling-group-recreate-max-unavailable-two-to-one-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {4, 3}}},
+	{"four-engine-gangs-rolling-group-surge-max-surge-one-to-twenty-five-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {5, 4}}},
+	{"four-engine-gangs-rolling-group-surge-max-surge-ten-percent-to-thirty-four-percent-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {6, 4}}},
+	{"four-engine-gangs-three-step-timed-canary-completes", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {4, 4}}},
+	{"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-one-to-twenty-five-percent-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 9}, v1beta1.DecoderComponent: {8, 6}}},
+	{"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-one-to-twenty-five-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 9}, v1beta1.DecoderComponent: {8, 6}}},
+	{"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-one-to-twenty-five-percent-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 11}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 7}, v1beta1.DecoderComponent: {8, 5}}},
+	{"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-ten-percent-to-thirty-four-percent-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 11}, v1beta1.DecoderComponent: {8, 6}}},
+	{"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-two-to-one-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 11}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-two-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 11}, v1beta1.DecoderComponent: {8, 6}}},
+	{"prefill-decode-recreate-twelve-eight-rolling-group-max-unavailable-twenty-five-percent-to-one-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 11}, v1beta1.DecoderComponent: {8, 6}}},
+	{"prefill-decode-recreate-twelve-eight-rolling-group-max-unavailable-twenty-five-percent-to-one-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 9}, v1beta1.DecoderComponent: {8, 6}}},
+	{"prefill-decode-surge-twelve-eight-rolling-group-max-surge-one-to-twenty-five-percent-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {15, 12}, v1beta1.DecoderComponent: {10, 8}}},
+	{"prefill-decode-surge-twelve-eight-rolling-group-max-surge-ten-percent-to-thirty-four-percent-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {17, 12}, v1beta1.DecoderComponent: {11, 8}}},
+	{"prefill-decode-surge-twelve-eight-rolling-group-max-surge-two-to-one-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {14, 12}, v1beta1.DecoderComponent: {10, 8}}},
+	{"prefill-decode-twelve-eight-rolling-group-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 9}, v1beta1.DecoderComponent: {8, 6}}},
+	{"prefill-decode-twelve-eight-three-step-timed-canary-completes", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 12}, v1beta1.DecoderComponent: {8, 8}}},
+	{"sixteen-engines-blue-green-group-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {20, 16}}},
+	{"sixteen-engines-rolling-group-in-place-max-unavailable-one-to-twenty-five-percent-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 15}}},
+	{"sixteen-engines-rolling-group-in-place-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 10}}},
+	{"sixteen-engines-rolling-group-in-place-max-unavailable-ten-percent-to-thirty-four-percent-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 14}}},
+	{"sixteen-engines-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 12}}},
+	{"sixteen-engines-rolling-group-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 12}}},
+	{"sixteen-engines-rolling-group-recreate-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 10}}},
+	{"sixteen-engines-rolling-group-recreate-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 10}}},
+	{"sixteen-engines-rolling-group-recreate-max-unavailable-twenty-five-percent-to-one-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 12}}},
+	{"sixteen-engines-rolling-group-recreate-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 12}}},
+	{"sixteen-engines-rolling-group-recreate-max-unavailable-two-to-one-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 15}}},
+	{"sixteen-engines-rolling-group-surge-max-surge-one-to-twenty-five-percent-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {20, 16}}},
+	{"sixteen-engines-rolling-group-surge-max-surge-twenty-five-percent-to-one-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {17, 16}}},
+	{"sixteen-engines-rolling-group-surge-max-surge-two-to-one-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {18, 16}}},
+	{"sixteen-engines-rolling-group-surge-max-surge-two-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {18, 16}}},
+	{"sixteen-engines-three-step-timed-canary-completes", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 16}}},
+	{"twenty-four-engines-blue-green-group-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {30, 24}}},
+	{"twenty-four-engines-rolling-group-in-place-max-unavailable-one-to-twenty-five-percent-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 18}}},
+	{"twenty-four-engines-rolling-group-in-place-max-unavailable-one-to-twenty-five-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 18}}},
+	{"twenty-four-engines-rolling-group-in-place-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 15}}},
+	{"twenty-four-engines-rolling-group-in-place-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 15}}},
+	{"twenty-four-engines-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 23}}},
+	{"twenty-four-engines-rolling-group-in-place-max-unavailable-twenty-five-percent-to-one-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 18}}},
+	{"twenty-four-engines-rolling-group-in-place-max-unavailable-two-to-one-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 23}}},
+	{"twenty-four-engines-rolling-group-in-place-max-unavailable-two-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 22}}},
+	{"twenty-four-engines-rolling-group-in-place-max-unavailable-two-to-one-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 22}}},
+	{"twenty-four-engines-rolling-group-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 18}}},
+	{"twenty-four-engines-rolling-group-recreate-max-unavailable-twenty-five-percent-to-one-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 18}}},
+	{"twenty-four-engines-rolling-group-surge-max-surge-one-to-twenty-five-percent-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {30, 24}}},
+	{"twenty-four-engines-rolling-group-surge-max-surge-two-to-one-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {26, 24}}},
+	{"twenty-four-engines-rolling-group-surge-max-unavailable-ten-percent-to-thirty-four-percent-at-the-first-drain", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {25, 24}}},
+	{"twenty-four-engines-three-step-timed-canary-completes", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 24}}},
+}
+
+func init() {
+	serviceBudgetScenarios = append(serviceBudgetScenarios, serviceBudgetScenariosGenBudgetEdit...)
+}

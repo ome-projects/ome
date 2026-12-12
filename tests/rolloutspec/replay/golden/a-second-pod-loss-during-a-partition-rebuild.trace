@@ -1,0 +1,12 @@
+tick=1 note The only pod disappears while the partition keeps this instance on version 1. OME starts a create operation on version 1.
+tick=1 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=1 hold gate=RetryBlock target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=1 row=0 write incarnation=2 phase=Creating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=2 ordinal=0 image=registry.example.com/runtime:v1
+tick=1 pass result=after:5s
+tick=2 note The replacement also disappears. The same operation creates its pod again.
+tick=2 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 hold gate=RetryBlock target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c in backoff after 1 failed attempt(s): DeadlineExceeded
+tick=2 row=0 write no-op precondition=no-change
+tick=2 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=2 ordinal=0 image=registry.example.com/runtime:v1
+tick=2 pass result=after:5s

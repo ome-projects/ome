@@ -1,0 +1,68 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I2/traffic-to-dark-revision[latest,no-pods]"
+    scenarios:
+      - new-pods-lose-readiness-at-each-rolling-phase
+      - stale-copy-after-the-promotion
+      - two-engines-two-routers-no-group-scale-down-pod-evicted-twice
+      - two-engines-two-routers-no-group-scale-down-pod-preempted-reopen
+      - waiting-group-keeps-waiting-when-its-new-pods-leave-readiness
+  - class: "I2/traffic-to-dark-revision[latest,pods-not-serving]"
+    scenarios:
+      - idle-group-reads-each-fact-on-the-next-pass
+      - member-pods-all-leave-rotation-at-each-phase
+      - new-pods-lose-readiness-at-each-rolling-phase
+      - runtime-edit-refused-on-each-record-shape
+      - runtime-sync-on-each-record-shape
+      - sequential-wait-elapses-while-the-finished-member-is-not-ready
+      - sequential-wait-reads-the-finished-member-again-on-every-pass
+      - stale-copies-clear-and-restore-the-first-record
+      - two-engines-two-routers-no-group-scale-down-pod-evicted-twice
+      - two-engines-two-routers-no-group-scale-down-pod-preempted-reopen
+  - class: "I2/traffic-to-dark-revision[previous,no-pods]"
+    scenarios:
+      - failed-row-at-each-phase-and-its-recovery
+      - first-observation-of-a-roll-in-flight
+      - flush-fails-at-each-run-boundary
+      - push-beside-a-record-naming-a-collected-revision
+      - record-trails-a-fleet-whose-new-pods-lost-readiness
+      - rolling-update-group-walks-scaling-down-before-shifting
+      - runtime-drift-during-a-push-holds-the-traffic
+      - runtime-drift-holds-the-push-while-the-stable-revision-is-collected
+      - runtime-edit-refused-on-each-record-shape
+      - runtime-sync-on-each-record-shape
+      - sequential-chain-starts-the-next-member-from-each-phase
+      - sequential-next-member-starts-when-the-previous-converges
+      - sequential-wait-dropped-when-the-chain-collapses-into-one-group
+      - sequential-wait-elapses-while-the-finished-member-is-not-ready
+      - sequential-wait-reads-the-finished-member-again-on-every-pass
+      - sequential-wait-removed-by-a-plan-edit-keeps-the-open-runs-window
+      - stale-copy-resurrects-the-coordination-record
+  - class: "I2/traffic-to-dark-revision[previous,pods-not-serving]"
+    scenarios:
+      - member-pods-all-leave-rotation-at-each-phase
+      - old-partner-loses-readiness-at-each-phase-of-a-prefill-decode-roll
+      - sequential-wait-reads-the-finished-member-again-on-every-pass
+  - class: "R/run-reopens-after-completed-close[open]"
+    scenarios:
+      - replica-removed-at-each-phase-reads-idle-until-it-publishes-again
+  - class: "R/traffic-moves-after-completed-close"
+    means: "a Component resting under its partition after a Completed close loses a Ready pod and the pod-proportional split follows the pods still Ready; the move is the traffic writer's reading of readiness, not a run, and the run stays closed"
+    scenarios:
+      - partition-keeps-the-rollback-target-through-readiness-loss
+      - staged-run-stays-closed-through-a-readiness-loss-and-a-pause

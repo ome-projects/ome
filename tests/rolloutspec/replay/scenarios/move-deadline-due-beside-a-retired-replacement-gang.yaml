@@ -1,0 +1,90 @@
+# Three leader-and-worker gangs roll one surge at a time under a two hour
+# ready timeout. The first gang claims a free index as its replacement gang.
+# The operator lowers the ready timeout to thirty minutes and asks the third
+# gang off its node; the request waits for the roll, the record and one event
+# naming the roll it waits for. A second push then overtakes the replacement
+# before it serves, so it is retired: its row keeps ownership of its members
+# until they are gone. The move's deadline timer comes due while the retired
+# members are still leaving, but the waiting record's deadline stands still, so
+# nothing is closed and the retired replacement, its source and the two Ready
+# gangs are left as they are. Once the members are gone the source is reset;
+# on the pass after that the move starts with a fresh thirty minute deadline,
+# ahead of the source's next surge.
+scenario: move-deadline-due-beside-a-retired-replacement-gang
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-gangcleanup-done
+cells:
+  - instance/Update/GangSurgeTargetCleanup/timer.migrationDeadline/before
+  - instance/Update/Surge/timer.migrationDeadline/before
+  - instance/Ready/timer.migrationDeadline/before
+  - instance/Update/GangSurgeTarget/spec.migrateRequest/before
+initial:
+  spec:
+    replicas: 3
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 2h
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: "cold start creates the three gangs' PodGroups and then their members"
+  - tick: 2
+    note: "every member is bound and reports Ready, and every leader enters rotation"
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-1}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-2}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-3}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+      - pod.scheduled[source]: {pod: {index: 2, runner: leader}, message: node-4}
+      - pod.scheduled[source]: {pod: {index: 2, runner: worker}, message: node-5}
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+  - tick: 3
+    note: "a new revision is pushed, so the first gang claims index 3 as its replacement gang and the other two wait on the surge budget"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the replacement's PodGroup is created before its first member, and both members follow; the operator lowers the ready timeout to thirty minutes and asks the third gang off node-4, and because the roll's surge is in flight the record and one MigrationDeferred event say the move waits for the roll's surge replacement to be released"
+    events:
+      - clock.advance: 5s
+      - spec.policyTuning[instanceReadyTimeout]: {value: 30m}
+      - spec.migrateRequest: {instance: 2, fromNode: node-4, reason: NodeDrain}
+  - tick: 5
+    note: "the template changes again while the replacement is still incomplete, so its recorded revision is overtaken and the replacement is retired, its row keeping ownership of its members until they are gone"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: "the move's deadline timer comes due while the retired members are still leaving, but the waiting record's deadline stands still, so nothing is closed; the retired replacement, its source and the two Ready gangs are left as they are"
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 7
+    note: "the retired replacement's members are gone, so its row is removed and the source is reset to Ready on its revision"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 3, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 3, runner: worker}}
+  - tick: 8
+    note: "the retired members are gone, so the move starts first: the record takes index 3 with a fresh thirty minute deadline measured from now, the third gang's replacement row is written Creating there, and the source's surge toward the newest revision does not start in this pass"
+    events:
+      - clock.advance: 5s

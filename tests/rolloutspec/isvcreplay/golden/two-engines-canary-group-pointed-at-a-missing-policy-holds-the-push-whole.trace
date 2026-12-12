@@ -1,0 +1,74 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=1 note a settled service of two engines; the unit reads Stable with no run
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=[canary-policy:valid]
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-engine-rev-f332566b stage=dispatch
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=1 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=engine nil
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=none
+tick=1 pass result=none
+tick=2 note the policy is deleted while nothing rolls; no member diverges, so nothing is composed and nothing is held
+tick=2 apply clock.advance by=1m0s now=t+1m0s
+tick=2 apply plan.unresolved policy=canary-policy now=t+1m0s
+tick=2 pass cache=live generation=1
+tick=2 run outcome=none policies=[]
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 ir patch name=svc-a-engine stage=project partition=1→2 generation=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=2 flush which=final result=written statusWrites=1 run=same groups=none
+tick=2 pass result=none
+tick=3 note the template edit lands; the projection catches up one pass later
+tick=3 apply clock.advance by=1m0s now=t+2m0s
+tick=3 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+2m0s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 run outcome=none requeueAfter=10s policies=[]
+tick=3 run active=nil
+tick=3 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=3 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=2→3
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=after:10s
+tick=4 note the engine diverges but its plan cannot be composed; no run opens, RolloutPlanReady reads False with the reason PolicyNotFound and no Instance moves
+tick=4 apply clock.advance by=1m0s now=t+3m0s
+tick=4 apply ctrl.resync now=t+3m0s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=3 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=4 pass cache=live generation=2
+tick=4 event Warning RolloutPlanParked rollout parked (PolicyNotFound): groups[0].policyRef "canary-policy": RolloutPolicy not found in namespace ns-a — the new revision is held, the previous revision keeps serving
+tick=4 run outcome=parked requeueAfter=1m0s policies=[]
+tick=4 run active=nil
+tick=4 run conditions RolloutPlanReady=False(PolicyNotFound) RolloutPlanDrift=False(InSync)
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=4 flush which=final result=written statusWrites=1 run=same groups=none
+tick=4 pass result=after:1m0s
+tick=5 note a minute later the pass finds the same hold and writes nothing
+tick=5 apply clock.advance by=1m0s now=t+4m0s
+tick=5 apply ctrl.resync now=t+4m0s
+tick=5 pass cache=live generation=2
+tick=5 run outcome=parked requeueAfter=1m0s policies=[]
+tick=5 run active=nil
+tick=5 run conditions RolloutPlanReady=False(PolicyNotFound) RolloutPlanDrift=False(InSync)
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=after:1m0s
+tick=6 note five minutes later the update is still held whole on version 1
+tick=6 apply clock.advance by=5m0s now=t+9m0s
+tick=6 apply ctrl.resync now=t+9m0s
+tick=6 pass cache=live generation=2
+tick=6 run outcome=parked requeueAfter=1m0s policies=[]
+tick=6 run active=nil
+tick=6 run conditions RolloutPlanReady=False(PolicyNotFound) RolloutPlanDrift=False(InSync)
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=after:1m0s

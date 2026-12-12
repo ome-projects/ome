@@ -1,0 +1,183 @@
+tick=1 note all four Instances serve version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the runtime's runner env changes, so every Instance renders a new revision; the apiserver stops reaching the pod admission webhook, so every pod create fails closed with the webhook named in the error; the roll takes Instance 0 by surge; the create at index 0 is refused by admission, so the attempt waits and its row says why; one warning names the unreachable webhook
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.revision env=[LOG_LEVEL:debug] renderedFrom=runtime generation=0 now=t+2m5s
+tick=2 apply api.admissionUnavailable verb=create resource=pods until=api.admissionRestored now=t+2m5s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-b2cc4924 strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-b2cc4924 (newOrdinal=1)
+tick=2 pod create-rejected name=svc-a-engine-0-default-1 rejection=api.admissionUnavailable
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-b2cc4924 waiting=AdmissionUnavailable strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} lastFailure={pod=svc-a-engine-0-default-1 reason=AdmissionUnavailable message=Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found} precondition=ok
+tick=2 event Warning InstanceAdmissionUnavailable OMENative component=engine instance=0 waiting on admission: Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-b2cc4924 waiting=AdmissionUnavailable strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=nil} lastFailure={pod=svc-a-engine-0-default-1 reason=AdmissionUnavailable message=Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found} precondition=ok
+tick=3 note the webhook answers again, so the next pod create goes through admission; the engine creates a replacement for Instance 0
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply api.admissionRestored cleared=1 now=t+2m10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod create name=svc-a-engine-0-default-1 revision=b2cc4924 incarnation=1 ordinal=1
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-b2cc4924 strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=nil} lastFailure={pod=svc-a-engine-0-default-1 reason=AdmissionUnavailable message=Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found} precondition=ok
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-b2cc4924 strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m10s} lastFailure={pod=svc-a-engine-0-default-1 reason=AdmissionUnavailable message=Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found} precondition=ok
+tick=4 note the replacement of Instance 0 reports Ready and enters rotation; the engine takes Instance 0 out of the serving gate
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+2m15s
+tick=4 apply endpoint.rotationIn[target] pod=svc-a-engine-0-default-1 now=t+2m15s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod status-patch name=svc-a-engine-0-default-1 serving=absent→True
+tick=4 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#1{type=Update step=SurgeDrain target=svc-a-engine-b2cc4924 strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m15s deadline=t+32m10s} lastFailure={pod=svc-a-engine-0-default-1 reason=AdmissionUnavailable message=Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found} precondition=ok
+tick=4 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the pod of Instance 0 leaves rotation; the engine deletes the pod of Instance 0
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+2m20s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the old pod of Instance 0 is gone; Instance 0 promotes
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+2m25s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-b2cc4924 activeOrdinal=1 readySince=t+2m25s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=AdmissionUnavailable message=Internal error occurred: failed calling webhook "pod-mutator.example.com": failed to call webhook: Post "https://webhook-server.example.svc:443/mutate-pods?timeout=10s": service "webhook-server" not found} precondition=ok
+tick=6 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 surge to revision svc-a-engine-b2cc4924 complete (activeOrdinal=1)
+tick=6 hold cleared
+tick=6 pass result=after:3s
+tick=7 note the roll takes Instance 1 by surge; the engine creates a replacement for Instance 1
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=7 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-b2cc4924 strategy=SurgeThenDrain started=t+2m30s lastProgressAt=t+2m30s deadline=t+32m30s} precondition=ok
+tick=7 event Normal RecreateUpdateStarted OMENative component=engine instance=1 surge to revision svc-a-engine-b2cc4924 (newOrdinal=1)
+tick=7 pod create name=svc-a-engine-1-default-1 revision=b2cc4924 incarnation=1 ordinal=1
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the replacement of Instance 1 reports Ready and enters rotation; the engine takes Instance 1 out of the serving gate
+tick=8 apply clock.advance by=5s now=t+2m35s
+tick=8 apply pod.ready[target] pod=svc-a-engine-1-default-1 now=t+2m35s
+tick=8 apply endpoint.rotationIn[target] pod=svc-a-engine-1-default-1 now=t+2m35s
+tick=8 row=1 write no-op precondition=no-change
+tick=8 pod status-patch name=svc-a-engine-1-default-1 serving=absent→True
+tick=8 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#2{type=Update step=SurgeDrain target=svc-a-engine-b2cc4924 strategy=SurgeThenDrain started=t+2m30s lastProgressAt=t+2m35s deadline=t+32m30s} precondition=ok
+tick=8 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the pod of Instance 1 leaves rotation; the engine deletes the pod of Instance 1
+tick=9 apply clock.advance by=5s now=t+2m40s
+tick=9 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+2m40s
+tick=9 row=1 write no-op precondition=no-change
+tick=9 row=1 write no-op precondition=no-change
+tick=9 pod delete name=svc-a-engine-1-default-0 grace=default
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note the old pod of Instance 1 is gone; Instance 1 promotes
+tick=10 apply clock.advance by=5s now=t+2m45s
+tick=10 apply pod.deleted[source] pod=svc-a-engine-1-default-0 now=t+2m45s
+tick=10 row=1 write no-op precondition=no-change
+tick=10 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-b2cc4924 activeOrdinal=1 readySince=t+2m45s op=nil precondition=ok
+tick=10 event Normal RecreateUpdateCompleted OMENative component=engine instance=1 surge to revision svc-a-engine-b2cc4924 complete (activeOrdinal=1)
+tick=10 hold cleared
+tick=10 pass result=after:3s
+tick=11 note the roll takes Instance 2 by surge; the engine creates a replacement for Instance 2
+tick=11 apply clock.advance by=5s now=t+2m50s
+tick=11 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=11 row=2 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#3{type=Update step=Surge target=svc-a-engine-b2cc4924 strategy=SurgeThenDrain started=t+2m50s lastProgressAt=t+2m50s deadline=t+32m50s} precondition=ok
+tick=11 event Normal RecreateUpdateStarted OMENative component=engine instance=2 surge to revision svc-a-engine-b2cc4924 (newOrdinal=1)
+tick=11 pod create name=svc-a-engine-2-default-1 revision=b2cc4924 incarnation=1 ordinal=1
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note the replacement of Instance 2 reports Ready and enters rotation; the engine takes Instance 2 out of the serving gate
+tick=12 apply clock.advance by=5s now=t+2m55s
+tick=12 apply pod.ready[target] pod=svc-a-engine-2-default-1 now=t+2m55s
+tick=12 apply endpoint.rotationIn[target] pod=svc-a-engine-2-default-1 now=t+2m55s
+tick=12 row=2 write no-op precondition=no-change
+tick=12 pod status-patch name=svc-a-engine-2-default-1 serving=absent→True
+tick=12 row=2 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#3{type=Update step=SurgeDrain target=svc-a-engine-b2cc4924 strategy=SurgeThenDrain started=t+2m50s lastProgressAt=t+2m55s deadline=t+32m50s} precondition=ok
+tick=12 pod status-patch name=svc-a-engine-2-default-0 serving=True→False
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note the pod of Instance 2 leaves rotation; the engine deletes the pod of Instance 2
+tick=13 apply clock.advance by=5s now=t+3m0s
+tick=13 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+3m0s
+tick=13 row=2 write no-op precondition=no-change
+tick=13 row=2 write no-op precondition=no-change
+tick=13 pod delete name=svc-a-engine-2-default-0 grace=default
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note the old pod of Instance 2 is gone; Instance 2 promotes
+tick=14 apply clock.advance by=5s now=t+3m5s
+tick=14 apply pod.deleted[source] pod=svc-a-engine-2-default-0 now=t+3m5s
+tick=14 row=2 write no-op precondition=no-change
+tick=14 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-b2cc4924 activeOrdinal=1 readySince=t+3m5s op=nil precondition=ok
+tick=14 event Normal RecreateUpdateCompleted OMENative component=engine instance=2 surge to revision svc-a-engine-b2cc4924 complete (activeOrdinal=1)
+tick=14 hold cleared
+tick=14 pass result=after:3s
+tick=15 note the roll takes Instance 3 by surge; the engine creates a replacement for Instance 3
+tick=15 apply clock.advance by=5s now=t+3m10s
+tick=15 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=15 row=3 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#4{type=Update step=Surge target=svc-a-engine-b2cc4924 strategy=SurgeThenDrain started=t+3m10s lastProgressAt=t+3m10s deadline=t+33m10s} precondition=ok
+tick=15 event Normal RecreateUpdateStarted OMENative component=engine instance=3 surge to revision svc-a-engine-b2cc4924 (newOrdinal=1)
+tick=15 pod create name=svc-a-engine-3-default-1 revision=b2cc4924 incarnation=1 ordinal=1
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 note the replacement of Instance 3 reports Ready and enters rotation; the engine takes Instance 3 out of the serving gate
+tick=16 apply clock.advance by=5s now=t+3m15s
+tick=16 apply pod.ready[target] pod=svc-a-engine-3-default-1 now=t+3m15s
+tick=16 apply endpoint.rotationIn[target] pod=svc-a-engine-3-default-1 now=t+3m15s
+tick=16 row=3 write no-op precondition=no-change
+tick=16 pod status-patch name=svc-a-engine-3-default-1 serving=absent→True
+tick=16 row=3 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-b2cc4924 readySince=t+0s op=op#4{type=Update step=SurgeDrain target=svc-a-engine-b2cc4924 strategy=SurgeThenDrain started=t+3m10s lastProgressAt=t+3m15s deadline=t+33m10s} precondition=ok
+tick=16 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=16 hold cleared
+tick=16 pass result=after:5s
+tick=17 note the pod of Instance 3 leaves rotation; the engine deletes the pod of Instance 3
+tick=17 apply clock.advance by=5s now=t+3m20s
+tick=17 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+3m20s
+tick=17 row=3 write no-op precondition=no-change
+tick=17 row=3 write no-op precondition=no-change
+tick=17 pod delete name=svc-a-engine-3-default-0 grace=default
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note the old pod of Instance 3 is gone; Instance 3 promotes
+tick=18 apply clock.advance by=5s now=t+3m25s
+tick=18 apply pod.deleted[source] pod=svc-a-engine-3-default-0 now=t+3m25s
+tick=18 row=3 write no-op precondition=no-change
+tick=18 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-b2cc4924 activeOrdinal=1 readySince=t+3m25s op=nil precondition=ok
+tick=18 event Normal RecreateUpdateCompleted OMENative component=engine instance=3 surge to revision svc-a-engine-b2cc4924 complete (activeOrdinal=1)
+tick=18 hold cleared
+tick=18 pass result=requeue
+tick=19 note a pass that writes nothing
+tick=19 apply clock.advance by=5s now=t+3m30s
+tick=19 hold cleared
+tick=19 row=0 write no-op precondition=no-change
+tick=19 row=1 write no-op precondition=no-change
+tick=19 row=2 write no-op precondition=no-change
+tick=19 row=3 write no-op precondition=no-change
+tick=19 pass result=none
+tick=20 note a quiet pass: every row Ready with no operation open, nothing held and no pod of the roll left over
+tick=20 apply clock.advance by=5s now=t+3m35s
+tick=20 hold cleared
+tick=20 row=0 write no-op precondition=no-change
+tick=20 row=1 write no-op precondition=no-change
+tick=20 row=2 write no-op precondition=no-change
+tick=20 row=3 write no-op precondition=no-change
+tick=20 pass result=none
+tick=21 note a further pass changes nothing: every row Ready with no operation open and no hold
+tick=21 apply clock.advance by=5s now=t+3m40s
+tick=21 hold cleared
+tick=21 row=0 write no-op precondition=no-change
+tick=21 row=1 write no-op precondition=no-change
+tick=21 row=2 write no-op precondition=no-change
+tick=21 row=3 write no-op precondition=no-change
+tick=21 pass result=none

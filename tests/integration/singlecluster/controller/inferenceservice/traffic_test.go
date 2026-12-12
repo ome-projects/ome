@@ -239,7 +239,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(apierrors.IsNotFound(err)).To(BeTrue())
 	})
 
-	ginkgo.It("A1: BTP targetRefs lists every OME-managed HTTPRoute (engine-only ISVC)", func() {
+	ginkgo.It("BTP targetRefs lists every OME-managed HTTPRoute (engine-only ISVC)", func() {
 		alg := v1beta1.LoadBalancingTypeLeastRequest
 		isvc := isvcWith("isvc-targets", func(i *v1beta1.InferenceService) {
 			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
@@ -269,7 +269,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(names).To(ConsistOf("isvc-targets", "isvc-targets-engine"))
 	})
 
-	ginkgo.It("A3: single circuit-breaker annotation → BTP circuitBreaker, no loadBalancer block", func() {
+	ginkgo.It("single circuit-breaker annotation → BTP circuitBreaker, no loadBalancer block", func() {
 		isvc := isvcWith("isvc-cb-perep", func(i *v1beta1.InferenceService) {
 			i.Annotations = map[string]string{
 				"ome.io/circuit-breaker-per-endpoint-max-connections": "1",
@@ -293,7 +293,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(foundLB).To(BeFalse(), "annotation-only intent must not emit a loadBalancer block")
 	})
 
-	ginkgo.It("A2: endpointOverride.type=Header → BTP loadBalancer.endpointOverride.extractFrom", func() {
+	ginkgo.It("endpointOverride.type=Header → BTP loadBalancer.endpointOverride.extractFrom", func() {
 		alg := v1beta1.LoadBalancingTypeRoundRobin
 		isvc := isvcWith("isvc-endpoint-override", func(i *v1beta1.InferenceService) {
 			i.Spec.Traffic = &v1beta1.TrafficSpec{
@@ -320,7 +320,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(first["header"]).To(Equal("X-Endpoint-HostPort"))
 	})
 
-	ginkgo.It("A4: ome.io/btp.* pass-through stitched into BTP + condition message lists key", func() {
+	ginkgo.It("ome.io/btp.* pass-through stitched into BTP + condition message lists key", func() {
 		isvc := isvcWith("isvc-passthrough", func(i *v1beta1.InferenceService) {
 			i.Annotations = map[string]string{
 				"ome.io/btp.loadBalancer.slowStart.window": "30s",
@@ -355,7 +355,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 			"condition message must list the pass-through key applied")
 	})
 
-	ginkgo.It("A5: ISVC owner-reference on BTP is GC-correct (controller=true, BlockOwnerDeletion, UID match)", func() {
+	ginkgo.It("ISVC owner-reference on BTP is GC-correct (controller=true, BlockOwnerDeletion, UID match)", func() {
 		// envtest doesn't run the kube-controller-manager so we can't
 		// observe an actual cascade delete; instead we assert the
 		// OwnerReference fields that Kubernetes' GC controller relies on
@@ -385,7 +385,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(*ref.BlockOwnerDeletion).To(BeTrue(), "BlockOwnerDeletion=true so Foreground delete waits")
 	})
 
-	ginkgo.It("B1: algorithm=RoundRobin → BTP loadBalancer.type=RoundRobin, no consistentHash", func() {
+	ginkgo.It("algorithm=RoundRobin → BTP loadBalancer.type=RoundRobin, no consistentHash", func() {
 		alg := v1beta1.LoadBalancingTypeRoundRobin
 		isvc := isvcWith("isvc-b1", func(i *v1beta1.InferenceService) {
 			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
@@ -402,35 +402,30 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(foundCH).To(BeFalse(), "RoundRobin must NOT emit a consistentHash block")
 	})
 
-	ginkgo.It("B2: algorithm=LeastRequest → BTP loadBalancer.type=LeastRequest", func() {
-		alg := v1beta1.LoadBalancingTypeLeastRequest
-		isvc := isvcWith("isvc-b2", func(i *v1beta1.InferenceService) {
+	// algorithmType sets only the algorithm, reconciles, and asserts the
+	// BTP's loadBalancer.type.
+	algorithmType := func(name string, alg v1beta1.LoadBalancingType, want string) {
+		isvc := isvcWith(name, func(i *v1beta1.InferenceService) {
 			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
 		})
-		_, err := r.Reconcile(suiteCtx, isvc, []string{"isvc-b2"})
+		_, err := r.Reconcile(suiteCtx, isvc, []string{name})
 		Expect(err).NotTo(HaveOccurred())
 
 		got := newBTP()
-		Expect(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: "isvc-b2"}, got)).To(Succeed())
+		Expect(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: name}, got)).To(Succeed())
 		typ, _, _ := unstructured.NestedString(got.Object, "spec", "loadBalancer", "type")
-		Expect(typ).To(Equal("LeastRequest"))
+		Expect(typ).To(Equal(want))
+	}
+
+	ginkgo.It("algorithm=LeastRequest → BTP loadBalancer.type=LeastRequest", func() {
+		algorithmType("isvc-b2", v1beta1.LoadBalancingTypeLeastRequest, "LeastRequest")
 	})
 
-	ginkgo.It("B3: algorithm=Random → BTP loadBalancer.type=Random", func() {
-		alg := v1beta1.LoadBalancingTypeRandom
-		isvc := isvcWith("isvc-b3", func(i *v1beta1.InferenceService) {
-			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
-		})
-		_, err := r.Reconcile(suiteCtx, isvc, []string{"isvc-b3"})
-		Expect(err).NotTo(HaveOccurred())
-
-		got := newBTP()
-		Expect(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: "isvc-b3"}, got)).To(Succeed())
-		typ, _, _ := unstructured.NestedString(got.Object, "spec", "loadBalancer", "type")
-		Expect(typ).To(Equal("Random"))
+	ginkgo.It("algorithm=Random → BTP loadBalancer.type=Random", func() {
+		algorithmType("isvc-b3", v1beta1.LoadBalancingTypeRandom, "Random")
 	})
 
-	ginkgo.It("B4: ConsistentHash type=Cookie + TTL → BTP consistentHash.cookie.{name,ttl}", func() {
+	ginkgo.It("ConsistentHash type=Cookie + TTL → BTP consistentHash.cookie.{name,ttl}", func() {
 		alg := v1beta1.LoadBalancingTypeConsistentHash
 		ttl := int64(3600)
 		isvc := isvcWith("isvc-b4", func(i *v1beta1.InferenceService) {
@@ -456,7 +451,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(foundHeader).To(BeFalse())
 	})
 
-	ginkgo.It("B5: ConsistentHash type=SourceIP → BTP consistentHash.type=SourceIP, no header/cookie", func() {
+	ginkgo.It("ConsistentHash type=SourceIP → BTP consistentHash.type=SourceIP, no header/cookie", func() {
 		alg := v1beta1.LoadBalancingTypeConsistentHash
 		isvc := isvcWith("isvc-b5", func(i *v1beta1.InferenceService) {
 			i.Spec.Traffic = &v1beta1.TrafficSpec{
@@ -478,7 +473,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(foundCookie).To(BeFalse())
 	})
 
-	ginkgo.It("B6: ConsistentHash with multiple headers → BTP consistentHash.headers[] (plural EG v1.7+ form)", func() {
+	ginkgo.It("ConsistentHash with multiple headers → BTP consistentHash.headers[] (plural EG v1.7+ form)", func() {
 		// EG v1.7+ supports multi-header consistent hashing via the
 		// plural form: spec.loadBalancer.consistentHash.type="Headers"
 		// + headers[] list. OME's API exposes the singular "Header"
@@ -525,7 +520,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(foundSingular).To(BeFalse(), "type=Headers must not also set the singular header object")
 	})
 
-	ginkgo.It("B7: annotation-only intent (no spec.traffic) → no loadBalancer block, status.algorithm=Default", func() {
+	ginkgo.It("annotation-only intent (no spec.traffic) → no loadBalancer block, status.algorithm=Default", func() {
 		isvc := isvcWith("isvc-b7", func(i *v1beta1.InferenceService) {
 			i.Annotations = map[string]string{
 				"ome.io/circuit-breaker-max-connections": "512",
@@ -569,23 +564,23 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(v).To(Equal(want))
 	}
 
-	ginkgo.It("C1: ome.io/circuit-breaker-max-connections → BTP circuitBreaker.maxConnections", func() {
+	ginkgo.It("ome.io/circuit-breaker-max-connections → BTP circuitBreaker.maxConnections", func() {
 		cbField("isvc-c1", "ome.io/circuit-breaker-max-connections", "1024", 1024, "maxConnections")
 	})
 
-	ginkgo.It("C2: ome.io/circuit-breaker-max-parallel-requests → BTP circuitBreaker.maxParallelRequests", func() {
+	ginkgo.It("ome.io/circuit-breaker-max-parallel-requests → BTP circuitBreaker.maxParallelRequests", func() {
 		cbField("isvc-c2", "ome.io/circuit-breaker-max-parallel-requests", "256", 256, "maxParallelRequests")
 	})
 
-	ginkgo.It("C3: ome.io/circuit-breaker-max-pending-requests → BTP circuitBreaker.maxPendingRequests", func() {
+	ginkgo.It("ome.io/circuit-breaker-max-pending-requests → BTP circuitBreaker.maxPendingRequests", func() {
 		cbField("isvc-c3", "ome.io/circuit-breaker-max-pending-requests", "128", 128, "maxPendingRequests")
 	})
 
-	ginkgo.It("C4: ome.io/circuit-breaker-max-parallel-retries → BTP circuitBreaker.maxParallelRetries", func() {
+	ginkgo.It("ome.io/circuit-breaker-max-parallel-retries → BTP circuitBreaker.maxParallelRetries", func() {
 		cbField("isvc-c4", "ome.io/circuit-breaker-max-parallel-retries", "8", 8, "maxParallelRetries")
 	})
 
-	ginkgo.It("C5: per-endpoint CB annotation + ConsistentHash → BTP carries both blocks (recommended composition)", func() {
+	ginkgo.It("per-endpoint CB annotation + ConsistentHash → BTP carries both blocks (recommended composition)", func() {
 		// The perEndpoint CB knob is the
 		// recommended pairing with ConsistentHash so a single hot
 		// session can't open many connections to one pod and starve
@@ -621,7 +616,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(v).To(Equal(int64(1)))
 	})
 
-	ginkgo.It("C6: retry-attempts + retry-on (5xx, reset) → BTP retry.numRetries + retry.retryOn.triggers", func() {
+	ginkgo.It("retry-attempts + retry-on (5xx, reset) → BTP retry.numRetries + retry.retryOn.triggers", func() {
 		isvc := isvcWith("isvc-c6", func(i *v1beta1.InferenceService) {
 			i.Annotations = map[string]string{
 				"ome.io/retry-attempts": "3",
@@ -645,7 +640,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(got2).To(ConsistOf("5xx", "reset"))
 	})
 
-	ginkgo.It("C7: retry-per-try-timeout → BTP retry.perRetry.timeout", func() {
+	ginkgo.It("retry-per-try-timeout → BTP retry.perRetry.timeout", func() {
 		isvc := isvcWith("isvc-c7", func(i *v1beta1.InferenceService) {
 			i.Annotations = map[string]string{
 				"ome.io/retry-attempts":        "3",
@@ -662,46 +657,34 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(v).To(Equal("2s"))
 	})
 
-	ginkgo.It("C8: timeout-idle → BTP timeout.http.connectionIdleTimeout", func() {
-		isvc := isvcWith("isvc-c8", func(i *v1beta1.InferenceService) {
-			i.Annotations = map[string]string{"ome.io/timeout-idle": "2m0s"}
+	// timeoutField sets one timeout annotation, reconciles, and asserts
+	// the BTP string field at the given path under spec.timeout.
+	timeoutField := func(name, annotation, value string, path ...string) {
+		isvc := isvcWith(name, func(i *v1beta1.InferenceService) {
+			i.Annotations = map[string]string{annotation: value}
 		})
-		_, err := r.Reconcile(suiteCtx, isvc, []string{"isvc-c8"})
+		_, err := r.Reconcile(suiteCtx, isvc, []string{name})
 		Expect(err).NotTo(HaveOccurred())
 
 		got := newBTP()
-		Expect(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: "isvc-c8"}, got)).To(Succeed())
-		v, _, _ := unstructured.NestedString(got.Object, "spec", "timeout", "http", "connectionIdleTimeout")
-		Expect(v).To(Equal("2m0s"))
+		Expect(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: name}, got)).To(Succeed())
+		v, _, _ := unstructured.NestedString(got.Object, append([]string{"spec", "timeout"}, path...)...)
+		Expect(v).To(Equal(value))
+	}
+
+	ginkgo.It("timeout-idle → BTP timeout.http.connectionIdleTimeout", func() {
+		timeoutField("isvc-c8", "ome.io/timeout-idle", "2m0s", "http", "connectionIdleTimeout")
 	})
 
-	ginkgo.It("C9: timeout-max-connection-duration → BTP timeout.http.maxConnectionDuration", func() {
-		isvc := isvcWith("isvc-c9", func(i *v1beta1.InferenceService) {
-			i.Annotations = map[string]string{"ome.io/timeout-max-connection-duration": "5m0s"}
-		})
-		_, err := r.Reconcile(suiteCtx, isvc, []string{"isvc-c9"})
-		Expect(err).NotTo(HaveOccurred())
-
-		got := newBTP()
-		Expect(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: "isvc-c9"}, got)).To(Succeed())
-		v, _, _ := unstructured.NestedString(got.Object, "spec", "timeout", "http", "maxConnectionDuration")
-		Expect(v).To(Equal("5m0s"))
+	ginkgo.It("timeout-max-connection-duration → BTP timeout.http.maxConnectionDuration", func() {
+		timeoutField("isvc-c9", "ome.io/timeout-max-connection-duration", "5m0s", "http", "maxConnectionDuration")
 	})
 
-	ginkgo.It("C10: timeout-tcp-connect → BTP timeout.tcp.connectTimeout", func() {
-		isvc := isvcWith("isvc-c10", func(i *v1beta1.InferenceService) {
-			i.Annotations = map[string]string{"ome.io/timeout-tcp-connect": "5s"}
-		})
-		_, err := r.Reconcile(suiteCtx, isvc, []string{"isvc-c10"})
-		Expect(err).NotTo(HaveOccurred())
-
-		got := newBTP()
-		Expect(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: "isvc-c10"}, got)).To(Succeed())
-		v, _, _ := unstructured.NestedString(got.Object, "spec", "timeout", "tcp", "connectTimeout")
-		Expect(v).To(Equal("5s"))
+	ginkgo.It("timeout-tcp-connect → BTP timeout.tcp.connectTimeout", func() {
+		timeoutField("isvc-c10", "ome.io/timeout-tcp-connect", "5s", "tcp", "connectTimeout")
 	})
 
-	ginkgo.It("C11: two ome.io/btp.* pass-through keys at once → both stitched into sibling fields, both in condition message", func() {
+	ginkgo.It("two ome.io/btp.* pass-through keys at once → both stitched into sibling fields, both in condition message", func() {
 		// Two pass-throughs targeting sibling fields under the same
 		// parent map. Verifies the translator's unstructured stitch
 		// builds (not clobbers) the intermediate slowStart map so both
@@ -747,7 +730,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(ready.Message).To(ContainSubstring("loadBalancer.slowStart.aggression"))
 	})
 
-	ginkgo.It("C12: kitchen-sink — typed algorithm + every documented annotation → BTP has every field, no collisions", func() {
+	ginkgo.It("kitchen-sink — typed algorithm + every documented annotation → BTP has every field, no collisions", func() {
 		// Catches field-collision bugs in the unstructured-stitch
 		// translator: if two annotations write overlapping nested
 		// paths one would clobber the other.
@@ -827,59 +810,46 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(got).To(ConsistOf(want))
 	}
 
-	ginkgo.It("D2: Engine + Router ISVC → BTP targetRefs contains top-level + engine + router", func() {
+	// targetRefsFor shapes a RoundRobin ISVC, reconciles it with the given
+	// routes, and asserts the BTP's targetRefs name exactly those routes.
+	targetRefsFor := func(name string, shape func(*v1beta1.InferenceService), routes ...string) {
 		alg := v1beta1.LoadBalancingTypeRoundRobin
-		isvc := isvcWith("isvc-d2", func(i *v1beta1.InferenceService) {
+		isvc := isvcWith(name, func(i *v1beta1.InferenceService) {
+			shape(i)
+			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
+		})
+
+		_, err := r.Reconcile(suiteCtx, isvc, routes)
+		Expect(err).NotTo(HaveOccurred())
+
+		got := newBTP()
+		Expect(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: name}, got)).To(Succeed())
+		assertTargetRefNames(got, routes...)
+	}
+
+	ginkgo.It("Engine + Router ISVC → BTP targetRefs contains top-level + engine + router", func() {
+		targetRefsFor("isvc-d2", func(i *v1beta1.InferenceService) {
 			i.Spec.Engine = &v1beta1.EngineSpec{}
 			i.Spec.Router = &v1beta1.RouterSpec{}
-			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
-		})
-		routes := []string{"isvc-d2", "isvc-d2-engine", "isvc-d2-router"}
-
-		_, err := r.Reconcile(suiteCtx, isvc, routes)
-		Expect(err).NotTo(HaveOccurred())
-
-		got := newBTP()
-		Expect(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: "isvc-d2"}, got)).To(Succeed())
-		assertTargetRefNames(got, "isvc-d2", "isvc-d2-engine", "isvc-d2-router")
+		}, "isvc-d2", "isvc-d2-engine", "isvc-d2-router")
 	})
 
-	ginkgo.It("D3: Engine + Decoder (PD) ISVC → BTP targetRefs contains top-level + engine + decoder", func() {
-		alg := v1beta1.LoadBalancingTypeRoundRobin
-		isvc := isvcWith("isvc-d3", func(i *v1beta1.InferenceService) {
+	ginkgo.It("Engine + Decoder (PD) ISVC → BTP targetRefs contains top-level + engine + decoder", func() {
+		targetRefsFor("isvc-d3", func(i *v1beta1.InferenceService) {
 			i.Spec.Engine = &v1beta1.EngineSpec{}
 			i.Spec.Decoder = &v1beta1.DecoderSpec{}
-			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
-		})
-		routes := []string{"isvc-d3", "isvc-d3-engine", "isvc-d3-decoder"}
-
-		_, err := r.Reconcile(suiteCtx, isvc, routes)
-		Expect(err).NotTo(HaveOccurred())
-
-		got := newBTP()
-		Expect(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: "isvc-d3"}, got)).To(Succeed())
-		assertTargetRefNames(got, "isvc-d3", "isvc-d3-engine", "isvc-d3-decoder")
+		}, "isvc-d3", "isvc-d3-engine", "isvc-d3-decoder")
 	})
 
-	ginkgo.It("D4: Engine + Router + Decoder ISVC → BTP targetRefs contains all four route names", func() {
-		alg := v1beta1.LoadBalancingTypeRoundRobin
-		isvc := isvcWith("isvc-d4", func(i *v1beta1.InferenceService) {
+	ginkgo.It("Engine + Router + Decoder ISVC → BTP targetRefs contains all four route names", func() {
+		targetRefsFor("isvc-d4", func(i *v1beta1.InferenceService) {
 			i.Spec.Engine = &v1beta1.EngineSpec{}
 			i.Spec.Router = &v1beta1.RouterSpec{}
 			i.Spec.Decoder = &v1beta1.DecoderSpec{}
-			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
-		})
-		routes := []string{"isvc-d4", "isvc-d4-engine", "isvc-d4-router", "isvc-d4-decoder"}
-
-		_, err := r.Reconcile(suiteCtx, isvc, routes)
-		Expect(err).NotTo(HaveOccurred())
-
-		got := newBTP()
-		Expect(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: "isvc-d4"}, got)).To(Succeed())
-		assertTargetRefNames(got, "isvc-d4", "isvc-d4-engine", "isvc-d4-router", "isvc-d4-decoder")
+		}, "isvc-d4", "isvc-d4-engine", "isvc-d4-router", "isvc-d4-decoder")
 	})
 
-	ginkgo.It("D5: ComputeTargetHTTPRoutes builds the right set per Component flags (route-name collision regression)", func() {
+	ginkgo.It("ComputeTargetHTTPRoutes builds the right set per Component flags (route-name collision regression)", func() {
 		// ComputeTargetHTTPRoutes is the helper the full ISVC
 		// reconciler uses to determine which HTTPRoute names to pass
 		// the traffic reconciler. Engine and top-level route names
@@ -904,7 +874,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(got).To(ConsistOf("isvc-d5", "isvc-d5-engine", "isvc-d5-router", "isvc-d5-decoder"))
 	})
 
-	ginkgo.It("F2: fake gateway Accepted=True on BTP → next reconcile flips BackendPolicyReady to True/AcceptedByGateway", func() {
+	ginkgo.It("fake gateway Accepted=True on BTP → next reconcile flips BackendPolicyReady to True/AcceptedByGateway", func() {
 		alg := v1beta1.LoadBalancingTypeRoundRobin
 		isvc := isvcWith("isvc-f2", func(i *v1beta1.InferenceService) {
 			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
@@ -946,7 +916,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(ready.Reason).To(Equal(v1beta1.TrafficReasonAcceptedByGateway))
 	})
 
-	ginkgo.It("F3: pre-existing same-name BTP with NO owner-ref → ConflictingPolicy, hand-authored preserved", func() {
+	ginkgo.It("pre-existing same-name BTP with NO owner-ref → ConflictingPolicy, hand-authored preserved", func() {
 		alg := v1beta1.LoadBalancingTypeRoundRobin
 		isvc := isvcWith("isvc-f3", func(i *v1beta1.InferenceService) {
 			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
@@ -985,7 +955,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(typ).To(Equal("LeastRequest"), "hand-authored BTP spec must be untouched")
 	})
 
-	ginkgo.It("F4: pre-existing BTP with controller-ref to a DIFFERENT ISVC → ConflictingPolicy, original preserved", func() {
+	ginkgo.It("pre-existing BTP with controller-ref to a DIFFERENT ISVC → ConflictingPolicy, original preserved", func() {
 		alg := v1beta1.LoadBalancingTypeRoundRobin
 		// "Other" ISVC owns the pre-existing BTP.
 		other := isvcWith("isvc-f4-other", nil)
@@ -1020,7 +990,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(preserved.GetOwnerReferences()[0].Name).To(Equal(other.Name))
 	})
 
-	ginkgo.It("F5: delete the conflicting hand-authored BTP → next reconcile takes ownership, status flips to Pending", func() {
+	ginkgo.It("delete the conflicting hand-authored BTP → next reconcile takes ownership, status flips to Pending", func() {
 		alg := v1beta1.LoadBalancingTypeRoundRobin
 		isvc := isvcWith("isvc-f5", func(i *v1beta1.InferenceService) {
 			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
@@ -1061,7 +1031,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(typ).To(Equal("RoundRobin"), "new BTP carries OME's translated spec, not the hand-authored one")
 	})
 
-	ginkgo.It("F6: generation bump → ObservedGeneration in condition matches the new generation", func() {
+	ginkgo.It("generation bump → ObservedGeneration in condition matches the new generation", func() {
 		alg := v1beta1.LoadBalancingTypeRoundRobin
 		isvc := isvcWith("isvc-f6", func(i *v1beta1.InferenceService) {
 			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
@@ -1095,7 +1065,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 			"second reconcile's condition must record the new generation")
 	})
 
-	ginkgo.It("H2: ConsistentHash + canary + ome.io/btp.* pass-through → all three layers compose", func() {
+	ginkgo.It("ConsistentHash + canary + ome.io/btp.* pass-through → all three layers compose", func() {
 		alg := v1beta1.LoadBalancingTypeConsistentHash
 		isvc := isvcWith("isvc-h2", func(i *v1beta1.InferenceService) {
 			i.Spec.Engine = &v1beta1.EngineSpec{}
@@ -1137,7 +1107,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(ready.Message).To(ContainSubstring("loadBalancer.slowStart.window"))
 	})
 
-	ginkgo.It("I1: empty spec.traffic struct (all fields nil) → HasIntent=false, no BTP emitted", func() {
+	ginkgo.It("empty spec.traffic struct (all fields nil) → HasIntent=false, no BTP emitted", func() {
 		// Operator declared the struct but didn't fill anything in.
 		// HasIntent must treat this as "no intent" (rather than
 		// emitting a BTP with default LB).
@@ -1153,7 +1123,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(apierrors.IsNotFound(k8sClient.Get(suiteCtx, client.ObjectKey{Namespace: ns.Name, Name: "isvc-i1"}, miss))).To(BeTrue())
 	})
 
-	ginkgo.It("I2: two ISVCs in the same namespace with traffic intent → two distinct BTPs, no cross-talk", func() {
+	ginkgo.It("two ISVCs in the same namespace with traffic intent → two distinct BTPs, no cross-talk", func() {
 		alg := v1beta1.LoadBalancingTypeRoundRobin
 		a := isvcWith("isvc-i2-a", func(i *v1beta1.InferenceService) {
 			i.Spec.Traffic = &v1beta1.TrafficSpec{Algorithm: &alg}
@@ -1186,7 +1156,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(gotA.GetUID()).NotTo(Equal(gotB.GetUID()))
 	})
 
-	ginkgo.It("I3: two ISVCs with the SAME name in different namespaces → namespace-scoped BTPs, no collision", func() {
+	ginkgo.It("two ISVCs with the SAME name in different namespaces → namespace-scoped BTPs, no collision", func() {
 		// Create a second namespace alongside the per-test one and
 		// place an identically-named ISVC + BTP there.
 		ns2, err := util.CreateNamespaceFromPrefix(suiteCtx, k8sClient, "traffic-reco-")
@@ -1230,7 +1200,7 @@ var _ = ginkgo.Describe("traffic reconciler", ginkgo.Ordered, func() {
 		Expect(gotA.GetUID()).NotTo(Equal(gotB.GetUID()))
 	})
 
-	ginkgo.It("I4: bypass-admission case — ConsistentHash without consistentHash block → TranslationFailed in status", func() {
+	ginkgo.It("bypass-admission case — ConsistentHash without consistentHash block → TranslationFailed in status", func() {
 		// Admission would reject this (MissingConsistentHashSpec) but
 		// we bypass admission by constructing the ISVC spec directly
 		// in the test fixture. The translator must reject — silently

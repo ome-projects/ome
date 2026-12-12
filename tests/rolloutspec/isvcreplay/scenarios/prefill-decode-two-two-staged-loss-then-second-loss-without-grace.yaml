@@ -1,0 +1,87 @@
+scenario: prefill-decode-two-two-staged-loss-then-second-loss-without-grace
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 prefill and 2 decode pods roll to version 2 by recreate under a ratio group.
+  A hand deletes prefill 0's old pod with 60 seconds of grace and it is rebuilt
+  on the new version: the readings read across that loss. Then a second loss
+  takes decode 1's old pod at once, with no grace and no order from the roll:
+  the roll asked for no such loss, and the readings stand aside from that tick
+  on.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  config:
+    requeue: 5s
+  replicas:
+    engine: {nodeName: node-a, terminationGracePeriodSeconds: 60}
+    decoder: {nodeName: node-b, terminationGracePeriodSeconds: 60}
+timeline:
+  - tick: 1
+    note: "Both sides serve version 1."
+  - tick: 2
+    note: "The operator pushes version 2 to both sides."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "A hand deletes the old pod of prefill 0 with 60 seconds of grace; it stays listed with its deletion time."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gracePeriodSeconds: 60}
+  - tick: 4
+    note: "Prefill 0's pod is gone; decode 0 starts its recreate and its old pod is gone."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.recreateStarted: {component: decoder, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+  - tick: 5
+    note: "The replacements of prefill 0 and decode 0 are created."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 6
+    note: "Prefill 0 and decode 0 serve version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 7
+    note: "A second loss takes the old pod of decode 1 at once, with no grace and no order from the roll."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+  - tick: 8
+    note: "The replacement of decode 1 is rebuilt."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 9
+    note: "Decode 1 serves version 2; prefill 1 goes down for its rebuild and its replacement is created."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 10
+    note: "Prefill 1 serves version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 11
+    note: "Every Instance serves version 2 and the run is closed."
+    events:
+      - clock.advance: 5s

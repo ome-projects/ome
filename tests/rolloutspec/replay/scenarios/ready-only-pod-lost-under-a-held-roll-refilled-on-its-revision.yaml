@@ -1,0 +1,82 @@
+# Three single-pod Instances serve version 1 and roll by recreate, one at a
+# time, to a version 2 whose pod never passes readiness. The first attempt
+# ends at the ready timeout and the roll waits on version 2's retry
+# schedule. Then another Instance's only pod is lost. A roll held on its
+# schedule cannot take that Instance now, so under restart policy None the
+# Create pass refills it on version 1 and it serves again while the
+# roll stays held; version 2's record keeps its one failed attempt.
+scenario: ready-only-pod-lost-under-a-held-roll-refilled-on-its-revision
+arrows:
+  - T-ready-recreate
+  - T-drain-deadline
+  - T-create-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/pod.deleted[source]/before
+intentional: >-
+  a roll held on its retry schedule cannot take a lost Instance now, so the
+  repair rebuilds it on the revision it runs rather than leaving it down
+  until the schedule or an operator moves the roll
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 5m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 10m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "three pods serve version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 is pushed; the budget of one admits the first Instance, which leaves rotation, and holds the rest"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "old pod 0 is out of the routed Service, so the engine deletes it"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "old pod 0 is gone and new pod 0 is created on version 2; it runs but never reports Ready"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the attempt's deadline elapses with pod 0 still not Ready, so the attempt ends: Instance 0 reads Failed with its attempt kept, and version 2's record waits in backoff with one failed attempt"
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 6
+    note: "Instance 2's only pod is lost while the roll waits on the schedule; the roll cannot take the Instance now, so the Create pass refills the Instance on version 1, the revision it runs, not on the version the roll is held on"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 7
+    note: "a quiet pass: the refilled pod is still coming up"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "the rebuilt pod reports Ready and enters rotation, so Instance 2 is Ready on version 1 again while the roll stays held"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 9
+    note: "a quiet pass: Instance 0 keeps its failed attempt, version 2's record still waits in backoff with one failed attempt, and the roll holds on the schedule"
+    events:
+      - clock.advance: 5s

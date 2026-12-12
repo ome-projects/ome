@@ -1,0 +1,264 @@
+# Instance-machine cells whose rule stands on its own: the note of each row
+# states it, and no single change stands behind it.
+#
+# Selectors match the cells files exactly: an empty variants, windows or
+# transition matches all of them.
+history:
+
+  # --- cells-create.yaml ---
+  - {state: Create/CreatePods, event: pod.containersReady, variants: [source], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: pod.ready, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: timer.minReady, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: pod.waiting, variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: spec.revision, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: spec.revision, variants: [], windows: [boundary, after], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: spec.replicasDown, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: spec.replicasDown, variants: [], windows: [boundary, after], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: spec.pauseFreeze, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: spec.unpause, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: pod.phaseTerminal, variants: [Unknown], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Create/CreatePods, event: api.conflict, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+
+  # --- cells-delete.yaml ---
+  - {state: Delete/Drain, event: pod.servingOff, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: pod.deleted, variants: [source], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: pod.deleted, variants: [source], windows: [boundary], transition: "T-delete-done", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: pod.deleted, variants: [source], windows: [after], transition: "T-delete-done", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: pod.stuckTerminating, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: pod.stuckTerminating, variants: [], windows: [], transition: "T-delete-force", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: pod.nodeLost, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: spec.replicasUp, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: spec.replicasUp, variants: [], windows: [boundary], transition: "T-delete-done", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: spec.replicasUp, variants: [], windows: [after], transition: "T-delete-done", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: spec.replicasDown, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: spec.pauseFreeze, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: spec.teardown, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: timer.operationDeadline, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: api.notFound, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+
+  # --- cells-failed.yaml ---
+  - {state: Failed, event: pod.containersReady, variants: [target], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Failed, event: pod.deleted, variants: [target], windows: [boundary, after], transition: "", decision: "The note of this row states its rule."}
+  - {state: Failed, event: pod.waiting, variants: [CreateContainerError], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Failed, event: spec.revision, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Failed, event: spec.annotationOnly, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Failed, event: spec.strategy, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Failed, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Failed, event: spec.pauseFreeze, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Failed, event: gate.deny, variants: [Plan, Pairing, Ratio, Sequential, Budget], windows: [], transition: "", decision: "The note of this row states its rule."}
+
+  # --- cells-migrate.yaml ---
+  - {state: Migrate/CreateSurge, event: pod.waiting, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: pod.waiting, variants: [], windows: [boundary, after], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: pod.stuckTerminating, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: spec.revision, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: spec.migrateRequest, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: timer.operationDeadline, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: timer.migrationDeadline, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: timer.migrationDeadline, variants: [], windows: [], transition: "T-migrate-complete", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: timer.migrationDeadline, variants: [], windows: [], transition: "T-migrate-deadline", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: timer.migrationDeadline, variants: [], windows: [], transition: "T-migrate-deadline-restore", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: ctrl.crash, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: ctrl.staleRead, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: api.conflict, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: pod.deleted, variants: [source], windows: [], transition: "T-migratetarget-promote", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: pod.waiting, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: pod.waiting, variants: [], windows: [boundary, after], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: spec.revision, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: spec.migrateRequest, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: timer.operationDeadline, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: timer.migrationDeadline, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: timer.migrationDeadline, variants: [], windows: [], transition: "T-migratetarget-promote", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: timer.migrationDeadline, variants: [], windows: [], transition: "T-migratetarget-expired", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: ctrl.crash, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: ctrl.staleRead, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: api.conflict, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: pod.deleted, variants: [source], windows: [boundary], transition: "T-migrate-surge-terminal", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: pod.deleted, variants: [source], windows: [after], transition: "T-migrate-surge-terminal", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: timer.migrationDeadline, variants: [], windows: [boundary], transition: "T-migrate-surge-terminal", decision: "The note of this row states its rule."}
+  - {state: Migrate/CreateSurge, event: timer.migrationDeadline, variants: [], windows: [after], transition: "T-migrate-surge-terminal", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: pod.deleted, variants: [source], windows: [boundary], transition: "T-migratetarget-terminal", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: pod.deleted, variants: [source], windows: [after], transition: "T-migratetarget-terminal", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: timer.migrationDeadline, variants: [], windows: [boundary], transition: "T-migratetarget-terminal", decision: "The note of this row states its rule."}
+  - {state: Migrate/SurgeTarget, event: timer.migrationDeadline, variants: [], windows: [after], transition: "T-migratetarget-terminal", decision: "The note of this row states its rule."}
+
+  # --- cells-noop.yaml ---
+  - {state: Empty, event: spec.annotationOnly, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Empty, event: spec.replicasUp, variants: [], windows: [], transition: "T-empty-create", decision: "The note of this row states its rule."}
+  - {state: Empty, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Empty, event: spec.pauseFreeze, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Empty, event: spec.unpause, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Pending, event: pod.containersReady, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Pending, event: pod.ready, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Pending, event: pod.servingOn, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Pending, event: pod.servingOff, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Pending, event: pod.deleted, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Pending, event: spec.annotationOnly, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Pending, event: spec.replicasDown, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Pending, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Pending, event: spec.pauseFreeze, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Pending, event: spec.unpause, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Pending, event: ctrl.staleRead, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: pod.servingOn, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: pod.servingOff, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: pod.deleted, variants: [source], windows: [], transition: "T-ready-demote", decision: "The note of this row states its rule."}
+  - {state: Ready, event: pod.waiting, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: pod.waiting, variants: [], windows: [boundary, after], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: pod.containerRestart, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: spec.revision, variants: [], windows: [], transition: "T-ready-stuck-failed", decision: "The note of this row states its rule."}
+  - {state: Ready, event: spec.annotationOnly, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: spec.replicasDown, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: spec.pauseFreeze, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: spec.unpause, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: gate.deny, variants: [Held], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: ctrl.staleRead, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: timer.stuckPodGrace, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: api.invalid, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: api.throttled, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Ready, event: pod.deleted, variants: [source], windows: [boundary], transition: "T-ready-crashloop-restart", decision: "The note of this row states its rule."}
+  - {state: Ready, event: pod.deleted, variants: [source], windows: [after], transition: "T-ready-crashloop-restart", decision: "The note of this row states its rule."}
+  - {state: Ready, event: spec.revision, variants: [], windows: [boundary], transition: "T-ready-crashloop-restart", decision: "The note of this row states its rule."}
+  - {state: Ready, event: spec.revision, variants: [], windows: [after], transition: "T-ready-crashloop-restart", decision: "The note of this row states its rule."}
+
+  # --- cells-restart.yaml ---
+  - {state: Restart/Drain, event: pod.deleted, variants: [source], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: pod.waiting, variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: pod.containerRestart, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: timer.minReady, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: spec.replicasUp, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: spec.pauseFreeze, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: pod.phaseTerminal, variants: [Unknown], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: api.invalid, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: api.throttled, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+
+  # --- cells-update-gang.yaml ---
+  - {state: Update/GangSurgeTarget, event: pod.ready, variants: [target], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: pod.deleted, variants: [source], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: pod.deleted, variants: [source], windows: [boundary, after], transition: "T-gangtarget-ready", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: pod.deleted, variants: [target], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: pod.deleted, variants: [target], windows: [boundary, after], transition: "T-gangtarget-ready", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: pod.waiting, variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: spec.revision, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: spec.revision, variants: [], windows: [boundary, after], transition: "T-gangtarget-cleanup-superseded", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: spec.strategy, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: spec.replicasDown, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: spec.migrateRequest, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: timer.operationDeadline, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: ctrl.crash, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: ctrl.staleRead, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTarget, event: api.conflict, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTargetCleanup, event: pod.containersReady, variants: [target], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTargetCleanup, event: pod.deleted, variants: [target], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTargetCleanup, event: pod.deleted, variants: [target], windows: [boundary, after], transition: "T-gangcleanup-done", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTargetCleanup, event: spec.revision, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTargetCleanup, event: spec.replicasDown, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTargetCleanup, event: spec.migrateRequest, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTargetCleanup, event: ctrl.crash, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTargetCleanup, event: ctrl.staleRead, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/GangSurgeTargetCleanup, event: api.conflict, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+
+  # --- cells-update-inplace-recreate.yaml ---
+  - {state: Update/InPlace, event: pod.containersReady, variants: [source], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: pod.containersReady, variants: [source], windows: [], transition: "T-inplace-ready", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: pod.ready, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: pod.deleted, variants: [source], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: pod.deleted, variants: [source], windows: [boundary, after], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: pod.containerRestart, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: pod.evicted, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: spec.revision, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: spec.strategy, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: spec.pauseFreeze, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: spec.unpause, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: timer.minReady, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: api.conflict, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: pod.containersReady, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: pod.ready, variants: [source], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: pod.ready, variants: [source], windows: [], transition: "T-drain-ready", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: pod.servingOn, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: spec.strategy, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: spec.pauseFreeze, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: spec.unpause, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: timer.minReady, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: api.conflict, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: api.invalid, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: pod.containersReady, variants: [source], windows: [boundary], transition: "T-inplace-podlost-recreate", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: pod.containersReady, variants: [source], windows: [after], transition: "T-inplace-podlost-recreate", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: spec.revision, variants: [], windows: [boundary], transition: "T-inplace-podlost-recreate", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: spec.revision, variants: [], windows: [after], transition: "T-inplace-podlost-recreate", decision: "The note of this row states its rule."}
+
+  # --- cells-update-surge.yaml ---
+  - {state: Update/Surge, event: pod.containersReady, variants: [target], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: pod.servingOff, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: pod.deleted, variants: [source], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: pod.waiting, variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: pod.waiting, variants: [CreateContainerError], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: pod.containerRestart, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: endpoint.rotationOut, variants: [source], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: pod.ready, variants: [target], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: pod.ready, variants: [target], windows: [boundary], transition: "T-surge-target-ready", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: pod.ready, variants: [target], windows: [boundary], transition: "T-surge-abandon-superseded", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: pod.ready, variants: [target], windows: [after], transition: "T-surge-deadline", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: pod.ready, variants: [target], windows: [after], transition: "T-surge-stuck", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.revision, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.revision, variants: [], windows: [boundary], transition: "T-surge-target-ready", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.revision, variants: [], windows: [after], transition: "T-surge-target-ready", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.revision, variants: [], windows: [boundary], transition: "T-surge-abandon-superseded", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.revision, variants: [], windows: [boundary], transition: "T-surge-deadline", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.revision, variants: [], windows: [after], transition: "T-surge-deadline", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.revision, variants: [], windows: [boundary], transition: "T-surge-stuck", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.revision, variants: [], windows: [after], transition: "T-surge-stuck", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.annotationOnly, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.strategy, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.strategy, variants: [], windows: [boundary, after], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.pauseFreeze, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.unpause, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: spec.migrateRequest, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: timer.operationDeadline, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: timer.minReady, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: timer.minReady, variants: [], windows: [boundary, after], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: api.conflict, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: api.invalid, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: api.throttled, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: pod.servingOff, variants: [source], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: pod.servingOff, variants: [source], windows: [boundary, after], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: pod.deleted, variants: [target], windows: [boundary], transition: "T-surgedrain-gang-complete", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: pod.deleted, variants: [target], windows: [after], transition: "T-surgedrain-gang-complete", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: spec.revision, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: spec.annotationOnly, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: spec.strategy, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: spec.pauseTrue, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: spec.pauseFreeze, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: spec.unpause, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: spec.migrateRequest, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: timer.operationDeadline, variants: [], windows: [before], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: timer.minReady, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: api.conflict, variants: [], windows: [], transition: "", decision: "The note of this row states its rule."}
+
+  # --- config.changed: the rollout tunables. Each key is operator
+  # configuration with no in-code default, so the cells state both what a
+  # change does and what an absent key means.
+  - {state: Failed, event: config.changed, variants: [retryBlockHistoryLimit], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Failed, event: config.changed, variants: [requeue], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Failed, event: config.changed, variants: [gangScheduleTimeout, audit], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: config.changed, variants: [requeue], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Delete/Drain, event: config.changed, variants: [gangScheduleTimeout, audit, retryBlockHistoryLimit], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: config.changed, variants: [gangScheduleTimeout], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: config.changed, variants: [requeue], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Restart/Drain, event: config.changed, variants: [audit, retryBlockHistoryLimit], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: config.changed, variants: [requeue], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: config.changed, variants: [gangScheduleTimeout, retryBlockHistoryLimit], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/InPlace, event: config.changed, variants: [audit], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: config.changed, variants: [requeue], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: config.changed, variants: [gangScheduleTimeout], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Drain, event: config.changed, variants: [audit, retryBlockHistoryLimit], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: config.changed, variants: [requeue], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/Surge, event: config.changed, variants: [gangScheduleTimeout, audit, retryBlockHistoryLimit], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: config.changed, variants: [requeue], windows: [], transition: "", decision: "The note of this row states its rule."}
+  - {state: Update/SurgeDrain, event: config.changed, variants: [gangScheduleTimeout, audit, retryBlockHistoryLimit], windows: [], transition: "", decision: "The note of this row states its rule."}

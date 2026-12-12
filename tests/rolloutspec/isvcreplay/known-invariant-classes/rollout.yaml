@@ -1,0 +1,224 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I2/traffic-to-dark-revision[previous,no-pods]"
+    scenarios:
+      - six-two-in-place-and-recreate-two-at-a-time-tolerance-one-hundred-ratio-rule-only-slow-prefill-prefill-halved-at-batch-two
+      - ten-two-recreate-whole-fleet-tolerance-ten-decoder-first-slow-decode
+      - three-three-surge-and-recreate-whole-fleet-tolerance-zero-engine-first-slow-prefill
+  - class: "N/lead-past-tolerance[decoder,finished]"
+    means: "the decode Instance added once batch 2 has served comes up on the new version at once and counts for it, and the decode side's batch lands before the slow prefill side's, so the finished picture reads the decode side ahead until the prefill batch lands; with the decoder named first and the ratio rule off each batch's decode Instances land before its prefill Instances, 2 of 8 beside 0 of 12 for the prefill side's start window"
+    scenarios:
+      - fifteen-fifteen-in-place-two-at-a-time-tolerance-zero-both-rules-slow-prefill-decode-grows-by-one-at-batch-two
+      - sixteen-eight-surge-one-at-a-time-tolerance-five-ratio-rule-only-slow-prefill-decode-grows-by-one-at-batch-two
+      - twelve-eight-recreate-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-eight-surge-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-eight-surge-two-at-a-time-tolerance-ten-decoder-first-slow-prefill
+  - class: "N/lead-past-tolerance[decoder,started]"
+    scenarios:
+      - fifteen-fifteen-in-place-two-at-a-time-tolerance-zero-both-rules-slow-prefill-decode-grows-by-one-at-batch-two
+      - sixteen-eight-surge-and-recreate-two-at-a-time-tolerance-five-engine-first-slow-decode-rolled-back-at-batch-three
+      - ten-two-surge-and-recreate-twenty-percent-tolerance-five-no-rules-slow-prefill-rolled-back-at-batch-three
+      - ten-two-surge-one-at-a-time-tolerance-twenty-decoder-first-slow-prefill-protocol-change
+      - twelve-eight-recreate-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-eight-surge-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-eight-surge-two-at-a-time-tolerance-ten-decoder-first-slow-prefill
+      - twelve-four-in-place-one-at-a-time-tolerance-five-ratio-rule-only-slow-decode-decode-grows-by-one-at-batch-two
+      - twenty-four-eight-recreate-and-surge-one-at-a-time-tolerance-ten-engine-first-slow-decode-rolled-back-at-batch-three
+      - two-six-recreate-and-surge-twenty-percent-tolerance-zero-decoder-first-slow-decode-protocol-change
+  - class: "N/lead-past-tolerance[engine,finished]"
+    scenarios:
+      - fifteen-fifteen-recreate-twenty-percent-tolerance-ten-ratio-rule-only-slow-decode-prefill-halved-at-batch-two
+      - sixteen-eight-surge-and-recreate-ten-percent-tolerance-ten-engine-first-slow-decode-prefill-halved-at-batch-two
+      - thirty-ten-recreate-ten-percent-both-rules-third-version-at-the-last-pod
+      - thirty-ten-surge-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-four-in-place-one-at-a-time-tolerance-five-ratio-rule-only-slow-decode-decode-grows-by-one-at-batch-two
+      - twenty-one-fourteen-recreate-two-at-a-time-tolerance-five-engine-first-slow-decode-prefill-halved-at-batch-two
+  - class: "N/lead-past-tolerance[engine,started]"
+    scenarios:
+      - thirty-ten-recreate-ten-percent-both-rules-third-version-at-the-last-pod
+      - thirty-ten-surge-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-eight-surge-and-recreate-ten-percent-tolerance-twenty-engine-first-slow-decode
+      - twenty-one-fourteen-recreate-two-at-a-time-tolerance-five-engine-first-slow-decode-prefill-halved-at-batch-two
+  - class: "P/version-off-the-line[new,decoder]"
+    scenarios:
+      - fifteen-fifteen-in-place-two-at-a-time-tolerance-zero-both-rules-slow-prefill-decode-grows-by-one-at-batch-two
+      - six-two-surge-ten-percent-tolerance-twenty-engine-first-slow-prefill-decode-grows-by-one-at-batch-two
+      - sixteen-eight-surge-and-recreate-two-at-a-time-tolerance-five-engine-first-slow-decode-rolled-back-at-batch-three
+      - sixteen-eight-surge-one-at-a-time-tolerance-five-ratio-rule-only-slow-prefill-decode-grows-by-one-at-batch-two
+      - ten-two-surge-and-recreate-twenty-percent-tolerance-five-no-rules-slow-prefill-rolled-back-at-batch-three
+      - ten-two-surge-one-at-a-time-tolerance-twenty-decoder-first-slow-prefill-protocol-change
+      - thirteen-eleven-surge-whole-fleet-tolerance-five-both-rules-slow-decode-protocol-change
+      - twelve-eight-recreate-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-eight-surge-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-eight-surge-two-at-a-time-tolerance-ten-decoder-first-slow-prefill
+      - twelve-four-in-place-one-at-a-time-tolerance-five-ratio-rule-only-slow-decode-decode-grows-by-one-at-batch-two
+      - twenty-four-eight-recreate-and-surge-one-at-a-time-tolerance-ten-engine-first-slow-decode-rolled-back-at-batch-three
+  - class: "P/version-off-the-line[new,engine]"
+    scenarios:
+      - ten-two-in-place-ten-percent-default-tolerance-ratio-rule-only-slow-prefill-prefill-halved-at-batch-two
+      - thirty-ten-recreate-ten-percent-both-rules-third-version-at-the-last-pod
+      - thirty-ten-surge-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-eight-recreate-and-surge-ten-percent-tolerance-twenty-engine-first-slow-decode
+      - twelve-eight-recreate-ten-percent-both-rules-both-scaled-up-at-batch-two
+      - twelve-eight-recreate-ten-percent-tolerance-twenty-engine-first-slow-decode
+      - twelve-eight-surge-and-recreate-ten-percent-tolerance-twenty-engine-first-slow-decode
+      - twelve-eight-surge-ten-percent-tolerance-twenty-engine-first-slow-decode
+      - twenty-one-fourteen-in-place-and-recreate-twenty-percent-default-tolerance-decoder-first-slow-decode
+      - twenty-one-fourteen-recreate-two-at-a-time-tolerance-five-engine-first-slow-decode-prefill-halved-at-batch-two
+      - two-six-surge-twenty-five-percent-default-tolerance-engine-first-slow-prefill-decode-grows-by-one-at-batch-two
+  - class: "P/version-off-the-line[old,decoder]"
+    scenarios:
+      - fifteen-fifteen-recreate-twenty-percent-tolerance-ten-ratio-rule-only-slow-decode-prefill-halved-at-batch-two
+      - thirteen-eleven-recreate-and-surge-thirty-four-percent-tolerance-zero-ratio-rule-only-slow-decode-rolled-back-at-batch-three
+      - thirty-ten-recreate-ten-percent-both-rules-third-version-at-the-last-pod
+      - thirty-ten-surge-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-eight-recreate-and-surge-fifty-percent-tolerance-zero-ratio-rule-only-slow-decode-protocol-change
+      - twelve-eight-recreate-and-surge-protocol-change-slow-decode
+      - twelve-eight-recreate-and-surge-protocol-change-slow-prefill
+      - twelve-eight-recreate-and-surge-ten-percent-tolerance-twenty-engine-first-slow-decode
+      - twelve-eight-recreate-and-surge-ten-percent-tolerance-twenty-no-rules-slow-decode
+      - twelve-eight-recreate-and-surge-ten-percent-tolerance-twenty-ratio-rule-only-slow-decode
+      - twelve-eight-recreate-ten-percent-both-rules-both-scaled-up-at-batch-two
+      - twelve-eight-recreate-ten-percent-tolerance-twenty-engine-first-slow-decode
+      - twelve-eight-surge-and-recreate-ten-percent-tolerance-twenty-engine-first-slow-decode
+      - twelve-twelve-recreate-and-surge-two-at-a-time-tolerance-zero-no-rules-slow-prefill-decode-grows-by-one-at-batch-two
+      - twenty-four-eight-recreate-and-surge-twenty-five-percent-tolerance-zero-no-rules-slow-decode-decode-grows-by-one-at-batch-two
+      - twenty-one-fourteen-in-place-and-recreate-twenty-percent-default-tolerance-decoder-first-slow-decode
+      - twenty-one-fourteen-recreate-two-at-a-time-tolerance-five-engine-first-slow-decode-prefill-halved-at-batch-two
+      - two-six-in-place-and-recreate-thirty-four-percent-tolerance-ten-decoder-first-slow-prefill
+      - two-six-recreate-and-surge-twenty-percent-tolerance-zero-decoder-first-slow-decode-protocol-change
+  - class: "P/version-off-the-line[old,engine]"
+    scenarios:
+      - eight-four-recreate-fifty-percent-both-slow
+      - eight-four-recreate-fifty-percent-protocol-change-both-slow
+      - eight-four-recreate-fifty-percent-protocol-change-slow-decode
+      - eight-four-recreate-fifty-percent-protocol-change-slow-prefill
+      - eight-four-recreate-fifty-percent-ratio-twenty-both-slow
+      - eight-four-recreate-fifty-percent-ratio-twenty-protocol-change-both-slow
+      - eight-four-recreate-fifty-percent-ratio-twenty-protocol-change-slow-decode
+      - eight-four-recreate-fifty-percent-ratio-twenty-protocol-change-slow-prefill
+      - eight-four-recreate-fifty-percent-ratio-twenty-slow-decode
+      - eight-four-recreate-fifty-percent-ratio-twenty-slow-prefill
+      - eight-four-recreate-fifty-percent-slow-decode
+      - eight-four-recreate-fifty-percent-slow-prefill
+      - eight-four-recreate-three-and-one-both-slow
+      - eight-four-recreate-three-and-one-protocol-change-both-slow
+      - eight-four-recreate-three-and-one-protocol-change-slow-decode
+      - eight-four-recreate-three-and-one-protocol-change-slow-prefill
+      - eight-four-recreate-three-and-one-slow-decode
+      - eight-four-recreate-three-and-one-slow-prefill
+      - eight-four-recreate-two-and-one-both-slow
+      - eight-four-recreate-two-and-one-protocol-change-both-slow
+      - eight-four-recreate-two-and-one-protocol-change-slow-decode
+      - eight-four-recreate-two-and-one-protocol-change-slow-prefill
+      - eight-four-recreate-two-and-one-slow-decode
+      - eight-four-recreate-two-and-one-slow-prefill
+      - eight-four-surge-and-recreate-protocol-change-slow-decode
+      - eight-four-surge-and-recreate-protocol-change-slow-prefill
+      - eight-four-surge-and-recreate-slow-decode
+      - eight-four-surge-and-recreate-slow-prefill
+      - eight-two-bluegreen-recreate-twenty-percent-both-rules
+      - eight-two-in-place-ten-percent-no-rules
+      - eight-two-recreate-ten-percent-no-rules
+      - fifteen-fifteen-in-place-two-at-a-time-tolerance-zero-both-rules-slow-prefill-decode-grows-by-one-at-batch-two
+      - five-five-in-place-and-recreate-twenty-five-percent-tolerance-twenty-both-rules-slow-decode-decode-grows-by-one-at-batch-two
+      - six-two-bluegreen-recreate-twenty-percent-both-rules
+      - six-two-recreate-fifty-percent-both-slow
+      - six-two-recreate-fifty-percent-protocol-change-both-slow
+      - six-two-recreate-fifty-percent-protocol-change-slow-decode
+      - six-two-recreate-fifty-percent-protocol-change-slow-prefill
+      - six-two-recreate-fifty-percent-ratio-twenty-both-slow
+      - six-two-recreate-fifty-percent-ratio-twenty-protocol-change-both-slow
+      - six-two-recreate-fifty-percent-ratio-twenty-protocol-change-slow-decode
+      - six-two-recreate-fifty-percent-ratio-twenty-protocol-change-slow-prefill
+      - six-two-recreate-fifty-percent-ratio-twenty-slow-decode
+      - six-two-recreate-fifty-percent-ratio-twenty-slow-prefill
+      - six-two-recreate-fifty-percent-slow-decode
+      - six-two-recreate-fifty-percent-slow-prefill
+      - six-two-recreate-prefill-to-eight-at-the-first-new-pod-slow-decode
+      - six-two-recreate-prefill-to-eight-at-the-first-new-pod-slow-prefill
+      - six-two-recreate-thirty-four-percent-default-tolerance-decoder-first-slow-decode-protocol-change
+      - six-two-recreate-three-and-one-and-two-routers-in-the-group-slow-decode
+      - six-two-recreate-three-and-one-and-two-routers-in-the-group-slow-prefill
+      - six-two-recreate-three-and-one-both-slow
+      - six-two-recreate-three-and-one-protocol-change-both-slow
+      - six-two-recreate-three-and-one-protocol-change-slow-decode
+      - six-two-recreate-three-and-one-protocol-change-slow-prefill
+      - six-two-recreate-three-and-one-ratio-twenty-both-slow
+      - six-two-recreate-three-and-one-ratio-twenty-protocol-change-both-slow
+      - six-two-recreate-three-and-one-ratio-twenty-protocol-change-slow-decode
+      - six-two-recreate-three-and-one-ratio-twenty-protocol-change-slow-prefill
+      - six-two-recreate-three-and-one-ratio-twenty-slow-decode
+      - six-two-recreate-three-and-one-ratio-twenty-slow-prefill
+      - six-two-recreate-three-and-one-slow-decode
+      - six-two-recreate-three-and-one-slow-prefill
+      - six-two-recreate-three-and-one-two-surging-routers-ratio-twenty-slow-decode
+      - six-two-recreate-three-and-one-two-surging-routers-ratio-twenty-slow-prefill
+      - six-two-recreate-three-and-one-two-surging-routers-slow-decode
+      - six-two-recreate-three-and-one-two-surging-routers-slow-prefill
+      - six-two-recreate-two-and-one-both-slow
+      - six-two-recreate-two-and-one-protocol-change-both-slow
+      - six-two-recreate-two-and-one-protocol-change-slow-decode
+      - six-two-recreate-two-and-one-protocol-change-slow-prefill
+      - six-two-recreate-two-and-one-ratio-twenty-both-slow
+      - six-two-recreate-two-and-one-ratio-twenty-protocol-change-both-slow
+      - six-two-recreate-two-and-one-ratio-twenty-protocol-change-slow-decode
+      - six-two-recreate-two-and-one-ratio-twenty-protocol-change-slow-prefill
+      - six-two-recreate-two-and-one-ratio-twenty-slow-decode
+      - six-two-recreate-two-and-one-ratio-twenty-slow-prefill
+      - six-two-recreate-two-and-one-slow-decode
+      - six-two-recreate-two-and-one-slow-prefill
+      - six-two-recreate-version-three-at-the-first-serve-ratio-twenty-slow-decode
+      - six-two-recreate-version-three-at-the-first-serve-ratio-twenty-slow-prefill
+      - six-two-recreate-version-three-at-the-first-serve-slow-decode
+      - six-two-recreate-version-three-at-the-first-serve-slow-prefill
+      - six-two-surge-and-recreate-protocol-change-slow-decode
+      - six-two-surge-and-recreate-protocol-change-slow-prefill
+      - six-two-surge-and-recreate-ratio-twenty-protocol-change-slow-decode
+      - six-two-surge-and-recreate-ratio-twenty-protocol-change-slow-prefill
+      - six-two-surge-and-recreate-ratio-twenty-slow-decode
+      - six-two-surge-and-recreate-ratio-twenty-slow-prefill
+      - six-two-surge-and-recreate-slow-decode
+      - six-two-surge-and-recreate-slow-prefill
+      - six-two-surge-both-slow-decode
+      - six-two-surge-both-slow-prefill
+      - sixteen-eight-recreate-thirty-four-percent-tolerance-zero-decoder-first-slow-decode-protocol-change
+      - sixteen-eight-surge-and-recreate-two-at-a-time-tolerance-five-engine-first-slow-decode-rolled-back-at-batch-three
+      - sixteen-eight-surge-one-at-a-time-tolerance-five-ratio-rule-only-slow-prefill-decode-grows-by-one-at-batch-two
+      - ten-two-surge-and-recreate-twenty-percent-tolerance-five-no-rules-slow-prefill-rolled-back-at-batch-three
+      - ten-two-surge-one-at-a-time-tolerance-twenty-decoder-first-slow-prefill-protocol-change
+      - thirteen-eleven-surge-and-recreate-twenty-five-percent-tolerance-zero-no-rules-slow-prefill-prefill-halved-at-batch-two
+      - thirteen-eleven-surge-whole-fleet-tolerance-five-both-rules-slow-decode-protocol-change
+      - twelve-eight-in-place-and-recreate-thirty-four-percent-tolerance-twenty-both-rules-slow-prefill-prefill-halved-at-batch-two
+      - twelve-eight-recreate-and-surge-slow-decode
+      - twelve-eight-recreate-and-surge-slow-prefill
+      - twelve-eight-recreate-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-eight-surge-and-recreate-protocol-change-slow-decode
+      - twelve-eight-surge-and-recreate-protocol-change-slow-prefill
+      - twelve-eight-surge-and-recreate-slow-decode
+      - twelve-eight-surge-and-recreate-slow-prefill
+      - twelve-eight-surge-both-slow-decode
+      - twelve-eight-surge-both-slow-prefill
+      - twelve-eight-surge-ten-percent-both-rules-third-version-at-the-last-pod
+      - twelve-eight-surge-two-at-a-time-tolerance-ten-decoder-first-slow-prefill
+      - twelve-four-in-place-one-at-a-time-tolerance-five-ratio-rule-only-slow-decode-decode-grows-by-one-at-batch-two
+      - twelve-four-recreate-thirty-four-percent-tolerance-zero-decoder-first-slow-prefill-prefill-halved-at-batch-two
+      - twelve-four-recreate-whole-fleet-tolerance-five-decoder-first-slow-prefill-protocol-change
+      - twenty-four-eight-in-place-two-at-a-time-tolerance-five-engine-first-slow-decode
+      - twenty-four-eight-recreate-and-surge-twenty-five-percent-tolerance-zero-no-rules-slow-decode-decode-grows-by-one-at-batch-two
+      - twenty-one-fourteen-in-place-fifty-percent-tolerance-zero-both-rules-slow-decode-prefill-halved-at-batch-two

@@ -1,0 +1,103 @@
+scenario: prefill-decode-canary-steps-move-the-decoder-first
+cells:
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+intentional: >-
+  the whole-service view of a prefill/decode canary on the reference shape of
+  30 prefill beside 10 decode under RecreatePod at a 10 percent budget on each
+  side, with the operator's ratio rule on and the decoder named as the first
+  side: the first step stages 3 engines and 1 decoder, and the gate record
+  beside this trace shows the replica-side gate holding the engines' starts
+  until the decoder's new Instance serves, then admitting the three engines
+  as one batch; at the final step the engines' next batch waits for the
+  decoder's; the rollback that lands there is paced the same way, the
+  decoder's revert first, so no step and no revert leaves one side far ahead
+  of the other
+initial:
+  service:
+    components:
+      engine: {replicas: 30, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 10, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; thirty prefill pods and ten decode pods serve version 1 and the unit reads Stable with no run
+  - tick: 2
+    note: version 2 is pushed on both templates
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the unit's record starts at step 0 and the step's partitions, 27 engines and 9 decoders held, are projected; the gate admits the decoder's start and holds the engines' until the decoder's new Instance serves
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "the decoder's batch: old decode pod 9 stops serving and its replacement is created; the engines still wait"
+    events:
+      - member.surgePodCreated: {component: decoder, index: 9}
+  - tick: 5
+    note: new decode pod 9 is Ready and the old one gone; decode Instance 9 serves version 2 and the gate admits the engines' batch of three
+    events:
+      - member.readyOnTarget: {component: decoder, index: 9}
+      - member.oldPodsGone: {component: decoder, index: 9}
+  - tick: 6
+    note: "the engines' batch: old prefill pods 27, 28 and 29 stop serving and their replacements are created; nothing more opens on either side"
+    events:
+      - member.surgePodCreated: {component: engine, index: 27}
+      - member.surgePodCreated: {component: engine, index: 28}
+      - member.surgePodCreated: {component: engine, index: 29}
+  - tick: 7
+    note: the three new prefill pods are Ready and the old ones gone; the step's capacity stands at 3 engines beside 1 decoder and the split serves at 10 percent under the manual pause
+    events:
+      - member.readyOnTarget: {component: engine, index: 27}
+      - member.readyOnTarget: {component: engine, index: 28}
+      - member.readyOnTarget: {component: engine, index: 29}
+      - member.oldPodsGone: {component: engine, index: 27}
+      - member.oldPodsGone: {component: engine, index: 28}
+      - member.oldPodsGone: {component: engine, index: 29}
+  - tick: 8
+    note: the operator promotes; the record advances to the final step and waits on its capacity
+    events:
+      - verb.promote: {component: engine}
+  - tick: 9
+    note: the final step's partitions, one Instance held per side, are projected; the gate admits the decoder's next start and holds the engines' second batch until the decoder's second Instance serves
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: both statuses record the final step's partition; the reading stands, the decoder's next start admitted and the engines' second batch held until the decoder's second Instance serves
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the operator rolls back before anything more moved; the rejection is recorded and both replicas are pointed at their version 1 revision, the final step's partition of one still on them for this pass, which holds the lowest Instance off version 1 on each side, so the gate admits the engines' other two reverts and the decoder has no Instance to move until the partition clears
+    events:
+      - verb.rollback
+  - tick: 12
+    note: the pass projects partition 0 onto both replicas; with every Instance movable the gate paces the revert the way it paces a step, the decoder's last Instance first, and holds the engines' last batch until it is back
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: both statuses record the revert's partition; the reading stands, the decoder's last Instance first and the engines' last batch held until it is back
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the version 2 pods of both members are gone
+    events:
+      - pod.rejectedGone: {component: engine}
+      - pod.rejectedGone: {component: decoder}
+  - tick: 15
+    note: both replicas' status is fresh again; the revert is recorded complete and the unit reads RolledBack
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 16
+    note: the run layer reads the settled revert and closes the run RolledBack
+    events:
+      - ctrl.resync

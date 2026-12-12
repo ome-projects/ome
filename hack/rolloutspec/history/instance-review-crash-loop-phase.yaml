@@ -1,0 +1,21 @@
+# Rule for the instance-machine cells below: the phase of an Instance whose
+# promoted pod set crash-loops on a revision the retry ladder holds. A
+# crash-loop park follows its pod set: the row reads Failed while the set
+# is out of serving, and Ready, naming the crash loop on its failure
+# record, while the set serves between crashes, with ReadySince and the
+# record's time kept so the ladder and the roll keep reading the set as the
+# one that crashed. The naming clears once the set has held Ready for the
+# proven window or the hold is gone. The hold rebuilds nothing and leaves
+# the ladder's own bookkeeping alone. The same reading returns a Failed row
+# the escalation parked on a wedged pod once that pod serves again.
+#
+# Selectors match the cells files exactly: an empty variants, windows or
+# transition matches all of them.
+history:
+  # --- cells-noop.yaml ---
+  - {state: Ready, event: pod.containerRestart, variants: [], windows: [], transition: "", decision: "An Instance whose promoted pods crash-loop on a held revision reports Failed while the pods are out of serving and Ready while they serve between crashes. It keeps naming the crash loop until the pods stay Ready for the proven window."}
+  - {state: Ready, event: gate.deny, variants: [Held], windows: [], transition: "", decision: "An Instance whose promoted pods crash-loop on a held revision reports Failed while the pods are out of serving and Ready while they serve between crashes. It keeps naming the crash loop until the pods stay Ready for the proven window."}
+
+  # --- cells-failed.yaml ---
+  - {state: Failed, event: pod.containersReady, variants: [source], windows: [], transition: "", decision: "An Instance whose promoted pods crash-loop on a held revision reports Failed while the pods are out of serving and Ready while they serve between crashes. It keeps naming the crash loop until the pods stay Ready for the proven window."}
+  - {state: Failed, event: pod.servingOn, variants: [source], windows: [], transition: "", decision: "An Instance whose promoted pods crash-loop on a held revision reports Failed while the pods are out of serving and Ready while they serve between crashes. It keeps naming the crash loop until the pods stay Ready for the proven window."}

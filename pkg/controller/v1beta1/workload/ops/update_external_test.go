@@ -91,6 +91,8 @@ func TestCleanupWreckage_ServingAlienLeavesRotationBeforeItIsDeleted(t *testing.
 // in-place roll moved it there under the same name after the list was
 // taken. The cleanup reads the pod live, leaves it in rotation and deletes
 // nothing, whether the list shows the pod serving or out of rotation.
+//
+// Cells: instance/Ready/ctrl.staleRead/before
 func TestCleanupOfLeftoverPods_APodListedBehindItsInPlacePatchIsLeftAlone(t *testing.T) {
 	for _, listedServing := range []bool{true, false} {
 		isvc, c, pod, target, events := alienFixture(t, true /* serving */)
@@ -131,6 +133,8 @@ func TestCleanupOfLeftoverPods_APodListedBehindItsInPlacePatchIsLeftAlone(t *tes
 // rotation and deletes nothing, even while the new pod carries a revision
 // the Instance neither runs nor rolls to: the next pass decides on the pod
 // it lists.
+//
+// Cells: instance/Ready/ctrl.staleRead/before
 func TestCleanupOfLeftoverPods_APodMadeAgainUnderItsNameIsLeftToTheNextPass(t *testing.T) {
 	isvc, c, pod, target, events := alienFixture(t, true /* serving */)
 	listed := pod.DeepCopy()
@@ -313,6 +317,8 @@ func rejectPodDeletes(t *testing.T, c client.Client, err error, attempts *int) c
 // of either ends the row as a rejected create does: Failed, the operation
 // cleared, the rejection on LastFailure, the revision in force held, one
 // Warning. The next sweep issues nothing while the ladder denies.
+//
+// Cells: instance/Ready/api.invalid/before, instance/Failed/api.invalid/before, instance/Update/Parked/api.invalid/before
 func TestCleanupWreckage_RejectedWriteDisposesRowOnce(t *testing.T) {
 	parked := &v1beta1.InstanceOperation{ID: "update-0", Type: v1beta1.InstanceOperationUpdate, Step: workload.UpdateStepParked, TargetRevision: alienPodRevision}
 	for _, tc := range []struct {

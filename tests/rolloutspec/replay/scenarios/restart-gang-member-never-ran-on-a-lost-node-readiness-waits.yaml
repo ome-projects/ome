@@ -1,0 +1,72 @@
+# A gang repair under a force-delete policy whose rebuilt worker is bound to
+# a node that stops reporting before the pod starts, while the rebuilt
+# leader comes up elsewhere. The kubelet under the worker never writes a
+# container status and the node reads NotReady, so the repair keeps the
+# worker until the node has read NotReady for the policy's threshold. At the
+# threshold the worker never ran a container, so the repair removes it with
+# grace zero and says why; the leader reports its containers ready in that
+# same pass, and the pass ends on the removal, so the readiness waits. The
+# next pass creates the worker's name again, the scheduler places it on a
+# live node, and the same attempt promotes once both members are Ready.
+scenario: restart-gang-member-never-ran-on-a-lost-node-readiness-waits
+arrows:
+  - T-ready-restart
+  - T-restart-rebuilt-pod-off-a-lost-node
+  - T-restart-ready
+cells:
+  - instance/Restart/Drain/pod.containersReady[source]/boundary@T-restart-rebuilt-pod-off-a-lost-node
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is created before its first member, and the Create pass materializes both members
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the worker is deleted out from under the gang, so the repair opens a Restart and takes the surviving leader out of service
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 4
+    note: the leader's endpoint leaves rotation, which is the guard the drain waits on, so the leader is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: the old gang is gone, so the repair creates both members of the rebuilt set
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: the scheduler binds the rebuilt worker to node-1 and, in the same second, the node reads NotReady; the kubelet there writes nothing, so no container ever runs, and the pod may still start if the kubelet returns inside the threshold, so the repair keeps it
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-1}
+      - pod.nodeLost[NodeNotReady]: {pod: {index: 0, runner: worker}}
+  - tick: 7
+    note: the node has read NotReady for the threshold and the worker never ran a container, so the repair removes it with grace zero and says why; the rebuilt leader reports its containers ready in the same pass, and the pass ends on the removal, so the readiness waits for the set to be whole
+    events:
+      - timer.forceDelete[nodeUnreachable]: {slack: 1s}
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+  - tick: 8
+    note: the worker's name is free, so the same attempt creates it again
+  - tick: 9
+    note: the scheduler places the new worker on node-2, both members report Ready and the leader enters rotation, so the Instance promotes on its running revision
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-2}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}

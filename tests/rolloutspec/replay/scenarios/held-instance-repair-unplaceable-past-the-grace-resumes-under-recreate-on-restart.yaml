@@ -1,0 +1,81 @@
+# Eight single-pod Instances roll under RecreatePod at maxUnavailable 10
+# percent with restart policy RecreateInstanceOnPodRestart. A canary step projects a partition of 7:
+# Instances 0 to 6 stay on version 1 while Instance 7 runs version 2. Held
+# Instance 2's pod is deleted. Under RecreateInstanceOnPodRestart the lost
+# pod of a Ready Instance is the restart pass's repair, which rebuilds the
+# Instance on version 1 since the step holds it there; the cluster has no
+# room, so the placement grace ends the repair, which keeps its operation on
+# the Failed row. When the pod is placed and runs the kept repair resumes on
+# its own and returns the Instance to Ready on version 1: the neighbour of
+# the Create pass's held re-prove, where the policy, not the Create pass,
+# owns the rebuild.
+scenario: held-instance-repair-unplaceable-past-the-grace-resumes-under-recreate-on-restart
+arrows:
+  - T-ready-restart
+cells:
+  - instance/Failed/Repair/pod.containersReady[source]/before
+initial:
+  spec:
+    replicas: 8
+    strategy: RecreatePod
+    maxUnavailable: "10%"
+    canaryPartition: 7
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v2
+    containerName: ome-container
+    instanceReadyTimeout: 2h
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  currentRevision: registry.example.com/runtime:v1
+  rows:
+    - {index: 0, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: registry.example.com/runtime:v2, readySince: 0s}
+  pods:
+    - {index: 0, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 4, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 5, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 6, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-7}
+timeline:
+  - tick: 1
+    note: the step serves with seven Instances on version 1 and one on version 2; the partition holds the seven and nothing moves
+  - tick: 2
+    note: held Instance 2's pod is deleted; under RecreateInstanceOnPodRestart the restart pass repairs the Instance, rebuilding it on version 1 because the step holds it there
+    events:
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 3
+    note: the cluster has no room, so the scheduler refuses the rebuilt pod; the attempt records when it started waiting for placement
+    events:
+      - pod.unschedulable[source]: {pod: {index: 2}}
+  - tick: 4
+    note: the placement grace runs out with the pod still unplaced; the escalation ends the repair, which keeps its operation on the Failed row, and the failure, the environment's, counts on no retry record
+    events:
+      - clock.advance: 15m1s
+  - tick: 5
+    note: room comes back, the pod is placed and its containers come up; the kept repair resumes and writes the serving gate on the pod
+    events:
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.containersReady[source]: {pod: {index: 2}}
+  - tick: 6
+    note: the pod reports Ready and enters rotation, so the repair completes and the Instance returns to Ready on version 1
+    events:
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 7
+    note: a further pass moves nothing; the step still holds the Instance on version 1
+  - tick: 8
+    note: the step releases its hold, so the roll takes Instance 0 first, one Instance at a time, and the recovered Instance 2 waits its turn like any other
+    events:
+      - spec.partition: {to: 0, canary: true}

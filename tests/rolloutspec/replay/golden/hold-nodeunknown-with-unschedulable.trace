@@ -1,0 +1,20 @@
+tick=1 note the Create pass materializes the leader and its worker
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 2 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the leader's kubelet stops reporting and the scheduler cannot place the worker, in one observation; the silent node is the fact the row reports
+tick=2 apply pod.phaseTerminal[Unknown] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 apply pod.unschedulable[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=2 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 waiting=NodeUnknown placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-0-leader-0 on node <unbound> is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=2 row=0 write no-op precondition=no-change
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=2 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 waiting=NodeUnknown placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-0-leader-0 on node <unbound> is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=3 note both facts still stand and the row keeps the one it reported
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s

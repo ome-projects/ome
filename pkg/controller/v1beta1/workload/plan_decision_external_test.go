@@ -354,6 +354,8 @@ func TestPlan_Migrate_SelectsOldestManualRecord(t *testing.T) {
 // is not parked is the head, driven in the same pass. A source pod
 // still inside its own grace, or not Terminating at all, keeps the head
 // as any in-flight record does.
+//
+// Cells: instance/Migrate/CreateSurge/spec.migrateRequest/before
 func TestPlan_Migrate_ParkedDrainYieldsTheHead(t *testing.T) {
 	now := time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)
 	surgeIdx := int32(1)
@@ -842,6 +844,8 @@ func TestPlan_Update_IdleRollReportsNoHold(t *testing.T) {
 // stage reads idle and a recorded hold clears. A block the ladder holds
 // for the revision is the ladder's hold either way. Under SurgeThenDrain
 // maxUnavailable 0 and RecreatePod maxUnavailable 1.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before, instance/Ready/gate.deny[RetryBlock]/before
 func TestPlan_Update_CrashedSetBackInRotationLeavesTheRollIdle(t *testing.T) {
 	now := time.Date(2026, 7, 24, 12, 0, 0, 0, time.UTC)
 	target := updateTarget()
@@ -1993,6 +1997,7 @@ func TestPlan_Demote_UnbackedReadyInstances(t *testing.T) {
 	})
 }
 
+// Cells: instance/Update/Drain/spec.pauseTrue/before, instance/Create/CreatePods/spec.pauseTrue/before, instance/Ready/spec.pauseTrue/before, instance/Ready/spec.unpause/before
 func TestPlan_Paused_AdvancesInFlightAttemptsOnly(t *testing.T) {
 	build := func(t *testing.T) (types.ReconcileInput, types.ComponentPlan) {
 		in := minimalInput(t)
@@ -2076,6 +2081,8 @@ func TestPlan_Paused_AdvancesInFlightAttemptsOnly(t *testing.T) {
 }
 
 // The planner lists fresh starts for the executor to check against the pause.
+//
+// Cells: instance/Ready/spec.pauseTrue/before
 func TestPlan_Paused_ListsAFreshStartForThePauseGate(t *testing.T) {
 	in := minimalInput(t)
 	forbidMutations(t, &in)
@@ -2124,6 +2131,8 @@ func TestPlan_Paused_ListsAFreshStartForThePauseGate(t *testing.T) {
 // may advance a Failed row, but the operation it carries is an Update
 // half-done, and a pause parks new work rather than leaving a roll
 // wedged until the unpause.
+//
+// Cells: instance/Failed/spec.pauseTrue/before
 func TestPlan_Paused_ReDrivesAFailedUpdateContinuation(t *testing.T) {
 	in := minimalInput(t)
 	forbidMutations(t, &in)
@@ -2150,6 +2159,8 @@ func TestPlan_Paused_ReDrivesAFailedUpdateContinuation(t *testing.T) {
 // deepens the hold onto the restart pass and nothing else, so a Failed
 // row whose preserved operation is an Update is still selected as a
 // continuation under it, exactly as under the default pause.
+//
+// Cells: instance/Failed/Drain/spec.pauseFreeze/before
 func TestPlan_PauseFreeze_ReDrivesAFailedUpdateContinuation(t *testing.T) {
 	in := minimalInput(t)
 	forbidMutations(t, &in)
@@ -2178,6 +2189,8 @@ func TestPlan_PauseFreeze_ReDrivesAFailedUpdateContinuation(t *testing.T) {
 // repair already under way is still driven, so the pods it deleted are
 // recreated instead of staying missing for the length of the hold. A
 // standard pause keeps starting repairs.
+//
+// Cells: instance/Restart/Drain/spec.pauseFreeze/before, instance/Restart/Drain/spec.pauseTrue/before, instance/Ready/spec.pauseFreeze/before
 func TestPlan_PauseFreeze_AdvancesOpenRepairOnly(t *testing.T) {
 	build := func(t *testing.T) (types.ReconcileInput, types.ComponentPlan) {
 		in := minimalInput(t)
@@ -2236,6 +2249,8 @@ func TestPlan_PauseFreeze_AdvancesOpenRepairOnly(t *testing.T) {
 // mid-flight are both still selected as continuations — never as fresh
 // starts — and clearing the pause adds the fresh start back without
 // disturbing either of them.
+//
+// Cells: instance/Update/Drain/spec.pauseFreeze/before, instance/Update/InPlace/spec.pauseFreeze/before, instance/Update/Drain/spec.unpause/before
 func TestPlan_PauseFreeze_AdvancesTheOpenRollOnly(t *testing.T) {
 	build := func(t *testing.T) (types.ReconcileInput, types.ComponentPlan) {
 		t.Helper()
@@ -2317,6 +2332,8 @@ func TestPlan_PauseFreeze_AdvancesTheOpenRollOnly(t *testing.T) {
 // pause nor a freeze withholds it. It is selected as a continuation, and
 // clearing the pause adds back the fresh start it was withholding without
 // disturbing the drain.
+//
+// Cells: instance/Update/SurgeDrain/spec.pauseFreeze/before, instance/Update/SurgeDrain/spec.unpause/before
 func TestPlan_PauseFreeze_AdvancesTheOpenDrain(t *testing.T) {
 	build := func(t *testing.T) (types.ReconcileInput, types.ComponentPlan) {
 		t.Helper()
@@ -2410,6 +2427,8 @@ func offTargetRepairPlan(gang bool, strategy types.UpdateStrategyType) types.Com
 // pod or a lost gang member — because the roll replaces the pod set at
 // the target and a repair would rebuild a revision the Component does not want. The
 // same evidence on a row that still runs the target opens the repair.
+//
+// Cells: instance/Ready/spec.revision/boundary@T-ready-crashloop-restart, instance/Ready/spec.revision/boundary@T-ready-restart, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate, instance/Ready/pod.deleted[source]/boundary@T-ready-recreate, instance/Ready/pod.waiting[CrashLoopBackOff]/before, instance/Ready/pod.deleted[source]/boundary@T-ready-restart
 func TestPlan_Restart_YieldsARowOffTheTargetToTheUpdatePass(t *testing.T) {
 	target := updateTarget()
 	cases := []struct {
@@ -2489,6 +2508,8 @@ func TestPlan_Restart_YieldsARowOffTheTargetToTheUpdatePass(t *testing.T) {
 // already in flight is driven to completion even though the target has
 // moved on; the roll starts once the repair ends. Only a repair that has
 // not opened yields.
+//
+// Cells: instance/Ready/spec.revision/after@T-ready-crashloop-restart, instance/Ready/spec.revision/after@T-ready-restart, instance/Restart/Drain/spec.revision/before
 func TestPlan_Restart_OpenRepairIsDrivenWhateverTheTarget(t *testing.T) {
 	target := updateTarget()
 	in := minimalInput(t)
@@ -2515,6 +2536,8 @@ func TestPlan_Restart_OpenRepairIsDrivenWhateverTheTarget(t *testing.T) {
 // the Create pass's, which materializes it at the target; one that holds
 // survivors again is still rebuilt by the repair at the revision it
 // records, because no update trigger reads a Pending row.
+//
+// Cells: instance/Pending/spec.revision/before, instance/Pending/spec.unpause/boundary@T-pending-create, instance/Pending/spec.unpause/boundary@T-pending-restart
 func TestPlan_Restart_DemotedRowOffTarget(t *testing.T) {
 	target := updateTarget()
 	build := func(t *testing.T, gang bool) (types.ReconcileInput, types.ComponentPlan) {
@@ -2561,6 +2584,8 @@ func TestPlan_Restart_DemotedRowOffTarget(t *testing.T) {
 
 // A Ready instance qualifies when its pods show that it serves nothing under any strategy.
 // A pod that is still starting keeps the group capacity check.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-inplace, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-surge
 func TestPlan_Update_CoordGateExempt_ReadyRowServingNothing(t *testing.T) {
 	target := updateTarget()
 	notReady := enginePod("llama-70b", "prod", 0)
@@ -2614,6 +2639,8 @@ func TestPlan_Update_CoordGateExempt_ReadyRowServingNothing(t *testing.T) {
 // strategy alike; a continuation keeps its place among the rest. The
 // budget the executor spends in that order restores the dark Instances
 // before it touches a serving one.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-surge, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate
 func TestPlan_Update_DarkInstancesListedFirst(t *testing.T) {
 	target := updateTarget()
 	for _, strategy := range []types.UpdateStrategyType{types.UpdateStrategySurgeThenDrain, types.UpdateStrategyRecreatePod} {
@@ -2669,6 +2696,8 @@ func TestPlan_Update_DarkInstancesListedFirst(t *testing.T) {
 // parked beside a serving leader still serves and keeps its place in plan
 // order. Either gang is already out of the coordination gate's serving
 // count, so both starts skip the gate consult.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate
 func TestPlan_Update_DarkGangIsReadOnItsLeader(t *testing.T) {
 	target := updateTarget()
 	gangPod := func(idx int32, runner string, parked bool) *corev1.Pod {
@@ -2746,6 +2775,8 @@ func TestPlan_Update_DarkGangIsReadOnItsLeader(t *testing.T) {
 // order when the leader still serves, because the per-Component budget
 // still pays for the leader leaving rotation. A gang whose member is
 // merely not yet Ready and a gang fully in rotation keep the consult.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-inplace, instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-surge
 func TestPlan_Update_CoordGateExempt_GangWithParkedMember(t *testing.T) {
 	target := updateTarget()
 	member := func(pod *corev1.Pod, runner string) *corev1.Pod {
@@ -2819,6 +2850,8 @@ func TestPlan_Update_CoordGateExempt_GangWithParkedMember(t *testing.T) {
 // leave it short for the whole hold. A gang whose member is merely
 // booting keeps the consult. A gang whose leader is gone serves nothing
 // and is dark as well.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-recreate, instance/Ready/pod.deleted[source]/boundary@T-ready-inplace, instance/Ready/pod.deleted[source]/boundary@T-ready-surge
 func TestPlan_Update_CoordGateExempt_GangShortOfMember(t *testing.T) {
 	target := updateTarget()
 	member := func(pod *corev1.Pod, runner string) *corev1.Pod {
@@ -2909,6 +2942,8 @@ func TestPlan_Update_CoordGateExempt_GangShortOfMember(t *testing.T) {
 // a surge start on a row with no pod left: the status publication writes
 // such a row Pending and the Create pass rebuilds it with no gate asked,
 // so the surge has no source to keep beside its replacement.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-recreate, instance/Ready/pod.deleted[source]/boundary@T-ready-surge
 func TestPlan_Update_CoordGateExempt_ReadyRowWithNoPodLeft(t *testing.T) {
 	target := updateTarget()
 	terminating := func(pod *corev1.Pod) *corev1.Pod {
@@ -2971,6 +3006,8 @@ func TestPlan_Update_CoordGateExempt_ReadyRowWithNoPodLeft(t *testing.T) {
 // that never served, the start is consulted and charged like any other.
 // A gang reads the same way through its routed leader, and a worker
 // unready past the grace skips the consult as a parked worker does.
+//
+// Cells: instance/Ready/pod.runningNotReady[source]/boundary@T-ready-recreate, instance/Ready/pod.runningNotReady[source]/boundary@T-ready-inplace, instance/Ready/pod.runningNotReady[source]/boundary@T-ready-surge, instance/Ready/pod.containersNotReady[source]/boundary@T-ready-recreate
 func TestPlan_Update_CoordGateExempt_ReadyRowUnreadyPastTheWindow(t *testing.T) {
 	target := updateTarget()
 	member := func(pod *corev1.Pod, runner string) *corev1.Pod {
@@ -3056,6 +3093,8 @@ func TestPlan_Update_CoordGateExempt_ReadyRowUnreadyPastTheWindow(t *testing.T) 
 // Instances keep their index order ahead of every serving peer, a serving
 // fleet keeps plain index order, and a gang is read on its routed leader:
 // a worker out of rotation beside a serving leader keeps the gang's place.
+//
+// Cells: instance/Ready/pod.containersNotReady[source]/before, instance/Ready/pod.runningNotReady[source]/before, instance/Ready/spec.revision/before, instance/Ready/spec.revision/boundary@T-ready-surge, instance/Ready/spec.revision/boundary@T-ready-recreate, instance/Ready/spec.revision/boundary@T-ready-inplace
 func TestPlan_Update_InstancesOutOfRotationListedFirst(t *testing.T) {
 	target := updateTarget()
 	member := func(pod *corev1.Pod, runner string) *corev1.Pod {
@@ -3263,6 +3302,8 @@ func plannedStartOrder(t *testing.T, gangs []startRankGang) ([]int32, map[int32]
 // loop takes the unreachable gang first on the pass the other gang's
 // leader is down as well, and takes a crash loop that serves at this
 // pass before a steady peer.
+//
+// Cells: instance/Failed/spec.revision/before, instance/Ready/spec.revision/before, instance/Ready/pod.waiting[CrashLoopBackOff]/before
 func TestPlan_Update_StartsRankServesNothingThenNotSteadyThenServing(t *testing.T) {
 	p := newStartRankPicture()
 	for _, tc := range []struct {
@@ -3328,6 +3369,8 @@ func TestPlan_Update_StartsRankServesNothingThenNotSteadyThenServing(t *testing.
 // two, from the user's rollingUpdate and from a canary step's pacing
 // alike: an Instance out of rotation among the two held is not listed,
 // and one among the two released is listed ahead of its released peer.
+//
+// Cells: instance/Ready/spec.partition/before, instance/Ready/pod.containersNotReady[source]/before, instance/Ready/spec.revision/before
 func TestPlan_Update_InstanceOutOfRotationKeepsThePartition(t *testing.T) {
 	target := updateTarget()
 	for _, src := range []struct {
@@ -3398,6 +3441,8 @@ func TestPlan_Update_InstanceOutOfRotationKeepsThePartition(t *testing.T) {
 // nothing named against it, under a drain-first and a surge strategy
 // alike. Inside the grace the Instance is listed, and the pass wakes for
 // the grace left rather than for the next tick.
+//
+// Cells: instance/Ready/pod.runningNotReady[source]/after@T-ready-surge, instance/Ready/pod.runningNotReady[source]/after@T-ready-recreate, instance/Ready/pod.runningNotReady[source]/after@T-ready-inplace, instance/Ready/gate.deny[Budget]/before
 func TestPlan_Update_DarkInstanceOnTheTargetHoldsNoSlot(t *testing.T) {
 	target := updateTarget()
 	const grace = time.Minute
@@ -3507,6 +3552,8 @@ func crashLoopingEnginePod(idx int32, lastCrash time.Time) *corev1.Pod {
 // container the kubelet parked is never a dark pod: the Instance is
 // listed among the rolled Instances the roll waits on, so the admission
 // charges the next fresh start against it.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before, instance/Ready/gate.deny[Budget]/before
 func TestPlan_Update_CrashLoopingInstanceOnTheTargetHoldsItsSlot(t *testing.T) {
 	target := updateTarget()
 	const grace = time.Minute
@@ -3570,6 +3617,8 @@ func TestPlan_Update_CrashLoopingInstanceOnTheTargetHoldsItsSlot(t *testing.T) {
 // found it. A diff that changes the image keeps the in-place mechanism,
 // because the kubelet's restart is what the step waits on, and so does a
 // pod still inside its grace.
+//
+// Cells: instance/Ready/pod.runningNotReady[source]/boundary@T-ready-recreate, instance/Ready/spec.revision/boundary@T-ready-inplace
 func TestPlan_Update_InPlaceStartOverADarkPodIsAFallbackRecreate(t *testing.T) {
 	target := updateTarget()
 	const grace = time.Minute
@@ -3787,6 +3836,7 @@ func TestBuildPlanCostGrowsWithTheInstanceCount(t *testing.T) {
 }
 
 // The plan names instances that stopped serving during a failure or repair.
+// Cells: instance/Ready/gate.deny[Budget]/before
 func TestPlan_Update_ListsTheInstancesDownOutsideTheRoll(t *testing.T) {
 	target := updateTarget()
 	in := minimalInput(t)
@@ -3846,6 +3896,8 @@ func TestPlan_Update_ListsTheInstancesDownOutsideTheRoll(t *testing.T) {
 // lost its second attempt before it served: Failed with its update stopped
 // and no pods. The fourth takes no outage slot, so the roll lists no
 // Instance down outside it while the fourth waits for its rebuild.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before
 func TestPlan_Update_StoppedRebuildThatNeverServedHoldsNoSlot(t *testing.T) {
 	target := updateTarget()
 	in := minimalInput(t)
@@ -3898,6 +3950,8 @@ func TestPlan_Update_StoppedRebuildThatNeverServedHoldsNoSlot(t *testing.T) {
 // every serving one; an Instance whose revision is gone ranks with the
 // newest. The ages are the ControllerRevision numbers, read through the
 // plan's client as a pass reads them.
+//
+// Cells: instance/Ready/spec.revision/before, instance/Ready/spec.revision/boundary@T-ready-recreate, instance/Ready/spec.revision/boundary@T-ready-surge, instance/Ready/spec.revision/boundary@T-ready-inplace
 func TestPlan_Update_ASecondPushTakesTheInstanceStillOnTheOldestRevisionFirst(t *testing.T) {
 	const versionOne, versionTwo, versionThree = "svc-engine-rev-1", "svc-engine-rev-2", "svc-engine-rev-3"
 	shapes := []struct {
@@ -4021,6 +4075,8 @@ func TestStartRank_StringNamesEveryRankAndAnUnknownValue(t *testing.T) {
 // down already, so the start skips the consult as a start on a row whose
 // set serves nothing does. Once the pod has held Ready for the window the
 // start keeps the consult, and a surge start keeps it either way.
+//
+// Cells: instance/Ready/spec.revision/boundary@T-ready-recreate, instance/Ready/spec.revision/boundary@T-ready-surge
 func TestPlan_Update_CoordGateExempt_ReadyRowUpOnlyInsideTheWindow(t *testing.T) {
 	target := updateTarget()
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)

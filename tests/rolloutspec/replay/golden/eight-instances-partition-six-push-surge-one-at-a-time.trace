@@ -1,0 +1,104 @@
+tick=1 note all eight Instances serve version 1; nothing rolls
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed; a surge budget of 1 admits Instance 6 to surge a replacement and holds the rest; Instances 0, 1, 2, 3, 4 and 5 are held on version 1 by the partition
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+5s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=6 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=6 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-6-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the replacement of Instance 6 reports ContainersReady but not Ready; the surge waits for Ready
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply pod.containersReady[target] pod=svc-a-engine-6-default-1 now=t+10s
+tick=3 row=6 write no-op precondition=no-change
+tick=3 pod status-patch name=svc-a-engine-6-default-1 serving=absent→True
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the replacement of Instance 6 reports Ready and enters rotation, so the source leaves the serving gate
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply pod.ready[target] pod=svc-a-engine-6-default-1 now=t+15s
+tick=4 apply endpoint.rotationIn[target] pod=svc-a-engine-6-default-1 now=t+15s
+tick=4 row=6 write no-op precondition=no-change
+tick=4 row=6 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=SurgeDrain target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+5s lastProgressAt=t+15s deadline=t+30m5s} precondition=ok
+tick=4 pod status-patch name=svc-a-engine-6-default-0 serving=True→False
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the source of Instance 6 leaves rotation, so the drain has converged and the source is deleted
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-6-default-0 now=t+20s
+tick=5 row=6 write no-op precondition=no-change
+tick=5 row=6 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-6-default-0 grace=default
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the source of Instance 6 is gone, so Instance 6 promotes onto version 2
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-6-default-0 now=t+25s
+tick=6 row=6 write no-op precondition=no-change
+tick=6 row=6 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6f8b1e6c activeOrdinal=1 readySince=t+25s op=nil precondition=ok
+tick=6 event Normal RecreateUpdateCompleted OMENative component=engine instance=6 surge to revision svc-a-engine-6f8b1e6c complete (activeOrdinal=1)
+tick=6 hold cleared
+tick=6 pass result=after:3s
+tick=7 note the budget is free again, so Instance 7 surges a replacement
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=7 row=7 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+30s lastProgressAt=t+30s deadline=t+30m30s} precondition=ok
+tick=7 event Normal RecreateUpdateStarted OMENative component=engine instance=7 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=7 pod create name=svc-a-engine-7-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the replacement of Instance 7 reports ContainersReady but not Ready; the surge waits for Ready
+tick=8 apply clock.advance by=5s now=t+35s
+tick=8 apply pod.containersReady[target] pod=svc-a-engine-7-default-1 now=t+35s
+tick=8 row=7 write no-op precondition=no-change
+tick=8 pod status-patch name=svc-a-engine-7-default-1 serving=absent→True
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the replacement of Instance 7 reports Ready and enters rotation, so the source leaves the serving gate
+tick=9 apply clock.advance by=5s now=t+40s
+tick=9 apply pod.ready[target] pod=svc-a-engine-7-default-1 now=t+40s
+tick=9 apply endpoint.rotationIn[target] pod=svc-a-engine-7-default-1 now=t+40s
+tick=9 row=7 write no-op precondition=no-change
+tick=9 row=7 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=SurgeDrain target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+30s lastProgressAt=t+40s deadline=t+30m30s} precondition=ok
+tick=9 pod status-patch name=svc-a-engine-7-default-0 serving=True→False
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note the source of Instance 7 leaves rotation, so the drain has converged and the source is deleted
+tick=10 apply clock.advance by=5s now=t+45s
+tick=10 apply endpoint.rotationOut[source] pod=svc-a-engine-7-default-0 now=t+45s
+tick=10 row=7 write no-op precondition=no-change
+tick=10 row=7 write no-op precondition=no-change
+tick=10 pod delete name=svc-a-engine-7-default-0 grace=default
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note the source of Instance 7 is gone, so Instance 7 promotes onto version 2
+tick=11 apply clock.advance by=5s now=t+50s
+tick=11 apply pod.deleted[source] pod=svc-a-engine-7-default-0 now=t+50s
+tick=11 row=7 write no-op precondition=no-change
+tick=11 row=7 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6f8b1e6c activeOrdinal=1 readySince=t+50s op=nil precondition=ok
+tick=11 event Normal RecreateUpdateCompleted OMENative component=engine instance=7 surge to revision svc-a-engine-6f8b1e6c complete (activeOrdinal=1)
+tick=11 hold cleared
+tick=11 pass result=requeue
+tick=12 note a quiet pass; Instances 6 and 7 serve version 2, Instances 0, 1, 2, 3, 4 and 5 stay on version 1 under the partition and nothing is held
+tick=12 apply clock.advance by=5s now=t+55s
+tick=12 hold cleared
+tick=12 row=0 write no-op precondition=no-change
+tick=12 row=1 write no-op precondition=no-change
+tick=12 row=2 write no-op precondition=no-change
+tick=12 row=3 write no-op precondition=no-change
+tick=12 row=4 write no-op precondition=no-change
+tick=12 row=5 write no-op precondition=no-change
+tick=12 row=6 write no-op precondition=no-change
+tick=12 row=7 write no-op precondition=no-change
+tick=12 pass result=none

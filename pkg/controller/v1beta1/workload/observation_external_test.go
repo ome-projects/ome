@@ -731,6 +731,8 @@ func TestTakeInlineV1PublicationCountersIgnorePersistedObservationFields(t *test
 // run the target: the surge under way promotes onto the pinned revision
 // first. Publishing it as updated would claim a convergence the Component
 // has not reached and idle a rollout that is still moving.
+//
+// Cells: instance/Update/Surge/spec.revision/before
 func TestTakeInlineV1PublicationUpdatedExcludesRowsPinnedOffTarget(t *testing.T) {
 	surging := &types.InstanceOperation{Type: types.InstanceOperationUpdate, TargetRevision: "rev-b"}
 	settling := &types.InstanceOperation{Type: types.InstanceOperationUpdate, TargetRevision: "rev-a"}
@@ -1320,6 +1322,8 @@ func TestTakeInlineV1PublicationReadsAGangWithoutItsLeaderAsUnserving(t *testing
 // the rebuild replaces the set. A pod whose Ready is merely not folded yet
 // still reads as serving (the sub-case in
 // TestTakeInlineV1PublicationReadsRestartingOverAPodSetNotServing).
+//
+// Cells: instance/Ready/pod.nodeLost[NodeNotReady]/before, instance/Ready/pod.nodeLost[UnreachableTaint]/before
 func TestTakeInlineV1PublicationReadsRestartingWhenTheNodeRevokedReady(t *testing.T) {
 	readySince := metav1.Unix(1700000000, 0)
 	rows := func() []types.InstanceStatus {

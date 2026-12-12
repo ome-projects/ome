@@ -3,12 +3,14 @@ package utils
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/go-logr/logr"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	v1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -18,6 +20,14 @@ import (
 	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/utils/testing/fakeclient"
 )
+
+func TestServicePortErrorWaitingForPort(t *testing.T) {
+	resource := v1.Resource("services")
+	require.True(t, (&ServicePortError{Err: apierrors.NewNotFound(resource, "engine-v2")}).WaitingForPort())
+	require.True(t, (&ServicePortError{Err: errServiceHasNoPort}).WaitingForPort())
+	denied := apierrors.NewForbidden(resource, "engine-v2", errors.New("access denied"))
+	require.False(t, (&ServicePortError{Err: denied}).WaitingForPort())
+}
 
 func TestIsMergedFineTunedWeight(t *testing.T) {
 	tests := []struct {

@@ -1,0 +1,127 @@
+scenario: two-gangs-highest-gangs-leader-runner-exits-once-at-first-start-then-pushed-by-surge-one-at-a-time-under-restart-policy-recreate-instance
+cells:
+  - instance/Create/CreatePods/pod.containerRestart/before
+  - instance/Ready/spec.revision/before
+intentional: >-
+  two gangs of a leader and one worker come up on version 1 under restart
+  policy RecreateInstanceOnPodRestart, which drains and rebuilds an Instance
+  whose runner restarted after it was Ready or whose pod is gone; the leader
+  of gang 1 exits once during its first start, before it was ever Ready, and
+  the kubelet starts it again; once every Instance serves, the operator pushes
+  version 2 and the roll lands it by surge, one replacement at a time; a
+  restart before the pod's first Ready is dated against no ReadySince, so the
+  policy records no rebuild for it; nothing escalates the Instance to Failed
+  or holds it; every Instance ends Ready and serving on version 2, every row
+  Ready with no operation open, no pod left mid-deletion and the live pods
+  never over the ceiling
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: "the Component is created: the engine opens a Create attempt on each of the two gangs and creates their pods; the engine creates the members of gang 0; the engine creates the members of gang 1"
+    events:
+      - clock.advance: 5s
+  - tick: 2
+    note: "every member of the gang 0 reports Ready and its leader enters rotation; the leader of gang 1 comes up and its runner exits once before it is Ready; the kubelet starts it again; the other pods report Ready; gang 0 promotes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+  - tick: 3
+    note: "the restarted runner of the leader of gang 1 reports Ready and the pod enters rotation; gang 1 promotes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 4
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "the operator pushes version 2; the roll takes gang 0 by gang surge"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: v2}}
+  - tick: 6
+    note: "the engine creates the replacement gang at index 2"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "every member of the replacement gang at index 2 reports Ready and its leader enters rotation; the engine takes gang 0 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+  - tick: 8
+    note: "the leader of gang 0 leaves rotation; the engine deletes every member of gang 0"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 9
+    note: "every member of gang 0 is gone; gang 2 promotes; the source row of gang 0 is removed"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 10
+    note: "the roll takes gang 1 by gang surge"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the engine creates the replacement gang at index 0"
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "every member of the replacement gang at index 0 reports Ready and its leader enters rotation; the engine takes gang 1 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, runner: leader}}
+      - pod.ready[target]: {pod: {index: 0, runner: worker}}
+  - tick: 13
+    note: "the leader of gang 1 leaves rotation; the engine deletes every member of gang 1"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 14
+    note: "every member of gang 1 is gone; gang 0 promotes; the source row of gang 1 is removed"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 15
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "every Instance serves version 2; a quiet minute passes and nothing is rebuilt again"
+    events:
+      - clock.advance: 1m
+  - tick: 17
+    note: "a further pass changes nothing: every row Ready with no operation open and no hold"
+    events:
+      - clock.advance: 5s

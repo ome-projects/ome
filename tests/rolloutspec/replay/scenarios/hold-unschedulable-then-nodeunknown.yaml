@@ -1,0 +1,44 @@
+# The same two authorities in the other order. The scheduler cannot place
+# the worker first, so the operation reports Unschedulable; the leader's
+# kubelet then stops reporting, and the name recovery does not take a row
+# another authority is already reporting — it holds the name and withholds
+# the create either way, so the row reports the wait an operator has a
+# grace configured for rather than the one that resolves itself.
+scenario: hold-unschedulable-then-nodeunknown
+intentional: >-
+  the held name records the attempt's placement wait (placementWaitSince)
+  in the hold's own write, so the unschedulable grace of a member rebuilt
+  after the node loss runs from the start of the attempt's wait.
+cells:
+  - instance/Create/CreatePods/pod.unschedulable[source]/before
+  - instance/Create/CreatePods/pod.phaseTerminal[Unknown]/before
+  - instance/Create/CreatePods/pod.scheduled[source]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the Create pass materializes the leader and its worker
+  - tick: 2
+    note: the scheduler cannot place the worker, and it is the first authority on the row
+    events:
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker}}
+  - tick: 3
+    note: the leader's kubelet stops reporting, and the name recovery does not take a row already reporting Unschedulable
+    events:
+      - pod.phaseTerminal[Unknown]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: the worker is placed, so the scheduler releases its own token and the name recovery takes the row in the same pass
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: the leader's name is still held, so the recovery keeps the row and nothing is written again

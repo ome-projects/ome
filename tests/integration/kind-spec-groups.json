@@ -1,0 +1,438 @@
+{
+  "description": "The spec groups of the KIND suites. A group names the spec files one CI job runs in its own KIND cluster: the file <spec>_kind_test.go in the suite's directory. Every spec file of a suite listed here belongs to exactly one group or to the suite's quarantined list, so a new spec file runs in no job until it is added. A suite may carry a quarantined list: spec files that fail for a known reason leave their group for it, written like a group's specs, and a CI job may run them without failing the build. Groups keep related specs together and balance run time.",
+  "suites": [
+    {
+      "name": "coordination",
+      "directory": "tests/integration/singlecluster/controller/omenative_coordination_kind",
+      "note": "Each group gets one cluster of one control-plane node and two workers.",
+      "groups": [
+        {
+          "slug": "foundation-lifecycle",
+          "label": "Foundation and lifecycle",
+          "specs": [
+            "baseline_no_coord",
+            "diagnostic",
+            "lifecycle_basic",
+            "lifecycle",
+            "single_replica",
+            "regression",
+            "watches",
+            "manager_restart_identity",
+            "standalone_replica",
+            "standalone_replica_refs",
+            "referenced_engine",
+            "referenced_roles",
+            "referenced_rollout",
+            "ready_timeout_unconfigured"
+          ]
+        },
+        {
+          "slug": "status-events-services",
+          "label": "Status, events, and services",
+          "specs": [
+            "events",
+            "status",
+            "status_surface",
+            "status_encoding",
+            "producer_services",
+            "producer_traffic",
+            "peer_discovery",
+            "multipod_rank0_service",
+            "concurrent_isvcs",
+            "instance_phase_follows_serving",
+            "runtime_compatibility_advisory",
+            "ready_waits_for_decoder"
+          ]
+        },
+        {
+          "slug": "runtime-retry-recovery",
+          "label": "Runtime, retry, and recovery",
+          "specs": [
+            "bad_image",
+            "crashloop_dark_rolls_first",
+            "crashloop_new_revision_bound",
+            "crashloop_new_revision_gang_bound",
+            "crashloop_off_target_roll",
+            "crashloop_one_down_no_surge",
+            "crashloop_open_repair_retarget",
+            "crashloop_gang_after_ready_says_why",
+            "disposition",
+            "retry_block",
+            "runtime_corrective_recovery",
+            "runtime_owned_runner_shape",
+            "runtime_resolution",
+            "failed_repair_heal",
+            "reset_instances",
+            "release_held_revision"
+          ]
+        },
+        {
+          "slug": "pd-batch-step",
+          "label": "PD batch step and pairing rolls",
+          "note": "The prefill and decode specs are split by measured run time. The long rolls here take about 35 minutes. The specs in pd-topology-isolation take about 30. Neither group nears a 60-minute budget.",
+          "specs": [
+            "pd_recreate_batch_step",
+            "pd_surge_batch_step",
+            "pd_recreate_keep_ratio",
+            "pairing_protocol"
+          ]
+        },
+        {
+          "slug": "pd-topology-isolation",
+          "label": "PD topology and isolation",
+          "specs": [
+            "pd",
+            "pd_isolation",
+            "pd_three_way",
+            "pd_concurrent",
+            "independent",
+            "pairing_second_change_half_done",
+            "pd_peer_revision",
+            "rollback_last_instance_rolling_pd"
+          ]
+        },
+        {
+          "slug": "epd-topology",
+          "label": "EPD topology",
+          "note": "Encoder, prefill and decode: the encoder's peers and its single-role rolls.",
+          "specs": [
+            "epd",
+            "epd_bluegreen"
+          ]
+        },
+        {
+          "slug": "bluegreen-core",
+          "label": "BlueGreen rollouts",
+          "specs": [
+            "bluegreen",
+            "bluegreen_n3",
+            "bluegreen_inplaceonly_happy",
+            "bluegreen_revision_status",
+            "bluegreen_crashloop_repair",
+            "inplace_maxunavailable"
+          ]
+        },
+        {
+          "slug": "canary-rollouts",
+          "label": "Canary rollouts",
+          "specs": [
+            "canary_retarget_rollback",
+            "canary_secondary_only",
+            "rolloutpolicy_run",
+            "canary_per_unit",
+            "policyref_canary_coordination",
+            "rollback_revision_unowned"
+          ]
+        },
+        {
+          "slug": "canary-lifecycle",
+          "label": "Canary lifecycle",
+          "specs": [
+            "canary_lifecycle_promote",
+            "canary_lifecycle_pausefreeze",
+            "canary_lifecycle_podloss",
+            "canary_cutover_last_instance",
+            "projection_freeze",
+            "canary_status_rewrite",
+            "canary_finished_negative_step",
+            "canary_force_ignored",
+            "canary_force_disruptive"
+          ]
+        },
+        {
+          "slug": "ratio-core",
+          "label": "RatioBalanced coordination",
+          "specs": [
+            "ratiobalanced",
+            "ratio_n3",
+            "ratio_pause_resume",
+            "group_one_member"
+          ]
+        },
+        {
+          "slug": "ratio-edges",
+          "label": "RatioBalanced edge states",
+          "specs": [
+            "ratio_anchor_scaledown",
+            "ratio_late_member_anchor",
+            "ratio_resize_mid_roll"
+          ]
+        },
+        {
+          "slug": "ratio-load",
+          "label": "RatioBalanced load",
+          "specs": [
+            "loadtest"
+          ]
+        },
+        {
+          "slug": "sequential-core",
+          "label": "Sequential coordination",
+          "specs": [
+            "sequential",
+            "n3_sequential"
+          ]
+        },
+        {
+          "slug": "sequential-variants",
+          "label": "Sequential rollout variants",
+          "specs": [
+            "sequential_n3_engine_first",
+            "sequential_soak",
+            "sequential_inplace",
+            "sequential_recreatepod",
+            "runtime_partition_sequential"
+          ]
+        },
+        {
+          "slug": "sequential-interleavings",
+          "label": "Sequential rollout interleavings",
+          "specs": [
+            "sequential_pause_mid",
+            "sequential_scale_during"
+          ]
+        },
+        {
+          "slug": "sequential-holds",
+          "label": "Sequential hold and release",
+          "specs": [
+            "sequential_failure_hold",
+            "sequential_later_only_bump"
+          ]
+        },
+        {
+          "slug": "update-core",
+          "label": "Core update strategies",
+          "specs": [
+            "update",
+            "inplace",
+            "inplace_retag",
+            "recreate_pod",
+            "mixed_strategy",
+            "percomponent_surge",
+            "minreadyseconds",
+            "strategy_switch_midsurge",
+            "placement_surge",
+            "placement_floors",
+            "placement_mark_without_policy"
+          ]
+        },
+        {
+          "slug": "percomponent-maxsurge",
+          "label": "Multi-instance maxSurge",
+          "specs": [
+            "percomponent_maxsurge_multiinstance"
+          ]
+        },
+        {
+          "slug": "rolling-updates",
+          "label": "Rolling update strategies",
+          "specs": [
+            "rolling_recreatepod",
+            "rolling_inplace",
+            "rolling_inplaceonly_reject",
+            "rolling_cancel_revert",
+            "crashloop_after_ready_roll_holds"
+          ]
+        },
+        {
+          "slug": "gang-recovery",
+          "label": "Gang recovery and wedge",
+          "specs": [
+            "gang_corrective_rollout",
+            "gang_wedge_nonready",
+            "crashloop_gang_coordination_gate",
+            "gang_unpullable_push",
+            "gang_unpullable_scale_down",
+            "packed_pool_gang_vacated_room",
+            "gang_member_rebuilt_once",
+            "gang_leader_gone_serves_nothing"
+          ]
+        },
+        {
+          "slug": "gang-surge-multipod",
+          "label": "Gang surge and multi-pod",
+          "specs": [
+            "concurrent_gang_surge",
+            "gang_surge_floor",
+            "multipod_inplace",
+            "multipod_recreatepod",
+            "multipod_surge_fallback",
+            "topology_podgroup",
+            "gang_surge_drain_member_lost"
+          ]
+        },
+        {
+          "slug": "migration-relocation",
+          "label": "Migration and relocation",
+          "specs": [
+            "auto_migrate",
+            "auto_migrate_multiinstance",
+            "migrate",
+            "interleave_extra",
+            "packed_pool_bad_push",
+            "migrate_mode_never_pair"
+          ]
+        },
+        {
+          "slug": "migration-lifecycle",
+          "label": "Migration gang lifecycle",
+          "specs": [
+            "migration_gang"
+          ]
+        },
+        {
+          "slug": "pause-cancel-interleavings",
+          "label": "Pause, cancel, and interleavings",
+          "specs": [
+            "pause",
+            "pause_midrollout",
+            "pause_recovery",
+            "inference_replica_pause",
+            "cancel_midrollout",
+            "interleave"
+          ]
+        },
+        {
+          "slug": "scale-transitions",
+          "label": "Scale transitions",
+          "specs": [
+            "bounded_scale_down",
+            "scale_during_rollout",
+            "bluegreen_scale_down_during",
+            "scale_up_beside_open_repair",
+            "scaling_coordinator"
+          ]
+        },
+        {
+          "slug": "scale-transition-boundaries",
+          "label": "Scale transition boundaries",
+          "specs": [
+            "scale_tr_oversized_gang",
+            "scale_tr_orphan_refusal"
+          ]
+        },
+        {
+          "slug": "scale-transition-races",
+          "label": "Scale transition races",
+          "specs": [
+            "scale_tr_update_race",
+            "scale_tr_drain_rebound"
+          ]
+        },
+        {
+          "slug": "deletion-disruption",
+          "label": "Deletion and disruption",
+          "specs": [
+            "cleanup_lifecycle",
+            "force_delete",
+            "pdb_eviction",
+            "teardown",
+            "partial_failure",
+            "force_delete_gang",
+            "gang_member_lost_during_roll",
+            "drain_overdue"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "multicluster",
+      "directory": "tests/integration/multicluster/scaleout_kind",
+      "note": "Each group starts three KIND clusters, so a new group must be worth another set.",
+      "groups": [
+        {
+          "slug": "placement",
+          "label": "Multi-cluster placement",
+          "specs": [
+            "fanout",
+            "lifecycle",
+            "endpoint",
+            "ownership",
+            "reshard",
+            "scale",
+            "trafficmap_gc",
+            "capacity",
+            "backend",
+            "all_plan",
+            "member_recreation",
+            "replica_ratios"
+          ]
+        },
+        {
+          "slug": "quota",
+          "label": "Multi-cluster Kueue quota",
+          "note": "These specs drive real Kueue admission, so they wait on quota changes the placement specs never reach.",
+          "specs": [
+            "admission",
+            "split_quota",
+            "queue_routing",
+            "single_race",
+            "single_move",
+            "single_loss",
+            "single_zero_floor",
+            "all_zero_floor",
+            "all_zero_floor_hold",
+            "gang"
+          ]
+        },
+        {
+          "slug": "scheduling",
+          "label": "Multi-cluster gang physical fit",
+          "specs": [
+            "scheduling"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "scheduler",
+      "directory": "tests/integration/singlecluster/controller/scheduler_failover_kind",
+      "note": "Every spec skips unless OME_TEST_SCHEDULER names the gang scheduler, so these groups run only with it set. Each spec file gets its own cluster of four workers.",
+      "groups": [
+        {
+          "slug": "scheduler-leader-failover",
+          "label": "Scheduler leader failover",
+          "specs": [
+            "leader_failover"
+          ]
+        },
+        {
+          "slug": "scheduler-gang-preemption",
+          "label": "Scheduler gang preemption",
+          "specs": [
+            "gang_preemption"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "irmanaged",
+      "directory": "tests/integration/singlecluster/controller/irmanaged_kind",
+      "groups": [
+        {
+          "slug": "irmanaged",
+          "label": "InferenceReplica-managed workloads",
+          "specs": [
+            "bad_image",
+            "multipod",
+            "reproduction"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "rawdeployment",
+      "directory": "tests/integration/singlecluster/controller/rawdeployment_kind",
+      "groups": [
+        {
+          "slug": "rawdeployment",
+          "label": "RawDeployment",
+          "specs": [
+            "raw"
+          ]
+        }
+      ]
+    }
+  ]
+}

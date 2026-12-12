@@ -1,0 +1,144 @@
+# Three pods on version 1 under RecreatePod with maxUnavailable 1. Version 2
+# is pushed and rolls Instance 0, then Instance 1; version 3 is pushed as
+# Instance 2, still on version 1, is next. The roll takes Instance 2 first,
+# the one Instance still on the oldest revision, and only then Instances 0
+# and 1, which version 2 had already moved, so version 1 leaves the fleet
+# before version 2 is touched. The trace is the engine's own order of
+# drains and creates.
+scenario: recreate-second-push-takes-the-oldest-revision-first
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/before
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all three pods serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the budget of one takes pod 0 out of rotation and holds pods 1 and 2
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: old pod 0 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: old pod 0 is gone and new pod 0 is created on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: new pod 0 is Ready and in rotation; Instance 0 is Ready on version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the budget is free again, so the engine takes old pod 1 out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: old pod 1 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 8
+    note: old pod 1 is gone and new pod 1 is created on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 9
+    note: new pod 1 is Ready and in rotation; Instances 0 and 1 are Ready on version 2 while Instance 2 still serves version 1
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 10
+    note: version 3 is pushed before Instance 2 moved; the roll takes Instance 2 first, the one Instance still on version 1, and the budget holds Instances 0 and 1
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 11
+    note: old pod 2 is out of the routed Service, so the engine deletes it; no pod serves version 1 any more
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 12
+    note: old pod 2 is gone and new pod 2 is created on version 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 13
+    note: new pod 2 is Ready and in rotation; Instance 2 is Ready on version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 14
+    note: the budget is free again, so the engine takes pod 0, on version 2, out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: pod 0 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 16
+    note: pod 0 is gone and a new pod 0 is created on version 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 17
+    note: new pod 0 is Ready and in rotation; Instance 0 is Ready on version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 18
+    note: the budget is free again, so the engine takes pod 1, on version 2, out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: pod 1 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 20
+    note: pod 1 is gone and a new pod 1 is created on version 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 21
+    note: new pod 1 is Ready and in rotation; all three Instances are Ready on version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 22
+    note: a quiet pass; the Component is settled on version 3
+    events:
+      - clock.advance: 5s

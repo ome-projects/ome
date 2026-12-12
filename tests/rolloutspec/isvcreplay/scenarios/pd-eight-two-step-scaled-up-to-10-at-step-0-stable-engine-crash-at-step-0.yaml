@@ -1,0 +1,109 @@
+scenario: pd-eight-two-step-scaled-up-to-10-at-step-0-stable-engine-crash-at-step-0
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/pod.stableGone[some]/before
+  - canary/Serving/Timed/spec.replicas[up]/before
+  - canary/Serving/Timed/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Staging/Final/capacity.reached[secondary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  eight engines and eight decoders under a two-step timed canary (50 then 100
+  percent, a 20-second pause); both sides are pushed; the operator scales the
+  engine from 8 to 10 while step 0 serves; the staged count is recomputed on
+  the new count, the step keeps its weight and the canary completes on the new
+  count; a stable engine pod crashes at every start while step 0 serves, which
+  this lane shows as the Instance leaving Ready on the stable revision; a
+  stable Instance that is down holds no step, and the Instance ends on the
+  canary revision serving once a step releases it; every Instance of both
+  pushed members ends on version 2 serving and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines and eight decoders; the unit reads Stable with no run
+  - tick: 2
+    note: the templates change in one edit to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 4 Instances of the engine, 4 Instances of the decoder on the stable revision and stages the rest at 50 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (4 of the engine, 4 of the decoder on version 2); the split serves at 50 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: a stable engine pod (Instance 3) dies at every start and the kubelet backs it off; the Instance leaves Ready on the stable revision and the stable side reads short; a stable Instance that is down holds no step, so the split keeps the step's weight on the pods left
+    events:
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: false}
+  - tick: 6
+    note: the operator scales the engine from 8 to 10 while the step serves; the pass that sees it recomputes nothing yet
+    events:
+      - clock.advance: 5s
+      - spec.replicas[up]: {component: engine, to: 10}
+  - tick: 7
+    note: "the next pass projects the recomputed engine partition: 5 Instances held on the stable revision, 5 staged; the new Instances are built on the stable side, and 1 canary Instance now below the partition reads the stable side short, while the step keeps its weight"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 8
+    note: the engine's staged Instances are Ready on version 2 at the new count; the step serves as before
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 9
+    note: the pause elapsed; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 10
+    note: the next pass projects step 1's partition, which keeps 1 Instance of the engine, 1 Instance of the decoder on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the last step's capacity stands (9 of the engine, 7 of the decoder on version 2); 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 12
+    note: the done mark is set and partition 0 is projected; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the released Instances rolled; every Instance of each pushed member stands on version 2 while the replicas still name the stable revision as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 14
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 16
+    note: a resync a minute after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

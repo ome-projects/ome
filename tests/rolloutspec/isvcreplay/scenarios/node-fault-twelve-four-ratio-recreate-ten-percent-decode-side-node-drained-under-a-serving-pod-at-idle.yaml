@@ -1,0 +1,44 @@
+scenario: node-fault-twelve-four-ratio-recreate-ten-percent-decode-side-node-drained-under-a-serving-pod-at-idle
+cells:
+  - coordination/Idle/member.oldPodsGone/before
+  - coordination/Idle/member.readyOnTarget/before
+  - coordination/Idle/member.surgePodCreated/before
+intentional: >-
+  a reference shape seen whole: 12 prefill Instances drain-first at
+  maxUnavailable 10%, 4 decode Instances drain-first at maxUnavailable 10%;
+  the prefill and decode sides roll in one rollingUpdate group that keeps
+  their ratio within 20 percent; the node under a serving decode pod is
+  drained and the pod is evicted on the settled service with nothing rolling;
+  nothing is pushed: the lost Instance's pod is rebuilt on its own revision
+  and the service serves version 1 again with no run open; no side falls below
+  its serving minimum beyond the Instance the loss took and no side runs more
+  pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; 12 prefill, 4 decode pods serve version 1; the group reads Idle
+  - tick: 2
+    note: "the node under the version 1 pod of decode Instance 3 is cordoned and drained: the pod is evicted and gone, so the Instance stands with no pod; the replica rebuilds the pod on the Instance's own revision at once; the group reads Idle"
+    events:
+      - clock.advance: 5s
+      - pod.stableGone: {component: decoder, index: 3, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 3
+    note: the rebuilt pod of decode Instance 3 is Ready on its own revision and the Instance serves again; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 4
+    note: a quiet pass on the settled service; the group reads Idle
+    events:
+      - clock.advance: 5s

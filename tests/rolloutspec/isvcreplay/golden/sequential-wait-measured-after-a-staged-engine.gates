@@ -1,0 +1,60 @@
+tick=1 now=t+0s
+tick=1 engine current=f332566b update=f332566b generation=1 observedGeneration=1 parentGeneration=1 ready=True(AllInstancesReady,t+0s) rows=Ready@f332566b:12 partition=2
+tick=1 decoder current=f332566b update=f332566b generation=1 observedGeneration=1 parentGeneration=1 ready=True(AllInstancesReady,t+0s) rows=Ready@f332566b:8 partition=0
+tick=1 group phase=Idle composite=Idle current=nil previous=nil run=none
+tick=1 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 now=t+0s
+tick=2 engine current=f332566b update=46e64ada generation=2 observedGeneration=1 parentGeneration=3 ready=Unknown(RolloutInProgress,t+0s) rows=Ready@f332566b:12 partition=2
+tick=2 decoder current=f332566b update=46e64ada generation=2 observedGeneration=1 parentGeneration=3 ready=Unknown(RolloutInProgress,t+0s) rows=Ready@f332566b:8 partition=0
+tick=2 group phase=Surging composite=engine.Surging current=engine previous=nil run=none
+tick=2 gate engine recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate decoder recreate-start deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=3 now=t+0s
+tick=3 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+0s) rows=Ready@f332566b:12 partition=2
+tick=3 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+0s) rows=Ready@f332566b:8 partition=0
+tick=3 group phase=Surging composite=engine.Surging current=engine previous=nil run=active
+tick=3 gate engine recreate-start allow reason=""
+tick=3 gate decoder recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=4 now=t+0s
+tick=4 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+0s) rows=Ready@f332566b:2,Updating@f332566b:10 partition=2
+tick=4 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+0s) rows=Ready@f332566b:8 partition=0
+tick=4 group phase=Surging composite=engine.Surging current=engine previous=nil run=active
+tick=4 gate engine recreate-start allow reason=""
+tick=4 gate decoder recreate-start deny gate=Sequential reason="Sequential waiting on engine"
+tick=5 now=t+0s
+tick=5 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=True(Staged,t+0s) rows=Ready@46e64ada:10,Ready@f332566b:2 partition=2
+tick=5 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+0s) rows=Ready@f332566b:8 partition=0
+tick=5 group phase=Idle composite=Sequential.AwaitingNextComponent current=decoder previous=engine run=active
+tick=5 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=5 gate decoder recreate-start deny gate=Sequential reason="Sequential.Soak: decoder waiting out the 10m0s soak after engine"
+tick=6 now=t+1m0s
+tick=6 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=True(Staged,t+0s) rows=Ready@46e64ada:10,Ready@f332566b:2 partition=2
+tick=6 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+0s) rows=Ready@f332566b:8 partition=0
+tick=6 group phase=Idle composite=Sequential.AwaitingNextComponent current=decoder previous=engine run=active
+tick=6 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=6 gate decoder recreate-start deny gate=Sequential reason="Sequential.Soak: decoder waiting out the 10m0s soak after engine"
+tick=7 now=t+10m1s
+tick=7 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=True(Staged,t+0s) rows=Ready@46e64ada:10,Ready@f332566b:2 partition=2
+tick=7 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+0s) rows=Ready@f332566b:8 partition=0
+tick=7 group phase=Surging composite=decoder.Surging current=decoder previous=engine run=active
+tick=7 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=7 gate decoder recreate-start allow reason=""
+tick=8 now=t+10m1s
+tick=8 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=True(Staged,t+0s) rows=Ready@46e64ada:10,Ready@f332566b:2 partition=2
+tick=8 decoder current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=Unknown(RolloutInProgress,t+0s) rows=Updating@f332566b:8 partition=0
+tick=8 group phase=Surging composite=decoder.Surging current=decoder previous=engine run=active
+tick=8 gate engine recreate-start deny gate=Sequential reason="Sequential waiting on decoder"
+tick=8 gate decoder recreate-start allow reason=""
+tick=9 now=t+10m1s
+tick=9 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=True(Staged,t+0s) rows=Ready@46e64ada:10,Ready@f332566b:2 partition=2
+tick=9 decoder current=46e64ada update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=True(AllInstancesReady,t+10m1s) rows=Ready@46e64ada:8 partition=0
+tick=9 group phase=Idle composite=Idle current=nil previous=nil run=active
+tick=9 gate engine recreate-start allow reason=""
+tick=9 gate decoder recreate-start allow reason=""
+tick=10 now=t+10m1s
+tick=10 engine current=f332566b update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=True(Staged,t+0s) rows=Ready@46e64ada:10,Ready@f332566b:2 partition=2
+tick=10 decoder current=46e64ada update=46e64ada generation=2 observedGeneration=2 parentGeneration=3 ready=True(AllInstancesReady,t+10m1s) rows=Ready@46e64ada:8 partition=0
+tick=10 group phase=Idle composite=Idle current=nil previous=nil run=active
+tick=10 gate engine recreate-start allow reason=""
+tick=10 gate decoder recreate-start allow reason=""

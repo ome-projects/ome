@@ -1,0 +1,352 @@
+tick=1 note all twelve prefill Instances serve version 1 on their own nodes; nothing rolls
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 row=8 write no-op precondition=no-change
+tick=1 row=9 write no-op precondition=no-change
+tick=1 row=10 write no-op precondition=no-change
+tick=1 row=11 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed; the budget of two takes prefill Instances 0 and 1 out of rotation and holds the other ten
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+5s
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=allow
+tick=2 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=1 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the operator asks prefill Instance 11, which the roll has not reached, off node-11; the move is admitted and builds its replacement at index 12 on version 2, the roll's target, while the two open recreates wait behind the move
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply spec.migrateRequest uuid=uid#13 instance=11 fromNode=node-11 now=t+10s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+10s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+10s
+tick=3 condition type=MigrationPolicyUnconfigured status=False reason=MigrationCapacityConfigured message=Migration capacity policy is configured
+tick=3 migration uuid=uid#13 write phase=Accepted→SurgePending surge=nil→12 message=nil→surge allocated on the roll's target revision svc-a-engine-6f8b1e6c; waiting for surge pods allocatedAt=nil→t+10s
+tick=3 row=11 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#3{type=Migrate step=CreateSurge target=svc-a-engine-6f8b1e6c surgeIndex=12 started=t+10s lastProgressAt=t+10s deadline=t+30m10s} precondition=ok
+tick=3 row=12 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#4{type=Migrate step=CreateSurge target=svc-a-engine-6f8b1e6c surgeIndex=11 started=t+10s lastProgressAt=t+10s deadline=t+30m10s} precondition=ok
+tick=3 event Normal MigrationRequestAccepted OMENative component=engine instance=11 migration accepted (uuid=uid#13, source-node=node-11, surge-index=12)
+tick=3 pod create name=svc-a-engine-12-default-0 revision=6f8b1e6c incarnation=1 ordinal=0
+tick=3 pass result=after:5s
+tick=4 note the replacement binds off node-11, reports Ready and enters rotation, so the move writes its serving gate and waits on its published availability
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply pod.scheduled[target] pod=svc-a-engine-12-default-0 node=node-12 now=t+15s
+tick=4 apply pod.ready[target] pod=svc-a-engine-12-default-0 now=t+15s
+tick=4 apply endpoint.rotationIn[target] pod=svc-a-engine-12-default-0 now=t+15s
+tick=4 row=11 write no-op precondition=no-change
+tick=4 row=12 write no-op precondition=no-change
+tick=4 pod status-patch name=svc-a-engine-12-default-0 serving=absent→True
+tick=4 migration uuid=uid#13 write message=surge allocated on the roll's target revision svc-a-engine-6f8b1e6c; waiting for surge pods→0 of 1 replacement pods Available; waiting for all 1 replacement pods to be Available
+tick=4 pass result=after:5s
+tick=5 note the pass reads the replacement available, so the record advances to SurgeReady and Draining and the old prefill pod 11 leaves the serving gate
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 row=11 write no-op precondition=no-change
+tick=5 row=12 write no-op precondition=no-change
+tick=5 row=11 write no-op precondition=no-change
+tick=5 migration uuid=uid#13 write phase=SurgePending→SurgeReady message=0 of 1 replacement pods Available; waiting for all 1 replacement pods to be Available→surge in rotation and available
+tick=5 pod status-patch name=svc-a-engine-11-default-0 serving=True→False
+tick=5 migration uuid=uid#13 write phase=SurgeReady→Draining message=surge in rotation and available→source draining
+tick=5 pass result=after:5s
+tick=6 note old prefill pod 11 leaves rotation, so the move deletes it
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 apply endpoint.rotationOut[source] pod=svc-a-engine-11-default-0 now=t+25s
+tick=6 row=11 write no-op precondition=no-change
+tick=6 row=11 write no-op precondition=no-change
+tick=6 migration uuid=uid#13 no-op
+tick=6 migration uuid=uid#13 no-op
+tick=6 pod delete name=svc-a-engine-11-default-0 grace=default
+tick=6 pass result=after:5s
+tick=7 note old prefill pod 11 is gone, so the replacement is promoted Ready on version 2 at index 12, row 11 is removed and the record closes Completed
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 apply pod.deleted[source] pod=svc-a-engine-11-default-0 now=t+30s
+tick=7 row=11 write no-op precondition=no-change
+tick=7 row=12 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+30s op=nil precondition=ok
+tick=7 row=11 remove incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#3{type=Migrate step=CreateSurge target=svc-a-engine-6f8b1e6c surgeIndex=12 started=t+10s lastProgressAt=t+10s deadline=t+30m10s} precondition=ok
+tick=7 row=11 write no-op precondition=no-change
+tick=7 migration uuid=uid#13 write phase=Draining→Completed message=source draining→migrated to instance=12 completedAt=nil→t+30s
+tick=7 event Normal MigrationCompleted OMENative migration uuid=uid#13 complete: component=engine instance=11 -> instance=12 (revision=svc-a-engine-6f8b1e6c)
+tick=7 pass result=requeue
+tick=8 note with the move done the roll goes on; old prefill pods 0 and 1 are out of the routed Service, so the engine deletes them
+tick=8 apply clock.advance by=5s now=t+35s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=8 row=1 write no-op precondition=no-change
+tick=8 pod delete name=svc-a-engine-1-default-0 grace=default
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the two old pods are gone and new prefill pods 0 and 1 are created on version 2
+tick=9 apply clock.advance by=5s now=t+40s
+tick=9 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+40s
+tick=9 apply pod.deleted[source] pod=svc-a-engine-1-default-0 now=t+40s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 pod create name=svc-a-engine-0-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=9 row=1 write no-op precondition=no-change
+tick=9 pod create name=svc-a-engine-1-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note new prefill pods 0 and 1 are Ready and in rotation; three Instances are Ready on version 2, the moved one among them
+tick=10 apply clock.advance by=5s now=t+45s
+tick=10 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+45s
+tick=10 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+45s
+tick=10 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+45s
+tick=10 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+45s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=10 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+45s op=nil precondition=ok
+tick=10 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=10 row=1 write no-op precondition=no-change
+tick=10 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=10 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+45s op=nil precondition=ok
+tick=10 event Normal RecreateUpdateCompleted OMENative component=engine instance=1 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=10 hold cleared
+tick=10 pass result=after:3s
+tick=11 note the budget is free again, so the roll takes old prefill pods 2 and 3 out of rotation
+tick=11 apply clock.advance by=5s now=t+50s
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=11 row=2 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#5{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+50s lastProgressAt=t+50s deadline=t+30m50s} precondition=ok
+tick=11 event Normal RecreateUpdateStarted OMENative component=engine instance=2 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=11 pod status-patch name=svc-a-engine-2-default-0 serving=True→False
+tick=11 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=allow
+tick=11 row=3 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#6{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+50s lastProgressAt=t+50s deadline=t+30m50s} precondition=ok
+tick=11 event Normal RecreateUpdateStarted OMENative component=engine instance=3 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=11 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note old prefill pods 2 and 3 are out of the routed Service, so the engine deletes them
+tick=12 apply clock.advance by=5s now=t+55s
+tick=12 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+55s
+tick=12 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+55s
+tick=12 row=2 write no-op precondition=no-change
+tick=12 pod delete name=svc-a-engine-2-default-0 grace=default
+tick=12 row=3 write no-op precondition=no-change
+tick=12 pod delete name=svc-a-engine-3-default-0 grace=default
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note the old pods are gone and new prefill pods 2 and 3 are created on version 2
+tick=13 apply clock.advance by=5s now=t+1m0s
+tick=13 apply pod.deleted[source] pod=svc-a-engine-2-default-0 now=t+1m0s
+tick=13 apply pod.deleted[source] pod=svc-a-engine-3-default-0 now=t+1m0s
+tick=13 row=2 write no-op precondition=no-change
+tick=13 pod create name=svc-a-engine-2-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=13 row=3 write no-op precondition=no-change
+tick=13 pod create name=svc-a-engine-3-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note new prefill pods 2 and 3 are Ready and in rotation
+tick=14 apply clock.advance by=5s now=t+1m5s
+tick=14 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+1m5s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+1m5s
+tick=14 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+1m5s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+1m5s
+tick=14 row=2 write no-op precondition=no-change
+tick=14 pod status-patch name=svc-a-engine-2-default-0 serving=absent→True
+tick=14 row=2 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m5s op=nil precondition=ok
+tick=14 event Normal RecreateUpdateCompleted OMENative component=engine instance=2 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=14 row=3 write no-op precondition=no-change
+tick=14 pod status-patch name=svc-a-engine-3-default-0 serving=absent→True
+tick=14 row=3 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m5s op=nil precondition=ok
+tick=14 event Normal RecreateUpdateCompleted OMENative component=engine instance=3 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=14 hold cleared
+tick=14 pass result=after:3s
+tick=15 note the budget is free again, so the roll takes old prefill pods 4 and 5 out of rotation
+tick=15 apply clock.advance by=5s now=t+1m10s
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=15 row=4 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#7{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m10s lastProgressAt=t+1m10s deadline=t+31m10s} precondition=ok
+tick=15 event Normal RecreateUpdateStarted OMENative component=engine instance=4 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=15 pod status-patch name=svc-a-engine-4-default-0 serving=True→False
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=allow
+tick=15 row=5 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#8{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m10s lastProgressAt=t+1m10s deadline=t+31m10s} precondition=ok
+tick=15 event Normal RecreateUpdateStarted OMENative component=engine instance=5 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=15 pod status-patch name=svc-a-engine-5-default-0 serving=True→False
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 note old prefill pods 4 and 5 are out of the routed Service, so the engine deletes them
+tick=16 apply clock.advance by=5s now=t+1m15s
+tick=16 apply endpoint.rotationOut[source] pod=svc-a-engine-4-default-0 now=t+1m15s
+tick=16 apply endpoint.rotationOut[source] pod=svc-a-engine-5-default-0 now=t+1m15s
+tick=16 row=4 write no-op precondition=no-change
+tick=16 pod delete name=svc-a-engine-4-default-0 grace=default
+tick=16 row=5 write no-op precondition=no-change
+tick=16 pod delete name=svc-a-engine-5-default-0 grace=default
+tick=16 hold cleared
+tick=16 pass result=after:5s
+tick=17 note the old pods are gone and new prefill pods 4 and 5 are created on version 2
+tick=17 apply clock.advance by=5s now=t+1m20s
+tick=17 apply pod.deleted[source] pod=svc-a-engine-4-default-0 now=t+1m20s
+tick=17 apply pod.deleted[source] pod=svc-a-engine-5-default-0 now=t+1m20s
+tick=17 row=4 write no-op precondition=no-change
+tick=17 pod create name=svc-a-engine-4-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=17 row=5 write no-op precondition=no-change
+tick=17 pod create name=svc-a-engine-5-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note new prefill pods 4 and 5 are Ready and in rotation
+tick=18 apply clock.advance by=5s now=t+1m25s
+tick=18 apply pod.ready[source] pod=svc-a-engine-4-default-0 now=t+1m25s
+tick=18 apply endpoint.rotationIn[source] pod=svc-a-engine-4-default-0 now=t+1m25s
+tick=18 apply pod.ready[source] pod=svc-a-engine-5-default-0 now=t+1m25s
+tick=18 apply endpoint.rotationIn[source] pod=svc-a-engine-5-default-0 now=t+1m25s
+tick=18 row=4 write no-op precondition=no-change
+tick=18 pod status-patch name=svc-a-engine-4-default-0 serving=absent→True
+tick=18 row=4 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m25s op=nil precondition=ok
+tick=18 event Normal RecreateUpdateCompleted OMENative component=engine instance=4 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=18 row=5 write no-op precondition=no-change
+tick=18 pod status-patch name=svc-a-engine-5-default-0 serving=absent→True
+tick=18 row=5 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m25s op=nil precondition=ok
+tick=18 event Normal RecreateUpdateCompleted OMENative component=engine instance=5 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=18 hold cleared
+tick=18 pass result=after:3s
+tick=19 note the budget is free again, so the roll takes old prefill pods 6 and 7 out of rotation
+tick=19 apply clock.advance by=5s now=t+1m30s
+tick=19 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=19 row=6 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#9{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m30s lastProgressAt=t+1m30s deadline=t+31m30s} precondition=ok
+tick=19 event Normal RecreateUpdateStarted OMENative component=engine instance=6 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=19 pod status-patch name=svc-a-engine-6-default-0 serving=True→False
+tick=19 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=allow
+tick=19 row=7 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#10{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m30s lastProgressAt=t+1m30s deadline=t+31m30s} precondition=ok
+tick=19 event Normal RecreateUpdateStarted OMENative component=engine instance=7 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=19 pod status-patch name=svc-a-engine-7-default-0 serving=True→False
+tick=19 hold cleared
+tick=19 pass result=after:5s
+tick=20 note old prefill pods 6 and 7 are out of the routed Service, so the engine deletes them
+tick=20 apply clock.advance by=5s now=t+1m35s
+tick=20 apply endpoint.rotationOut[source] pod=svc-a-engine-6-default-0 now=t+1m35s
+tick=20 apply endpoint.rotationOut[source] pod=svc-a-engine-7-default-0 now=t+1m35s
+tick=20 row=6 write no-op precondition=no-change
+tick=20 pod delete name=svc-a-engine-6-default-0 grace=default
+tick=20 row=7 write no-op precondition=no-change
+tick=20 pod delete name=svc-a-engine-7-default-0 grace=default
+tick=20 hold cleared
+tick=20 pass result=after:5s
+tick=21 note the old pods are gone and new prefill pods 6 and 7 are created on version 2
+tick=21 apply clock.advance by=5s now=t+1m40s
+tick=21 apply pod.deleted[source] pod=svc-a-engine-6-default-0 now=t+1m40s
+tick=21 apply pod.deleted[source] pod=svc-a-engine-7-default-0 now=t+1m40s
+tick=21 row=6 write no-op precondition=no-change
+tick=21 pod create name=svc-a-engine-6-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=21 row=7 write no-op precondition=no-change
+tick=21 pod create name=svc-a-engine-7-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=21 hold cleared
+tick=21 pass result=after:5s
+tick=22 note new prefill pods 6 and 7 are Ready and in rotation
+tick=22 apply clock.advance by=5s now=t+1m45s
+tick=22 apply pod.ready[source] pod=svc-a-engine-6-default-0 now=t+1m45s
+tick=22 apply endpoint.rotationIn[source] pod=svc-a-engine-6-default-0 now=t+1m45s
+tick=22 apply pod.ready[source] pod=svc-a-engine-7-default-0 now=t+1m45s
+tick=22 apply endpoint.rotationIn[source] pod=svc-a-engine-7-default-0 now=t+1m45s
+tick=22 row=6 write no-op precondition=no-change
+tick=22 pod status-patch name=svc-a-engine-6-default-0 serving=absent→True
+tick=22 row=6 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m45s op=nil precondition=ok
+tick=22 event Normal RecreateUpdateCompleted OMENative component=engine instance=6 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=22 row=7 write no-op precondition=no-change
+tick=22 pod status-patch name=svc-a-engine-7-default-0 serving=absent→True
+tick=22 row=7 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m45s op=nil precondition=ok
+tick=22 event Normal RecreateUpdateCompleted OMENative component=engine instance=7 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=22 hold cleared
+tick=22 pass result=after:3s
+tick=23 note the budget is free again, so the roll takes old prefill pods 8 and 9 out of rotation
+tick=23 apply clock.advance by=5s now=t+1m50s
+tick=23 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=23 row=8 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#11{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m50s lastProgressAt=t+1m50s deadline=t+31m50s} precondition=ok
+tick=23 event Normal RecreateUpdateStarted OMENative component=engine instance=8 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=23 pod status-patch name=svc-a-engine-8-default-0 serving=True→False
+tick=23 gate consult strategy=RecreatePod surge=0 unavail=1 verdict=allow
+tick=23 row=9 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#12{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+1m50s lastProgressAt=t+1m50s deadline=t+31m50s} precondition=ok
+tick=23 event Normal RecreateUpdateStarted OMENative component=engine instance=9 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=23 pod status-patch name=svc-a-engine-9-default-0 serving=True→False
+tick=23 hold cleared
+tick=23 pass result=after:5s
+tick=24 note old prefill pods 8 and 9 are out of the routed Service, so the engine deletes them
+tick=24 apply clock.advance by=5s now=t+1m55s
+tick=24 apply endpoint.rotationOut[source] pod=svc-a-engine-8-default-0 now=t+1m55s
+tick=24 apply endpoint.rotationOut[source] pod=svc-a-engine-9-default-0 now=t+1m55s
+tick=24 row=8 write no-op precondition=no-change
+tick=24 pod delete name=svc-a-engine-8-default-0 grace=default
+tick=24 row=9 write no-op precondition=no-change
+tick=24 pod delete name=svc-a-engine-9-default-0 grace=default
+tick=24 hold cleared
+tick=24 pass result=after:5s
+tick=25 note the old pods are gone and new prefill pods 8 and 9 are created on version 2
+tick=25 apply clock.advance by=5s now=t+2m0s
+tick=25 apply pod.deleted[source] pod=svc-a-engine-8-default-0 now=t+2m0s
+tick=25 apply pod.deleted[source] pod=svc-a-engine-9-default-0 now=t+2m0s
+tick=25 row=8 write no-op precondition=no-change
+tick=25 pod create name=svc-a-engine-8-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=25 row=9 write no-op precondition=no-change
+tick=25 pod create name=svc-a-engine-9-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=25 hold cleared
+tick=25 pass result=after:5s
+tick=26 note new prefill pods 8 and 9 are Ready and in rotation
+tick=26 apply clock.advance by=5s now=t+2m5s
+tick=26 apply pod.ready[source] pod=svc-a-engine-8-default-0 now=t+2m5s
+tick=26 apply endpoint.rotationIn[source] pod=svc-a-engine-8-default-0 now=t+2m5s
+tick=26 apply pod.ready[source] pod=svc-a-engine-9-default-0 now=t+2m5s
+tick=26 apply endpoint.rotationIn[source] pod=svc-a-engine-9-default-0 now=t+2m5s
+tick=26 row=8 write no-op precondition=no-change
+tick=26 pod status-patch name=svc-a-engine-8-default-0 serving=absent→True
+tick=26 row=8 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+2m5s op=nil precondition=ok
+tick=26 event Normal RecreateUpdateCompleted OMENative component=engine instance=8 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=26 row=9 write no-op precondition=no-change
+tick=26 pod status-patch name=svc-a-engine-9-default-0 serving=absent→True
+tick=26 row=9 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+2m5s op=nil precondition=ok
+tick=26 event Normal RecreateUpdateCompleted OMENative component=engine instance=9 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=26 hold cleared
+tick=26 pass result=after:3s
+tick=27 note the budget is free again; only old prefill pod 10 is left on version 1, since the moved Instance already runs version 2 at index 12, so the roll takes it out of rotation
+tick=27 apply clock.advance by=5s now=t+2m10s
+tick=27 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=27 row=10 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#13{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+2m10s lastProgressAt=t+2m10s deadline=t+32m10s} precondition=ok
+tick=27 event Normal RecreateUpdateStarted OMENative component=engine instance=10 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=27 pod status-patch name=svc-a-engine-10-default-0 serving=True→False
+tick=27 hold cleared
+tick=27 pass result=after:5s
+tick=28 note old prefill pod 10 is out of the routed Service, so the engine deletes it
+tick=28 apply clock.advance by=5s now=t+2m15s
+tick=28 apply endpoint.rotationOut[source] pod=svc-a-engine-10-default-0 now=t+2m15s
+tick=28 row=10 write no-op precondition=no-change
+tick=28 pod delete name=svc-a-engine-10-default-0 grace=default
+tick=28 hold cleared
+tick=28 pass result=after:5s
+tick=29 note the old pod is gone and new prefill pod 10 is created on version 2
+tick=29 apply clock.advance by=5s now=t+2m20s
+tick=29 apply pod.deleted[source] pod=svc-a-engine-10-default-0 now=t+2m20s
+tick=29 row=10 write no-op precondition=no-change
+tick=29 pod create name=svc-a-engine-10-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=29 hold cleared
+tick=29 pass result=after:5s
+tick=30 note new prefill pod 10 is Ready and in rotation; all twelve Instances are Ready on version 2 and the moved Instance was built once
+tick=30 apply clock.advance by=5s now=t+2m25s
+tick=30 apply pod.ready[source] pod=svc-a-engine-10-default-0 now=t+2m25s
+tick=30 apply endpoint.rotationIn[source] pod=svc-a-engine-10-default-0 now=t+2m25s
+tick=30 row=10 write no-op precondition=no-change
+tick=30 pod status-patch name=svc-a-engine-10-default-0 serving=absent→True
+tick=30 row=10 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+2m25s op=nil precondition=ok
+tick=30 event Normal RecreateUpdateCompleted OMENative component=engine instance=10 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=30 hold cleared
+tick=30 pass result=requeue
+tick=31 note a quiet pass; the prefill side is settled on version 2 and index 12 was never rebuilt
+tick=31 apply clock.advance by=5s now=t+2m30s
+tick=31 hold cleared
+tick=31 row=0 write no-op precondition=no-change
+tick=31 row=1 write no-op precondition=no-change
+tick=31 row=2 write no-op precondition=no-change
+tick=31 row=3 write no-op precondition=no-change
+tick=31 row=4 write no-op precondition=no-change
+tick=31 row=5 write no-op precondition=no-change
+tick=31 row=6 write no-op precondition=no-change
+tick=31 row=7 write no-op precondition=no-change
+tick=31 row=8 write no-op precondition=no-change
+tick=31 row=9 write no-op precondition=no-change
+tick=31 row=10 write no-op precondition=no-change
+tick=31 row=12 write no-op precondition=no-change
+tick=31 pass result=none

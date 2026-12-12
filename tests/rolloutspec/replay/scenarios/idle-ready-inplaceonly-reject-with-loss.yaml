@@ -1,0 +1,44 @@
+# An environment edit under InPlaceOnly is refused as the Instance's pod is
+# deleted, in one observation. The refusal leaves the row Ready with no
+# operation and the loss is yielded to the refused roll on that pass; with
+# no pod left to back the row, the status publication writes it Pending at
+# the end of the pass, and the Create pass rebuilds the Instance at the
+# target on the next pass, as it rebuilds any Instance with no pod left.
+# The refusal keeps a running pod from being recreated, not a lost one
+# from being rebuilt.
+scenario: idle-ready-inplaceonly-reject-with-loss
+arrows:
+  - T-ready-inplaceonly-reject
+  - T-pending-create
+cells:
+  - instance/Ready/pod.deleted[source]/boundary@T-ready-inplaceonly-reject
+intentional: >-
+  a push the strategy refuses withholds nothing from a lost pod: the loss
+  is yielded to the refused roll on the pass it lands, the row the refusal
+  leaves Ready with no pod is written Pending by the status publication,
+  and the Create pass rebuilds the Instance at the target
+initial:
+  spec:
+    replicas: 1
+    strategy: InPlaceOnly
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    env: {LOG_LEVEL: info}
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+timeline:
+  - tick: 1
+    note: the Ready row is steady on its one serving pod
+  - tick: 2
+    note: the edit rewrites the environment, which the in-place-only update refuses, as the pod is deleted
+    events:
+      - spec.revision: {env: {LOG_LEVEL: debug}}
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the row reads Pending, so the refused roll is not asked again and the Create pass rebuilds the Instance at the target, the one revision a rebuild with no pod left renders

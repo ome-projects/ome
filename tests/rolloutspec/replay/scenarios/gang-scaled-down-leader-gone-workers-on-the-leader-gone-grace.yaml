@@ -1,0 +1,87 @@
+scenario: gang-scaled-down-leader-gone-workers-on-the-leader-gone-grace
+cells:
+  - instance/Ready/spec.replicasDown/before
+  - instance/Delete/Drain/pod.deleted[source]/before
+intentional: >-
+  two gangs of a leader and 3 workers whose pods have a termination grace of
+  480 s are scaled to one with lifecycle.leaderGoneGracePeriod at 30 s;
+  the engine deletes the four pods of the gang that goes with no grace of its
+  own, that gang's leader pod is gone 5 s later, and on that pass the engine
+  sends each of its three workers one more delete with a grace of 30 s; the
+  engine sends no further delete and removes the gang's row once the last
+  worker is gone, 36 s after the delete and not 481 s; the gang that stays
+  keeps serving and none of its pods is deleted
+initial:
+  spec:
+    replicas: 2
+    workers: 3
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "25%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    terminationGracePeriodSeconds: 480
+    leaderGoneGracePeriod: 30s
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-w0}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-0-w1}
+    - {index: 0, runner: worker, ordinal: 2, ready: true, serving: true, node: node-0-w2}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-w0}
+    - {index: 1, runner: worker, ordinal: 1, ready: true, serving: true, node: node-1-w1}
+    - {index: 1, runner: worker, ordinal: 2, ready: true, serving: true, node: node-1-w2}
+timeline:
+  - tick: 1
+    note: two gangs of a leader and three workers serve version 1; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: the operator scales the Component from 2 to 1
+    events:
+      - clock.advance: 5s
+      - spec.replicasDown: {to: 1}
+  - tick: 3
+    note: the engine takes gang 1 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the leader of gang 1 leaves rotation; the engine deletes the four pods of gang 1 and names no grace, so each pod keeps its own 480 s
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 5
+    note: the leader of gang 1 stops 5 s after the delete and its pod is gone; the three workers stay Terminating, and the engine sends each of them one more delete with a grace of 30 s and says so in one event
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: ten seconds later the three workers are still there; each shows the 30 s already, so the engine sends no further delete; gang 1 keeps its row
+    events:
+      - clock.advance: 10s
+  - tick: 7
+    note: the workers' kubelets send SIGKILL 30 s after the shorter grace reached them; with the last worker gone the engine removes the row of gang 1
+    events:
+      - clock.advance: 21s
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+  - tick: 8
+    note: a pass that writes nothing; one gang serves version 1 and nothing is held
+    events:
+      - clock.advance: 5s

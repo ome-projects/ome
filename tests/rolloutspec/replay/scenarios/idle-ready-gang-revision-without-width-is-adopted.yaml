@@ -1,0 +1,41 @@
+# A Ready gang runs a revision minted before the width entered the payload.
+# Once the width is part of the revision, the hashed target has no revision
+# yet, the width-free one records the same templates and the gang runs the
+# desired width, so it stays the target and nothing rolls. A width edit is
+# a width the gang does not run: the width-bearing revision is minted and
+# the roll takes the gang to it.
+scenario: idle-ready-gang-revision-without-width-is-adopted
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+cells:
+  - instance/Ready/spec.gangWidth[grow]/before
+initial:
+  revisionsWithoutWidth: true
+  spec:
+    replicas: 1
+    workers: 2
+    topologyKey: topology.example.com/fabric-domain
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-1}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-2}
+timeline:
+  - tick: 1
+    note: the gang runs a revision minted without a width; no revision exists under the hashed name, the width-free one records the same templates and the gang runs the desired width, so it stays the target and nothing rolls
+  - tick: 2
+    note: a further pass finds the gang steady on the adopted revision
+  - tick: 3
+    note: the gang is widened to three workers, a width it does not run, so the width-bearing revision is minted and the roll claims a replacement gang of the new width
+    events:
+      - spec.gangWidth[grow]: {to: 3}
+  - tick: 4
+    note: the replacement's four members are created at the new revision while the source keeps serving

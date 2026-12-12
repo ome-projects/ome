@@ -1,0 +1,103 @@
+scenario: two-engine-gangs-recreate-to-surge-at-first-new-pod-held-by-a-runner-that-exits-after-ready-then-fixed-annotation-push
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  Two gangs each have one leader and one worker. Version 2 sets the leader to
+  exit after 20 seconds. After gang 0 becomes Ready, the operator switches to
+  SurgeThenDrain. Its leader reports a crash loop. Version 3 clears the
+  setting and both gangs roll onto it.
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1, autoSync: true}
+    containerName: ome-container
+    components:
+      engine: {replicas: 2, workers: 1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 1, maxUnavailable: 1}}, instanceReadyTimeout: 90s}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 2 engine gangs serve version 1 and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Version 2 is pushed on the engine."
+    events:
+      - clock.advance: 5s
+      - spec.revisionWithAnnotations: {component: engine, env: [{name: TEST_EXIT_AFTER, value: "20"}], annotations: {engine: {perm.test/rev: v2}}}
+  - tick: 3
+    note: "A quiet pass: the replica carries the pushed template now."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Gang 0 leaves service and is deleted ahead of its rebuild on version 2. A gang cannot be patched in place, so the engine deletes its pods and builds them again."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "The rebuilt gang 0 reports Ready and serves version 2: the push's first pod is up."
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 6
+    note: "The operator switches the engine's update strategy from RecreatePod to SurgeThenDrain at the first new pod. The pass carries the strategy to the engine's replica and to no other."
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {component: engine, strategy: SurgeThenDrain}
+  - tick: 7
+    note: "The leader of gang 0 exits after Ready and crash-loops, so gang 0 serves nothing. Gang 1 starts a replacement gang of version 2 that never serves; the Instance walk records it and this lane does not stage it."
+    events:
+      - clock.advance: 15s
+      - pod.canaryRestarted: {component: engine, index: 0, waiting: CrashLoopBackOff, reason: Error, ready: false}
+  - tick: 8
+    note: "The roll waits on the broken revision: gang 0 serves nothing and version 2 goes no further."
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "The fix, version 3, is pushed on the engine under the edit."
+    events:
+      - clock.advance: 5s
+      - spec.revisionWithAnnotations: {component: engine, image: null, env: [], annotations: {engine: {perm.test/rev: v3}}}
+  - tick: 10
+    note: "A quiet pass: the replica carries the fix now."
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "Gang 0 claims a version 3 replacement gang beside its broken pods."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 2}
+  - tick: 12
+    note: "The version 3 replacement gang reports Ready and serves."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 13
+    note: "The broken pods of gang 0 are gone, so gang 0 promotes on version 3."
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 14
+    note: "The budget is free again, so gang 1 claims a version 3 replacement gang."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1, replacement: 0}
+  - tick: 15
+    note: "The version 3 replacement gang reports Ready and serves."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 16
+    note: "The source pods of gang 1 are gone, so gang 1 promotes on version 3."
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 17
+    note: "The engine's replica promotes version 3. Nothing of version 2 is left and nothing is held."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 18
+    note: "A quiet pass: both gangs serve version 3 and nothing is held."
+    events:
+      - clock.advance: 5s

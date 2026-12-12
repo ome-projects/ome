@@ -1,0 +1,124 @@
+# Three gangs each need a leader and one worker to serve. The group allows
+# one gang down. When the new version arrives, gang 2 loses its worker.
+# Its rebuild can start at once. Gangs 0 and 1 keep serving until the
+# group counts gang 2 back in service, then update one at a time.
+scenario: ready-gang-short-of-member-rebuilt-beside-an-open-recreate-with-no-gate-asked
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/pod.deleted[source]/boundary@T-ready-recreate
+  - instance/Ready/gate.deny[Budget]/before
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 3
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "2"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "1"
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, ready: true, serving: true}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, ready: true, serving: true}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 2, runner: worker, ready: true, serving: true}
+timeline:
+  - tick: 1
+    note: All three gangs serve version 1.
+  - tick: 2
+    note: Gang 2 loses its worker as version 2 arrives. Only gang 2 begins rebuilding.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: Gang 2 leaves rotation and OME deletes its leader.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 4
+    note: The old leader is gone. OME creates a leader and a worker on version 2.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+  - tick: 5
+    note: Gang 2 serves version 2.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+  - tick: 6
+    note: The group waits for the replica to report gang 2 serving.
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: Gang 0 starts rebuilding.
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: Gang 0 leaves rotation. OME deletes its leader and worker.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 9
+    note: The old pods are gone. OME creates both pods on version 2.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 10
+    note: Gang 0 serves version 2.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: The group waits for the replica to report gang 0 serving.
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: Gang 1 starts rebuilding.
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: Gang 1 leaves rotation. OME deletes its leader and worker.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 14
+    note: The old pods are gone. OME creates both pods on version 2.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 15
+    note: Gang 1 serves version 2.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 16
+    note: All three gangs serve version 2.
+    events:
+      - clock.advance: 5s

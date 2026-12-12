@@ -1,0 +1,134 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/failed-row-serving"
+    means: "Failed records a spent attempt, not the pods still serving; no pass drives a Failed row on from those pods' reports"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+classes:
+  - class: "I1/below-floor[Create/CreatePods]"
+    means: "Instances created for the first time, or rebuilt from nothing after a loss, serve nothing until their pods come up"
+    scenarios:
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-none-the-rebuild-refused-by-the-quota-to-the-end
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-none-the-rebuild-refused-by-the-quota-until-it-is-raised
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-none-the-rebuilt-pod-unplaceable-past-the-placement-grace
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-none-the-rebuilt-pod-unplaceable-until-the-taint-is-removed
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-none-the-rebuild-refused-by-the-quota-to-the-end
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-none-the-rebuild-refused-by-the-quota-until-it-is-raised
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-none-the-rebuilt-leader-unplaceable-past-the-placement-grace
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-none-the-rebuilt-leader-unplaceable-until-the-taint-is-removed
+  - class: "I1/below-floor[Failed]"
+    means: "an Instance whose promoted pod crashed on a held revision stays Failed until the retry schedule or the operator moves it"
+    scenarios:
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-none-the-rebuilt-pod-unplaceable-past-the-placement-grace
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-recreate-instance-the-rebuilt-pod-unplaceable-past-the-placement-grace
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-none-the-rebuilt-leader-unplaceable-past-the-placement-grace
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-recreate-instance-the-rebuilt-gang-unplaceable-past-the-placement-grace
+  - class: "I1/below-floor[Restart/Drain]"
+    means: "a restart drains a pod that had already crashed out of rotation or could not start again, and the shortfall predates the drain; or under RecreateInstanceOnPodRestart the restart rebuilds an Instance whose restarted runner serves again, and that rebuild itself takes the serving pod out of rotation; or the restart rebuilds an Instance that lost a pod to a deletion from outside the engine, and what is left of a gang, its leader included, leaves rotation with the drain; when the deleted pod is the gang's leader, the gang already serves nothing before the drain; or a restart rebuilds an Instance whose pod the force-delete policy freed on a lost node, which on a gang also takes the members that are left, a serving leader among them, out of rotation until the rebuilt gang serves; or a restart rebuilds a gang that a stopped pass left partly created, and that gang served nothing before the drain"
+    scenarios:
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-recreate-instance-the-rebuild-refused-by-the-quota-to-the-end
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-recreate-instance-the-rebuild-refused-by-the-quota-until-it-is-raised
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-recreate-instance-the-rebuilt-pod-unplaceable-past-the-placement-grace
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-recreate-instance-the-rebuilt-pod-unplaceable-until-the-taint-is-removed
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-recreate-instance-the-gang-rebuild-refused-by-the-quota-to-the-end
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-recreate-instance-the-gang-rebuild-refused-by-the-quota-until-it-is-raised
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-recreate-instance-the-rebuilt-gang-unplaceable-past-the-placement-grace
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-recreate-instance-the-rebuilt-gang-unplaceable-until-the-taint-is-removed
+  - class: "I4/failed-row-serving[no-operation]"
+    means: "an attempt written Failed with its operation cleared while the source pod keeps serving: a drain patch refused, a replacement that never served, a move request recorded, a surge ended past its drain step with its source returned to rotation"
+    scenarios:
+      - four-instances-runtime-edit-surge-one-at-a-time-the-replacement-unplaceable-past-the-placement-grace
+      - four-instances-surge-one-at-a-time-under-restart-policy-none-the-replacement-unplaceable-past-the-placement-grace
+      - four-instances-surge-one-at-a-time-under-restart-policy-recreate-instance-the-replacement-unplaceable-past-the-placement-grace
+      - four-instances-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-is-unplaceable-past-the-placement-grace
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-none-the-rebuilt-leader-unplaceable-past-the-placement-grace
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    means: "the create pass made or replaced the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-none-the-rebuild-refused-by-the-quota-until-it-is-raised
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-none-the-rebuilt-pod-unplaceable-past-the-placement-grace
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-none-the-rebuilt-pod-unplaceable-until-the-taint-is-removed
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-none-the-rebuild-refused-by-the-quota-until-it-is-raised
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-none-the-rebuilt-leader-unplaceable-past-the-placement-grace
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-none-the-rebuilt-leader-unplaceable-until-the-taint-is-removed
+  - class: "I4/podcount-differs[Restart/Drain]"
+    means: "the restart deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-recreate-instance-the-rebuild-refused-by-the-quota-until-it-is-raised
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-recreate-instance-the-rebuilt-pod-unplaceable-past-the-placement-grace
+      - four-instances-settled-pod-lost-at-rest-under-restart-policy-recreate-instance-the-rebuilt-pod-unplaceable-until-the-taint-is-removed
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-recreate-instance-the-gang-rebuild-refused-by-the-quota-until-it-is-raised
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-recreate-instance-the-rebuilt-gang-unplaceable-past-the-placement-grace
+      - two-gangs-settled-leader-lost-at-rest-under-restart-policy-recreate-instance-the-rebuilt-gang-unplaceable-until-the-taint-is-removed
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-recreate-one-at-a-time-set-back-while-the-rebuild-is-refused-by-the-quota-until-it-is-raised
+      - four-instances-recreate-one-at-a-time-set-back-while-the-rebuilt-pod-is-unplaceable-past-the-placement-grace
+      - four-instances-recreate-one-at-a-time-set-back-while-the-rebuilt-pod-is-unplaceable-until-the-taint-is-removed
+      - four-instances-recreate-one-at-a-time-under-restart-policy-none-the-rebuilt-pod-refused-by-the-quota-until-it-is-raised
+      - four-instances-recreate-one-at-a-time-under-restart-policy-none-the-rebuilt-pod-unplaceable-past-the-placement-grace
+      - four-instances-recreate-one-at-a-time-under-restart-policy-none-the-rebuilt-pod-unplaceable-until-the-taint-is-removed
+      - four-instances-recreate-one-at-a-time-under-restart-policy-recreate-instance-the-rebuilt-pod-refused-by-the-quota-until-it-is-raised
+      - four-instances-recreate-one-at-a-time-under-restart-policy-recreate-instance-the-rebuilt-pod-unplaceable-past-the-placement-grace
+      - four-instances-recreate-one-at-a-time-under-restart-policy-recreate-instance-the-rebuilt-pod-unplaceable-until-the-taint-is-removed
+      - four-instances-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-is-refused-by-the-quota-until-it-is-raised
+      - four-instances-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-is-unplaceable-past-the-placement-grace
+      - four-instances-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-is-unplaceable-until-the-taint-is-removed
+      - two-gangs-recreate-one-at-a-time-set-back-while-the-gang-rebuild-is-refused-by-the-quota-until-it-is-raised
+      - two-gangs-recreate-one-at-a-time-set-back-while-the-rebuilt-gang-is-unplaceable-past-the-placement-grace
+      - two-gangs-recreate-one-at-a-time-set-back-while-the-rebuilt-gang-is-unplaceable-until-the-taint-is-removed
+      - two-gangs-recreate-one-at-a-time-under-restart-policy-none-the-rebuilt-gang-refused-by-the-quota-until-it-is-raised
+      - two-gangs-recreate-one-at-a-time-under-restart-policy-none-the-rebuilt-gang-unplaceable-past-the-placement-grace
+      - two-gangs-recreate-one-at-a-time-under-restart-policy-none-the-rebuilt-gang-unplaceable-until-the-taint-is-removed
+      - two-gangs-recreate-one-at-a-time-under-restart-policy-recreate-instance-the-rebuilt-gang-refused-by-the-quota-until-it-is-raised
+      - two-gangs-recreate-one-at-a-time-under-restart-policy-recreate-instance-the-rebuilt-gang-unplaceable-past-the-placement-grace
+      - two-gangs-recreate-one-at-a-time-under-restart-policy-recreate-instance-the-rebuilt-gang-unplaceable-until-the-taint-is-removed
+      - two-gangs-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-gang-is-refused-by-the-quota-until-it-is-raised
+      - two-gangs-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-gang-is-unplaceable-past-the-placement-grace
+      - two-gangs-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-gang-is-unplaceable-until-the-taint-is-removed
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - two-gangs-runtime-edit-surge-one-at-a-time-the-replacement-gang-refused-by-the-quota-until-it-is-raised
+      - two-gangs-runtime-edit-surge-one-at-a-time-the-replacement-gang-unplaceable-past-the-placement-grace
+      - two-gangs-runtime-edit-surge-one-at-a-time-the-replacement-gang-unplaceable-until-the-taint-is-removed
+      - two-gangs-surge-one-at-a-time-under-restart-policy-none-the-replacement-gang-refused-by-the-quota-until-it-is-raised
+      - two-gangs-surge-one-at-a-time-under-restart-policy-none-the-replacement-gang-unplaceable-past-the-placement-grace
+      - two-gangs-surge-one-at-a-time-under-restart-policy-none-the-replacement-gang-unplaceable-until-the-taint-is-removed
+      - two-gangs-surge-one-at-a-time-under-restart-policy-recreate-instance-the-replacement-gang-refused-by-the-quota-until-it-is-raised
+      - two-gangs-surge-one-at-a-time-under-restart-policy-recreate-instance-the-replacement-gang-unplaceable-past-the-placement-grace
+      - two-gangs-surge-one-at-a-time-under-restart-policy-recreate-instance-the-replacement-gang-unplaceable-until-the-taint-is-removed
+      - two-gangs-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-gang-is-refused-by-the-quota-until-it-is-raised
+      - two-gangs-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-gang-is-unplaceable-past-the-placement-grace
+      - two-gangs-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-gang-is-unplaceable-until-the-taint-is-removed
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-runtime-edit-surge-one-at-a-time-the-replacement-refused-by-the-quota-until-it-is-raised
+      - four-instances-runtime-edit-surge-one-at-a-time-the-replacement-unplaceable-past-the-placement-grace
+      - four-instances-runtime-edit-surge-one-at-a-time-the-replacement-unplaceable-until-the-taint-is-removed
+      - four-instances-surge-one-at-a-time-under-restart-policy-none-the-replacement-refused-by-the-quota-until-it-is-raised
+      - four-instances-surge-one-at-a-time-under-restart-policy-none-the-replacement-unplaceable-past-the-placement-grace
+      - four-instances-surge-one-at-a-time-under-restart-policy-none-the-replacement-unplaceable-until-the-taint-is-removed
+      - four-instances-surge-one-at-a-time-under-restart-policy-recreate-instance-the-replacement-refused-by-the-quota-until-it-is-raised
+      - four-instances-surge-one-at-a-time-under-restart-policy-recreate-instance-the-replacement-unplaceable-past-the-placement-grace
+      - four-instances-surge-one-at-a-time-under-restart-policy-recreate-instance-the-replacement-unplaceable-until-the-taint-is-removed
+      - four-instances-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-is-refused-by-the-quota-until-it-is-raised
+      - four-instances-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-is-unplaceable-past-the-placement-grace
+      - four-instances-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-is-unplaceable-until-the-taint-is-removed

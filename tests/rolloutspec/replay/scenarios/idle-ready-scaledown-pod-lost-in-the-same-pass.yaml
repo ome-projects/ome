@@ -1,0 +1,44 @@
+scenario: idle-ready-scaledown-pod-lost-in-the-same-pass
+arrows:
+  - T-ready-scaledown
+  - T-delete-done
+cells:
+  - instance/Ready/pod.deleted[source]/boundary@T-ready-scaledown
+  - instance/Ready/spec.replicasDown/boundary@T-ready-scaledown
+intentional: >-
+  Four single-pod Instances serve. The operator lowers the count to three
+  just as the pod of Instance 0 disappears. The other three keep their pods.
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: all four Instances serve
+  - tick: 2
+    note: the operator lowers the count to three as the first Instance's pod is deleted by hand
+    events:
+      - spec.replicasDown: {to: 3}
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 3
+    note: The three remaining Instances keep serving on their original pods.
+  - tick: 4
+    note: The scale-down is complete. OME leaves all three pods in service.

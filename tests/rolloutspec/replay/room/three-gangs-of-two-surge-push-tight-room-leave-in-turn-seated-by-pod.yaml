@@ -1,0 +1,6 @@
+scenario: three-gangs-of-two-surge-push-tight-room-leave-in-turn-seated-by-pod
+room:
+  # Every node's spare CPU is filled, so the cluster holds exactly 8 pods: 4
+  # gangs of 2. No other workload takes or frees room during the walk. The
+  # default scheduler places pods one by one.
+  places: 8

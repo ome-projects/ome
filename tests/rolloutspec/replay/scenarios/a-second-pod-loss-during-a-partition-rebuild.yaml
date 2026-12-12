@@ -1,0 +1,32 @@
+scenario: a-second-pod-loss-during-a-partition-rebuild
+arrows:
+  - T-failedparked-held-create
+cells:
+  - instance/Failed/Parked/pod.deleted[source]/after@T-failedparked-held-create
+initial:
+  spec:
+    replicas: 1
+    partition: 1
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v2
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+  currentRevision: registry.example.com/runtime:v1
+  rows:
+    - {index: 0, incarnation: 2, phase: Failed, runningRevision: registry.example.com/runtime:v1, targetRevision: current, operation: {type: Update, step: Parked, strategy: RecreatePod, waiting: RetryBlock}}
+  retryBlocks:
+    - {revision: current, state: Backoff, attemptsStarted: 1, nextRetryAt: 1h30m, reason: DeadlineExceeded}
+  pods:
+    - {index: 0, incarnation: 2, node: node-0}
+timeline:
+  - tick: 1
+    note: The only pod disappears while the partition keeps this instance on version 1. OME starts a create operation on version 1.
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 2
+    note: The replacement also disappears. The same operation creates its pod again.
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}

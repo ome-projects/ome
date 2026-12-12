@@ -1,0 +1,103 @@
+# A gang surge hands over and the new gang's worker is deleted from outside
+# three times. Each loss counts once on the new version's retry ladder and
+# the next pass rebuilds the worker beside the standing leader with the
+# retry counted; the third loss reaches the ladder's limit of three
+# attempts, so the new version is held: the surviving leader leaves
+# rotation and is deleted, the replacement index is released, the source
+# gang returns to rotation, and the Instance is left Failed with the hold
+# recorded, rebuilding nothing until a corrected revision or a reset.
+scenario: gang-surgedrain-lost-member-keeps-dying-held
+arrows:
+  - T-empty-gang-surge-target
+  - T-surgedrain-gang-replacement-lost
+  - T-failedgangsurgedrain-rearm
+  - T-failedgangsurgedrain-held
+  - T-gangtarget-cleanup-failed
+  - T-gangcleanup-done
+intentional: >-
+  a new gang that keeps losing a member after the hand-over is rebuilt
+  after each loss and still stops at the ladder's limit, with the Instance
+  Failed and the hold recorded
+cells:
+  - instance/Update/GangSurgeTarget/timer.retryAt/before
+  - instance/Update/SurgeDrain/pod.deleted[target]/before
+  - instance/Failed/GangSurgeDrain/pod.deleted[target]/before
+  - instance/Failed/GangSurgeDrain/timer.retryAt/before
+  - instance/Update/GangSurgeTarget/pod.deleted[target]/before
+  - instance/Failed/GangSurgeDrain/ctrl.resync/boundary@T-failedgangsurgedrain-held
+  - instance/Failed/GangSurgeDrain/pod.deleted[target]/after@T-failedgangsurgedrain-held
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is announced before its first member, and both members are created
+  - tick: 5
+    note: both replacement members report Ready and the leader enters rotation, so the source advances to the drain and leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: the replacement's worker is deleted from outside after the hand-over; the loss closes the attempt, so the source is stamped Failed with its surge kept and the pinned revision's ladder counts the first attempt
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+  - tick: 7
+    note: the next pass rebuilds the lost worker at the pinned revision beside the standing leader and the source re-arms under a fresh deadline with the retry counted; the ladder's backoff instant passes on the same pass
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 8
+    note: the rebuilt worker reports Ready, so the replacement is whole again and the continuation marks it serving
+    events:
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+  - tick: 9
+    note: the rebuilt worker is deleted from outside as well; the second loss closes the re-armed attempt and the ladder counts the second attempt
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+  - tick: 10
+    note: the next pass rebuilds the worker again beside the standing leader and the source re-arms once more; the ladder's longer backoff instant passes on the same pass
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 11
+    note: the rebuilt worker reports Ready, so the replacement is whole again
+    events:
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+  - tick: 12
+    note: the worker is deleted from outside a third time; the ladder is at its limit, so the third loss holds the pinned revision - the attempt closes, the marker is claimed for cleanup and the surviving leader leaves rotation
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+  - tick: 13
+    note: the unrouted leader is deleted a pass behind its withdrawal
+  - tick: 14
+    note: the leader is gone, so the replacement index is released and the source is left Failed with no attempt on the revision it ran, the hold recorded on it
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: leader}}
+  - tick: 15
+    note: a tick with nothing changed rebuilds nothing; the held revision admits no attempt, the source serves on the revision it ran and the Instance stays Failed
+  - tick: 16
+    note: the ladder's clock passes with the revision still held, so nothing is rebuilt
+    events:
+      - clock.advance: 5m

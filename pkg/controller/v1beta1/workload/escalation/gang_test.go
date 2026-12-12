@@ -72,6 +72,8 @@ func pendingGangPods() map[int32][]*corev1.Pod {
 // held by an object being collected is the one gang wait, and it
 // resolves itself — so it records the token and the PodGroup's message
 // and never escalates, however long it lasts.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[Terminating]/before
 func TestEscalation_GangTerminatingParksWithoutEscalating(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingGang(now.Add(30 * time.Minute)))
@@ -100,6 +102,8 @@ func TestEscalation_GangTerminatingParksWithoutEscalating(t *testing.T) {
 // TestEscalation_GangHoldIsEdgeTriggered: a gang waiting on a name for
 // hours re-derives the same token, message and moment every pass, so
 // only the first pass writes.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[Terminating]/before
 func TestEscalation_GangHoldIsEdgeTriggered(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingGang(now.Add(30 * time.Minute)))
@@ -131,6 +135,8 @@ func TestEscalation_GangHoldIsEdgeTriggered(t *testing.T) {
 // TestEscalation_GangHoldClearedOnceCollected: with the old object gone
 // the ensure pass announces the gang again, so the token is released by
 // the authority that took it and the deadline clock restarts.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[Deleted]/before
 func TestEscalation_GangHoldClearedOnceCollected(t *testing.T) {
 	now := time.Now()
 	insts := creatingGang(now.Add(30 * time.Minute))
@@ -156,6 +162,8 @@ func TestEscalation_GangHoldClearedOnceCollected(t *testing.T) {
 // Eligibility is judged on the fresh row, so the gang token lands
 // immediately — refusing on the pass-start copy would leave the row
 // unheld and restart a whole InstanceReadyTimeout window next pass.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[Terminating]/before
 func TestEscalation_GangHoldTakesOverFromClearedPodToken(t *testing.T) {
 	now := time.Now()
 	insts := creatingGang(now.Add(30 * time.Minute))
@@ -188,6 +196,8 @@ func TestEscalation_GangHoldTakesOverFromClearedPodToken(t *testing.T) {
 // TestEscalation_GangOwnershipConflictFailsOnlyItsRow: a deterministic
 // name held by another controller is terminal for the Instance that
 // wanted it and invisible to every other Instance in the same pass.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[OwnershipConflict]/before
 func TestEscalation_GangOwnershipConflictFailsOnlyItsRow(t *testing.T) {
 	now := time.Now()
 	insts := append(creatingGang(now.Add(30*time.Minute)), types.InstanceStatus{
@@ -233,6 +243,8 @@ func TestEscalation_GangOwnershipConflictFailsOnlyItsRow(t *testing.T) {
 // TestEscalation_GangHoldKeepsOffTeardowns: DeleteBatch owns a teardown's
 // progress and may pace it for longer than any wait, and a gang on its
 // way out has nothing left to announce.
+//
+// Cells: instance/Delete/Drain/gang.podGroup[Terminating]/before
 func TestEscalation_GangHoldKeepsOffTeardowns(t *testing.T) {
 	now := time.Now()
 	insts := []types.InstanceStatus{{
@@ -266,6 +278,8 @@ func TestEscalation_GangHoldKeepsOffTeardowns(t *testing.T) {
 // Instance is held on the pod-level scheduler token with the
 // coscheduling explanation preserved — nothing has to read it off the
 // PodGroup, whose status cannot express it.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_GangUnschedulableArrivesOnMemberPods(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingGang(now.Add(30 * time.Minute)))
@@ -301,6 +315,8 @@ func TestEscalation_GangUnschedulableArrivesOnMemberPods(t *testing.T) {
 // TestReconcileGatedDeadlines_ParksGangTerminatingSurgeSource: the same
 // SurgeIndex hop for the gang's own wait — a surge whose PodGroup name
 // is still occupied must not burn the source's clock.
+//
+// Cells: instance/Update/GangSurgeTarget/gang.podGroup[Terminating]/before
 func TestReconcileGatedDeadlines_ParksGangTerminatingSurgeSource(t *testing.T) {
 	now := time.Now()
 	surge := int32(1)
@@ -340,6 +356,8 @@ func TestReconcileGatedDeadlines_ParksGangTerminatingSurgeSource(t *testing.T) {
 // the row takes no token, keeps its phase, and announces nothing. Ending
 // the attempt here would fail it again on every rebuild, because the
 // replacement is created under the same deterministic name.
+//
+// Cells: instance/Create/CreatePods/gang.podGroup[PhaseFailed]/before
 func TestEscalation_GangFailedNeitherHoldsNorEnds(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingGang(now.Add(30 * time.Minute)))
@@ -379,6 +397,8 @@ func TestEscalation_GangFailedNeitherHoldsNorEnds(t *testing.T) {
 // driving them. A Migrating row pinned by its phase alone, with no
 // operation on it, is the record's as well and has nothing a Failed
 // stamp could keep: the verdict writes nothing to it.
+//
+// Cells: instance/Delete/Drain/gang.podGroup[OwnershipConflict]/before, instance/Migrate/CreateSurge/gang.podGroup[OwnershipConflict]/before
 func TestEscalation_GangTerminalKeepsOffRowsOwnedElsewhere(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -431,6 +451,8 @@ func TestEscalation_GangTerminalKeepsOffRowsOwnedElsewhere(t *testing.T) {
 // the SURGE index. Its own group going into collection says nothing
 // about that attempt, so the source is untouched and only the surge row
 // carries a wait.
+//
+// Cells: instance/Update/GangSurgeTarget/gang.podGroup[Terminating]/before
 func TestEscalation_GangReadingSkipsSurgeSource(t *testing.T) {
 	now := time.Now()
 	surge := int32(1)
@@ -481,6 +503,8 @@ func TestEscalation_GangReadingSkipsSurgeSource(t *testing.T) {
 // marks run in decides — and it favours the wait that can end: the
 // collection resolves itself with nobody acting, while only the pod hold
 // carries an operator-configured grace.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestEscalation_PodHoldWinsOverGangHold(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(creatingGang(now.Add(30 * time.Minute)))
@@ -525,6 +549,8 @@ func TestEscalation_PodHoldWinsOverGangHold(t *testing.T) {
 // no phase change, no warning and no RetryBlock — whichever one it is.
 // Withholding the members and resetting the group are the PodGroup
 // pass's business; the row is not where they show up.
+//
+// Cells: instance/Failed/gang.podGroup[Terminating]/before, instance/Failed/gang.podGroup[OwnershipConflict]/before, instance/Failed/gang.podGroup[PhaseFailed]/before
 func TestEscalation_GangReadingsOnAFailedRowAreInert(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -587,6 +613,8 @@ func restartingGang(deadline time.Time) []types.InstanceStatus {
 // controller ends the repair, the scheduler's Failed phase resets the
 // group without touching the row, and an absent object releases the
 // token the row was carrying.
+//
+// Cells: instance/Restart/Drain/gang.podGroup[Terminating]/before, instance/Restart/Drain/gang.podGroup[OwnershipConflict]/before, instance/Restart/Drain/gang.podGroup[PhaseFailed]/before, instance/Restart/Drain/gang.podGroup[Deleted]/before
 func TestEscalation_GangReadingsOnARepairRow(t *testing.T) {
 	now := time.Now()
 
@@ -674,6 +702,8 @@ func TestEscalation_GangReadingsOnARepairRow(t *testing.T) {
 // withheld members live. On the row itself the reading has nothing to
 // act on: an op-less row holds no clock to park and no attempt to end,
 // whether it has no status yet, is parked at Pending, or is converged.
+//
+// Cells: instance/Empty/gang.podGroup[PhaseFailed]/before, instance/Pending/gang.podGroup[PhaseFailed]/before, instance/Ready/gang.podGroup[PhaseFailed]/before
 func TestEscalation_GangFailedReadingOnAnOpLessRowIsInert(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -722,6 +752,8 @@ func TestEscalation_GangFailedReadingOnAnOpLessRowIsInert(t *testing.T) {
 // would end a row the record still owns. Withholding the members while
 // the name is unusable, and resetting a failed group, are the PodGroup
 // pass's business rather than the row's.
+//
+// Cells: instance/Migrate/CreateSurge/gang.podGroup[PhaseFailed]/before, instance/Migrate/SurgeTarget/gang.podGroup[Terminating]/before, instance/Migrate/SurgeTarget/gang.podGroup[OwnershipConflict]/before, instance/Migrate/SurgeTarget/gang.podGroup[PhaseFailed]/before
 func TestEscalation_GangReadingsOnAMigrationPair(t *testing.T) {
 	now := time.Now()
 	plan := types.ComponentPlan{Instances: []types.InstancePlan{
@@ -826,6 +858,8 @@ const (
 // the governing operation lives, and the source's Failed-with-operation
 // is what routes the dispatcher into the abandon path that tears the
 // replacement gang down.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.waiting[ImagePullBackOff]/before, instance/Update/GangSurgeTarget/pod.waiting[ErrImagePull]/before, instance/Update/GangSurgeTarget/pod.waiting[InvalidImageName]/before, instance/Update/GangSurgeTarget/pod.waiting[CreateContainerConfigError]/before, instance/Update/GangSurgeTarget/pod.waiting[CreateContainerError]/before, instance/Update/GangSurgeTarget/pod.waiting[CrashLoopBackOff]/before, instance/Update/GangSurgeTarget/pod.waiting[RunContainerError]/before
 func TestEscalation_WedgedGangReplacementFailsBothHalvesOfThePair(t *testing.T) {
 	for _, reason := range []string{
 		"ImagePullBackOff", "ErrImagePull", "InvalidImageName",
@@ -879,6 +913,8 @@ func TestEscalation_WedgedGangReplacementFailsBothHalvesOfThePair(t *testing.T) 
 // name — a recoverable reading, not a verdict on the attempt. The
 // marker's own row therefore takes no phase change, no waiting token and
 // no RetryBlock from it, and the deadline keeps running.
+//
+// Cells: instance/Update/GangSurgeTarget/gang.podGroup[PhaseFailed]/before
 func TestEscalation_GangFailedReadingLeavesTheSurgeMarkerUntouched(t *testing.T) {
 	now := time.Now()
 	insts := gangSurgePair(now, 1, types.UpdateStepGangSurgeTarget)
@@ -921,6 +957,8 @@ func TestEscalation_GangFailedReadingLeavesTheSurgeMarkerUntouched(t *testing.T)
 // no verdict. The name it still occupies means no replacement is
 // created either, and the source's pass never lists the marker's pods,
 // so the wait is bounded only by the operation deadline.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.stuckTerminating/before, instance/Update/GangSurgeTargetCleanup/pod.stuckTerminating/before
 func TestEscalation_TerminatingMarkerPodEndsNothing(t *testing.T) {
 	for _, step := range []string{
 		types.UpdateStepGangSurgeTarget,
@@ -993,6 +1031,8 @@ func rollInFlight(idx int32, step string, incarnation int64, deadline time.Time)
 // the clock, a name held by another controller ends the roll with the
 // operation preserved and no revision blamed, and the scheduler's Failed
 // phase is the PodGroup pass's business and leaves the row untouched.
+//
+// Cells: instance/Update/Drain/gang.podGroup[Terminating]/before, instance/Update/Drain/gang.podGroup[OwnershipConflict]/before, instance/Update/Drain/gang.podGroup[PhaseFailed]/before
 func TestEscalation_GangReadingsOnARecreateRow(t *testing.T) {
 	now := time.Now()
 	recreatingGang := func() []types.InstanceStatus {
@@ -1093,6 +1133,8 @@ func surgeSourceRow(now time.Time, step string, markerIndex int32) []types.Insta
 //
 // Re-ensuring the name and withholding the members it would place there
 // is the top-level PodGroup pass's business, not this row's.
+//
+// Cells: instance/Update/Surge/gang.podGroup[Terminating]/before, instance/Update/Surge/gang.podGroup[OwnershipConflict]/before, instance/Update/Surge/gang.podGroup[PhaseFailed]/before, instance/Update/SurgeDrain/gang.podGroup[Terminating]/before, instance/Update/SurgeDrain/gang.podGroup[OwnershipConflict]/before, instance/Update/SurgeDrain/gang.podGroup[PhaseFailed]/before
 func TestEscalation_GangReadingsOnASurgeSource(t *testing.T) {
 	now := time.Now()
 	plan := types.ComponentPlan{Instances: []types.InstancePlan{
@@ -1141,6 +1183,8 @@ func TestEscalation_GangReadingsOnASurgeSource(t *testing.T) {
 // A parked attempt is no attempt for a gang verdict to end: a name held by
 // another controller leaves the row as its pods gave it, with no stamp and
 // no warning, in either phase.
+//
+// Cells: instance/Update/Parked/gang.podGroup[OwnershipConflict]/before
 func TestEscalation_GangVerdictLeavesAParkedAttempt(t *testing.T) {
 	for _, phase := range []types.InstancePhase{types.InstancePhaseUpdating, types.InstancePhaseFailed} {
 		t.Run(string(phase), func(t *testing.T) {

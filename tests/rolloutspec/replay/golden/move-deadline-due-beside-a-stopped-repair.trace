@@ -1,0 +1,122 @@
+tick=1 note cold start materializes the three Instances on the starting revision
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=1 event Normal InstanceCreated OMENative component=engine instance=1 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-1-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=1 event Normal InstanceCreated OMENative component=engine instance=2 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-2-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note every pod is bound, becomes Ready and enters rotation
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-1-default-0 node=node-1 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-2-default-0 node=node-2 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-2-default-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=nil precondition=ok
+tick=2 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=nil precondition=ok
+tick=2 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=2 event Normal InstanceReady OMENative component=engine instance=1 is Ready (1 pod(s) serving)
+tick=2 event Normal InstanceReady OMENative component=engine instance=2 is Ready (1 pod(s) serving)
+tick=2 pass result=none
+tick=3 note a minute later the first Instance's runner restarts and leaves rotation; the operator has shortened the ready timeout to five minutes, so the restart policy opens a repair with that deadline and takes the crashed pod out
+tick=3 apply clock.advance by=1m0s now=t+1m0s
+tick=3 apply spec.policyTuning[instanceReadyTimeout] instanceReadyTimeout=5m generation=1 now=t+1m0s
+tick=3 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+1m0s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+1m0s
+tick=3 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#4{type=Restart step=Drain reason=pod svc-a-engine-0-default-0 container ome-container restarted after Ready: Error (exit 1) started=t+1m0s lastProgressAt=t+1m0s deadline=t+6m0s} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=3 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod svc-a-engine-0-default-0 container ome-container restarted after Ready: Error (exit 1) (incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=3 pod delete name=svc-a-engine-0-default-0 grace=default uidPrecondition=set
+tick=3 pass result=after:5s
+tick=4 note the crashed pod is gone, so the repair rebuilds the set on the revision it ran
+tick=4 apply clock.advance by=5s now=t+1m5s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+1m5s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-default-0 revision=8aa14b8b incarnation=2 ordinal=0
+tick=4 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-8aa14b8b not serving
+tick=4 pass result=after:5s
+tick=5 note the rebuilt pod has not come up when the repair's deadline elapses, so the repair stops with its operation kept and waits for its next retry
+tick=5 apply timer.operationDeadline to=t+6m1s now=t+6m1s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-8aa14b8b not serving
+tick=5 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#4{type=Restart step=Drain reason=pod svc-a-engine-0-default-0 container ome-container restarted after Ready: Error (exit 1) started=t+1m0s lastProgressAt=t+1m0s deadline=nil} lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Restart/Drain exceeded InstanceReadyTimeout} precondition=ok
+tick=5 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Restart/Drain exceeded InstanceReadyTimeout
+tick=5 pass result=after:5s
+tick=6 note the operator shortens the ready timeout to thirty seconds and asks the third Instance off node-2; that Instance is steady, so the move is admitted beside the stopped repair and a replacement is surged for it
+tick=6 apply clock.advance by=5s now=t+6m6s
+tick=6 apply spec.policyTuning[instanceReadyTimeout] instanceReadyTimeout=30s generation=2 now=t+6m6s
+tick=6 apply spec.migrateRequest uuid=uid#5 instance=2 fromNode=node-2 now=t+6m6s
+tick=6 condition type=MigrationPolicyUnconfigured status=False reason=MigrationCapacityConfigured message=Migration capacity policy is configured
+tick=6 migration uuid=uid#5 write phase=Accepted→SurgePending surge=nil→3 message=nil→surge allocated; waiting for surge pods allocatedAt=nil→t+6m6s
+tick=6 row=2 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#5{type=Migrate step=CreateSurge surgeIndex=3 started=t+6m6s lastProgressAt=t+6m6s deadline=t+6m36s} precondition=ok
+tick=6 row=3 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#6{type=Migrate step=CreateSurge surgeIndex=2 started=t+6m6s lastProgressAt=t+6m6s deadline=t+6m36s} precondition=ok
+tick=6 event Normal MigrationRequestAccepted OMENative component=engine instance=2 migration accepted (uuid=uid#5, source-node=node-2, surge-index=3)
+tick=6 pod create name=svc-a-engine-3-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=6 pass result=after:5s
+tick=7 note a further pass is paced by the move; the replacement has not come up and the stopped repair's retry is not due
+tick=7 apply clock.advance by=5s now=t+6m11s
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 migration uuid=uid#5 write message=surge allocated; waiting for surge pods→0 of 1 replacement pods Available; waiting on pod svc-a-engine-3-default-0 to be Ready
+tick=7 pass result=after:5s
+tick=8 note the move's deadline comes due with its replacement never Ready, so the record is closed Failed, its source is restored and the surge index is released; the stopped repair and the Ready row are left as they are
+tick=8 apply timer.migrationDeadline to=t+6m37s now=t+6m37s
+tick=8 row=3 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=nil precondition=ok
+tick=8 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=nil precondition=ok
+tick=8 migration uuid=uid#5 write phase=SurgePending→Failed message=0 of 1 replacement pods Available; waiting on pod svc-a-engine-3-default-0 to be Ready→deadline exceeded in phase SurgePending: 0 of 1 replacement pods Available; waiting on pod svc-a-engine-3-default-0 to be Ready completedAt=nil→t+6m37s
+tick=8 event Warning MigrationExpired OMENative migration uuid=uid#5 expired: deadline exceeded in phase SurgePending: 0 of 1 replacement pods Available; waiting on pod svc-a-engine-3-default-0 to be Ready. OME will remove replacement instance 3. Check its pod events before requesting another move.
+tick=8 pass result=after:24s
+tick=9 note the released index is an extra, so the scale-down wave retires it and ends the pass
+tick=9 apply clock.advance by=5s now=t+6m42s
+tick=9 row=3 write incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#7{type=Delete step=Drain started=t+6m42s lastProgressAt=t+6m42s deadline=t+7m12s} precondition=ok
+tick=9 pass result=after:19s
+tick=10 note the wave deletes the leftover replacement pod and ends the pass again
+tick=10 apply clock.advance by=5s now=t+6m47s
+tick=10 row=3 write no-op precondition=no-change
+tick=10 pod delete name=svc-a-engine-3-default-0 grace=default uidPrecondition=set
+tick=10 pass result=after:14s
+tick=11 note the leftover pod is gone, so the retired row is removed; the pass does nothing else
+tick=11 apply clock.advance by=5s now=t+6m52s
+tick=11 apply pod.deleted[source] pod=svc-a-engine-3-default-0 now=t+6m52s
+tick=11 row=3 write no-op precondition=no-change
+tick=11 row=3 remove incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#7{type=Delete step=Drain started=t+6m42s lastProgressAt=t+6m42s deadline=t+7m12s} precondition=ok
+tick=11 pass result=after:9s
+tick=12 note the repair's retry comes due, so the repair starts again and drains the crashed pod
+tick=12 apply timer.repairRetry to=t+7m2s now=t+7m2s
+tick=12 row=0 write incarnation=3 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#8{type=Restart step=Drain reason=repair re-armed (attempt 1) after DeadlineExceeded: Restart/Drain exceeded InstanceReadyTimeout retryCount=1 started=t+7m2s lastProgressAt=t+7m2s deadline=t+7m32s} lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Restart/Drain exceeded InstanceReadyTimeout} precondition=ok
+tick=12 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: repair re-armed (attempt 1) after DeadlineExceeded: Restart/Drain exceeded InstanceReadyTimeout (incarnation=3)
+tick=12 pod delete name=svc-a-engine-0-default-0 grace=default uidPrecondition=set
+tick=12 pass result=after:5s
+tick=13 note the crashed pod is gone, so the repair rebuilds the set once more
+tick=13 apply clock.advance by=5s now=t+7m7s
+tick=13 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+7m7s
+tick=13 row=0 write no-op precondition=no-change
+tick=13 pod create name=svc-a-engine-0-default-0 revision=8aa14b8b incarnation=3 ordinal=0
+tick=13 pass result=after:5s
+tick=14 note the rebuilt pod reports Ready and enters rotation, so the repair completes
+tick=14 apply clock.advance by=5s now=t+7m12s
+tick=14 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+7m12s
+tick=14 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+7m12s
+tick=14 row=0 write no-op precondition=no-change
+tick=14 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=14 row=0 write incarnation=3 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+7m12s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Restart/Drain exceeded InstanceReadyTimeout} precondition=ok
+tick=14 event Normal RestartCompleted OMENative component=engine instance=0 restart complete (incarnation=3)
+tick=14 hold cleared
+tick=14 row=0 write no-op precondition=no-change
+tick=14 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=14 row=1 write no-op precondition=no-change
+tick=14 row=2 write no-op precondition=no-change
+tick=14 pass result=none

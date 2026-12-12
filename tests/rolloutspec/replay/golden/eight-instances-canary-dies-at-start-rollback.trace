@@ -1,0 +1,83 @@
+tick=1 note all eight Instances serve version 1 under the step's partition of seven; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed; the step releases Instance 7 alone, which surges a replacement, and holds the seven below it
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+2m5s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=7 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=7 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-7-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the replacement comes up and the runner dies at every start: the kubelet backs the pod off into CrashLoopBackOff; the old pod keeps serving version 1
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-7-default-1 reason=CrashLoopBackOff now=t+2m10s
+tick=3 row=7 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note a minute after it was created the pod still cannot start: the escalation ends the attempt, the row is written Failed with the reason and the revision's retry record starts its delay; the broken pod is left where it is and the old pod serves
+tick=4 apply timer.stuckPodGrace to=t+3m6s now=t+3m6s
+tick=4 row=7 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 row=7 write no-op precondition=no-change
+tick=4 retryblock target=svc-a-engine-c500c9bc persist nil→{state=Backoff attempts=1 nextRetryAt=t+4m6s reason=CrashLoopBackOff}
+tick=4 row=7 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=nil lastFailure={pod=svc-a-engine-7-default-1 reason=CrashLoopBackOff container=ome-container message=back-off restarting failed container} precondition=ok
+tick=4 warn instanceFailed index=7 pod=nil reason=CrashLoopBackOff: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=4 pass result=after:5s
+tick=5 note the canary's ninety-second ready timeout ends with nothing of version 2 serving; the unit stops Failed and projects its whole count as the partition, so every Instance is held where it stands
+tick=5 apply clock.advance by=5s now=t+3m11s
+tick=5 apply spec.partition canaryPartition=8 generation=2 now=t+3m11s
+tick=5 hold gate=RetryBlock target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc in backoff after 1 failed attempt(s): CrashLoopBackOff
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 row=4 write no-op precondition=no-change
+tick=5 row=5 write no-op precondition=no-change
+tick=5 row=6 write no-op precondition=no-change
+tick=5 pass result=after:5s
+tick=6 note the operator rolls back: the roll target is set back to version 1 and the step releases every Instance to it
+tick=6 apply clock.advance by=10s now=t+3m21s
+tick=6 apply spec.rollbackTarget[set] rollbackTo=registry.example.com/runtime:v1 generation=3 now=t+3m21s
+tick=6 apply spec.partition canaryPartition=0 generation=4 now=t+3m21s
+tick=6 pod delete name=svc-a-engine-7-default-1 grace=default uidPrecondition=set
+tick=6 event Normal SupersededWreckageCleaned OMENative component=engine instance=7 deleted 1 superseded-revision pod(s); current target svc-a-engine-8aa14b8b
+tick=6 hold cleared
+tick=6 row=7 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+3m21s op=nil lastFailure={pod=svc-a-engine-7-default-1 reason=CrashLoopBackOff container=ome-container message=back-off restarting failed container} precondition=ok
+tick=6 event Normal InstanceReady OMENative component=engine instance=7 is Ready (1 pod(s) serving)
+tick=6 pass result=after:5s
+tick=7 note the pass deletes the broken pod itself, since its revision is no longer the target, and the row of Instance 7 returns to Ready on version 1 with no pair; the pod is gone, reported as a pod of the row's own generation
+tick=7 apply clock.advance by=5s now=t+3m26s
+tick=7 apply pod.deleted[source] pod=svc-a-engine-7-default-1 now=t+3m26s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 row=4 write no-op precondition=no-change
+tick=7 row=5 write no-op precondition=no-change
+tick=7 row=6 write no-op precondition=no-change
+tick=7 row=7 write no-op precondition=no-change
+tick=7 pass result=none
+tick=8 note a pass that writes nothing: every Instance serves version 1, the roll target is version 1 and nothing is open
+tick=8 apply clock.advance by=5s now=t+3m31s
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 row=3 write no-op precondition=no-change
+tick=8 row=4 write no-op precondition=no-change
+tick=8 row=5 write no-op precondition=no-change
+tick=8 row=6 write no-op precondition=no-change
+tick=8 row=7 write no-op precondition=no-change
+tick=8 pass result=none

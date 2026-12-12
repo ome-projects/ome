@@ -1,0 +1,59 @@
+scenario: status-conflict-during-the-sequential-wait
+cells:
+  - coordination/SeqAwaiting/api.conflict/before
+  - coordination/SeqAwaiting/api.conflict/boundary@T-await-soak
+intentional: >-
+  a 409 on the status flush is rebased onto the live object inside the
+  pass and the group entry lands from the pass's copy while a Sequential
+  group waits between two members: the pass that reports the time left
+  in the wait and the pass that releases the next member each hit a
+  conflict once, and each ends with the entry its own read computed; the
+  wait keeps its one deadline, measured from the previous member's
+  readiness
+initial:
+  service:
+    components:
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [decoder]
+        soak: 5m
+      - components: [engine]
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the two single-Component groups collapse into one Sequential group
+  - tick: 2
+    note: both templates are edited at once
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens; the decoder rolls first
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder converges; the engine is next and the wait holds the group Awaiting for five minutes from the decoder's readiness
+    events:
+      - member.surgePodCreated: {component: decoder}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.converged: {component: decoder}
+  - tick: 5
+    note: a minute into the wait a resync reports the time left; the status write hits a conflict, is rebased and lands, and the group keeps Awaiting with its transition time
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+      - api.conflict: {write: 1, count: 1}
+  - tick: 6
+    note: the wait elapses and the engine is released; the write that carries the engine's Surging entry hits a conflict, is rebased and lands
+    events:
+      - timer.soak: {slack: 1s}
+      - api.conflict: {write: 1, count: 1}
+  - tick: 7
+    note: the engine rolls and converges in one pass; every member is done, the group reads Idle and the run closes
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}

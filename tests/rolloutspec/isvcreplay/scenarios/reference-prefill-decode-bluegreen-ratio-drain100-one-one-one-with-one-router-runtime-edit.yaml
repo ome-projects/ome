@@ -1,0 +1,71 @@
+scenario: reference-prefill-decode-bluegreen-ratio-drain100-one-one-one-with-one-router-runtime-edit
+cells:
+  - revision/Settled/replica.targetBumped[runtime]/before
+intentional: >-
+  a reference shape seen whole: 1 prefill Instance drain-first at
+  maxUnavailable 100%, 1 decode Instance drain-first at maxUnavailable 100%, 1
+  router Instance surging at maxSurge 10%; the prefill and decode sides roll
+  in one blueGreen group that keeps their ratio within 20 percent; the runtime
+  every Component inherits is edited, so each Component renders a new revision
+  of its own and rolls onto it; every Instance ends on its new revision
+  serving; no side falls below its serving minimum and no side runs more pods
+  than its ceiling
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1}
+    components:
+      engine: {replicas: 1}
+      decoder: {replicas: 1}
+      router: {replicas: 1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 1 prefill, 1 decode, 1 router pods serve version 1; the group reads Idle
+  - tick: 2
+    note: the runtime every Component inherits is edited, so each Component renders a new revision of its own; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: a pass with nothing new to stage; the run opens and records the plan; the group reads Surging
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: prefill Instance 0 is taken down, its replacement starting; decode Instance 0 is taken down, its replacement starting; router Instance 0 gets its replacement pod beside its old one; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[newRevision]: {component: decoder, index: 0, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.capacityLost[newRevision]: {component: router, index: 0, gone: true, image: registry.example.com/runtime:v1}
+      - member.surgePodCreated: {component: router, index: 0}
+  - tick: 5
+    note: the new pod of decode Instance 0 is Ready and its old one is gone; it stands on the new revision; the new pod of router Instance 0 is Ready and its old one is gone; it stands on the new revision; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: router, index: 0}
+      - member.oldPodsGone: {component: router, index: 0}
+  - tick: 6
+    note: the new pod of prefill Instance 0 is Ready and its old one is gone; it stands on the new revision; every decode Instance is on the new revision and the decode side converges; every router Instance is on the new revision and the router side converges; the group reads ScalingDown
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.converged: {component: decoder}
+      - member.converged: {component: router}
+  - tick: 7
+    note: every prefill Instance is on the new revision and the prefill side converges; the run closes Completed; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 8
+    note: a quiet pass on the settled service; the group reads Idle
+    events:
+      - clock.advance: 5s

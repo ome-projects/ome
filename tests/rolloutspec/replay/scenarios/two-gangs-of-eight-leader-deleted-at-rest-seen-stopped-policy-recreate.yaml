@@ -1,0 +1,137 @@
+scenario: two-gangs-of-eight-leader-deleted-at-rest-seen-stopped-policy-recreate
+cells:
+  - instance/Ready/pod.terminating[source]/before
+  - instance/Ready/pod.phaseTerminal[Failed]/boundary@T-ready-restart-podterminal
+intentional: >-
+  Two gangs of one leader and seven workers, eight pods each, serve version 1
+  under SurgeThenDrain with maxSurge 1 and maxUnavailable 0 and restart policy
+  RecreateInstanceOnPodRestart. Nothing rolls. Someone deletes the leader of
+  gang 0 by hand. The pod does not vanish at once. It stays listed for two
+  controller passes while it stops, and it leaves rotation at once. A third
+  pass lists it stopped, with its container's exit, and then it is gone. While
+  the pod is listed and stopping, the engine starts nothing and no longer
+  counts the pod as serving, so it counts gang 0 as serving nothing. The row
+  of gang 0 still reads Ready on those two passes. The engine does not wait
+  for the pod to be gone. In the pass that lists the pod stopped it starts to
+  rebuild the whole gang and names the container's exit as the reason. It
+  takes all eight pods out of the serving gate and deletes the seven workers
+  in that same pass. Once all eight are gone it creates all eight again and
+  records RestartTriggered and RestartCompleted. The row of gang 0 keeps the
+  exit as its last failure. From the pass in which the pod is gone until gang
+  0 is Ready again, the engine also reports a hold on the unavailability
+  budget: gang 0 does not serve, so nothing may leave rotation. Nothing else
+  is rolling, so the hold changes nothing here. Gang 1 keeps every pod and
+  serves throughout, so one gang serves at the lowest point. The walk keeps
+  the pace of a cluster: a pod is placed 5 s after it is created and reports
+  Ready 15 s after it is created. A pod the engine deletes is gone 5 s later,
+  and the pod deleted by hand is gone 15 s after the delete.
+initial:
+  spec:
+    replicas: 2
+    workers: 7
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-0-2}
+    - {index: 0, runner: worker, ordinal: 2, ready: true, serving: true, node: node-0-3}
+    - {index: 0, runner: worker, ordinal: 3, ready: true, serving: true, node: node-0-4}
+    - {index: 0, runner: worker, ordinal: 4, ready: true, serving: true, node: node-0-5}
+    - {index: 0, runner: worker, ordinal: 5, ready: true, serving: true, node: node-0-6}
+    - {index: 0, runner: worker, ordinal: 6, ready: true, serving: true, node: node-0-7}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 1, runner: worker, ordinal: 1, ready: true, serving: true, node: node-1-2}
+    - {index: 1, runner: worker, ordinal: 2, ready: true, serving: true, node: node-1-3}
+    - {index: 1, runner: worker, ordinal: 3, ready: true, serving: true, node: node-1-4}
+    - {index: 1, runner: worker, ordinal: 4, ready: true, serving: true, node: node-1-5}
+    - {index: 1, runner: worker, ordinal: 5, ready: true, serving: true, node: node-1-6}
+    - {index: 1, runner: worker, ordinal: 6, ready: true, serving: true, node: node-1-7}
+timeline:
+  - tick: 1
+    note: "Two gangs of one leader and seven workers serve version 1, and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Someone deletes the leader of gang 0 by hand. The pod stays listed while it stops, and it leaves rotation at once."
+    events:
+      - clock.advance: 5s
+      - pod.terminating[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: "The pod is still listed and still stopping."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The pod's container has stopped, and this pass lists the pod as stopped. The engine starts to rebuild gang 0. The engine takes gang 0 out of the serving gate. The engine deletes the other seven pods of gang 0. It records the event RestartTriggered."
+    events:
+      - clock.advance: 5s
+      - pod.phaseTerminal[Failed]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: "The stopped pod is gone. The other seven pods of gang 0 are gone. The engine creates all eight pods of gang 0 on version 1. The engine reports a hold on the budget: gang 0 does not serve, and nothing may leave rotation meanwhile."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 3}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 4}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 5}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+  - tick: 6
+    note: "The scheduler places all eight pods of gang 0. The engine reports a hold on the budget: gang 0 does not serve, and nothing may leave rotation meanwhile."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 1}, message: node-0-2}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 2}, message: node-0-3}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 3}, message: node-0-4}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 4}, message: node-0-5}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 5}, message: node-0-6}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 6}, message: node-0-7}
+  - tick: 7
+    note: "The engine reports a hold on the budget: gang 0 does not serve, and nothing may leave rotation meanwhile."
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "All eight pods of gang 0 report Ready, and its leader enters rotation. The engine marks gang 0 Ready. It records the events RestartCompleted and InstanceReady. The pass still reports the hold on the budget, for the last time."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 3}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 4}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 5}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+  - tick: 9
+    note: "Nothing changes."
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "A last pass changes nothing: two gangs serve version 1 and no operation is open."
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,71 @@
+scenario: two-engines-rolled-back-canary-scaled-up-grows-on-the-stable-revision
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+  - run/Closed/ctrl.resync/before
+  - canary/RolledBack/spec.replicas[up]/before
+intentional: >-
+  two engines whose timed canary was rolled back from its first split and
+  whose run closed RolledBack: the operator scales the engine to four; partition 0 is
+  projected under the hold, the new Instances come up on version 1 and no
+  run opens
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds one engine Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready; the split serves at 50 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: five seconds into the wait the operator rolls back; the rejection is recorded, traffic returns to the stable Instances and the rejected pods start draining
+    events:
+      - clock.advance: 5s
+      - verb.rollback[stableServes]
+  - tick: 6
+    note: the rejected pods are gone and the rows stand on version 1; the dispatch still reads the revert draining
+    events:
+      - pod.rejectedGone: {component: engine}
+  - tick: 7
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: the run closes RolledBack; the rejected revision is held out
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the operator scales the engine to four on the settled hold; partition 0 stands and the new Instances follow the stable revision
+    events:
+      - clock.advance: 1m
+      - spec.replicas[up]: {component: engine, to: 4}
+  - tick: 10
+    note: the new Instances stand on version 1 with the rest; nothing else moves
+    events:
+      - pod.rejectedGone: {component: engine}
+  - tick: 11
+    note: a minute later the hold stands and no run opens
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

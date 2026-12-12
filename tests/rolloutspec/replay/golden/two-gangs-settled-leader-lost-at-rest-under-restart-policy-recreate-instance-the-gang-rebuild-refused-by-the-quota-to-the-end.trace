@@ -1,0 +1,43 @@
+tick=1 note two gangs have served version 1 for two minutes; the namespace quota has room for no further pod
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the leader of gang 0 is deleted by hand; the restart policy rebuilds the whole gang, so its worker is deleted
+tick=2 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+2m0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 1 below desired 2 started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod count 1 below desired 2 (incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=2 pod delete name=svc-a-engine-0-worker-0 grace=default uidPrecondition=set
+tick=2 pass result=after:5s
+tick=3 note the worker is gone, so gang 0 is rebuilt whole on version 1: the create pass reads a quota with room for one of the two members and creates nothing, so the row waits with reason QuotaExceeded
+tick=3 apply clock.advance by=5s now=t+2m5s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+2m5s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=0 write no-op precondition=no-change
+tick=3 quota pods used=2 hard=3
+tick=3 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 1 below desired 2 started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} precondition=ok
+tick=3 event Normal InstanceQuotaBlocked OMENative component=engine instance=0 waiting on capacity for all 2 members: quota replay-quota leaves room for 1 pods, the 2 members need 2
+tick=3 pass result=after:5s
+tick=3 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 1 below desired 2 started=t+2m0s lastProgressAt=t+2m0s deadline=nil} precondition=ok
+tick=4 note a minute on, every requeue meets the same refusal: the wait holds with its reason, the other Instances serve at their count and no row reads Failed
+tick=4 apply clock.advance by=1m0s now=t+3m5s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 1 below desired 2 waiting=QuotaExceeded started=t+2m0s lastProgressAt=t+2m0s deadline=nil} precondition=ok
+tick=4 row=0 write no-op precondition=no-change
+tick=4 quota pods used=2 hard=3
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note the quota stays full to the end; the wait holds across the window
+tick=5 apply clock.advance by=1m0s now=t+4m5s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=0 write no-op precondition=no-change
+tick=5 quota pods used=2 hard=3
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pass result=after:5s

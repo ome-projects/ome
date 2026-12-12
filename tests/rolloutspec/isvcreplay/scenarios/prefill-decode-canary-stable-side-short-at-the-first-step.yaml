@@ -1,0 +1,136 @@
+scenario: prefill-decode-canary-stable-side-short-at-the-first-step
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/pod.stableGone[some]/before
+  - canary/Serving/Timed/pass.resync/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/pass.resync/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  twelve prefill and eight decode Instances under a four-step timed canary
+  at 10, 30, 60 and 100 percent: the first step keeps ten engines and seven
+  decoders on version 1 and serves its 10 percent split; one stable engine
+  pod crash-loops and another is deleted, so eight of the ten engines the
+  step keeps are Ready and the two canary engines are a fifth of the Ready
+  engine capacity; the split keeps the step's weight, the record carries the
+  dip and one Warning says why the canary carries more than its step; the
+  passes while the dip stands say nothing more; each step advance clears
+  the record, since a staging retires stable Instances by design and reads
+  no dip; the dip stands into the second and third steps, where the canary
+  revision carries 40 and then 80 percent of the Ready engine capacity
+  under splits of 30 and 60, so each of those steps says so once in its
+  own numbers; the final step sends everything to version 2, which leaves
+  no split to read, the two Instances are rebuilt on version 2 at the
+  cutover and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: "20s"}}
+            - {capacity: "30%", traffic: 30, pause: {duration: "20s"}}
+            - {capacity: "60%", traffic: 60, pause: {duration: "20s"}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of twelve engines and eight decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the record starts at step 0, which keeps ten engines and seven decoders on version 1 and stages two engines and one decoder
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready on both members; the 10 percent split serves on both and the pause's timer starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: one stable engine pod crash-loops and another is deleted; eight of the ten engines the step keeps are Ready, the split keeps its 10 percent weight, the record carries the dip and one Warning says the two canary engines are 20 percent of the Ready engine capacity
+    events:
+      - pod.stableGone: {component: engine, index: 2}
+      - pod.stableGone: {component: engine, index: 3, gone: true}
+  - tick: 6
+    note: ten seconds later the dip stands; the pass says nothing more
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 7
+    note: the pause elapses with the dip standing; the record advances to the second step, which keeps eight engines and five decoders, and clears, since the staging reads no stable side
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 8
+    note: the second step's partition is projected; the pass waits for the replicas to publish it and the record stands
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the second step's Instances are Ready on both members and the 30 percent split serves; six of the eight engines the step keeps are Ready and the four canary engines are 40 percent of the Ready engine capacity, so the step says so once in its own numbers
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 10
+    note: ten seconds later the dip stands; the pass says nothing more
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 11
+    note: the pause elapses; the record advances to the third step, which keeps four engines and three decoders, and clears
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 12
+    note: the third step's partition is projected; the pass waits for the replicas to publish it and the record stands
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the third step's Instances are Ready on both members and the 60 percent split serves; two of the four engines the step keeps are Ready and the eight canary engines are 80 percent of the Ready engine capacity, so the step says so once in its own numbers
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 14
+    note: the pause elapses; the record advances to the final step, which keeps one Instance of each member, and clears
+    events:
+      - clock.advance: 20s
+      - ctrl.resync
+  - tick: 15
+    note: the final step's partition is projected; the pass waits for the replicas to publish it and the record stands
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: every Instance above the held one is Ready on version 2, the two dipped engines rebuilt among them; 100 percent shifts onto version 2 on both members, which leaves no split to read, and the held Instances drain through the window
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 17
+    note: the window elapsed with the capacity standing; the held Instances are released and partition 0 projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 18
+    note: the released Instances rolled; every Instance of both members stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 19
+    note: both replicas promote their current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 20
+    note: the run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

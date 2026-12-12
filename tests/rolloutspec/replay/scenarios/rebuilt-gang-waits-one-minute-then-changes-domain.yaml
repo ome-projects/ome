@@ -1,0 +1,163 @@
+scenario: rebuilt-gang-waits-one-minute-then-changes-domain
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/pod.unschedulable[source]/before
+intentional: >-
+  A gang of two runs in domain a. The scheduler refuses version 2 there for over one minute.
+  OME retries in domain b. The next rollout keeps the gang in domain b.
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: example.com/domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: example.com/runtime:v1
+    ports: [{name: http, containerPort: 8080, protocol: TCP}]
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    gangDomainFullGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  nodes:
+    - {name: a-0, labels: {example.com/domain: a}}
+    - {name: a-1, labels: {example.com/domain: a}}
+    - {name: b-0, labels: {example.com/domain: b}}
+    - {name: b-1, labels: {example.com/domain: b}}
+timeline:
+  - tick: 1
+    note: OME creates the gang.
+    events:
+      - clock.advance: 5s
+  - tick: 2
+    note: Both members take nodes in domain a.
+    events:
+      - clock.advance: 5s
+      - gang.place: {instance: 0, nodes: [a-0, a-1]}
+  - tick: 3
+    note: Both containers start.
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 4
+    note: Both pods report ready.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: The leader receives traffic.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: The operator pushes version 2.
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: example.com/runtime:v2}
+  - tick: 7
+    note: The operator cordons the worker's node. The leader leaves the endpoints.
+    events:
+      - clock.advance: 5s
+      - pod.nodeCordoned: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 8
+    note: Both old pods stop.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}, afterRequest: true}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}, afterRequest: true}
+  - tick: 9
+    note: The scheduler cannot place the version 2 leader.
+    events:
+      - clock.advance: 5s
+      - gang.place: {instance: 0, nodes: [b-0, b-1], expectAffinityRefusal: true}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: leader}}
+  - tick: 10
+    note: At one minute the attempt still waits.
+    events:
+      - clock.advance: 1m
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}, publishEmptySlice: true}
+  - tick: 11
+    note: One second later the attempt ends.
+    events:
+      - clock.advance: 1s
+  - tick: 12
+    note: OME deletes the pods from the ended attempt.
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: Their names are free for the retry.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}, afterRequest: true}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}, afterRequest: true}
+  - tick: 14
+    note: The retry can take domain b.
+    events:
+      - clock.advance: 5s
+      - gang.place: {instance: 0, nodes: [b-0, b-1]}
+  - tick: 15
+    note: Both containers start.
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 16
+    note: Both pods report ready.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+  - tick: 17
+    note: The leader receives traffic.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 18
+    note: The operator reopens the worker's old node and pushes version 3.
+    events:
+      - clock.advance: 5s
+      - node.uncordoned: {node: a-1}
+      - spec.revision: {image: example.com/runtime:v3}
+  - tick: 19
+    note: The leader leaves the endpoints.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 20
+    note: Both old pods stop.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}, afterRequest: true}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}, afterRequest: true}
+  - tick: 21
+    note: The scheduler tries the first domain and then returns to the second.
+    events:
+      - clock.advance: 5s
+      - gang.place: {instance: 0, nodes: [a-0, a-1], expectAffinityRefusal: true}
+      - gang.place: {instance: 0, nodes: [b-0, b-1]}
+  - tick: 22
+    note: Both containers start.
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 23
+    note: Both pods report ready.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+  - tick: 24
+    note: The leader receives traffic.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}

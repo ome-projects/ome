@@ -1,0 +1,74 @@
+# Two Ready Instances under RecreateInstanceOnPodRestart with the
+# force-delete policy on. Instance 0's runner dies, so the policy rebuilds
+# the set; the scheduler cannot place the rebuilt pod, so the repair waits
+# on the Unschedulable token and the restart pass owns every pass while it
+# does. The node under Instance 1 then stops reporting. At the node
+# threshold the create pass, which runs beside the held repair at the
+# surge-free scope and builds nothing there, still frees Instance 1's pod
+# on the lost node, and the restart pass rebuilds Instance 1 on another
+# node while Instance 0 goes on waiting for room.
+scenario: ready-node-lost-freed-while-another-repair-waits
+arrows:
+  - T-ready-restart-crash
+  - T-restart-ready
+cells:
+  - instance/Ready/pod.nodeLost[UnreachableTaint]/before
+  - instance/Restart/Drain/pod.unschedulable[source]/before
+intentional: >-
+  the lost-node force delete runs for every planned Instance on every pass,
+  whatever scope the create pass builds at: one Instance's repair waiting on
+  the cluster must not keep another Instance's pods on a lost node past the
+  policy's threshold
+initial:
+  spec:
+    replicas: 2
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+timeline:
+  - tick: 1
+    note: both Instances are steady on their serving pods
+  - tick: 2
+    note: two minutes of steady serving
+    events:
+      - clock.advance: 2m
+  - tick: 3
+    note: the runner of Instance 0 dies and the kubelet starts it again, so the policy rebuilds the set and drains the pod
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 4
+    note: the drained pod is gone, so the rebuild creates the set again, the second pod set of Instance 0
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the scheduler cannot place the rebuilt pod, so the repair waits with its deadline cleared and owns the pass
+    events:
+      - pod.unschedulable[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the node under Instance 1 stops reporting; its pod leaves Ready behind the unreachable taint while its row stays Ready, and the node's loss is younger than the threshold
+    events:
+      - pod.nodeLost[UnreachableTaint]: {pod: {index: 1}}
+  - tick: 7
+    note: the node threshold passes while Instance 0's repair still waits; the create pass frees Instance 1's pod on the lost node with a grace-zero delete
+    events:
+      - timer.forceDelete[nodeUnreachable]: {slack: 1s}
+  - tick: 8
+    note: the freed name reaches Instance 1 as a missing pod, so the policy rebuilds the set, the second pod set of Instance 1, beside the waiting repair
+  - tick: 9
+    note: the rebuilt pod of Instance 1 is placed on another node and reports Ready, so Instance 1 serves again while Instance 0 still waits for room
+    events:
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-2}
+      - pod.ready[source]: {pod: {index: 1}}

@@ -1,0 +1,90 @@
+scenario: adopted-run-closes-on-a-staged-group
+cells:
+  - run/NoRun/ctrl.runLost/before
+  - run/Adopted/ctrl.resync/before
+  - run/Adopted/canary.progress/before
+  - run/Adopted/coord.staged/before
+  - run/Closed/ctrl.resync/before
+intentional: >-
+  two engines under an inline canary and two decoders in a blueGreen group
+  under a partition of one. Version 2 is pushed to both; the decoder's
+  higher Instance comes up on it, the lower is held on version 1 and its
+  group rests Staged, while the engine serves version 2 at the first step.
+  The run's record is then lost and the pass takes the canary over in
+  place. The operator promotes, the canary finishes and the engine's
+  replica promotes its current revision; the decoder is the one member not
+  converged, and it belongs to a group resting Staged, so the taken-over
+  run closes Completed on the staged rest
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decoder:v1, partition: 1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+      - components: [decoder]
+        blueGreen: {}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service under a partition of one on the decoder; the unit reads Stable and the decoder group Idle
+  - tick: 2
+    note: both template edits land
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decoder:v2}
+  - tick: 3
+    note: the run opens for both members and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged engine is Ready and the split serves at 10% under the manual pause; the decoder's higher Instance stands Ready on version 2 while the lower is held on version 1 and the replica withdraws its current revision, so the decoder group rests Staged
+    events:
+      - capacity.reached: {component: engine}
+      - ir.straggling: {component: decoder, trailing: 1}
+      - replica.currentWithdrawn: {component: decoder}
+  - tick: 5
+    note: the run's record is lost while the engine serves its step; the pass takes the canary over in place under a new run id
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 6
+    note: a resync under the taken-over run changes nothing; the decoder group stays Staged
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator promotes; the record advances to the final step
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 8
+    note: 100% shifts onto version 2; the held stable engine drains through the window
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the window elapsed; partition 0 is projected for the engine
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 10
+    note: the released engine rolled
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 11
+    note: the engine's replica promotes its current revision and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the decoder is the one member not converged and its group rests Staged, so the taken-over run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+  - tick: 13
+    note: a resync after the close opens nothing; the decoder stays at its staged shape
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

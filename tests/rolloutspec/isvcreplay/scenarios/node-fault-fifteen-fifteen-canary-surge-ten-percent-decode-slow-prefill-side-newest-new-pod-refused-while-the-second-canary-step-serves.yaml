@@ -1,0 +1,128 @@
+scenario: node-fault-fifteen-fifteen-canary-surge-ten-percent-decode-slow-prefill-side-newest-new-pod-refused-while-the-second-canary-step-serves
+cells:
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  a reference shape seen whole: 15 prefill Instances surging at maxSurge 10%,
+  15 decode Instances surging at maxSurge 10%; the pushed sides roll under one
+  4-step timed canary (10%, 30%, 60%, 100%) with a 20 second wait at each
+  step; the decode pods start a tick later than the prefill pods; the node
+  under the newest prefill pod of the pushed version refuses it and the pod is
+  gone while the second step of the canary serves its split; the canary keeps
+  its steps through the loss and every Instance of both sides ends on version
+  2 serving, the run closed Completed; no side falls below its serving minimum
+  beyond the Instance the loss took and no side runs more pods than its
+  ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 15, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 15, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; 15 prefill, 15 decode pods serve version 1 and the unit reads Stable with no run
+  - tick: 2
+    note: version 2 is pushed on the prefill and decode templates
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the canary starts at step 0, which holds 13 of 15 Instances of the first member on the stable revision
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the step's Instances are Ready on both members; the 10 percent split serves and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the pause elapsed; the record advances to the next step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the next step's partition is projected; the pass waits for the replicas to publish it
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the step's Instances are Ready on both members; the 30 percent split serves and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 8
+    note: "the node under the version 2 pod of prefill Instance 10 refuses it while the step serves: the kubelet reports it Failed, the controller deletes it and the replica rebuilds it on version 2 at once; the step's split keeps its weight"
+    events:
+      - member.capacityLost[newRevision]: {component: engine, index: 10, gone: true}
+      - member.surgePodCreated: {component: engine, index: 10}
+  - tick: 9
+    note: the rebuilt pod of prefill Instance 10 is Ready on its own revision and the Instance serves again
+    events:
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+  - tick: 10
+    note: the pause elapsed; the record advances to the next step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 11
+    note: the next step's partition is projected; the pass waits for the replicas to publish it
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the step's Instances are Ready on both members; the 60 percent split serves and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 13
+    note: the pause elapsed; the record advances to the next step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 14
+    note: the next step's partition is projected; the pass waits for the replicas to publish it
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: the step's Instances are Ready on both members; the 100 percent split serves and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 16
+    note: the window elapsed with the capacity standing; the held Instances are released and partition 0 projected
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: the released Instances rolled; every Instance of both members stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 18
+    note: the replicas promote their current revision; every member serves on its target alone and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 19
+    note: the run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 20
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

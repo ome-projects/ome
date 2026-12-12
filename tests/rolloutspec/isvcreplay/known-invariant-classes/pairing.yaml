@@ -1,0 +1,204 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I2/traffic-to-dark-revision[previous,no-pods]"
+    scenarios:
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-a-pass-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-two-passes-later-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-two-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-two-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-twice-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-removed-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-removed-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-removed-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-removed-with-no-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-set-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-set-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-set-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-set-with-no-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-four-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-three-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-removed-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-removed-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-removed-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-removed-with-no-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-set-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-set-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-set-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-set-with-no-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-four-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-three-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-removed-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-removed-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-removed-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-removed-with-no-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-set-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-set-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-set-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-set-with-no-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-four-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-three-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-twice-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-removed-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-removed-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-removed-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-removed-with-no-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-set-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-set-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-set-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-set-with-no-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-four-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-three-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-twice-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-removed-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-removed-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-removed-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-removed-with-no-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-set-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-set-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-set-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-set-with-no-group
+  - class: "I2/traffic-to-dark-revision[previous,pods-not-serving]"
+    scenarios:
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-a-pass-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-two-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-and-taken-back-two-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-four-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-three-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-four-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-three-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-four-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-three-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-four-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-three-passes-later-slow-decode-in-one-group
+      - pairing-one-prefill-one-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-two-passes-later-slow-decode-in-one-group
+  - class: "P/version-off-the-line[new,decoder]"
+    scenarios:
+      - pairing-six-prefill-two-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-removed-with-no-group
+      - pairing-six-prefill-two-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-set-with-no-group
+  - class: "P/version-off-the-line[new,engine]"
+    scenarios:
+      - pairing-two-prefill-six-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-removed-with-no-group
+      - pairing-two-prefill-six-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-set-with-no-group
+  - class: "P/version-off-the-line[old,decoder]"
+    scenarios:
+      - pairing-two-prefill-six-decode-in-place-beside-surge-none-out-of-pairing-protocol-removed-with-no-group
+      - pairing-two-prefill-six-decode-in-place-beside-surge-none-out-of-pairing-protocol-set-with-no-group
+      - pairing-two-prefill-six-decode-in-place-beside-surge-one-out-of-pairing-protocol-removed-with-no-group
+      - pairing-two-prefill-six-decode-in-place-beside-surge-one-out-of-pairing-protocol-set-with-no-group
+      - pairing-two-prefill-six-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-slow-decode-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-slow-prefill-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-twice-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-removed-with-no-group
+      - pairing-two-prefill-six-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-set-with-no-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-none-out-of-pairing-protocol-changed-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-none-out-of-pairing-protocol-removed-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-none-out-of-pairing-protocol-removed-with-no-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-none-out-of-pairing-protocol-set-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-none-out-of-pairing-protocol-set-with-no-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-one-out-of-pairing-protocol-changed-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-one-out-of-pairing-protocol-removed-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-one-out-of-pairing-protocol-removed-with-no-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-one-out-of-pairing-protocol-set-in-one-group
+      - pairing-two-prefill-six-decode-rebuild-beside-surge-one-out-of-pairing-protocol-set-with-no-group
+  - class: "P/version-off-the-line[old,engine]"
+    scenarios:
+      - pairing-six-prefill-two-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-in-one-group
+      - pairing-six-prefill-two-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-changed-twice-in-one-group
+      - pairing-six-prefill-two-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-removed-with-no-group
+      - pairing-six-prefill-two-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-set-with-no-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-none-out-of-pairing-protocol-changed-twice-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-none-out-of-pairing-protocol-removed-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-none-out-of-pairing-protocol-removed-with-no-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-none-out-of-pairing-protocol-set-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-none-out-of-pairing-protocol-set-with-no-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-twice-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-one-out-of-pairing-protocol-removed-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-one-out-of-pairing-protocol-removed-with-no-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-one-out-of-pairing-protocol-set-in-one-group
+      - pairing-six-prefill-two-decode-surge-beside-rebuild-one-out-of-pairing-protocol-set-with-no-group

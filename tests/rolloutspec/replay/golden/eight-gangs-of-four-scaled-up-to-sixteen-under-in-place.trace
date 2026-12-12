@@ -1,0 +1,212 @@
+tick=1 note all eight gangs serve version 1; nothing moves
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 podgroup create name=svc-a-engine-2
+tick=1 podgroup create name=svc-a-engine-3
+tick=1 podgroup create name=svc-a-engine-4
+tick=1 podgroup create name=svc-a-engine-5
+tick=1 podgroup create name=svc-a-engine-6
+tick=1 podgroup create name=svc-a-engine-7
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator raises the count from 8 to 16; gangs 8, 9, 10, 11, 12, 13, 14 and 15 are planned and the Create pass opens their attempts in one pass, while gangs 0, 1, 2, 3, 4, 5, 6 and 7 are untouched
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.replicasUp replicas=16 generation=1 now=t+5s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 podgroup create name=svc-a-engine-8
+tick=2 podgroup create name=svc-a-engine-9
+tick=2 podgroup create name=svc-a-engine-10
+tick=2 podgroup create name=svc-a-engine-11
+tick=2 podgroup create name=svc-a-engine-12
+tick=2 podgroup create name=svc-a-engine-13
+tick=2 podgroup create name=svc-a-engine-14
+tick=2 podgroup create name=svc-a-engine-15
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 row=3 write no-op precondition=no-change
+tick=2 row=4 write no-op precondition=no-change
+tick=2 row=5 write no-op precondition=no-change
+tick=2 row=6 write no-op precondition=no-change
+tick=2 row=7 write no-op precondition=no-change
+tick=2 row=8 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-1515c0c6 started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 row=9 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Create step=CreatePods target=svc-a-engine-1515c0c6 started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 row=10 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Create step=CreatePods target=svc-a-engine-1515c0c6 started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 row=11 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#4{type=Create step=CreatePods target=svc-a-engine-1515c0c6 started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 row=12 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#5{type=Create step=CreatePods target=svc-a-engine-1515c0c6 started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 row=13 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#6{type=Create step=CreatePods target=svc-a-engine-1515c0c6 started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 row=14 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#7{type=Create step=CreatePods target=svc-a-engine-1515c0c6 started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 row=15 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#8{type=Create step=CreatePods target=svc-a-engine-1515c0c6 started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal InstanceCreated OMENative component=engine instance=8 materialized; 4 pod(s) requested
+tick=2 pod create name=svc-a-engine-8-leader-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-8-worker-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-8-worker-1 revision=1515c0c6 incarnation=1 ordinal=1
+tick=2 pod create name=svc-a-engine-8-worker-2 revision=1515c0c6 incarnation=1 ordinal=2
+tick=2 event Normal InstanceCreated OMENative component=engine instance=9 materialized; 4 pod(s) requested
+tick=2 pod create name=svc-a-engine-9-leader-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-9-worker-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-9-worker-1 revision=1515c0c6 incarnation=1 ordinal=1
+tick=2 pod create name=svc-a-engine-9-worker-2 revision=1515c0c6 incarnation=1 ordinal=2
+tick=2 event Normal InstanceCreated OMENative component=engine instance=10 materialized; 4 pod(s) requested
+tick=2 pod create name=svc-a-engine-10-leader-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-10-worker-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-10-worker-1 revision=1515c0c6 incarnation=1 ordinal=1
+tick=2 pod create name=svc-a-engine-10-worker-2 revision=1515c0c6 incarnation=1 ordinal=2
+tick=2 event Normal InstanceCreated OMENative component=engine instance=11 materialized; 4 pod(s) requested
+tick=2 pod create name=svc-a-engine-11-leader-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-11-worker-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-11-worker-1 revision=1515c0c6 incarnation=1 ordinal=1
+tick=2 pod create name=svc-a-engine-11-worker-2 revision=1515c0c6 incarnation=1 ordinal=2
+tick=2 event Normal InstanceCreated OMENative component=engine instance=12 materialized; 4 pod(s) requested
+tick=2 pod create name=svc-a-engine-12-leader-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-12-worker-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-12-worker-1 revision=1515c0c6 incarnation=1 ordinal=1
+tick=2 pod create name=svc-a-engine-12-worker-2 revision=1515c0c6 incarnation=1 ordinal=2
+tick=2 event Normal InstanceCreated OMENative component=engine instance=13 materialized; 4 pod(s) requested
+tick=2 pod create name=svc-a-engine-13-leader-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-13-worker-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-13-worker-1 revision=1515c0c6 incarnation=1 ordinal=1
+tick=2 pod create name=svc-a-engine-13-worker-2 revision=1515c0c6 incarnation=1 ordinal=2
+tick=2 event Normal InstanceCreated OMENative component=engine instance=14 materialized; 4 pod(s) requested
+tick=2 pod create name=svc-a-engine-14-leader-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-14-worker-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-14-worker-1 revision=1515c0c6 incarnation=1 ordinal=1
+tick=2 pod create name=svc-a-engine-14-worker-2 revision=1515c0c6 incarnation=1 ordinal=2
+tick=2 event Normal InstanceCreated OMENative component=engine instance=15 materialized; 4 pod(s) requested
+tick=2 pod create name=svc-a-engine-15-leader-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-15-worker-0 revision=1515c0c6 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-15-worker-1 revision=1515c0c6 incarnation=1 ordinal=1
+tick=2 pod create name=svc-a-engine-15-worker-2 revision=1515c0c6 incarnation=1 ordinal=2
+tick=2 pass result=after:5s
+tick=3 note every member of the new gangs 8, 9, 10, 11, 12, 13, 14 and 15 reports Ready and the leaders enter rotation, so each new gang promotes as one
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-8-leader-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-8-worker-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-8-worker-1 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-8-worker-2 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-9-leader-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-9-worker-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-9-worker-1 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-9-worker-2 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-10-leader-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-10-worker-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-10-worker-1 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-10-worker-2 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-11-leader-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-11-worker-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-11-worker-1 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-11-worker-2 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-12-leader-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-12-worker-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-12-worker-1 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-12-worker-2 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-13-leader-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-13-worker-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-13-worker-1 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-13-worker-2 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-14-leader-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-14-worker-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-14-worker-1 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-14-worker-2 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-15-leader-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-15-worker-0 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-15-worker-1 now=t+10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-15-worker-2 now=t+10s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-8-leader-0 now=t+10s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-9-leader-0 now=t+10s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-10-leader-0 now=t+10s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-11-leader-0 now=t+10s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-12-leader-0 now=t+10s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-13-leader-0 now=t+10s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-14-leader-0 now=t+10s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-15-leader-0 now=t+10s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 row=3 write no-op precondition=no-change
+tick=3 row=4 write no-op precondition=no-change
+tick=3 row=5 write no-op precondition=no-change
+tick=3 row=6 write no-op precondition=no-change
+tick=3 row=7 write no-op precondition=no-change
+tick=3 pod status-patch name=svc-a-engine-8-leader-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-8-worker-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-8-worker-1 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-8-worker-2 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-9-leader-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-9-worker-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-9-worker-1 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-9-worker-2 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-10-leader-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-10-worker-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-10-worker-1 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-10-worker-2 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-11-leader-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-11-worker-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-11-worker-1 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-11-worker-2 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-12-leader-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-12-worker-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-12-worker-1 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-12-worker-2 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-13-leader-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-13-worker-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-13-worker-1 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-13-worker-2 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-14-leader-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-14-worker-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-14-worker-1 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-14-worker-2 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-15-leader-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-15-worker-0 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-15-worker-1 serving=absent→True
+tick=3 pod status-patch name=svc-a-engine-15-worker-2 serving=absent→True
+tick=3 row=8 write incarnation=1 phase=Ready runningRevision=svc-a-engine-1515c0c6 readySince=t+10s op=nil precondition=ok
+tick=3 row=9 write incarnation=1 phase=Ready runningRevision=svc-a-engine-1515c0c6 readySince=t+10s op=nil precondition=ok
+tick=3 row=10 write incarnation=1 phase=Ready runningRevision=svc-a-engine-1515c0c6 readySince=t+10s op=nil precondition=ok
+tick=3 row=11 write incarnation=1 phase=Ready runningRevision=svc-a-engine-1515c0c6 readySince=t+10s op=nil precondition=ok
+tick=3 row=12 write incarnation=1 phase=Ready runningRevision=svc-a-engine-1515c0c6 readySince=t+10s op=nil precondition=ok
+tick=3 row=13 write incarnation=1 phase=Ready runningRevision=svc-a-engine-1515c0c6 readySince=t+10s op=nil precondition=ok
+tick=3 row=14 write incarnation=1 phase=Ready runningRevision=svc-a-engine-1515c0c6 readySince=t+10s op=nil precondition=ok
+tick=3 row=15 write incarnation=1 phase=Ready runningRevision=svc-a-engine-1515c0c6 readySince=t+10s op=nil precondition=ok
+tick=3 event Normal InstanceReady OMENative component=engine instance=8 is Ready (4 pod(s) serving)
+tick=3 event Normal InstanceReady OMENative component=engine instance=9 is Ready (4 pod(s) serving)
+tick=3 event Normal InstanceReady OMENative component=engine instance=10 is Ready (4 pod(s) serving)
+tick=3 event Normal InstanceReady OMENative component=engine instance=11 is Ready (4 pod(s) serving)
+tick=3 event Normal InstanceReady OMENative component=engine instance=12 is Ready (4 pod(s) serving)
+tick=3 event Normal InstanceReady OMENative component=engine instance=13 is Ready (4 pod(s) serving)
+tick=3 event Normal InstanceReady OMENative component=engine instance=14 is Ready (4 pod(s) serving)
+tick=3 event Normal InstanceReady OMENative component=engine instance=15 is Ready (4 pod(s) serving)
+tick=3 pass result=none
+tick=4 note a quiet pass; all sixteen gangs serve version 1, gangs 0, 1, 2, 3, 4, 5, 6 and 7 on the pods they started with, and nothing is held
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 row=5 write no-op precondition=no-change
+tick=4 row=6 write no-op precondition=no-change
+tick=4 row=7 write no-op precondition=no-change
+tick=4 row=8 write no-op precondition=no-change
+tick=4 row=9 write no-op precondition=no-change
+tick=4 row=10 write no-op precondition=no-change
+tick=4 row=11 write no-op precondition=no-change
+tick=4 row=12 write no-op precondition=no-change
+tick=4 row=13 write no-op precondition=no-change
+tick=4 row=14 write no-op precondition=no-change
+tick=4 row=15 write no-op precondition=no-change
+tick=4 pass result=none

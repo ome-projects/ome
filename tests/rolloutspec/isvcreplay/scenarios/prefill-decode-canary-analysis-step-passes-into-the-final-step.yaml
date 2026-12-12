@@ -1,0 +1,103 @@
+scenario: prefill-decode-canary-analysis-step-passes-into-the-final-step
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Analysis/analysis.unavailable[noFreshSample]/before
+  - canary/Serving/Analysis/analysis.sample[pass]/before
+  - canary/Serving/Analysis/analysis.sample[passBaked]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/pass.resync/before
+  - canary/Draining/timer.drainElapsed/before
+intentional: >-
+  four engines and four decoders under a two-step canary whose first step is
+  metric-gated with a five-minute pause: the split serves at 10 percent, the
+  engine's checks pass a minute later and the gate waits for the decoder's,
+  both members pass at two minutes and the gate holds because the pause has
+  not elapsed, and a passing sample at five minutes advances the record to
+  the final step, which releases the three held Instances of each member;
+  100 percent shifts onto version 2 once they stand, the drain runs through
+  its window and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {duration: 5m}, analysis: {interval: 1m, failureLimit: 3, metrics: [{name: err, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of four engines and four decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds three Instances of each member on version 1 and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instance is Ready on version 2 first; the engine's is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instance is Ready; the split serves at 10 percent on both members and the metric gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: a minute later the engine's checks pass; the decoder has not answered, so the unit's sample is incomplete and the gate holds
+    events:
+      - clock.advance: 1m
+      - analysis.sample[pass]: {component: engine, outcome: pass}
+  - tick: 7
+    note: the decoder's checks pass too; the unit's sample is complete and conclusive, but the five-minute pause has not elapsed since the split first served, so the gate holds with the sample recorded
+    events:
+      - clock.advance: 1m
+      - analysis.sample[pass]: {component: decoder, outcome: pass}
+  - tick: 8
+    note: five minutes after the split first served both members pass again; the pause has elapsed, so the record advances to the final step
+    events:
+      - clock.advance: 3m
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+  - tick: 9
+    note: the next pass projects the final step's partition, which releases three Instances of each member; their rebuild is still coming up
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: every Instance of both members is Ready on version 2; 100 percent shifts onto version 2 and the drain window opens
+    events:
+      - clock.advance: 1m
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 11
+    note: a minute into the window nothing changes; the drain runs on
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 12
+    note: the window elapsed with the capacity standing; the held Instances are released and partition 0 projected
+    events:
+      - clock.advance: 10m
+      - ctrl.resync
+  - tick: 13
+    note: the released Instances rolled; every Instance of both members stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 14
+    note: both replicas promote their current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: the run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

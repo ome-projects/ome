@@ -1,0 +1,124 @@
+# Two gangs of a leader and a worker serve one revision under
+# RecreateInstanceOnPodRestart and a recreate roll with an unavailability
+# budget of one; the retry record allows one attempt. The first gang's
+# leader dies after it served, the policy rebuilds the gang once for
+# free, and the rebuilt leader dies again: that death is the record's one
+# attempt, so the revision is held, and the first gang serves between
+# crashes with its row remembering the crash, Failed while its leader is
+# down and Ready while it is up. The second gang's leader then dies and
+# stays down: the held revision admits no rebuild, so its row reads
+# Failed with no serving pod while its worker stays Ready, a gang nobody
+# can reach. The operator pushes a corrected revision at the moment the
+# first gang's leader is down again. Both gangs are out of rotation on
+# that pass, but only the second serves nothing by its row and its pods
+# alike, so the roll takes the second gang first and the first gang waits
+# for the budget. The record's count never moved: it holds at the one
+# attempt it built and watched die.
+scenario: held-crashloop-corrected-push-rebuilds-the-unreachable-gang-first
+arrows:
+  - T-ready-restart-crash
+  - T-restart-ready
+  - T-failed-corrective-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/gate.deny[Held]/before
+  - instance/Failed/spec.revision/before
+  - instance/Ready/spec.revision/before
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 10m
+    updateRetry: {maxAttempts: 1, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, node: node-0}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 1, runner: worker, ready: true, node: node-1}
+timeline:
+  - tick: 1
+    note: both gangs serve
+  - tick: 2
+    note: twenty seconds in, the first gang's leader dies and the kubelet starts it again; the first death after Ready is the policy's free rebuild, and the row records the exit
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+  - tick: 3
+    note: both drained members are gone, so the rebuild creates the first gang anew
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 4
+    note: the rebuilt members report Ready and the leader enters rotation, so the repair completes and ReadySince is written again
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: twenty seconds later the rebuilt leader dies; that set was built by the record's attempt, so the death spends the one attempt and the revision is held, the row remembers the crash, and the gang keeps serving between crashes
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+  - tick: 6
+    note: the kubelet backs the leader off, so the first gang is out of serving under the held revision and its row reads Failed naming the crash
+    events:
+      - pod.containersNotReady: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+  - tick: 7
+    note: the leader comes back up, so the first gang serves again and its row returns to Ready naming the loop; the budget reads a runner that restarted since Ready as down until its pod has held Ready for the proven window, so the hold names the first gang beside the record until then
+    events:
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+  - tick: 8
+    note: the second gang's leader dies after it served; the held revision admits no rebuild, so the row remembers the crash and names the loop while the gang still serves
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+  - tick: 9
+    note: the kubelet backs the second leader off and it stays down; the gang serves nothing with its worker Ready, so its row reads Failed with no serving pod
+    events:
+      - pod.containersNotReady: {pod: {index: 1, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 1, runner: leader}, message: "back-off restarting failed container"}
+  - tick: 10
+    note: the operator pushes the corrected revision as the first gang's leader dies again; both gangs are out of rotation on this pass, and the roll takes the second gang, Failed with no serving pod, first, while the first gang waits for the budget
+    events:
+      - pod.containersNotReady: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 11
+    note: the second gang's members are gone, so the roll rebuilds it on the corrected revision
+    events:
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 12
+    note: the rebuilt members report Ready and the leader enters rotation, so the second gang serves the corrected revision and the budget frees for the first
+    events:
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 13
+    note: the first gang's recreate opens and its members are drained
+  - tick: 14
+    note: the first gang's members are gone, so the roll rebuilds it on the corrected revision
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 15
+    note: the rebuilt members report Ready and the leader enters rotation, so both gangs serve the corrected revision and nothing is left in flight
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}

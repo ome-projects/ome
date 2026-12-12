@@ -1,0 +1,136 @@
+# Four gangs of two pushed under InPlaceIfPossible with 1 unavailable: an in-place update cannot
+# patch a gang, so the strategy resolves to a whole-gang rebuild, one gang at a time, with no
+# error.
+scenario: four-gangs-plain-push-in-place-rebuilds-each-gang
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 4
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, ready: true, serving: true}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, ready: true, serving: true}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 2, runner: worker, ready: true, serving: true}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 3, runner: worker, ready: true, serving: true}
+timeline:
+  - tick: 1
+    note: all four gangs of two members serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; InPlaceIfPossible on a gang resolves to a rebuild of the whole gang, with no error, so the budget of 1 unavailable takes gang 0 out of the serving gate and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the leader of gang 0 leaves rotation, so every member of gang 0 is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: every member of gang 0 is gone, so the gang is rebuilt on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: every rebuilt member of gang 0 reports Ready and the leader enters rotation, so gang 0 promotes onto the new revision
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: the budget is free again, so the engine takes gang 1 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: the leader of gang 1 leaves rotation, so every member of gang 1 is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 8
+    note: every member of gang 1 is gone, so the gang is rebuilt on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 9
+    note: every rebuilt member of gang 1 reports Ready and the leader enters rotation, so gang 1 promotes onto the new revision
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 10
+    note: the budget is free again, so the engine takes gang 2 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: the leader of gang 2 leaves rotation, so every member of gang 2 is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 12
+    note: every member of gang 2 is gone, so the gang is rebuilt on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+  - tick: 13
+    note: every rebuilt member of gang 2 reports Ready and the leader enters rotation, so gang 2 promotes onto the new revision
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+  - tick: 14
+    note: the budget is free again, so the engine takes gang 3 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: the leader of gang 3 leaves rotation, so every member of gang 3 is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, runner: leader}}
+  - tick: 16
+    note: every member of gang 3 is gone, so the gang is rebuilt on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 3, runner: worker}}
+  - tick: 17
+    note: every rebuilt member of gang 3 reports Ready and the leader enters rotation, so gang 3 promotes onto the new revision
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3, runner: leader}}
+      - pod.ready[source]: {pod: {index: 3, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 3, runner: leader}}
+  - tick: 18
+    note: a quiet pass; every gang serves version 2 and nothing is held
+    events:
+      - clock.advance: 5s

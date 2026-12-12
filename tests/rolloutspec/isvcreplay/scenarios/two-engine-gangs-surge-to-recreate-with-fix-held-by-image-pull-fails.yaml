@@ -1,0 +1,110 @@
+scenario: two-engine-gangs-surge-to-recreate-with-fix-held-by-image-pull-fails
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 engine gangs of a leader and one worker serve version 1 with no rollout
+  group. The engine side rolls under SurgeThenDrain with maxSurge 1 and
+  maxUnavailable 1. Version 2 is pushed on the engine side alone, and its image
+  cannot be pulled. The replacement of gang 0 fails at the Instance ready
+  timeout. The failed replacement is torn down, the engine side gives the surge
+  up and its retry record counts one failed attempt. The operator then switches
+  the engine side to RecreatePod and pushes the fix, version 3, five seconds
+  later, and no pass runs in between. Intent: one pass carries both writes to
+  the engine replica and to no other. The retry record of version 2 is gone with
+  its target, and the fix rolls one gang at a time under RecreatePod, so one
+  gang serves at every moment. The stand-in holds one pod for each gang. It
+  stages the rows as the Instance walk
+  two-gangs-surge-to-recreate-with-fix-held-by-image-pull-fails records them:
+  both rows Failed at tick 5, and the replacement row gone at tick 7, where the
+  retry record counts the surge. A gang's drain and its new pod are staged in
+  one tick, as the lane's RecreatePod walks do, so a gang under RecreatePod
+  holds its new pod from the tick it leaves service. A cluster can read eight
+  orders of the switch and the fix. The Instance lane walks each, and this lane
+  walks six: the switch read right after the failure, in the teardown or in the
+  retry backoff, with the fix read later or in the same pass. A cluster reads
+  this order when the manager is busy with other replicas or restarts, so that
+  one pass reads what two passes read otherwise. An edit that lands right after
+  a start failed does not wait for the retry backoff before the gang starts
+  again.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 1}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 2 engine gangs serve version 1 and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Version 2 is pushed on the engine side alone: its image cannot be pulled. The pass carries the new template to the engine replica."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "Under SurgeThenDrain the engine side builds the replacement of gang 0 as a row of its own at index 2. Both old gangs keep serving version 1."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 2}
+  - tick: 4
+    note: "The replacement gang does not come up: the kubelet cannot pull the image. Both old gangs keep serving version 1."
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "The attempt reaches the Instance ready timeout of 90 seconds. Gang 0 and its replacement row read Failed with the reason ImagePullBackOff, and no retry record is written yet. Gang 0 still serves version 1."
+    events:
+      - clock.advance: 1m21s
+      - member.failed: {component: engine, index: 0, reason: ImagePullBackOff, unrecorded: true}
+      - member.failed: {component: engine, index: 2, reason: ImagePullBackOff, unrecorded: true}
+  - tick: 6
+    note: "The failed replacement gang is being torn down. Both old gangs keep serving version 1."
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "The replacement gang is gone, so the engine side gives the surge up. Gang 0 reads Ready on version 1 again, and the retry record counts one failed attempt and waits out its backoff."
+    events:
+      - clock.advance: 5s
+      - member.surgeFailed: {component: engine, index: 0, reason: ImagePullBackOff}
+  - tick: 8
+    note: "A quiet pass under the retry record: nothing starts."
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "The operator wrote the switch to RecreatePod and the fix, version 3, five seconds apart, and no pass ran in between. This pass reads both while the push waits in its backoff. It writes the new strategy and the new template on the engine replica and on no other, and the retry record of version 2 is gone with its target."
+    events:
+      - clock.advance: 6s
+      - spec.strategy: {component: engine, strategy: RecreatePod}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 10
+    note: "Under RecreatePod gang 0 leaves service, is deleted and is rebuilt on version 3. Gang 1 serves version 1 alone."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0, ordinal: 0}
+  - tick: 11
+    note: "The rebuilt gang 0 reports Ready and serves version 3."
+    events:
+      - clock.advance: 10s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 12
+    note: "Gang 1 leaves service, is deleted and is rebuilt on version 3. Gang 0 serves version 3 alone."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1, ordinal: 0}
+  - tick: 13
+    note: "The rebuilt gang 1 reports Ready and serves version 3."
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 14
+    note: "The engine replica promotes version 3. Nothing of version 2 is left and nothing is held."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 15
+    note: "A quiet pass: both gangs serve version 3."
+    events:
+      - clock.advance: 5s

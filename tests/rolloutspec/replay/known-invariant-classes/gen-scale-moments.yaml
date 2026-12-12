@@ -1,0 +1,129 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I1/below-floor[Create/CreatePods,Ready,Update/InPlace]"
+    means: "a scale-up lands while the last Instance of an in-place roll is still in its patch; the Instance patched before it was promoted on the pass that read its pod Ready, one tick before the routed rotation lists that pod again, and the new Instances serve nothing until their pods come up"
+    scenarios:
+      - sixteen-engines-in-place-only-two-scaled-to-twenty-four-with-one-left
+  - class: "I1/below-floor[Create/CreatePods,Ready]"
+    scenarios:
+      - sixteen-engines-in-place-only-two-scaled-to-twenty-four-as-the-roll-ends
+      - sixteen-engines-in-place-only-two-scaled-to-twenty-four-with-one-left
+  - class: "I1/below-floor[Create/CreatePods,Update/Drain]"
+    scenarios:
+      - four-gangs-of-two-in-place-one-scaled-to-six-at-the-first-drain
+      - four-gangs-of-two-in-place-one-scaled-to-six-the-rebuilt-gang-serves-first
+      - four-gangs-of-two-in-place-only-one-scaled-to-six-at-the-first-drain
+      - four-gangs-of-two-in-place-only-one-scaled-to-six-the-rebuilt-gang-serves-first
+      - gen-scale-moments-instance-bluegreen-16-recreate-25pct-to-24-one-left
+  - class: "I1/below-floor[Create/CreatePods]"
+    scenarios:
+      - eight-engines-surge-one-scaled-to-twelve-at-the-first-new-pod
+      - four-gangs-of-two-in-place-one-scaled-to-six-the-rebuilt-gang-serves-first
+      - four-gangs-of-two-in-place-only-one-scaled-to-six-the-rebuilt-gang-serves-first
+      - gen-scale-moments-instance-bluegreen-16-recreate-25pct-to-24-finished
+      - gen-scale-moments-instance-bluegreen-16-recreate-25pct-to-24-one-left
+      - gen-scale-moments-instance-canary-16-surge-10pct-to-24-after-stable
+      - gen-scale-moments-instance-canary-8-recreate-2-to-12-after-stable
+      - gen-scale-moments-instance-canary-8-surge-1-to-12-after-stable
+      - sixteen-engines-in-place-only-two-scaled-to-twenty-four-as-the-roll-ends
+      - sixteen-engines-in-place-only-two-scaled-to-twenty-four-with-one-left
+      - sixteen-engines-surge-ten-percent-scaled-to-twenty-four-after-the-first-drain
+      - sixteen-engines-surge-ten-percent-scaled-to-twenty-four-at-the-first-drain
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    scenarios:
+      - eight-engines-surge-one-scaled-to-twelve-at-the-first-new-pod
+      - four-gangs-of-two-in-place-one-scaled-to-six-at-the-first-drain
+      - four-gangs-of-two-in-place-one-scaled-to-six-the-rebuilt-gang-serves-first
+      - four-gangs-of-two-in-place-only-one-scaled-to-six-at-the-first-drain
+      - four-gangs-of-two-in-place-only-one-scaled-to-six-the-rebuilt-gang-serves-first
+      - gen-scale-moments-instance-bluegreen-16-recreate-25pct-to-24-finished
+      - gen-scale-moments-instance-bluegreen-16-recreate-25pct-to-24-one-left
+      - gen-scale-moments-instance-canary-16-surge-10pct-to-24-after-stable
+      - gen-scale-moments-instance-canary-8-recreate-2-to-12-after-stable
+      - gen-scale-moments-instance-canary-8-surge-1-to-12-after-stable
+      - sixteen-engines-in-place-only-two-scaled-to-twenty-four-as-the-roll-ends
+      - sixteen-engines-in-place-only-two-scaled-to-twenty-four-with-one-left
+      - sixteen-engines-surge-ten-percent-scaled-to-twenty-four-after-the-first-drain
+      - sixteen-engines-surge-ten-percent-scaled-to-twenty-four-at-the-first-drain
+  - class: "I4/podcount-differs[Update/Drain]"
+    scenarios:
+      - four-gangs-of-two-in-place-a-quarter-scaled-to-two-at-the-first-new-pod
+      - four-gangs-of-two-in-place-one-scaled-to-six-at-the-first-drain
+      - four-gangs-of-two-in-place-one-scaled-to-six-the-rebuilt-gang-serves-first
+      - four-gangs-of-two-in-place-one-scaled-to-two-at-the-first-drain
+      - four-gangs-of-two-in-place-only-one-scaled-to-six-at-the-first-drain
+      - four-gangs-of-two-in-place-only-one-scaled-to-six-the-rebuilt-gang-serves-first
+      - four-gangs-of-two-in-place-only-one-scaled-to-three-at-the-first-drain
+      - gen-scale-moments-instance-bluegreen-16-recreate-25pct-to-24-finished
+      - gen-scale-moments-instance-bluegreen-16-recreate-25pct-to-24-one-left
+      - gen-scale-moments-instance-canary-16-recreate-10pct-to-8-after-stable
+      - gen-scale-moments-instance-canary-8-recreate-2-to-12-after-stable
+      - gen-scale-moments-instance-canary-8-recreate-25pct-to-6-pause-expired
+      - gen-scale-moments-instance-canary-8-recreate-25pct-to-6-second-split
+      - gen-scale-moments-instance-canary-8-recreate-25pct-to-6-timer-first
+      - sixteen-engines-recreate-ten-percent-scaled-to-fourteen-at-the-first-new-pod
+  - class: "I4/podcount-differs[Update/Surge]"
+    scenarios:
+      - eight-engines-surge-one-scaled-to-seven-after-the-next-surge-starts
+      - eight-engines-surge-one-scaled-to-seven-at-the-first-drain
+      - eight-engines-surge-one-scaled-to-twelve-at-the-first-new-pod
+      - eight-engines-surge-two-scaled-to-six-as-the-roll-ends
+      - eight-engines-surge-two-scaled-to-six-with-one-left
+      - gen-scale-moments-instance-canary-16-surge-10pct-to-24-after-stable
+      - gen-scale-moments-instance-canary-8-surge-1-to-12-after-stable
+      - gen-scale-moments-instance-canary-8-surge-1-to-4-after-stable
+      - gen-scale-moments-instance-canary-8-surge-1-to-4-pause-expired
+      - gen-scale-moments-instance-canary-8-surge-1-to-4-second-split
+      - gen-scale-moments-instance-canary-8-surge-1-to-4-timer-first
+      - gen-scale-moments-instance-canary-8-surge-1-to-7-after-stable
+      - gen-scale-moments-instance-canary-8-surge-1-to-7-pause-expired
+      - gen-scale-moments-instance-canary-8-surge-1-to-7-second-split
+      - gen-scale-moments-instance-canary-8-surge-1-to-7-timer-first
+      - sixteen-engines-surge-ten-percent-scaled-to-twenty-four-after-the-first-drain
+      - sixteen-engines-surge-ten-percent-scaled-to-twenty-four-at-the-first-drain
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain,Ready]"
+    scenarios:
+      - gen-scale-moments-instance-canary-8-surge-1-to-4-pause-expired
+      - gen-scale-moments-instance-canary-8-surge-1-to-4-second-split
+      - gen-scale-moments-instance-canary-8-surge-1-to-4-timer-first
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain,Update/Surge]"
+    scenarios:
+      - eight-engines-surge-one-scaled-to-seven-after-the-next-surge-starts
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain]"
+    scenarios:
+      - eight-engines-in-place-only-a-quarter-scaled-to-four-as-the-roll-ends
+      - eight-engines-in-place-only-a-quarter-scaled-to-four-with-one-left
+      - four-gangs-of-two-in-place-a-quarter-scaled-to-two-at-the-first-new-pod
+      - four-gangs-of-two-in-place-one-scaled-to-two-at-the-first-drain
+      - four-gangs-of-two-in-place-only-one-scaled-to-three-at-the-first-drain
+      - gen-scale-moments-instance-canary-16-recreate-10pct-to-8-after-stable
+      - gen-scale-moments-instance-canary-8-in-place-2-to-4-after-stable
+      - gen-scale-moments-instance-canary-8-surge-1-to-4-after-stable
+      - sixteen-engines-recreate-ten-percent-scaled-to-fourteen-at-the-first-new-pod
+  - class: "ceiling/live-pods-over[maxSurge][Ready]"
+    scenarios:
+      - four-gangs-of-two-in-place-a-quarter-scaled-to-two-at-the-first-new-pod
+      - four-gangs-of-two-in-place-one-scaled-to-two-at-the-first-drain
+      - four-gangs-of-two-in-place-only-one-scaled-to-three-at-the-first-drain
+      - gen-scale-moments-instance-canary-8-in-place-25pct-to-6-pause-expired
+      - gen-scale-moments-instance-canary-8-in-place-25pct-to-6-second-split
+      - gen-scale-moments-instance-canary-8-in-place-25pct-to-6-timer-first
+      - gen-scale-moments-instance-canary-8-recreate-25pct-to-6-pause-expired
+      - gen-scale-moments-instance-canary-8-recreate-25pct-to-6-second-split
+      - gen-scale-moments-instance-canary-8-recreate-25pct-to-6-timer-first
+      - sixteen-engines-recreate-ten-percent-scaled-to-fourteen-at-the-first-new-pod

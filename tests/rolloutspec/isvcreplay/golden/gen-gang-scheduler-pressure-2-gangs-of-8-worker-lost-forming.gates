@@ -1,0 +1,54 @@
+tick=1 now=t+15s
+tick=1 engine pods a188d576=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving]
+tick=1 engine replica current=a188d576 update=a188d576 replicas=2 ready=2 serving=2 updated=2
+tick=1 group phase=none run=unpinned
+tick=2 now=t+20s
+tick=2 engine pods a188d576=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving]
+tick=2 engine replica current=a188d576 update=a188d576 replicas=2 ready=2 serving=2 updated=2
+tick=2 group phase=none run=unpinned
+tick=3 now=t+25s
+tick=3 engine pods a188d576=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving]
+tick=3 engine replica current=a188d576 update=a83fb2a2 replicas=2 ready=2 serving=2 updated=0
+tick=3 group phase=none run=unpinned
+tick=3 gate engine recreate-start instance=0 step=Drain pods-already-out=0 allow reason=""
+tick=3 gate engine recreate-start instance=1 pods-already-out=1 deny reason="the replica did not start this Instance"
+tick=4 now=t+27s
+tick=4 engine pods a188d576=[svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving] a83fb2a2=[svc-a-engine-0-leader-0:notReady/notServing svc-a-engine-0-worker-0:notReady/notServing svc-a-engine-0-worker-1:notReady/notServing svc-a-engine-0-worker-2:notReady/notServing svc-a-engine-0-worker-3:notReady/notServing svc-a-engine-0-worker-4:notReady/notServing svc-a-engine-0-worker-5:notReady/notServing svc-a-engine-0-worker-6:notReady/notServing]
+tick=4 engine replica current=a188d576 update=a83fb2a2 replicas=2 ready=1 serving=1 updated=0
+tick=4 group phase=none run=unpinned
+tick=4 gate engine recreate-start instance=1 pods-already-out=0 deny reason="the replica did not start this Instance"
+tick=5 now=t+28s
+tick=5 engine pods a188d576=[svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving] a83fb2a2=[svc-a-engine-0-leader-0:notReady/notServing svc-a-engine-0-worker-0:notReady/notServing svc-a-engine-0-worker-1:notReady/notServing svc-a-engine-0-worker-2:notReady/notServing svc-a-engine-0-worker-3:notReady/notServing svc-a-engine-0-worker-4:notReady/notServing svc-a-engine-0-worker-5:notReady/notServing svc-a-engine-0-worker-6:notReady/notServing]
+tick=5 engine replica current=a188d576 update=a83fb2a2 replicas=2 ready=1 serving=1 updated=0
+tick=5 group phase=none run=unpinned
+tick=5 gate engine recreate-start instance=1 pods-already-out=0 deny reason="the replica did not start this Instance"
+tick=6 now=t+42s
+tick=6 engine pods a188d576=[svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving] a83fb2a2=[svc-a-engine-0-leader-0:notReady/notServing svc-a-engine-0-worker-0:notReady/notServing svc-a-engine-0-worker-1:notReady/notServing svc-a-engine-0-worker-2:notReady/notServing svc-a-engine-0-worker-3:notReady/notServing svc-a-engine-0-worker-4:notReady/notServing svc-a-engine-0-worker-5:notReady/notServing svc-a-engine-0-worker-6:notReady/notServing]
+tick=6 engine replica current=a188d576 update=a83fb2a2 replicas=2 ready=1 serving=1 updated=0
+tick=6 group phase=none run=unpinned
+tick=6 gate engine recreate-start instance=1 pods-already-out=0 deny reason="the replica did not start this Instance"
+tick=7 now=t+43s
+tick=7 engine pods a188d576=[svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving] a83fb2a2=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving]
+tick=7 engine replica current=a188d576 update=a83fb2a2 replicas=2 ready=2 serving=2 updated=1
+tick=7 group phase=none run=unpinned
+tick=7 gate engine recreate-start instance=1 step=Drain pods-already-out=0 allow reason=""
+tick=8 now=t+45s
+tick=8 engine pods a83fb2a2=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving svc-a-engine-1-leader-0:notReady/notServing svc-a-engine-1-worker-0:notReady/notServing svc-a-engine-1-worker-1:notReady/notServing svc-a-engine-1-worker-2:notReady/notServing svc-a-engine-1-worker-3:notReady/notServing svc-a-engine-1-worker-4:notReady/notServing svc-a-engine-1-worker-5:notReady/notServing svc-a-engine-1-worker-6:notReady/notServing]
+tick=8 engine replica current=a188d576 update=a83fb2a2 replicas=2 ready=1 serving=1 updated=1
+tick=8 group phase=none run=unpinned
+tick=9 now=t+59s
+tick=9 engine pods a83fb2a2=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving svc-a-engine-1-leader-0:notReady/notServing svc-a-engine-1-worker-0:notReady/notServing svc-a-engine-1-worker-1:notReady/notServing svc-a-engine-1-worker-2:notReady/notServing svc-a-engine-1-worker-3:notReady/notServing svc-a-engine-1-worker-4:notReady/notServing svc-a-engine-1-worker-5:notReady/notServing svc-a-engine-1-worker-6:notReady/notServing]
+tick=9 engine replica current=a188d576 update=a83fb2a2 replicas=2 ready=1 serving=1 updated=1
+tick=9 group phase=none run=unpinned
+tick=10 now=t+1m0s
+tick=10 engine pods a83fb2a2=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving]
+tick=10 engine replica current=a188d576 update=a83fb2a2 replicas=2 ready=2 serving=2 updated=2
+tick=10 group phase=none run=unpinned
+tick=11 now=t+1m5s
+tick=11 engine pods a83fb2a2=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving]
+tick=11 engine replica current=a83fb2a2 update=a83fb2a2 replicas=2 ready=2 serving=2 updated=2
+tick=11 group phase=none run=unpinned
+tick=12 now=t+1m10s
+tick=12 engine pods a83fb2a2=[svc-a-engine-0-leader-0:Ready/serving svc-a-engine-0-worker-0:Ready/serving svc-a-engine-0-worker-1:Ready/serving svc-a-engine-0-worker-2:Ready/serving svc-a-engine-0-worker-3:Ready/serving svc-a-engine-0-worker-4:Ready/serving svc-a-engine-0-worker-5:Ready/serving svc-a-engine-0-worker-6:Ready/serving svc-a-engine-1-leader-0:Ready/serving svc-a-engine-1-worker-0:Ready/serving svc-a-engine-1-worker-1:Ready/serving svc-a-engine-1-worker-2:Ready/serving svc-a-engine-1-worker-3:Ready/serving svc-a-engine-1-worker-4:Ready/serving svc-a-engine-1-worker-5:Ready/serving svc-a-engine-1-worker-6:Ready/serving]
+tick=12 engine replica current=a83fb2a2 update=a83fb2a2 replicas=2 ready=2 serving=2 updated=2
+tick=12 group phase=none run=unpinned

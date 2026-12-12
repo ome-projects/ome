@@ -1,0 +1,55 @@
+tick=1 note the Create pass materializes the leader and its worker
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 2 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the worker is placed and its containers come up; the scheduler cannot place the leader
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-0 now=t+0s
+tick=2 apply pod.containersReady[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=2 apply pod.unschedulable[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=2 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=3 note the worker's node stops reporting, so its name is held and the attempt records when it started waiting for placement
+tick=3 apply pod.nodeLost[UnreachableTaint] pod=svc-a-engine-0-worker-0 node=node-0 evidence=UnreachableTaint since=t+0s now=t+0s
+tick=3 apply pod.phaseTerminal[Unknown] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=3 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 waiting=Unschedulable placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note fourteen minutes pass with the leader unplaceable
+tick=4 apply clock.advance by=14m0s now=t+14m0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the leader is placed one minute before its own grace ends; the worker's name is still held
+tick=5 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-1 now=t+14m0s
+tick=5 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-leader-0 reason=Unschedulable} precondition=ok
+tick=5 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 waiting=NodeUnknown placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-worker-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-0-worker-0 on node node-0 is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the worker's node has been unreachable past the threshold, so the sweep force-deletes the worker; the attempt keeps its start
+tick=6 apply timer.forceDelete[nodeUnreachable] to=t+15m1s now=t+15m1s
+tick=6 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-worker-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-0-worker-0 on node node-0 is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=6 hold cleared
+tick=6 pod delete name=svc-a-engine-0-worker-0 grace=0 uidPrecondition=set
+tick=6 event Warning PodForceDeleted OMENative component=engine instance=0: force-deleted pod svc-a-engine-0-worker-0 on node node-0, which its kubelet stopped reporting (evidence=node-unreachable-taint)
+tick=6 pass result=after:5s
+tick=6 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=t+45m1s} lastFailure={pod=svc-a-engine-0-worker-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-0-worker-0 on node node-0 is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=7 note the name is free, so the attempt rebuilds the worker
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 pod create name=svc-a-engine-0-worker-0 revision=72a34684 incarnation=1 ordinal=0
+tick=7 pass result=after:5s
+tick=8 note the rebuilt worker has no placement; the gang has waited 15 minutes and 1 second since its start, so the attempt ends
+tick=8 apply pod.unschedulable[source] pod=svc-a-engine-0-worker-0 now=t+15m1s
+tick=8 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 waiting=Unschedulable placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=t+45m1s} lastFailure={pod=svc-a-engine-0-worker-0 reason=Unschedulable} precondition=ok
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=0 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod= reason=Unschedulable message=Unschedulable} precondition=ok
+tick=8 warn instanceFailed index=0 pod=svc-a-engine-0-worker-0 reason=Unschedulable
+tick=8 pass result=after:5s

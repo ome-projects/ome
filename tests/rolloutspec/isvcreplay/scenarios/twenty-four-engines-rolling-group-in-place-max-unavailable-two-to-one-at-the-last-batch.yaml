@@ -1,0 +1,295 @@
+# Twenty-four single-pod engine Instances roll to version 2 under InPlaceIfPossible in
+# one rollingUpdate group that names maxUnavailable 2; the Component's own budget is 2,
+# no narrower, so the group's binds: 2 engine at a time. The operator moves the group's
+# maxUnavailable to 1 as the roll's last batch starts: the plan is re-recorded, the
+# attempts already open finish as they are and every later batch is 1 engine wide. The
+# edit mints no revision, the run opened at the push stays the same run and closes once,
+# Completed, with every Instance of the pushed sides on version 2 serving. A drain-first
+# batch is out of rotation while its new pods come up; the stand-in reports the old pods
+# gone and the new ones created in one pass, Ready on the next.
+scenario: twenty-four-engines-rolling-group-in-place-max-unavailable-two-to-one-at-the-last-batch
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - run/Open/spec.planEdit[pacing]/before
+intentional: >-
+  the group's budget is read from the recorded plan on every pass, so the
+  attempts open at the edit finish as they are and every later batch is
+  sized by the new budget; the edit mints no revision, the run stays the
+  same run and closes once, Completed, with every Instance of the pushed
+  sides on version 2 serving
+initial:
+  service:
+    components:
+      engine: {replicas: 24, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        rollingUpdate: {maxUnavailable: 2}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 24 engine pods serve version 1; the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on the engine template; the replica spec moves and the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: a pass with nothing new to stage; the run opens and records the plan
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: Instances 0 to 1 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 5
+    note: the new pods of Instances 0 to 1 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 6
+    note: Instances 0 to 1 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 7
+    note: Instances 2 to 3 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 8
+    note: the new pods of Instances 2 to 3 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 9
+    note: Instances 2 to 3 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 10
+    note: Instances 4 to 5 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 11
+    note: the new pods of Instances 4 to 5 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+  - tick: 12
+    note: Instances 4 to 5 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 13
+    note: Instances 6 to 7 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 6, gone: true}
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 14
+    note: the new pods of Instances 6 to 7 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+  - tick: 15
+    note: Instances 6 to 7 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 16
+    note: Instances 8 to 9 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 8, gone: true}
+      - member.surgePodCreated: {component: engine, index: 8}
+      - member.capacityLost[oldRevision]: {component: engine, index: 9, gone: true}
+      - member.surgePodCreated: {component: engine, index: 9}
+  - tick: 17
+    note: the new pods of Instances 8 to 9 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.readyOnTarget: {component: engine, index: 9}
+  - tick: 18
+    note: Instances 8 to 9 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 9}
+  - tick: 19
+    note: Instances 10 to 11 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 10, gone: true}
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.capacityLost[oldRevision]: {component: engine, index: 11, gone: true}
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 20
+    note: the new pods of Instances 10 to 11 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 11}
+  - tick: 21
+    note: Instances 10 to 11 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 22
+    note: Instances 12 to 13 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 12, gone: true}
+      - member.surgePodCreated: {component: engine, index: 12}
+      - member.capacityLost[oldRevision]: {component: engine, index: 13, gone: true}
+      - member.surgePodCreated: {component: engine, index: 13}
+  - tick: 23
+    note: the new pods of Instances 12 to 13 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.readyOnTarget: {component: engine, index: 13}
+  - tick: 24
+    note: Instances 12 to 13 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 13}
+  - tick: 25
+    note: Instances 14 to 15 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 14, gone: true}
+      - member.surgePodCreated: {component: engine, index: 14}
+      - member.capacityLost[oldRevision]: {component: engine, index: 15, gone: true}
+      - member.surgePodCreated: {component: engine, index: 15}
+  - tick: 26
+    note: the new pods of Instances 14 to 15 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 14}
+      - member.readyOnTarget: {component: engine, index: 15}
+  - tick: 27
+    note: Instances 14 to 15 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 15}
+  - tick: 28
+    note: Instances 16 to 17 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 16, gone: true}
+      - member.surgePodCreated: {component: engine, index: 16}
+      - member.capacityLost[oldRevision]: {component: engine, index: 17, gone: true}
+      - member.surgePodCreated: {component: engine, index: 17}
+  - tick: 29
+    note: the new pods of Instances 16 to 17 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 16}
+      - member.readyOnTarget: {component: engine, index: 17}
+  - tick: 30
+    note: Instances 16 to 17 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 16}
+      - member.oldPodsGone: {component: engine, index: 17}
+  - tick: 31
+    note: Instances 18 to 19 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 18, gone: true}
+      - member.surgePodCreated: {component: engine, index: 18}
+      - member.capacityLost[oldRevision]: {component: engine, index: 19, gone: true}
+      - member.surgePodCreated: {component: engine, index: 19}
+  - tick: 32
+    note: the new pods of Instances 18 to 19 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 18}
+      - member.readyOnTarget: {component: engine, index: 19}
+  - tick: 33
+    note: Instances 18 to 19 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 18}
+      - member.oldPodsGone: {component: engine, index: 19}
+  - tick: 34
+    note: Instances 20 to 21 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 20, gone: true}
+      - member.surgePodCreated: {component: engine, index: 20}
+      - member.capacityLost[oldRevision]: {component: engine, index: 21, gone: true}
+      - member.surgePodCreated: {component: engine, index: 21}
+  - tick: 35
+    note: the new pods of Instances 20 to 21 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 20}
+      - member.readyOnTarget: {component: engine, index: 21}
+  - tick: 36
+    note: Instances 20 to 21 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 20}
+      - member.oldPodsGone: {component: engine, index: 21}
+  - tick: 37
+    note: Instances 22 to 23 are taken down, their old pods gone and the new ones starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 22, gone: true}
+      - member.surgePodCreated: {component: engine, index: 22}
+      - member.capacityLost[oldRevision]: {component: engine, index: 23, gone: true}
+      - member.surgePodCreated: {component: engine, index: 23}
+  - tick: 38
+    note: as the roll's last batch starts, the operator lowers the rollingUpdate group's maxUnavailable from 2 to 1; the plan is re-recorded with the budget, the attempts already open finish as they are and the next batch of each side answers to it (1 engine at a time)
+    events:
+      - clock.advance: 5s
+      - spec.planEdit[pacing]: {groups: [{components: [engine], rollingUpdate: {maxUnavailable: 1}}]}
+  - tick: 39
+    note: the new pods of Instances 22 to 23 are Ready and serve
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 22}
+      - member.readyOnTarget: {component: engine, index: 23}
+  - tick: 40
+    note: Instances 22 to 23 stand on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 22}
+      - member.oldPodsGone: {component: engine, index: 23}
+  - tick: 41
+    note: every pushed replica promotes its current revision; the group reads Idle again and the run closes Completed
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 42
+    note: a quiet pass after the promotion changes nothing
+    events:
+      - clock.advance: 5s

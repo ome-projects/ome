@@ -1,0 +1,89 @@
+scenario: second-canary-unit-mid-flight-takes-the-lost-run-over-in-place
+cells:
+  - run/Open/canary.progress/before
+  - run/Closed/ctrl.runLost/before
+  - run/Adopted/ctrl.resync/before
+  - run/Adopted/canary.progress/before
+  - run/Adopted/canary.completed/before
+  - run/Adopted/ir.converged/before
+  - run/Closed/ctrl.resync/before
+intentional: >-
+  one service runs two canary groups, the router's first in plan order and
+  the engine's second; only the engine template changes, so the run opens
+  over both units with the router recorded at its own revision and the
+  engine alone rolling; one engine serves version 2 at the first step when
+  the run's record is lost: the pass finds the second unit mid-way with no
+  run, and takes it over in place under a new run id; the operator
+  promotes, the engine finishes and the run closes Completed once the
+  replica promotes its current revision
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    deploymentMode: OMENative
+    groupOrdering: Concurrent
+    groups:
+      - components: [router]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; both units read Stable with no run
+  - tick: 2
+    note: the engine template edit lands; the router is untouched
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens over both units with the router recorded at its own revision; the engine starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged engine Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the run's record is lost; the pass finds the second unit mid-way with no run, and takes it over in place under a new run id
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 6
+    note: a resync under the taken-over run changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator promotes; the engine record advances to the final step
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 8
+    note: the ready engine on version 2 takes all traffic
+    events: [ctrl.resync]
+  - tick: 9
+    note: OME completes the final step while one engine still runs version 1
+    events: [ctrl.resync]
+  - tick: 10
+    note: OME releases the last engine for the update
+    events: [ctrl.resync]
+  - tick: 11
+    note: the replica updates the released engine and OME marks version 2 stable
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 12
+    note: the replica publishes version 2 as current and OME closes the recovered run as Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 13
+    note: a later pass leaves the completed run closed
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -68,27 +68,36 @@ func supplyPreviewStrategy(ir *v1beta1.InferenceReplica, fallback *v1beta1.Updat
 	if ir.Spec.Lifecycle == nil {
 		ir.Spec.Lifecycle = &v1beta1.LifecycleSpec{}
 	}
-	u := ir.Spec.Lifecycle.UpdateStrategy
-	if u == nil {
+	strategy := ir.Spec.Lifecycle.UpdateStrategy
+	if strategy == nil {
 		ir.Spec.Lifecycle.UpdateStrategy = fallback.DeepCopy()
 		return true
 	}
-	if u.Type != "" {
+	if strategy.Type != "" {
 		return false
 	}
-	u.Type = fallback.Type
-	budgets := fallback.RollingUpdate.DeepCopy()
-	if u.RollingUpdate == nil {
-		u.RollingUpdate = budgets
-	} else if budgets != nil {
-		if u.RollingUpdate.MaxUnavailable == nil {
-			u.RollingUpdate.MaxUnavailable = budgets.MaxUnavailable
-		}
-		if u.RollingUpdate.MaxSurge == nil {
-			u.RollingUpdate.MaxSurge = budgets.MaxSurge
-		}
-	}
+	strategy.Type = fallback.Type
+	supplyPreviewLimits(strategy, fallback.RollingUpdate)
 	return true
+}
+
+// A missing rolling update inherits the whole block. An existing block inherits only its missing limits.
+func supplyPreviewLimits(strategy *v1beta1.UpdateStrategy, fallback *v1beta1.RollingUpdate) {
+	limits := fallback.DeepCopy()
+	current := strategy.RollingUpdate
+	if current == nil {
+		strategy.RollingUpdate = limits
+		return
+	}
+	if limits == nil {
+		return
+	}
+	if current.MaxUnavailable == nil {
+		current.MaxUnavailable = limits.MaxUnavailable
+	}
+	if current.MaxSurge == nil {
+		current.MaxSurge = limits.MaxSurge
+	}
 }
 
 type updateAttempt struct {
@@ -111,7 +120,7 @@ func (w *updateWrites) write(ctx context.Context, cl client.Client, sub string, 
 	return nil
 }
 
-// A later step of the same attempt keeps its original place in the pass.
+// Each status write replaces the open attempts and adds any new starts in row order.
 func (w *updateWrites) read(ir *v1beta1.InferenceReplica) error {
 	rows, _, err := irstatus.DecodeStatus(&ir.Status, uint64(ir.Status.Replicas))
 	if err != nil {
@@ -119,22 +128,37 @@ func (w *updateWrites) read(ir *v1beta1.InferenceReplica) error {
 	}
 	open := make(map[int32]updateAttempt, len(rows))
 	for _, row := range rows {
-		op := row.Operation
-		if op == nil || op.Type != v1beta1.InstanceOperationUpdate || op.Step == types.UpdateStepParked {
+		operation := row.Operation
+		if !isOpenUpdate(operation) {
 			continue
 		}
-		key := updateAttempt{op.ID, op.TargetRevision, op.StartedAt.Time}
-		open[row.Index] = key
-		if old, ok := w.open[row.Index]; ok && old == key {
-			continue
-		}
-		switch op.Step {
-		case types.UpdateStepSurge, types.UpdateStepDrain, types.UpdateStepInPlace:
-			w.starts = append(w.starts, UpdateStart{Index: row.Index, Target: op.TargetRevision, Step: op.Step, Replacement: op.SurgeIndex})
-		}
+		attempt := updateAttempt{operation.ID, operation.TargetRevision, operation.StartedAt.Time}
+		open[row.Index] = attempt
+		w.recordNewStart(row.Index, attempt, operation)
 	}
 	w.open = open
 	return nil
+}
+
+// The preview tracks the saved update step even when the instance has failed.
+func isOpenUpdate(operation *v1beta1.InstanceOperation) bool {
+	if operation == nil || operation.Type != v1beta1.InstanceOperationUpdate {
+		return false
+	}
+	return operation.Step != types.UpdateStepParked
+}
+
+// Only a newly observed attempt at a starting step adds to the list.
+func (w *updateWrites) recordNewStart(index int32, attempt updateAttempt, operation *v1beta1.InstanceOperation) {
+	if previous, ok := w.open[index]; ok && previous == attempt {
+		return
+	}
+	switch operation.Step {
+	case types.UpdateStepSurge, types.UpdateStepDrain, types.UpdateStepInPlace:
+		w.starts = append(w.starts, UpdateStart{
+			Index: index, Target: operation.TargetRevision, Step: operation.Step, Replacement: operation.SurgeIndex,
+		})
+	}
 }
 
 // A drain-first update creates its replacement after the old pods have left.
@@ -147,14 +171,27 @@ func (d *driver) checkDrainBeforePodCreation(m *member, index *int32) error {
 		return nil
 	}
 	for _, start := range d.previewStarts {
-		if start.Step != types.UpdateStepDrain || start.Target != target.Name || index != nil && *index != start.Index {
-			continue
-		}
-		for _, pod := range m.pods {
-			if pod.index == start.Index && pod.version != m.target {
-				return fmt.Errorf("replay: %s instance %d must release its old pods before creating the replacement", m.component, start.Index)
-			}
+		if start.matchesDrain(target.Name, index) && m.hasPodOnOtherVersion(start.Index) {
+			return fmt.Errorf("replay: %s instance %d must release its old pods before creating the replacement", m.component, start.Index)
 		}
 	}
 	return nil
+}
+
+// An event without an instance index checks every drain for the target revision.
+func (start UpdateStart) matchesDrain(target string, index *int32) bool {
+	if start.Step != types.UpdateStepDrain || start.Target != target {
+		return false
+	}
+	return index == nil || *index == start.Index
+}
+
+// One remaining pod on another version prevents the instance from creating its replacement.
+func (m *member) hasPodOnOtherVersion(index int32) bool {
+	for _, pod := range m.pods {
+		if pod.index == index && pod.version != m.target {
+			return true
+		}
+	}
+	return false
 }

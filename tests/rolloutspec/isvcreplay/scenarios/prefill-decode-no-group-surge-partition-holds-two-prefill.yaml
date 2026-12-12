@@ -1,0 +1,156 @@
+scenario: prefill-decode-no-group-surge-partition-holds-two-prefill
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+intentional: >-
+  a prefill/decode service with no rollout group and a partition of 2 on the prefill side,
+  both sides pushed to version 2: prefill Instances 2 to 7 and every decode Instance roll one
+  at a time, prefill Instances 0 and 1 stay on version 1 by design and the prefill replica
+  stops publishing a current revision; the decode replica promotes, and with no rollout group
+  there is no run and no group to record the rest
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1, partition: 2}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; eight prefill pods, eight decode pods and two router pods serve version 1; no rollout group stands in front of them
+  - tick: 2
+    note: version 2 is pushed on the prefill and decode templates; the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: with no rollout group the run layer opens nothing and records nothing; each replica rolls under its own budget and the service only publishes what they report
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "round 1: the new pod of decode Instance 0 is created beside the old one, which keeps serving; the new pod of prefill Instance 2 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 5
+    note: "round 1 serves: decode Instance 0 serves version 2 and the old pod is gone; prefill Instance 2 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 6
+    note: "round 2: the new pod of decode Instance 1 is created beside the old one, which keeps serving; the new pod of prefill Instance 3 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 7
+    note: "round 2 serves: decode Instance 1 serves version 2 and the old pod is gone; prefill Instance 3 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 8
+    note: "round 3: the new pod of decode Instance 2 is created beside the old one, which keeps serving; the new pod of prefill Instance 4 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 2}
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 9
+    note: "round 3 serves: decode Instance 2 serves version 2 and the old pod is gone; prefill Instance 4 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 10
+    note: "round 4: the new pod of decode Instance 3 is created beside the old one, which keeps serving; the new pod of prefill Instance 5 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 3}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 11
+    note: "round 4 serves: decode Instance 3 serves version 2 and the old pod is gone; prefill Instance 5 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 12
+    note: "round 5: the new pod of decode Instance 4 is created beside the old one, which keeps serving; the new pod of prefill Instance 6 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 4}
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 13
+    note: "round 5 serves: decode Instance 4 serves version 2 and the old pod is gone; prefill Instance 6 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 14
+    note: "round 6: the new pod of decode Instance 5 is created beside the old one, which keeps serving; the new pod of prefill Instance 7 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 5}
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 15
+    note: "round 6 serves: decode Instance 5 serves version 2 and the old pod is gone; prefill Instance 7 serves version 2 and the old pod is gone; the prefill side has rolled every Instance past its partition, so prefill Instances 0 to 1 stay on version 1 by design and the prefill replica stops publishing a current revision"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - replica.currentWithdrawn: {component: engine}
+  - tick: 16
+    note: "round 7: the new pod of decode Instance 6 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 17
+    note: "round 7 serves: decode Instance 6 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 18
+    note: "round 8: the new pod of decode Instance 7 is created beside the old one, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 19
+    note: "round 8 serves: decode Instance 7 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 20
+    note: the decode side promotes its current revision; the prefill side rests at its partition
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: decoder}
+  - tick: 21
+    note: a resync finds the same picture; with no group there is no run to close and the held prefill Instances stay off the target by design
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 22
+    note: a quiet pass; the held prefill Instances are off the target by design and nothing opens
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: a resync a minute later finds the same picture; the run layer records nothing without a group
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

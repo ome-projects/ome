@@ -1,0 +1,138 @@
+# A runner that traps the stop signal exits 0, which the kubelet reports as
+# Completed. The lane records every staged restart with exit code 1, so the
+# repair reason reads Completed (exit 1) here and Completed (exit 0) for such
+# a runner. The engine acts on the restart, whatever the code.
+scenario: three-instances-surge-crash-after-load-then-runtime-edit-recreate-on-restart
+cells:
+  - instance/Restart/Drain/spec.revision/before
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/pod.containersNotReady[source]/before
+intentional: >-
+  Three single-pod Instances serve version 1 under SurgeThenDrain with
+  maxSurge 1, maxUnavailable 0 and restart policy
+  RecreateInstanceOnPodRestart. The walk keeps the pace of a cluster: the pods
+  are 20 s old and have been Ready for 5 s when the fault lands. The fault
+  stops the runner of Instance 2's pod, and the kubelet starts it again in the
+  same pod. That is a runner restart after Ready, so the engine opens a repair
+  at once and records RestartTriggered once. The engine deletes the pod, and 3
+  s after the break it creates the replacement on version 1. The operator
+  edits the image of the runtime every Component inherits 2 s later, which
+  makes version 2. An edit of the runner's env takes the same path under this
+  strategy, which replaces the pod for any change. The replacement is up and
+  not yet Ready at that moment: it would report Ready 13 s later. The open
+  repair follows the edit: the engine drops the version 1 replacement and
+  builds Instance 2 once on version 2, and RestartRetargeted names both
+  versions. No second RestartTriggered is recorded, and Instance 2 gets one
+  new pod after the edit. The roll then takes Instance 0 and Instance 1 within
+  its budget, and every Instance is Ready on version 2 55 s after the edit.
+  The live pods never exceed 4, and at least 2 Instances serve throughout.
+initial:
+  spec:
+    replicas: 3
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+timeline:
+  - tick: 1
+    note: "The three pods were created 15 s ago and have just reported Ready on version 1. Nothing rolls."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The fleet has been Ready for 5 s when the fault lands. The fault stops the runner of Instance 2's pod. The kubelet starts it again in the same pod, which stops reporting Ready while the runner loads. The engine opens a repair of Instance 2 and records RestartTriggered: the runner restarted after the pod was Ready. The engine takes the version 1 pod of Instance 2 out of rotation. The status says no serving pod may leave rotation: Instance 2 is on version 1 and not serving, and the unavailability budget is 0."
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 2}, message: Completed}
+      - pod.containersNotReady[source]: {pod: {index: 2}}
+  - tick: 3
+    note: "The version 1 pod of Instance 2 leaves the endpoints. The engine deletes the version 1 pod of Instance 2."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 4
+    note: "The version 1 pod of Instance 2 is gone. The engine creates the replacement pod of Instance 2 on version 1."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 5
+    note: "The replacement pod of Instance 2 is 2 s old and not yet Ready. The operator edits the runtime every Component inherits: a new image, which is version 2. The open repair follows the edit: the engine records RestartRetargeted and deletes the replacement pod it built on version 1."
+    events:
+      - clock.advance: 2s
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 6
+    note: "The version 1 pod of Instance 2 is gone. The engine creates the version 2 pod of Instance 2, the one pod this Instance gets after the edit."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 7
+    note: "The engine's own writes bring its next pass 1 s later. The status says no serving pod may leave rotation: Instance 2 is on version 2 and not serving, and the unavailability budget is 0."
+    events:
+      - clock.advance: 1s
+  - tick: 8
+    note: "The version 2 pod of Instance 2 reports Ready and enters the endpoints. The repair of Instance 2 is complete: it serves version 2. The engine marks the version 2 pod of Instance 2 as serving. The status says the next Instance waits: this pass still counts Instance 2 as not serving, against a surge budget of 1."
+    events:
+      - clock.advance: 14s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 9
+    note: "The engine's own writes bring its next pass 1 s later. The engine starts Instance 0 toward version 2 and creates the version 2 pod of Instance 0."
+    events:
+      - clock.advance: 1s
+  - tick: 10
+    note: "The version 2 pod of Instance 0 reports Ready and enters the endpoints. The engine marks the version 2 pod of Instance 0 as serving and takes the version 1 pod of Instance 0 out of rotation."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 11
+    note: "The version 1 pod of Instance 0 leaves the endpoints. The engine deletes the version 1 pod of Instance 0."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 12
+    note: "The version 1 pod of Instance 0 is gone. Instance 0 now runs version 2."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 13
+    note: "The engine's own writes bring its next pass 1 s later. The engine starts Instance 1 toward version 2 and creates the version 2 pod of Instance 1."
+    events:
+      - clock.advance: 1s
+  - tick: 14
+    note: "The version 2 pod of Instance 1 reports Ready and enters the endpoints. The engine marks the version 2 pod of Instance 1 as serving and takes the version 1 pod of Instance 1 out of rotation."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 15
+    note: "The version 1 pod of Instance 1 leaves the endpoints. The engine deletes the version 1 pod of Instance 1."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 16
+    note: "The version 1 pod of Instance 1 is gone. Instance 1 now runs version 2."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 17
+    note: "A last pass on the settled Component changes nothing."
+    events:
+      - clock.advance: 5s

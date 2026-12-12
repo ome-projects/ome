@@ -1,0 +1,433 @@
+scenario: fifteen-fifteen-in-place-two-at-a-time-tolerance-zero-both-rules-slow-prefill-decode-grows-by-one-at-batch-two
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/budget.unavailableExhausted/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/ScalingDown/member.readyOnTarget/before
+  - coordination/ScalingDown/member.surgePodCreated/before
+  - coordination/ScalingDown/ratio.batchWait[firstSide]/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/ScalingDown/spec.replicas[up]/before
+  - coordination/Surging/budget.unavailableExhausted/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/ratio.batchWait[firstSide]/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+intentional: >-
+  a push of version 2 on 15 prefill beside 15 decode: the prefill side patches
+  single pods in place under InPlaceIfPossible, 2 at a time (its own
+  maxUnavailable 2 of 15, counted on its maxUnavailable like a drain-first side
+  under the ratio rule) and the decode side patches single pods in place under
+  InPlaceIfPossible, 2 at a time (its own maxUnavailable 2 of 16, counted on its
+  maxUnavailable like a drain-first side under the ratio rule), in one
+  rollingUpdate group over engine and decoder that names maxSurge 2 and
+  maxUnavailable 2 and maintainRatio at tolerance 0, with the ratio rule on and
+  the decoder named to move first (the ratio rule plans the two sides' batches
+  together and the decoder moves first inside every batch); the prefill pods
+  start late (Ready 3 ticks after their create) and the decode pods fast (Ready
+  the next tick); the ratio rule plans the two sides' batches to the group's
+  tolerance of 0 from the steps 2 and 2: the started picture 1:1 2:2 3:3 4:4 5:5
+  6:6 7:7 8:9 10:11 12:13 14:15 15:16; no side opens its next batch before every
+  side's previous batch serves on the new version; once batch 2 of the walk has
+  served on both sides the decode side is scaled to 16: the added Instance comes
+  up on version 2 at once and the walk goes on over the new counts; the stand-in
+  stages what the gates admit: a drain-first start deletes the old pod and
+  creates its replacement in one tick; an in-place start is staged the same way,
+  the patched pod Ready again after its restart; the gate probe asks the
+  engine's own update gate about each side's next start on every tick, and the
+  record shows every staged start admitted on the picture the previous tick left
+  and every side left still held; the lane's ratio watch records the decode
+  side's lead past the tolerance on the finished picture
+  (N/lead-past-tolerance[decoder,finished]), the decode side's lead past the
+  tolerance on the started picture (N/lead-past-tolerance[decoder,started]),
+  version 2 off the line on the decode side
+  (P/version-off-the-line[new,decoder]), version 1 off the line on the prefill
+  side (P/version-off-the-line[old,engine]) inside the batches: the first side's
+  slice lands before the other side's starts, the decided behaviour of
+  coordination/Surging/ratio.batchWait[firstSide]/before, where the first side's
+  slice of a batch moves before the other side's; the decode Instance the scale
+  adds comes up on version 2 at once and counts for it, staged at
+  coordination/ScalingDown/spec.replicas[up]/before
+initial:
+  service:
+    components:
+      engine: {replicas: 15, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 15, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: 2, maxUnavailable: 2}
+        maintainRatio: {tolerance: 0}
+  config: {requeue: 10s, parkedRequeue: 1m, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: "a settled service; 15 prefill pods and 15 decode pods serve version 1 and the group is first observed Idle"
+  - tick: 2
+    note: "version 2 is pushed on both templates; the steps are 2 prefill and 2 decode a batch; the group reads Surging"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: "the run opens and records the plan; no replacement starts before the record"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "round 1: decode Instances 0 and 1 are patched in place, their pods restarting on version 2; version 2 runs 0 prefill beside 0 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 5
+    note: "the patched pods are Ready again on decode Instances 0 and 1, now on version 2; version 2 runs 0 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 6
+    note: "round 2: prefill Instances 0 and 1 are patched in place, their pods restarting on version 2; version 2 runs 0 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 7
+    note: "nothing changes while the replacements start; version 2 runs 0 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "nothing changes while the replacements start; version 2 runs 0 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "the patched pods are Ready again on prefill Instances 0 and 1, now on version 2; version 2 runs 2 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 10
+    note: "round 3: decode Instances 2 and 3 are patched in place, their pods restarting on version 2; version 2 runs 2 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 2}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 11
+    note: "the patched pods are Ready again on decode Instances 2 and 3, now on version 2; version 2 runs 2 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 12
+    note: "round 4: prefill Instances 2 and 3 are patched in place, their pods restarting on version 2; version 2 runs 2 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 13
+    note: "nothing changes while the replacements start; version 2 runs 2 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "nothing changes while the replacements start; version 2 runs 2 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "the patched pods are Ready again on prefill Instances 2 and 3, now on version 2; version 2 runs 4 prefill beside 4 decode; batch 2 has served on both sides, so the decode side is scaled from 15 to 16: the created Instance 15 comes up on version 2 at once, counted for that version and not a start of this roll; the steps and the marks are planned again over 15:16"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - spec.replicas[up]: {component: decoder, to: 16}
+      - member.surgePodCreated: {component: decoder, index: 15}
+  - tick: 16
+    note: "round 5: decode Instance 4 is patched in place, its pod restarting on version 2; the created decode Instance 15 serves version 2; version 2 runs 4 prefill beside 5 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 15}
+      - member.oldPodsGone: {component: decoder, index: 15}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 4, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 17
+    note: "round 6: prefill Instance 4 is patched in place, its pod restarting on version 2; the patched pod is Ready again on decode Instance 4, now on version 2; version 2 runs 4 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 18
+    note: "nothing changes while the replacements start; version 2 runs 4 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: "nothing changes while the replacements start; version 2 runs 4 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: "the patched pod is Ready again on prefill Instance 4, now on version 2; version 2 runs 5 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 21
+    note: "round 7: prefill Instance 5 is patched in place, its pod restarting on version 2; version 2 runs 5 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 22
+    note: "nothing changes while the replacements start; version 2 runs 5 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: "nothing changes while the replacements start; version 2 runs 5 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: "the patched pod is Ready again on prefill Instance 5, now on version 2; version 2 runs 6 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 25
+    note: "round 8: decode Instance 5 is patched in place, its pod restarting on version 2; version 2 runs 6 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 5, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 26
+    note: "the patched pod is Ready again on decode Instance 5, now on version 2; version 2 runs 6 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 27
+    note: "round 9: prefill Instance 6 is patched in place, its pod restarting on version 2; version 2 runs 6 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 6, gone: true}
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 28
+    note: "nothing changes while the replacements start; version 2 runs 6 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 29
+    note: "nothing changes while the replacements start; version 2 runs 6 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 30
+    note: "the patched pod is Ready again on prefill Instance 6, now on version 2; version 2 runs 7 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 31
+    note: "round 10: decode Instances 6 and 7 are patched in place, their pods restarting on version 2; version 2 runs 7 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 6, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 6}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 7, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 32
+    note: "the patched pods are Ready again on decode Instances 6 and 7, now on version 2; version 2 runs 7 prefill beside 9 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 33
+    note: "round 11: prefill Instance 7 is patched in place, its pod restarting on version 2; version 2 runs 7 prefill beside 9 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 34
+    note: "nothing changes while the replacements start; version 2 runs 7 prefill beside 9 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 35
+    note: "nothing changes while the replacements start; version 2 runs 7 prefill beside 9 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 36
+    note: "the patched pod is Ready again on prefill Instance 7, now on version 2; version 2 runs 8 prefill beside 9 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 37
+    note: "round 12: decode Instances 8 and 9 are patched in place, their pods restarting on version 2; version 2 runs 8 prefill beside 9 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 8, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 8}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 9, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 9}
+  - tick: 38
+    note: "the patched pods are Ready again on decode Instances 8 and 9, now on version 2; version 2 runs 8 prefill beside 11 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 8}
+      - member.oldPodsGone: {component: decoder, index: 8}
+      - member.readyOnTarget: {component: decoder, index: 9}
+      - member.oldPodsGone: {component: decoder, index: 9}
+  - tick: 39
+    note: "round 13: prefill Instances 8 and 9 are patched in place, their pods restarting on version 2; version 2 runs 8 prefill beside 11 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 8, gone: true}
+      - member.surgePodCreated: {component: engine, index: 8}
+      - member.capacityLost[oldRevision]: {component: engine, index: 9, gone: true}
+      - member.surgePodCreated: {component: engine, index: 9}
+  - tick: 40
+    note: "nothing changes while the replacements start; version 2 runs 8 prefill beside 11 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 41
+    note: "nothing changes while the replacements start; version 2 runs 8 prefill beside 11 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 42
+    note: "the patched pods are Ready again on prefill Instances 8 and 9, now on version 2; version 2 runs 10 prefill beside 11 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 9}
+  - tick: 43
+    note: "round 14: decode Instances 10 and 11 are patched in place, their pods restarting on version 2; version 2 runs 10 prefill beside 11 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 10, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 10}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 11, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 11}
+  - tick: 44
+    note: "the patched pods are Ready again on decode Instances 10 and 11, now on version 2; version 2 runs 10 prefill beside 13 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 10}
+      - member.oldPodsGone: {component: decoder, index: 10}
+      - member.readyOnTarget: {component: decoder, index: 11}
+      - member.oldPodsGone: {component: decoder, index: 11}
+  - tick: 45
+    note: "round 15: prefill Instances 10 and 11 are patched in place, their pods restarting on version 2; version 2 runs 10 prefill beside 13 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 10, gone: true}
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.capacityLost[oldRevision]: {component: engine, index: 11, gone: true}
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 46
+    note: "nothing changes while the replacements start; version 2 runs 10 prefill beside 13 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 47
+    note: "nothing changes while the replacements start; version 2 runs 10 prefill beside 13 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 48
+    note: "the patched pods are Ready again on prefill Instances 10 and 11, now on version 2; version 2 runs 12 prefill beside 13 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 49
+    note: "round 16: decode Instances 12 and 13 are patched in place, their pods restarting on version 2; version 2 runs 12 prefill beside 13 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 12, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 12}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 13, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 13}
+  - tick: 50
+    note: "the patched pods are Ready again on decode Instances 12 and 13, now on version 2; version 2 runs 12 prefill beside 15 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 12}
+      - member.oldPodsGone: {component: decoder, index: 12}
+      - member.readyOnTarget: {component: decoder, index: 13}
+      - member.oldPodsGone: {component: decoder, index: 13}
+  - tick: 51
+    note: "round 17: prefill Instances 12 and 13 are patched in place, their pods restarting on version 2; version 2 runs 12 prefill beside 15 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 12, gone: true}
+      - member.surgePodCreated: {component: engine, index: 12}
+      - member.capacityLost[oldRevision]: {component: engine, index: 13, gone: true}
+      - member.surgePodCreated: {component: engine, index: 13}
+  - tick: 52
+    note: "nothing changes while the replacements start; version 2 runs 12 prefill beside 15 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 53
+    note: "nothing changes while the replacements start; version 2 runs 12 prefill beside 15 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 54
+    note: "the patched pods are Ready again on prefill Instances 12 and 13, now on version 2; version 2 runs 14 prefill beside 15 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 12}
+      - member.readyOnTarget: {component: engine, index: 13}
+      - member.oldPodsGone: {component: engine, index: 13}
+  - tick: 55
+    note: "round 18: decode Instance 14 is patched in place, its pod restarting on version 2; version 2 runs 14 prefill beside 15 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 14, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 14}
+  - tick: 56
+    note: "the patched pod is Ready again on decode Instance 14, now on version 2; every decode Instance is on version 2; the decode side converges; version 2 runs 14 prefill beside 16 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 14}
+      - member.oldPodsGone: {component: decoder, index: 14}
+      - member.converged: {component: decoder}
+  - tick: 57
+    note: "round 19: prefill Instance 14 is patched in place, its pod restarting on version 2; version 2 runs 14 prefill beside 16 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 14, gone: true}
+      - member.surgePodCreated: {component: engine, index: 14}
+  - tick: 58
+    note: "nothing changes while the replacements start; version 2 runs 14 prefill beside 16 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 59
+    note: "nothing changes while the replacements start; version 2 runs 14 prefill beside 16 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 60
+    note: "the patched pod is Ready again on prefill Instance 14, now on version 2; every prefill Instance is on version 2; the prefill side converges; version 2 runs 15 prefill beside 16 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 14}
+      - member.converged: {component: engine}
+  - tick: 61
+    note: "a quiet pass on the settled service"
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,147 @@
+scenario: two-gangs-broken-config-key-kept-away-policy-none-to-recreate-instance-with-the-push
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Ready/pod.containerRestart/before
+intentional: >-
+  Two gangs of a leader and one worker serve version 1 under SurgeThenDrain
+  with maxSurge 1 and maxUnavailable 0 and the restart policy None. On the
+  settled service the leader of gang 1 breaks: the ConfigMap key its runner
+  reads is removed and the runner restarted, so the next start waits in
+  CreateContainerConfigError. The pods are 20 seconds old, younger than the
+  grace of one minute that a pod gets to come up, so the engine opens no
+  repair. Version 2 is pushed five seconds after the break shows, and the
+  operator sets the restart policy to RecreateInstanceOnPodRestart right after
+  the push. One pass reads both writes. Intent: the broken gang is off the
+  pushed version, so the roll owns it. The engine surges its replacement
+  first, beside the broken pods, and opens no repair for it while the surge
+  runs. The first pod of version 2 waits on the same key. When its grace ends
+  the engine writes gang 1 and its replacement row Failed with the kubelet's
+  reason, tears the replacement gang down and gives the surge up. The old
+  leader still waits on the key and is by then older than the grace, so the
+  engine opens a repair for gang 1. The push waits in its retry backoff, so
+  the repair builds the gang again on version 1, and turns toward version 2
+  when the backoff ends. Each rebuilt gang waits on the same key. At the
+  Instance ready timeout of 90 seconds the engine writes gang 1 Failed and
+  reports that the repair waits on the workload. Nothing of version 2 serves,
+  nothing else starts, and the live spec carries RecreateInstanceOnPodRestart.
+  A cluster can read six orders of this break, the push and the edit. At the
+  push no repair is open, or a repair waits for the broken pod to go
+  (in-repair), or the repair has built the pod again on version 1 (rebuilt).
+  The edit is read one pass after the push (as-the-push-lands) or in the pass
+  of the push (with-the-push). A cluster reads this order when the manager is
+  busy with other replicas or restarts, so that one pass reads what two passes
+  read otherwise.
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "every gang serves version 1 and is 20 seconds old; nothing rolls"
+    events:
+      - clock.advance: 20s
+  - tick: 2
+    note: "the ConfigMap key the runner of the leader of gang 1 reads is removed and the runner restarted: its next start waits in CreateContainerConfigError, out of rotation and serving nothing"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 1, runner: leader}, message: "couldn't find key value in ConfigMap"}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: "version 2 is pushed five seconds after the break showed, and the operator sets the restart policy from None to RecreateInstanceOnPodRestart right after it; one pass reads both writes"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+      - spec.policyTuning[restartPolicy]: {value: RecreateInstanceOnPodRestart}
+  - tick: 4
+    note: "both members of the replacement gang are created"
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "the first pod of version 2 waits in CreateContainerConfigError too: the key is still away"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 2, runner: leader}, message: "couldn't find key value in ConfigMap"}
+  - tick: 6
+    note: "a minute later the grace of the first pod of version 2 has ended with the pod still waiting on the key"
+    events:
+      - clock.advance: 1m
+  - tick: 7
+    note: "the engine tears the failed replacement gang down"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "the failed replacement gang is gone, so the engine gives the surge up and gang 1 reads Ready on version 1 again"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 2, runner: worker}}
+  - tick: 9
+    note: "the old leader of gang 1 still waits on the key and is now older than the grace, so the engine opens a repair and deletes the old gang"
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "the old pods of gang 1 are gone; the push waits in its retry backoff, so the repair builds the gang again on version 1"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 11
+    note: "the rebuilt leader of gang 1 waits in CreateContainerConfigError too: the key is still away"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 1, runner: leader}, message: "couldn't find key value in ConfigMap"}
+  - tick: 12
+    note: "the retry backoff of the push ends, so the engine turns the repair toward version 2 and deletes the rebuilt pods of version 1"
+    events:
+      - clock.advance: 5s
+      - timer.retryAt: {slack: 1s}
+  - tick: 13
+    note: "the rebuilt pods of version 1 are gone, so the repair builds them on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 14
+    note: "the rebuilt leader of gang 1 waits in CreateContainerConfigError once more"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 1, runner: leader}, message: "couldn't find key value in ConfigMap"}
+  - tick: 15
+    note: "the repair reaches the Instance ready timeout with its pod still waiting on the key"
+    events:
+      - clock.advance: 5s
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 16
+    note: "a pass after the failure: the engine reports that the repair waits on the workload"
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: "a quiet pass; the hold stands"
+    events:
+      - clock.advance: 5s

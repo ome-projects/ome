@@ -1,0 +1,141 @@
+scenario: prefill-decode-four-four-rolling-in-place-crash-node-lost-at-last-instance
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.capacityLost[oldRevision]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/Shifting/member.converged/before
+intentional: >-
+  four prefill and four decode single-pod Instances beside two routers, both
+  sides pushed to version 2 under one rollingUpdate group that names no
+  budget, rolling under InPlaceIfPossible, one Instance a side at a time, each
+  pod taken down as its replacement is created; the pod of prefill Instance 3,
+  the one the roll would reach last, is broken on version 1 as the push lands
+  and serves nothing from that moment, so the prefill side takes it first and
+  no repair is recorded for it; the kubelet under a decode Instance is stopped
+  as the roll reaches its last prefill Instance on version 1, so its node
+  reads NotReady and nothing of it serves; the decode side takes that Instance
+  first and its old pod leaves once the kubelet is started again; every
+  Instance of both sides ends on version 2 serving, the run closes Completed,
+  nothing is held, the live pods of each side never exceed its ceiling and the
+  routers never move
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    decoder:
+      nodeName: node-b
+      podNodes:
+        svc-a-decoder-3-default-0: [node-a]
+    engine:
+      nodeName: node-b
+    router:
+      nodeName: node-b
+timeline:
+  - tick: 1
+    note: "a settled service; four prefill, four decode and two routers serve version 1; the group is first observed Idle"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed on both members of the group; the routers are not pushed; in the same window the pod of prefill Instance 3, the one the roll would reach last, is broken on version 1: its runner exits at every start, so it serves nothing from that moment"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3}
+  - tick: 3
+    note: "the run opens and records the plan; no replacement starts before the record"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "round 1: the prefill side takes down Instance 3, which serves nothing and so is taken before its peers: the old pod is gone and a replacement is created; the decode side takes down Instance 0: the old pod is gone and a replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "round 1 serves: the rebuilt pod of prefill Instance 3 reports Ready on version 2 and the Instance serves again; the rebuilt pod of decode Instance 0 reports Ready on version 2 and the Instance serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: "round 2: the prefill side takes down Instance 0: the old pod is gone and a replacement is created; the decode side takes down Instance 1: the old pod is gone and a replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 7
+    note: "round 2 serves: the rebuilt pod of prefill Instance 0 reports Ready on version 2 and the Instance serves again; the rebuilt pod of decode Instance 1 reports Ready on version 2 and the Instance serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 8
+    note: "round 3: the prefill side takes down Instance 1: the old pod is gone and a replacement is created; the decode side takes down Instance 2: the old pod is gone and a replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 9
+    note: "round 3 serves: the rebuilt pod of prefill Instance 1 reports Ready on version 2 and the Instance serves again; the rebuilt pod of decode Instance 2 reports Ready on version 2 and the Instance serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 10
+    note: "the kubelet of the node under the pod of decode Instance 3 is stopped as the roll reaches its last prefill Instance on version 1: the node reads NotReady and the pod leaves Ready and rotation; a running pod is rebuilt by no restart policy, so the Instance serves nothing until the roll reaches it"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, kubeletStopped: true}
+  - tick: 11
+    note: "round 4: the decode side takes down Instance 3, which serves nothing and so is taken before its peers: its pod is already out of rotation, so the engine deletes it at once, but the kubelet under it is down and the deletion does not finish; the prefill side waits with it, since the group moves the sides together"
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "the kubelet is started again once the loss has held for the settle window: it finishes the deletion; the old pod of prefill Instance 2 is gone and a replacement is created; the old pod of decode Instance 3 is gone and a replacement is created"
+    events:
+      - clock.advance: 1m
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 13
+    note: "round 4 serves: the rebuilt pod of prefill Instance 2 reports Ready on version 2 and the Instance serves again; the rebuilt pod of decode Instance 3 reports Ready on version 2 and the Instance serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 14
+    note: "both sides converge; the group reads Idle and the run closes"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 15
+    note: "a quiet pass on the settled service"
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,80 @@
+// The gen-pd-budget-strategy-edits family's rows of the table, written from the walks' facts.
+
+package isvcreplay_test
+
+import "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+
+// The same walks: per side, the most live pods the golden shows and the
+// fewest serving once every Instance of its count had served, tightened to
+// what the golden shows.
+var serviceBudgetScenariosGenPdBudgetStrategyEdits = []serviceBudget{
+	{"prefill-decode-in-place-fifteen-fifteen-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {15, 13}, v1beta1.DecoderComponent: {15, 13}}},
+	{"prefill-decode-in-place-sixteen-eight-ten-percent-tolerance-twenty-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 14}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-in-place-thirty-ten-ten-percent-tolerance-twenty-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {30, 27}, v1beta1.DecoderComponent: {10, 9}}},
+	{"prefill-decode-in-place-twelve-eight-ten-percent-tolerance-five-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-in-place-twelve-eight-ten-percent-tolerance-five-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-in-place-twelve-eight-ten-percent-tolerance-ten-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-in-place-twelve-eight-ten-percent-tolerance-twenty-slow-decode-push-without-the-ratio-rule", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-in-place-twelve-four-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {4, 3}}},
+	{"prefill-decode-in-place-twenty-four-eight-ten-percent-tolerance-twenty-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 21}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-in-place-twenty-ten-ten-percent-tolerance-twenty-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {20, 18}, v1beta1.DecoderComponent: {10, 9}}},
+	{"prefill-decode-recreate-fifteen-fifteen-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-one-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {15, 13}, v1beta1.DecoderComponent: {15, 13}}},
+	{"prefill-decode-recreate-fifteen-fifteen-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {15, 13}, v1beta1.DecoderComponent: {15, 13}}},
+	{"prefill-decode-recreate-sixteen-eight-ten-percent-four-step-timed-canary", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 16}, v1beta1.DecoderComponent: {8, 8}}},
+	{"prefill-decode-recreate-sixteen-eight-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 14}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-thirty-ten-ten-percent-tolerance-twenty-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {30, 27}, v1beta1.DecoderComponent: {10, 9}}},
+	{"prefill-decode-recreate-thirty-ten-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {30, 27}, v1beta1.DecoderComponent: {10, 9}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-four-step-timed-canary-slow-decode", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 12}, v1beta1.DecoderComponent: {8, 8}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-five-group-max-unavailable-to-twenty-five-percent-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-five-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-five-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-ten-group-max-unavailable-to-three-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-ten-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-ten-slow-decode-group-max-unavailable-to-five-percent-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-ten-slow-decode-group-max-unavailable-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 11}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-ten-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-five-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 11}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 11}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-three-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-twenty-five-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-eight-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twelve-four-ten-percent-four-step-timed-canary", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 12}, v1beta1.DecoderComponent: {4, 4}}},
+	{"prefill-decode-recreate-twelve-four-ten-percent-four-step-timed-canary-slow-decode", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 12}, v1beta1.DecoderComponent: {4, 4}}},
+	{"prefill-decode-recreate-twelve-four-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-five-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 11}, v1beta1.DecoderComponent: {4, 3}}},
+	{"prefill-decode-recreate-twelve-four-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-twenty-five-percent-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {4, 3}}},
+	{"prefill-decode-recreate-twelve-four-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 10}, v1beta1.DecoderComponent: {4, 3}}},
+	{"prefill-decode-recreate-twenty-four-eight-ten-percent-tolerance-twenty-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 21}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twenty-four-eight-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-three-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 21}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twenty-four-eight-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-twenty-five-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 21}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twenty-four-eight-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 21}, v1beta1.DecoderComponent: {8, 7}}},
+	{"prefill-decode-recreate-twenty-ten-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-one-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {20, 19}, v1beta1.DecoderComponent: {10, 9}}},
+	{"prefill-decode-recreate-twenty-ten-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {20, 18}, v1beta1.DecoderComponent: {10, 9}}},
+	{"prefill-decode-surge-fifteen-fifteen-ten-percent-four-step-timed-canary", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {15, 15}, v1beta1.DecoderComponent: {15, 15}}},
+	{"prefill-decode-surge-fifteen-fifteen-ten-percent-tolerance-twenty-group-max-surge-to-three-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {17, 15}, v1beta1.DecoderComponent: {17, 15}}},
+	{"prefill-decode-surge-fifteen-fifteen-ten-percent-tolerance-twenty-group-max-surge-to-twenty-five-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {17, 15}, v1beta1.DecoderComponent: {17, 15}}},
+	{"prefill-decode-surge-fifteen-fifteen-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {17, 15}, v1beta1.DecoderComponent: {17, 15}}},
+	{"prefill-decode-surge-sixteen-eight-ten-percent-four-step-timed-canary", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {16, 16}, v1beta1.DecoderComponent: {8, 8}}},
+	{"prefill-decode-surge-sixteen-eight-ten-percent-tolerance-twenty-group-max-surge-to-twenty-five-percent-at-the-last-batch", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {18, 16}, v1beta1.DecoderComponent: {9, 8}}},
+	{"prefill-decode-surge-sixteen-eight-ten-percent-tolerance-twenty-slow-decode-group-max-surge-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {17, 16}, v1beta1.DecoderComponent: {9, 8}}},
+	{"prefill-decode-surge-sixteen-eight-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {18, 16}, v1beta1.DecoderComponent: {9, 8}}},
+	{"prefill-decode-surge-thirty-ten-ten-percent-four-step-timed-canary", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {30, 30}, v1beta1.DecoderComponent: {10, 10}}},
+	{"prefill-decode-surge-thirty-ten-ten-percent-tolerance-twenty-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {33, 30}, v1beta1.DecoderComponent: {11, 10}}},
+	{"prefill-decode-surge-thirty-ten-ten-percent-tolerance-twenty-slow-decode-group-max-surge-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {31, 30}, v1beta1.DecoderComponent: {11, 10}}},
+	{"prefill-decode-surge-thirty-ten-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {33, 30}, v1beta1.DecoderComponent: {11, 10}}},
+	{"prefill-decode-surge-twelve-eight-ten-percent-four-step-timed-canary-slow-decode", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {12, 12}, v1beta1.DecoderComponent: {8, 8}}},
+	{"prefill-decode-surge-twelve-eight-ten-percent-tolerance-five-slow-decode-group-max-surge-to-one-as-the-push-lands", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {13, 12}, v1beta1.DecoderComponent: {9, 8}}},
+	{"prefill-decode-surge-twelve-eight-ten-percent-tolerance-ten-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {14, 12}, v1beta1.DecoderComponent: {9, 8}}},
+	{"prefill-decode-surge-twelve-eight-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {14, 12}, v1beta1.DecoderComponent: {9, 8}}},
+	{"prefill-decode-surge-twelve-four-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {14, 12}, v1beta1.DecoderComponent: {5, 4}}},
+	{"prefill-decode-surge-twenty-four-eight-ten-percent-four-step-timed-canary", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {24, 24}, v1beta1.DecoderComponent: {8, 8}}},
+	{"prefill-decode-surge-twenty-four-eight-ten-percent-tolerance-twenty-group-max-surge-to-one-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {25, 24}, v1beta1.DecoderComponent: {9, 8}}},
+	{"prefill-decode-surge-twenty-four-eight-ten-percent-tolerance-twenty-slow-decode-group-max-surge-to-five-percent-at-the-first-new-pod", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {26, 24}, v1beta1.DecoderComponent: {9, 8}}},
+	{"prefill-decode-surge-twenty-four-eight-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {27, 24}, v1beta1.DecoderComponent: {9, 8}}},
+	{"prefill-decode-surge-twenty-ten-ten-percent-four-step-timed-canary", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {20, 20}, v1beta1.DecoderComponent: {10, 10}}},
+	{"prefill-decode-surge-twenty-ten-ten-percent-tolerance-twenty-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {22, 20}, v1beta1.DecoderComponent: {11, 10}}},
+	{"prefill-decode-surge-twenty-ten-ten-percent-tolerance-twenty-slow-decode-push", map[v1beta1.ComponentType]memberBudget{v1beta1.EngineComponent: {22, 20}, v1beta1.DecoderComponent: {11, 10}}},
+}
+
+func init() {
+	serviceBudgetScenarios = append(serviceBudgetScenarios, serviceBudgetScenariosGenPdBudgetStrategyEdits...)
+}

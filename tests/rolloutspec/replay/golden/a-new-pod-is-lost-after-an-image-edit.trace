@@ -1,0 +1,14 @@
+tick=1 note The operator requests version 3. OME creates the missing pod on that version.
+tick=1 apply spec.revision image=registry.example.com/runtime:v3 generation=1 now=t+0s
+tick=1 hold cleared
+tick=1 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=1 row=0 write incarnation=2 phase=Creating runningRevision=nil targetRevision=svc-a-engine-6f8b1e6c readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-2dd013c9 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 pod create name=svc-a-engine-0-default-0 revision=2dd013c9 incarnation=2 ordinal=0
+tick=1 retryblock target=svc-a-engine-6f8b1e6c remove {state=Backoff attempts=1 nextRetryAt=t+1h30m0s reason=DeadlineExceeded}→nil
+tick=1 pass result=after:5s
+tick=2 note The new pod disappears. The create operation continues on the same version.
+tick=2 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 pod create name=svc-a-engine-0-default-0 revision=2dd013c9 incarnation=2 ordinal=0
+tick=2 pass result=after:5s

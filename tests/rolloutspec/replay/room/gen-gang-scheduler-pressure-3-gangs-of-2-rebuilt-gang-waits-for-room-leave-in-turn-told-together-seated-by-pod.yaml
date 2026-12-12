@@ -1,0 +1,12 @@
+scenario: gen-gang-scheduler-pressure-3-gangs-of-2-rebuilt-gang-waits-for-room-leave-in-turn-told-together-seated-by-pod
+room:
+  places: 6
+  others:
+    - who: the cordon on every node, which closes the room the leader leaves
+      takes: 1
+      from: 4
+      until: 8
+    - who: the cordon on every node, which closes the room the workers leave
+      takes: 1
+      from: 5
+      until: 8

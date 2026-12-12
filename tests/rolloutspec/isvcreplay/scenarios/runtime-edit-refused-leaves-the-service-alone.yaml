@@ -1,0 +1,51 @@
+scenario: runtime-edit-refused-leaves-the-service-alone
+cells:
+  - revision/Settled/runtime.editRefused/before
+  - revision/Settled/replica.targetBumped[runtime]/before
+  - revision/Pinned/Stable/runtime.editRefused/before
+  - run/Open/ir.converged/before
+intentional: >-
+  six engines rendering the runtime the service names. An edit of the
+  runtime that the admission webhook refuses changes nothing at idle: the
+  live runtime keeps its hash, no template is rendered again and the pass
+  writes nothing. An accepted edit then rolls the service, and a second
+  refused edit lands while the run is open: the roll goes on to the revision
+  the accepted edit minted as if nothing had been tried
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1}
+    components:
+      engine: {replicas: 6}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service that renders its runtime's image records no run and an idle group
+  - tick: 2
+    note: the webhook refuses an edit of the runtime; the live runtime keeps its hash and the pass changes nothing
+    events:
+      - runtime.editRefused: {image: registry.example.com/runtime:v2, reason: UnknownAcceleratorClass}
+  - tick: 3
+    note: an accepted edit lands; the projection carries the new template at the service's unchanged generation
+    events:
+      - replica.targetBumped[runtime]: {image: registry.example.com/runtime:v3}
+  - tick: 4
+    note: the replica records the projected template as its update revision; the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: the new-revision pods exist but are not Ready; a second edit is refused while the run is open, and the roll keeps its target
+    events:
+      - member.surgePodCreated: {component: engine}
+      - runtime.editRefused: {image: registry.example.com/runtime:v4, reason: UnknownAcceleratorClass}
+  - tick: 6
+    note: every Instance stands Ready on the target the accepted edit minted and the old pods are gone
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 7
+    note: the replica promotes its current revision; the group reads Idle and the run closes Completed
+    events:
+      - member.converged: {component: engine}

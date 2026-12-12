@@ -1,0 +1,41 @@
+scenario: prefill-decode-two-two-rolling-engine-scaled-up-to-three
+cells:
+  - coordination/Idle/spec.replicas[up]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  two prefill and two decode Instances in one rollingUpdate group behind two
+  routers; the operator scales the engine alone from 2 to 3 with no revision
+  change: a run opens for the new Instance alone and closes Completed once it
+  is Ready, the group reads Idle throughout, the decoder and the routers keep
+  their pods, and the service settles at the new count; a scale is not a roll
+  the group paces
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: two engines and two decoders in one rollingUpdate group, two routers outside it; the group is first observed Idle"
+  - tick: 2
+    note: "the operator scales the engine from 2 to 3; no revision changes, so the group stays Idle: a scale is not a roll the group paces; the decoder and the routers stay as they were"
+    events:
+      - spec.replicas[up]: {component: engine, to: 3}
+  - tick: 3
+    note: "the new engine Instance 2's pod is created on the running revision; a run opens for the new Instance's revision pair, the running revision its target and its stable, and the group stays Idle"
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 4
+    note: the new engine pod is Ready on the running revision and the Instance promotes; the run closes Completed and three engines serve
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 5
+    note: "a resync after the scale changes nothing: no run is open, the group Idle, the decoder and the routers untouched"
+    events:
+      - ctrl.resync

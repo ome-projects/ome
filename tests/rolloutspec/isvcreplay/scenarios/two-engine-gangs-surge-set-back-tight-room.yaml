@@ -1,0 +1,48 @@
+scenario: two-engine-gangs-surge-set-back-tight-room
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 engine gangs serve version 1 with no rollout group. The engine rolls under
+  SurgeThenDrain with maxSurge 1 and maxUnavailable 0. The room is tight: it
+  holds the 2 gangs and one gang more. Version 2 is pushed on the engine.
+  While the first replacement gang still starts, the operator sets the engine
+  back to version 1. The engine gives the replacement gang up, and no gang of
+  version 1 is touched. Intent: all 2 gangs serve version 1 on every tick,
+  never more than 3 gangs stand, and the service ends settled on version 1.
+  For one tick version 2 holds a pod that takes no traffic. With no rollout
+  group the run layer opens nothing, and the service publishes what the engine
+  replica reports. The stand-in holds one pod for each gang, whatever the
+  gang's width. It stages the gangs in the order the Instance walk
+  two-gangs-of-two-surge-set-back-tight-room-leave-at-once-seated-whole
+  records them. The walk stages the set-back and the end of the replacement's
+  pod in one tick, so that no row reads a phase the engine does not write.
+  Gang 0's row reads Ready on that tick. The Instance walk's row reads
+  Updating for one pass more, until the replacement's pods are gone.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 2 engine gangs serve version 1 with no rollout group, and nothing rolls."
+  - tick: 2
+    note: "Version 2 is pushed on the engine. The pass carries the new template to the engine replica."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The engine builds the replacement of gang 0 on version 2 in the one spare place. The new gang does not serve yet. 2 gangs serve version 1."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 4
+    note: "The operator sets the engine back to version 1 while the replacement gang still starts. The pass carries version 1 back to the engine replica, and the engine gives the replacement gang up. The stand-in drops the replacement's one pod on this tick. No gang of version 1 was touched. 2 gangs serve version 1."
+    events:
+      - clock.advance: 4s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 5
+    note: "A quiet pass changes nothing: 2 gangs serve version 1, as on every tick before."
+    events:
+      - clock.advance: 5s

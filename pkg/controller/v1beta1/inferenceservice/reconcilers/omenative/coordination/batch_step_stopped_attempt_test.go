@@ -9,6 +9,8 @@ import (
 
 // A stopped update can keep its pods while the retry schedule waits. A fresh
 // start on the other side still needs this instance to reach the new version.
+//
+// Cells: coordination/Surging/ratio.batchWait[previousBatch]/before, coordination/Surging/ratio.batchWait[firstSide]/before, coordination/Failed/ratio.batchWait[previousBatch]/before, coordination/Failed/ratio.batchWait[firstSide]/before, coordination/Surging/member.held[released]/before, coordination/Failed/member.held[released]/before
 func TestEvaluateUpdateGate_AStoppedAttemptIsEndedOnlyWhileItsRecordStands(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent

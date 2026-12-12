@@ -1,0 +1,76 @@
+scenario: two-engines-two-routers-no-group-runtime-edit-pod-evicted
+cells:
+  - revision/Settled/replica.targetBumped[runtime]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  two engines behind two routers with no rollout group serve on one runtime. The
+  lane models single-pod Instances, so each engine Instance here stands for a
+  gang of a leader and one worker. The runtime every Component inherits gets a
+  new runner setting, so every Component rolls onto its own new revision by
+  surge, one Instance at a time. As the edit lands, the leader of engine
+  Instance 0 is evicted through the Eviction API, as a node drain would. Intent:
+  the engine builds Instance 0 straight onto the new revision and rolls the rest
+  by surge. The routers roll under their own budgets, never more than one pod
+  over their count and never under it. No run opens, and every row ends Ready on
+  the new revision with nothing held.
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1}
+    components:
+      engine: {replicas: 2}
+      router: {replicas: 2}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: two engines behind two routers serve on one runtime. No group is declared and no run is open."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The runtime every Component inherits gets a new runner setting, so every Component is due to roll onto its own new revision. As the edit lands, the leader of engine Instance 0 is evicted through the Eviction API and is gone. Instance 0 stops serving."
+    events:
+      - clock.advance: 5s
+      - replica.targetBumped[runtime]: {image: registry.example.com/runtime:v2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 3
+    note: "The pass carries the new revision to every Component. No group is declared, so no run opens."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The engine builds Instance 0 straight onto the new revision: a new pod, not yet Ready. The router surges a replacement for Instance 0 beside the old pod."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: router, index: 0}
+  - tick: 5
+    note: "Engine Instance 0 is Ready on the new revision and serves again. The replacement of router Instance 0 is Ready on the new revision and the old pod leaves."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: router, index: 0}
+      - member.oldPodsGone: {component: router, index: 0}
+  - tick: 6
+    note: "The engine surges a replacement for Instance 1 beside the old pod. The router surges a replacement for Instance 1 beside the old pod."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: router, index: 1}
+  - tick: 7
+    note: "The replacement of engine Instance 1 is Ready on the new revision and the old pod leaves. The replacement of router Instance 1 is Ready on the new revision and the old pod leaves."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: router, index: 1}
+      - member.oldPodsGone: {component: router, index: 1}
+  - tick: 8
+    note: "The engine has every Instance on the new revision and promotes it. The router has both pods on the new revision and promotes it."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: router}
+  - tick: 9
+    note: "A resync on the settled service changes nothing. Every Component holds its count on the new revision."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

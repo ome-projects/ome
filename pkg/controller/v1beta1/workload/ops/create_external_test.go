@@ -503,6 +503,8 @@ func TestCreate_AllPodsExistButNotReady_HoldsCreating(t *testing.T) {
 // TestCreate_AllPodsReady_FlipsServingAndMarksReady: ContainersReady buys the
 // serving-gate write and nothing more — the Ready stamp waits for the pass
 // that observes kubelet folding that gate into PodReady.
+//
+// Cells: instance/Create/CreatePods/pod.containersReady[source]/before, instance/Create/CreatePods/pod.ready[source]/before
 func TestCreate_AllPodsReady_FlipsServingAndMarksReady(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -1198,6 +1200,8 @@ func TestCreateFreshIndices_CreatesAbsentSkipsUpdating(t *testing.T) {
 // A scale-up never disturbs a Ready Instance: the added replicas are
 // brand-new indices created alongside it, and the Ready row keeps its
 // phase, its incarnation and its pod.
+//
+// Cells: instance/Ready/spec.replicasUp/before
 func TestCreateFreshIndices_ReadyIndexUntouchedByScaleUp(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 2)
@@ -1364,6 +1368,8 @@ func TestCreateFreshIndices_PreservesSurgeTargetMarker(t *testing.T) {
 // from the Ready transition, not from the create poll interval. Once the
 // window elapses the promote still comes from the pass that re-checks the
 // whole bar, not from the timer.
+//
+// Cells: instance/Create/CreatePods/pod.ready[source]/before, instance/Create/CreatePods/pod.containersReady[source]/before, instance/Create/CreatePods/timer.minReady/before
 func TestCreate_PromotionWaitsOutTheWindowAndRequeuesAtItsRemainder(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -3193,6 +3199,8 @@ func gatePodAtOrdinal(isvc *v1beta1.InferenceService, instanceIdx, ordinal int32
 // the Ready batch for the promoted Instance also fails, the gate writes the
 // pass already made are taken back, so no pod is left in rotation for an
 // Instance the pass could not record.
+//
+// Cells: instance/Create/CreatePods/api.conflict/before, instance/Create/CreatePods/pod.containersReady[source]/before
 func TestCreate_BatchedServingRollbackUndoesGateWritesWhenReadyBatchFails(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("batch-serving-rollback", "prod", 2)
@@ -3384,6 +3392,8 @@ func quotaPodError(name string) error {
 // revision reproduces it, so the rejected Instance is failed with a
 // RetryBlock against its target revision — while every other Instance in
 // the same batch is created as usual.
+//
+// Cells: instance/Create/CreatePods/api.invalid/before
 func TestCreate_InvalidPodSpec_FailsOnlyTheRejectedInstance(t *testing.T) {
 	c, isvc, input, plan, target, recorder, writes := rejectionFixture(t, 2, func(podName string) error {
 		if podName == "llama-70b-engine-0-default-0" {
@@ -3438,6 +3448,8 @@ func TestCreate_InvalidPodSpec_FailsOnlyTheRejectedInstance(t *testing.T) {
 // namespace is going away, which no revision can fix. The Instance is
 // failed so the operator sees why, but the revision keeps a clean retry
 // ladder.
+//
+// Cells: instance/Create/CreatePods/api.namespaceTerminating/before
 func TestCreate_NamespaceTerminating_FailsWithoutBlamingTheRevision(t *testing.T) {
 	c, isvc, input, plan, target, recorder, writes := rejectionFixture(t, 1, namespaceTerminatingPodError)
 
@@ -3627,6 +3639,8 @@ func TestCreate_QuotaCleared_ReleasesTheWaitingToken(t *testing.T) {
 // on it and the hold pass reads it — but no InstanceQuotaBlocked event
 // is announced, because the wait an operator sees on the row has not
 // changed.
+//
+// Cells: instance/Create/CreatePods/api.quotaDenied/before
 func TestCreate_QuotaExceeded_AnnouncedOnlyWhenItBecomesTheReport(t *testing.T) {
 	c, isvc, input, plan, target, recorder, _ := rejectionFixture(t, 1, quotaPodError)
 	if _, err := ops.Create(context.Background(), workload.Deps{Client: c, Recorder: recorder}, input, plan, target); err != nil {
@@ -3672,6 +3686,8 @@ func TestCreate_QuotaExceeded_AnnouncedOnlyWhenItBecomesTheReport(t *testing.T) 
 // TestCreate_Throttled_HonorsServerDelay: a 429 carrying Retry-After is
 // the apiserver pacing us. The pass waits exactly that long and touches
 // no status — the attempt is intact.
+//
+// Cells: instance/Create/CreatePods/api.throttled[TooManyRequests]/before
 func TestCreate_Throttled_HonorsServerDelay(t *testing.T) {
 	c, isvc, input, plan, target, recorder, writes := rejectionFixture(t, 1, func(podName string) error {
 		return apierrors.NewTooManyRequests("apiserver is shedding load", 7)
@@ -3851,6 +3867,7 @@ func requireRetiredIntoFreshAttempt(t *testing.T, s *v1beta1.OMENativeInstanceSt
 	}
 }
 
+// Cells: instance/Create/CreatePods/spec.revision/before
 func TestCreate_SupersededAttempt_ReplacedByFreshAttempt(t *testing.T) {
 	for _, gang := range []bool{false, true} {
 		name := "single pod"
@@ -3922,6 +3939,7 @@ func TestCreate_SupersededAttempt_ReplacedByFreshAttempt(t *testing.T) {
 	}
 }
 
+// Cells: instance/Create/CreatePods/spec.revision/before
 func TestCreate_FreshAttemptRecreatesRetiredPodsAtItsRevision(t *testing.T) {
 	f := newSupersededFixture(t, true /* gang */)
 	f.run(t)
@@ -3959,6 +3977,7 @@ func (f *supersededFixture) onlyPod(t *testing.T) *corev1.Pod {
 	return &pods.Items[0]
 }
 
+// Cells: instance/Create/CreatePods/spec.revision/before
 func TestCreate_RuntimeReadyAttemptPromotesRatherThanRetiring(t *testing.T) {
 	// A fully materialized, runtime-ready attempt is one promote away from
 	// serving. Retiring it drops pods that are already routed and throws away
@@ -4002,6 +4021,7 @@ func TestCreate_RuntimeReadyAttemptPromotesRatherThanRetiring(t *testing.T) {
 	}
 }
 
+// Cells: instance/Create/CreatePods/spec.revision/before
 func TestCreate_RetargetOntoBlockedRevisionDefersRetirement(t *testing.T) {
 	// Replacing an attempt starts a fresh one, so the new target's RetryBlock
 	// gates it exactly as it gates a first attempt. Retiring first and
@@ -4054,6 +4074,7 @@ func backoffBlock(in time.Duration) *workload.RetryBlock {
 	return &workload.RetryBlock{State: workload.RetryBlockBackoff, NextRetryAt: &next}
 }
 
+// Cells: instance/Create/CreatePods/spec.revision/before
 func TestCreate_PromotedInstanceAttemptUnderAMovedTarget(t *testing.T) {
 	// A promoted Instance rebuilding what it lost runs a Create attempt that
 	// names the revision it served while the target has moved. With no pod
@@ -4248,6 +4269,7 @@ func requireSetBuiltAtTarget(t *testing.T, f *supersededFixture) {
 	}
 }
 
+// Cells: instance/Create/CreatePods/spec.revision/before
 func TestCreate_RetargetDefersWhileAnotherAttemptRetries(t *testing.T) {
 	// A RetryInProgress block admits one attempt at a time. An in-flight
 	// Create is allowed to carry no TargetRevision at all, so a
@@ -4357,6 +4379,8 @@ func restartingAtIncarnation(ir *v1beta1.InferenceReplica) {
 // instead of spending its deadline in silence: the Restart operation
 // carries the NodeUnknown token, LastFailure names the pod and its node,
 // and the pod is left alone.
+//
+// Cells: instance/Restart/Drain/pod.phaseTerminal[Unknown]/before
 func TestRestart_UnknownPhasePodHoldsWithoutForceDeletePolicy(t *testing.T) {
 	resetExpectations(t)
 	isvc, ir := isvcReadyAtIncarnation("llama-70b", "prod", 1)
@@ -4388,6 +4412,8 @@ func TestRestart_UnknownPhasePodHoldsWithoutForceDeletePolicy(t *testing.T) {
 // configured threshold, the same sweep that clears stuck-Terminating
 // pods frees the name — grace zero, UID-preconditioned — and the restart
 // rebuilds it on a later pass.
+//
+// Cells: instance/Restart/Drain/pod.phaseTerminal[Unknown]/before
 func TestRestart_UnknownPhasePodForceDeletedOnProvenNodeDeath(t *testing.T) {
 	resetExpectations(t)
 	isvc, ir := isvcReadyAtIncarnation("llama-70b", "prod", 1)
@@ -4429,6 +4455,8 @@ func TestRestart_UnknownPhasePodForceDeletedOnProvenNodeDeath(t *testing.T) {
 // evidence, not the pod's phase, authorizes the delete. A node still
 // posting Ready=True means the kubelet is merely slow, so the name is
 // left occupied and the wait stays visible.
+//
+// Cells: instance/Restart/Drain/pod.phaseTerminal[Unknown]/before
 func TestRestart_UnknownPhasePodOnLiveNodeIsNeverDeleted(t *testing.T) {
 	resetExpectations(t)
 	isvc, ir := isvcReadyAtIncarnation("llama-70b", "prod", 1)
@@ -4459,6 +4487,8 @@ func TestRestart_UnknownPhasePodOnLiveNodeIsNeverDeleted(t *testing.T) {
 // the name with grace zero and the rebuild lands on a later pass; on a
 // node still posting Ready the pod is left where it is and the drain
 // waits for the kubelet.
+//
+// Cells: instance/Restart/Drain/pod.nodeLost[NodeNotReady]/before
 func TestRestart_SilentOldPodIsFreedBySweepNotDrained(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -4514,6 +4544,8 @@ func TestRestart_SilentOldPodIsFreedBySweepNotDrained(t *testing.T) {
 // missing-pod diff reads an Unknown pod as present, so without this the
 // attempt polls a name no kubelet is reporting on until its deadline.
 // The same node-death evidence frees it.
+//
+// Cells: instance/Create/CreatePods/pod.phaseTerminal[Unknown]/before
 func TestCreate_UnknownPhasePodRoutesToTheForceDeleteSweep(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -4541,6 +4573,8 @@ func TestCreate_UnknownPhasePodRoutesToTheForceDeleteSweep(t *testing.T) {
 // on a clock over a node that emits no events, so the pass has to keep
 // waking itself or the sweep fires only when something unrelated pokes
 // the owner.
+//
+// Cells: instance/Create/CreatePods/pod.phaseTerminal[Unknown]/before
 func TestCreate_UnknownPhasePodKeepsThePassRequeuing(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -4578,6 +4612,8 @@ func TestCreate_UnknownPhasePodKeepsThePassRequeuing(t *testing.T) {
 // gang is: Create must neither fill its members one by one nor stamp
 // Creating over it, or the whole-gang rebuild at the running revision is
 // lost to a pod-by-pod fill at the target.
+//
+// Cells: instance/Pending/spec.unpause/boundary@T-pending-restart
 func TestCreate_RecreateInstance_DefersDemotedGangToRestart(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -4835,6 +4871,8 @@ func TestCreate_InvalidPodSpec_IsNotAnAdmissionOutage(t *testing.T) {
 // mis-stamp — can arise on it. The row opens a Create at its own
 // incarnation, keeps the revision it records, and its missing pod is
 // created; the Ready peer beside it is left exactly as it was.
+//
+// Cells: instance/Pending/spec.unpause/boundary@T-pending-create
 func TestCreateFreshIndices_RebuildsADemotedPodlessRow(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 2)
@@ -4891,6 +4929,8 @@ func TestCreateFreshIndices_RebuildsADemotedPodlessRow(t *testing.T) {
 // the pod is already out of its Service, so stamping Ready on it would
 // publish an Instance with no capacity. The set is short, the attempt
 // waits, and once the object is gone the same attempt re-creates the name.
+//
+// Cells: instance/Create/CreatePods/pod.terminating[source]/before
 func TestCreate_TerminatingReadyPodIsNotPromoted(t *testing.T) {
 	resetExpectations(t)
 	ctx := context.Background()
@@ -4982,6 +5022,8 @@ func rejectPodStatusPatches(t *testing.T, c client.Client, err error, attempts *
 // rejected create does: Failed with the rejection on LastFailure, the
 // revision in force held, one Warning. The next pass issues nothing while
 // the ladder denies the revision.
+//
+// Cells: instance/Pending/api.invalid/before, instance/Ready/api.invalid/before
 func TestCreate_GatePatchRejected_DisposesRowOnce(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -5128,6 +5170,8 @@ func TestCreate_EmptyPlanNeedsNoRevision(t *testing.T) {
 // attempt built. A refill beside live pods at the revision the Instance
 // serves is not this shape and is left to the roll
 // (TestCreate_PromotedInstanceAttemptUnderAMovedTarget).
+//
+// Cells: instance/Create/CreatePods/spec.revision/before
 func TestCreate_RebuildOffTheServedRevisionIsRetiredWithTheTarget(t *testing.T) {
 	const servedRevision = "llama-70b-engine-5e12ed00"
 	for _, gang := range []bool{false, true} {
@@ -5322,6 +5366,8 @@ func podNamesIn(t *testing.T, c client.Client, ns string) map[string]bool {
 // denies must not stand between the gang and its refill. Under restart
 // policy None nothing else rebuilds the member. The gang mid-surge beside
 // it is left to its attempt.
+//
+// Cells: instance/Ready/pod.deleted[source]/before
 func TestCreateFreshIndices_RefillsAPromotedGangShortOfAMember(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 2)
@@ -5352,6 +5398,8 @@ func TestCreateFreshIndices_RefillsAPromotedGangShortOfAMember(t *testing.T) {
 
 // A short gang still on an older revision is the roll's to replace whole
 // at its surge index, so the fresh scope leaves it alone.
+//
+// Cells: instance/Ready/pod.deleted[source]/before
 func TestCreateFreshIndices_LeavesAShortGangOffTheTargetToTheRoll(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 2)
@@ -5375,6 +5423,8 @@ func TestCreateFreshIndices_LeavesAShortGangOffTheTargetToTheRoll(t *testing.T) 
 // scope whatever its pods report: a member that lost its serving gate is
 // put back into service by the full pass once the roll lets it run, and
 // the fresh scope writes nothing for it.
+//
+// Cells: instance/Ready/pod.servingOff[source]/before
 func TestCreateFreshIndices_LeavesAWholeReadyGangAlone(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -5414,6 +5464,8 @@ func TestCreateFreshIndices_LeavesAWholeReadyGangAlone(t *testing.T) {
 // restart pass's, which rebuilds it whole: the fresh scope reaches the
 // gang and the refill is refused there, so no member is created pod by
 // pod and the row keeps its phase.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-restart
 func TestCreateFreshIndices_LeavesAShortGangToTheRepairUnderRecreateInstance(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 2)
@@ -5436,6 +5488,8 @@ func TestCreateFreshIndices_LeavesAShortGangToTheRepairUnderRecreateInstance(t *
 // A gang whose repair is in flight is its repair's whatever its pods
 // report: the fresh scope opens no Create over a Restarting row on the
 // target, short of a member or not.
+//
+// Cells: instance/Restart/Drain/pod.deleted[source]/before
 func TestCreateFreshIndices_LeavesARestartingGangToItsRepair(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -5462,6 +5516,8 @@ func TestCreateFreshIndices_LeavesARestartingGangToItsRepair(t *testing.T) {
 // A pause withholds every new operation, a member refill among them: the
 // paused scope finishes the creates already committed and leaves a short
 // gang on the target as it is until the operator resumes.
+//
+// Cells: instance/Ready/pod.deleted[source]/before
 func TestCreateCommittedIndices_LeavesAShortGangUnderThePause(t *testing.T) {
 	resetExpectations(t)
 	isvc := minimalISVC("llama-70b", "prod", 1)
@@ -5772,6 +5828,8 @@ func (w *heldRowWorld) requireReproved(fresh bool) {
 // serving gate, and promotes the row Ready on that revision when the
 // kubelet folds the gate into PodReady; the Ready peer on the target is
 // left as it was.
+//
+// Cells: instance/Failed/pod.containersReady[source]/before, instance/Failed/pod.ready[source]/before, instance/Failed/spec.partition/before
 func TestCreateFreshIndices_ReprovesAFailedRowTheRollHoldsOnceItsSetRuns(t *testing.T) {
 	w := newHeldRowWorld(t, true)
 	w.c.Create(context.Background(), heldRowPod(w.isvc, heldRowPriorRevision)) //nolint:errcheck // the fake client refuses nothing here
@@ -5780,6 +5838,8 @@ func TestCreateFreshIndices_ReprovesAFailedRowTheRollHoldsOnceItsSetRuns(t *test
 
 // The full Create pass, the scope a pass with no update under way runs,
 // proves the same held row on the revision it records.
+//
+// Cells: instance/Failed/pod.containersReady[source]/before, instance/Failed/pod.ready[source]/before
 func TestCreate_ReprovesAFailedRowTheRollHoldsOnceItsSetRuns(t *testing.T) {
 	w := newHeldRowWorld(t, true)
 	w.c.Create(context.Background(), heldRowPod(w.isvc, heldRowPriorRevision)) //nolint:errcheck // the fake client refuses nothing here
@@ -5844,6 +5904,8 @@ func TestCreateFreshIndices_HeldReproveWaitsForTheRecordOfItsRevision(t *testing
 // source whose attempt failed with its replacement standing. The roll
 // holds on it under the RetryBlock gate and names the exits, so neither
 // scope of the Create pass gates its serving source or moves the row.
+//
+// Cells: instance/Failed/spec.partition/before, instance/Failed/pod.containersReady[source]/before
 func TestCreateFreshIndices_HeldRowKeepingATargetTowardTheRollIsTheRolls(t *testing.T) {
 	w := newHeldRowWorld(t, true)
 	w.keptTarget = w.target.Name
@@ -5958,6 +6020,8 @@ func (w *heldGangWorld) row(idx int32) *v1beta1.OMENativeInstanceStatus {
 // A held gang whose every member runs again at the revision it records is
 // proved the way a single pod is: the gate on both pods first, then Ready
 // on that revision once the kubelet folds the gate into PodReady.
+//
+// Cells: instance/Failed/pod.containersReady[source]/before, instance/Failed/pod.ready[source]/before
 func TestCreateFreshIndices_ReprovesAHeldGangOnceEveryMemberRuns(t *testing.T) {
 	w := newHeldGangWorld(t, workload.RestartPolicyNone, func(isvc *v1beta1.InferenceService) []*corev1.Pod {
 		return []*corev1.Pod{gangPod(isvc, 0, "leader", 0, 1, true, false), gangPod(isvc, 0, "worker", 0, 1, true, false)}
@@ -5981,6 +6045,8 @@ func TestCreateFreshIndices_ReprovesAHeldGangOnceEveryMemberRuns(t *testing.T) {
 // A held gang short of a member under restart policy None is refilled by
 // the fresh scope at the revision it records: the pass opens a Create for
 // the gap and the new member carries that revision, not the roll target.
+//
+// Cells: instance/Failed/spec.partition/before
 func TestCreateFreshIndices_RefillsAHeldGangShortOfAMemberOnItsRevision(t *testing.T) {
 	w := newHeldGangWorld(t, workload.RestartPolicyNone, func(isvc *v1beta1.InferenceService) []*corev1.Pod {
 		return []*corev1.Pod{gangPod(isvc, 0, "leader", 0, 1, true, true)}

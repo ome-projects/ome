@@ -1,0 +1,70 @@
+scenario: policy-returns-and-the-held-push-opens
+cells:
+  - run/NoRun/policy.unresolved[notFound]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Parked/ctrl.resync/before
+  - run/Parked/policy.resolved/before
+  - run/Open/ir.converged/before
+  - run/Closed/ctrl.resync/before
+intentional: >-
+  two engines behind a blueGreen policy. The operator deletes the policy
+  while nothing rolls, which changes nothing, then pushes version 2. The
+  push cannot be planned, so the run layer refuses to open: RolloutPlanReady
+  reads False with the reason PolicyNotFound, the old version keeps serving
+  and a later pass writes nothing more. The operator restores the policy.
+  The next pass composes the plan from the restored body and opens the run
+  toward version 2, which then rolls and closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: bluegreen-policy, progression: blueGreen}
+  policies:
+    - name: bluegreen-policy
+      spec: {blueGreen: {}}
+  config: {requeue: 10s, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; the policy resolves and no run is on file
+  - tick: 2
+    note: the operator deletes the policy while nothing rolls; no member diverges, so nothing is composed and nothing is held
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: bluegreen-policy}
+  - tick: 3
+    note: the template edit lands; the projection catches up one pass later
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the engine diverges but its plan cannot be composed; no run opens, RolloutPlanReady reads False with the reason PolicyNotFound and version 1 keeps serving
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: a minute later the pass finds the same hold and writes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 6
+    note: the operator restores the policy; the plan composes from its body and the run opens toward version 2
+    events:
+      - clock.advance: 1m
+      - policy.resolved: {name: bluegreen-policy}
+  - tick: 7
+    note: every Instance stands Ready on version 2 and the old pods are gone
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 8
+    note: the replica promotes its current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 9
+    note: a resync after the close changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

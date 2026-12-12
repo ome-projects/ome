@@ -1,0 +1,72 @@
+# A controller restarted long after the owner was deleted finds four gang
+# surge pairs left mid-roll: a replacement still forming, a replacement
+# retired by a newer revision, a pair failed on the surge deadline with
+# the replacement short, and a failed pair whose replacement is being
+# retired. The teardown deadline elapsed before any of it was observed, so
+# the release purges both rows of every pair in one stroke. The deadline is
+# then observed again on an owner that is gone, and a retired member leaves
+# late: each signal lands on a slot that holds no row and advances nothing.
+scenario: teardown-deadline-observed-again-gang-pairs
+arrows:
+
+cells:
+  - instance/Update/GangSurgeTarget/timer.teardownDeadline/after@T-gangtarget-teardown-deadline
+  - instance/Update/GangSurgeTargetCleanup/timer.teardownDeadline/after@T-gangcleanup-teardown-deadline
+  - instance/Update/GangSurgeTargetCleanup/pod.deleted[target]/after@T-gangcleanup-teardown-deadline
+  - instance/Failed/GangSurgeTarget/timer.teardownDeadline/after@T-failedgangtarget-teardown-deadline
+  - instance/Failed/GangSurgeTargetCleanup/timer.teardownDeadline/after@T-failedgangcleanup-teardown-deadline
+initial:
+  spec:
+    replicas: 8
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    containerName: ome-container
+    image: registry.example.com/runtime:v3
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    scaleDownRequeueInterval: 30s
+    teardownDeadline: 10m
+  currentRevision: registry.example.com/runtime:v1
+  rows:
+    - {index: 0, phase: Updating, runningRevision: registry.example.com/runtime:v1, targetRevision: current, readySince: 0s, operation: {type: Update, step: Surge, strategy: SurgeThenDrain, surgeIndex: 4}}
+    - {index: 1, phase: Updating, runningRevision: registry.example.com/runtime:v1, targetRevision: registry.example.com/runtime:v2, readySince: 0s, operation: {type: Update, step: Surge, strategy: SurgeThenDrain, surgeIndex: 5, targetRevision: registry.example.com/runtime:v2}}
+    - {index: 2, phase: Failed, runningRevision: registry.example.com/runtime:v1, targetRevision: current, readySince: 0s, operation: {type: Update, step: SurgeDrain, strategy: SurgeThenDrain, surgeIndex: 6}}
+    - {index: 3, phase: Failed, runningRevision: registry.example.com/runtime:v1, targetRevision: current, readySince: 0s, operation: {type: Update, step: Surge, strategy: SurgeThenDrain, surgeIndex: 7}}
+    - {index: 4, phase: Creating, targetRevision: current, operation: {type: Update, step: GangSurgeTarget}}
+    - {index: 5, phase: Creating, targetRevision: registry.example.com/runtime:v2, operation: {type: Update, step: GangSurgeTargetCleanup, targetRevision: registry.example.com/runtime:v2}}
+    - {index: 6, phase: Failed, targetRevision: current, operation: {type: Update, step: GangSurgeTarget}}
+    - {index: 7, phase: Failed, targetRevision: current, operation: {type: Update, step: GangSurgeTargetCleanup}}
+  pods:
+    - {index: 0, runner: leader, previousImage: registry.example.com/runtime:v1, node: node-0, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, previousImage: registry.example.com/runtime:v1, node: node-0, ready: true, serving: true}
+    - {index: 1, runner: leader, previousImage: registry.example.com/runtime:v1, node: node-1, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, previousImage: registry.example.com/runtime:v1, node: node-1, ready: true, serving: true}
+    - {index: 2, runner: leader, previousImage: registry.example.com/runtime:v1, node: node-2, ready: true}
+    - {index: 2, runner: worker, previousImage: registry.example.com/runtime:v1, node: node-2, ready: true}
+    - {index: 3, runner: leader, previousImage: registry.example.com/runtime:v1, node: node-3, ready: true, serving: true, routed: true}
+    - {index: 3, runner: worker, previousImage: registry.example.com/runtime:v1, node: node-3, ready: true, serving: true}
+    - {index: 4, runner: leader, node: node-4}
+    - {index: 4, runner: worker, node: node-4}
+    - {index: 5, runner: leader, previousImage: registry.example.com/runtime:v2, node: node-5}
+    - {index: 5, runner: worker, previousImage: registry.example.com/runtime:v2, node: node-5}
+    - {index: 6, runner: leader, node: node-6, ready: true, serving: true, routed: true, readyAt: 0s}
+    - {index: 6, runner: worker, node: node-6}
+    - {index: 7, runner: leader, node: node-7}
+    - {index: 7, runner: worker, node: node-7}
+timeline:
+  - tick: 1
+    note: the owner was deleted and its teardown deadline has elapsed before this pass observes either, so the release runs ahead of any pass and both rows of every pair go with the owner
+    events:
+      - spec.teardown[deleted]: {}
+      - timer.teardownDeadline: {slack: 1s}
+  - tick: 2
+    note: the deadline is observed again on an owner that is gone as a retired replacement member leaves late; the finalizer was removed once, no slot holds a row, and nothing reconciles
+    events:
+      - timer.teardownDeadline: {slack: 1s}
+      - pod.deleted[target]: {pod: {index: 5, runner: leader}}

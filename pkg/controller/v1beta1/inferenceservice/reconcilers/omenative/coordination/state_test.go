@@ -75,6 +75,8 @@ func TestPausedGroupExplainsWhenPodsCanStillStart(t *testing.T) {
 // latched by the pause, so the phase is whatever the members compute, Idle
 // when no member rolls, Surging for a roll in flight, Failed for a Failed
 // row.
+//
+// Cells: coordination/Paused/spec.unpause/before
 func TestComputeTransition_UnpauseRecomputesThePhaseFromTheMembers(t *testing.T) {
 	t.Parallel()
 	bg := v1beta1.CoordinationPolicyBlueGreen
@@ -1065,6 +1067,16 @@ func ratioBalanced(obs GroupObservation, engine, decoder int32) GroupObservation
 // them moves it, whatever phase the previous pass persisted. BlueGreen is
 // the dominant policy; a case whose outcome differs under another policy
 // carries that policy's variant beside it.
+//
+// Cells: coordination/Idle/member.surgePodCreated/before, coordination/Idle/member.readyOnTarget/before, coordination/Idle/member.capacityLost[newRevision]/before, coordination/Idle/member.capacityLost[oldRevision]/before, coordination/Idle/member.converged/before, coordination/Idle/member.dark/before, coordination/Idle/spec.groupEdited[policyChanged]/before, coordination/Idle/spec.partition[set]/before, coordination/Idle/spec.partition[cleared]/before, coordination/Idle/ir.stale/before
+// Cells: coordination/SeqAwaiting/member.surgePodCreated/before, coordination/SeqAwaiting/member.readyOnTarget/before, coordination/SeqAwaiting/member.capacityLost[newRevision]/before, coordination/SeqAwaiting/member.capacityLost[oldRevision]/before, coordination/SeqAwaiting/member.dark/before, coordination/SeqAwaiting/spec.groupEdited[policyChanged]/before, coordination/SeqAwaiting/spec.partition[set]/before, coordination/SeqAwaiting/spec.partition[cleared]/before, coordination/SeqAwaiting/ir.missing/before, coordination/SeqAwaiting/ir.stale/before, coordination/SeqAwaiting/ctrl.resync/before
+// Cells: coordination/Surging/spec.replicas[up]/before, coordination/Surging/member.targetChanged[first]/before, coordination/Surging/member.capacityLost[newRevision]/before, coordination/Surging/member.capacityLost[oldRevision]/before, coordination/Surging/member.oldPodsGone/before, coordination/Surging/member.dark/before, coordination/Surging/ratio.met/before, coordination/Surging/spec.groupEdited[policyChanged]/before, coordination/Surging/spec.partition[set]/before, coordination/Surging/spec.partition[cleared]/before, coordination/Surging/ir.missing/before, coordination/Surging/ctrl.resync/before
+// Cells: coordination/Waiting/spec.replicas[down]/before, coordination/Waiting/member.targetChanged[first]/before, coordination/Waiting/member.surgePodCreated/before, coordination/Waiting/member.capacityLost[newRevision]/before, coordination/Waiting/member.capacityLost[oldRevision]/before, coordination/Waiting/member.oldPodsGone/before, coordination/Waiting/member.dark/before, coordination/Waiting/ratio.met/before, coordination/Waiting/spec.groupEdited[policyChanged]/before, coordination/Waiting/spec.partition[set]/before, coordination/Waiting/spec.partition[cleared]/before, coordination/Waiting/ir.missing/before, coordination/Waiting/ctrl.resync/before
+// Cells: coordination/Shifting/spec.replicas[up]/before, coordination/Shifting/spec.replicas[down]/before, coordination/Shifting/member.targetChanged[first]/before, coordination/Shifting/member.surgePodCreated/before, coordination/Shifting/member.readyOnTarget/before, coordination/Shifting/member.capacityLost[newRevision]/before, coordination/Shifting/member.capacityLost[oldRevision]/before, coordination/Shifting/member.dark/before, coordination/Shifting/spec.groupEdited[policyChanged]/before, coordination/Shifting/spec.partition[set]/before, coordination/Shifting/spec.partition[cleared]/before, coordination/Shifting/ir.missing/before, coordination/Shifting/ctrl.resync/before
+// Cells: coordination/ScalingDown/spec.replicas[up]/before, coordination/ScalingDown/spec.replicas[down]/before, coordination/ScalingDown/member.targetChanged[first]/before, coordination/ScalingDown/member.surgePodCreated/before, coordination/ScalingDown/member.readyOnTarget/before, coordination/ScalingDown/member.capacityLost[newRevision]/before, coordination/ScalingDown/member.capacityLost[oldRevision]/before, coordination/ScalingDown/member.dark/before, coordination/ScalingDown/spec.groupEdited[policyChanged]/before, coordination/ScalingDown/spec.partition[set]/before, coordination/ScalingDown/spec.partition[cleared]/before, coordination/ScalingDown/ir.missing/before, coordination/ScalingDown/ctrl.resync/before
+// Cells: coordination/Staged/member.targetChanged[first]/before, coordination/Staged/member.surgePodCreated/before, coordination/Staged/member.readyOnTarget/before, coordination/Staged/member.capacityLost[newRevision]/before, coordination/Staged/member.capacityLost[oldRevision]/before, coordination/Staged/member.oldPodsGone/before, coordination/Staged/member.dark/before, coordination/Staged/spec.groupEdited[policyChanged]/before, coordination/Staged/spec.replicas[up]/before, coordination/Staged/spec.replicas[down]/before, coordination/Staged/spec.partition[set]/before, coordination/Staged/ir.missing/before, coordination/Staged/ctrl.resync/before
+// Cells: coordination/Failed/member.surgePodCreated/before, coordination/Failed/member.readyOnTarget/before, coordination/Failed/member.oldPodsGone/before, coordination/Failed/member.converged/before, coordination/Failed/member.staged/before, coordination/Failed/member.rollback[settled]/before, coordination/Failed/member.rollback[inFlight]/before, coordination/Failed/member.capacityLost[newRevision]/before, coordination/Failed/member.capacityLost[oldRevision]/before, coordination/Failed/member.dark/before, coordination/Failed/spec.groupEdited[memberRemoved]/before, coordination/Failed/spec.groupEdited[policyChanged]/before, coordination/Failed/spec.partition[set]/before, coordination/Failed/spec.partition[cleared]/before, coordination/Failed/ir.missing/before, coordination/Failed/ctrl.resync/before
+// Cells: coordination/Paused/timer.soak/before, coordination/Paused/spec.pause/before, coordination/Paused/spec.groupEdited[policyChanged]/before, coordination/Paused/spec.partition[set]/before, coordination/Paused/spec.partition[cleared]/before, coordination/Paused/ir.missing/before, coordination/Paused/ir.stale/before, coordination/Paused/ctrl.resync/before
 func TestComputeTransition_PhaseFollowsTheMembersFromEveryState(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1314,6 +1326,8 @@ func TestComputeTransition_PhaseFollowsTheMembersFromEveryState(t *testing.T) {
 // running from the recorded finish meanwhile: decoder then engine with a
 // five-minute wait, every decoder pod out of rotation at t+2m45s and still
 // out at t+6m, then Ready again at t+6m.
+//
+// Cells: coordination/SeqAwaiting/member.dark/before, coordination/SeqAwaiting/member.capacityLost[oldRevision]/before, coordination/SeqAwaiting/timer.soak/before
 func TestComputeTransition_SequentialHoldsWhileTheFinishedMemberIsNotReady(t *testing.T) {
 	t.Parallel()
 	engine, decoder := v1beta1.EngineComponent, v1beta1.DecoderComponent
@@ -1614,6 +1628,8 @@ func TestBlueGreenTransition(t *testing.T) {
 // flight, so it neither holds the group from Staged nor counts as holding
 // Instances: the group reads Staged, the way a rollingUpdate group reads
 // the same picture, and the run's close reads the rest.
+//
+// Cells: coordination/Shifting/spec.partition[set]/before, coordination/Staged/spec.partition[set]/before
 func TestComputeTransition_BlueGreenStagedLeavesAConvergedMemberWithAPartitionOut(t *testing.T) {
 	t.Parallel()
 	for _, policy := range []v1beta1.CoordinationPolicy{v1beta1.CoordinationPolicyBlueGreen, v1beta1.CoordinationPolicyRollingUpdate} {
@@ -2309,6 +2325,8 @@ func skewTransitionOver(t *testing.T, policy v1beta1.CoordinationPolicy, compone
 // engine's surge start as the held move, so the event RatioSkewRejected and
 // the status field surgeHeldByRatio follow the hold as they do in Surging
 // and Waiting.
+//
+// Cells: coordination/ScalingDown/ratio.lost/before, coordination/Shifting/ratio.lost/before, coordination/Failed/ratio.lost/before
 func TestComputeTransition_SkewSignalFollowsTheRatioGateIntoEveryPhase(t *testing.T) {
 	t.Parallel()
 	rolling, blueGreen := v1beta1.CoordinationPolicyRollingUpdate, v1beta1.CoordinationPolicyBlueGreen
@@ -2354,6 +2372,8 @@ func TestComputeTransition_SkewSignalFollowsTheRatioGateIntoEveryPhase(t *testin
 // under BlueGreen reading ScalingDown, a group at rest on a partition
 // (Staged), an Idle group, and a paused one. The held starts the signal
 // names are empty exactly when it is not raised.
+//
+// Cells: coordination/Surging/ratio.met/before, coordination/Waiting/ratio.lost/before, coordination/Shifting/ratio.met/before, coordination/ScalingDown/ratio.met/before
 func TestComputeTransition_NoSkewSignalWhereNoStartCanBeAsked(t *testing.T) {
 	t.Parallel()
 	rolling, blueGreen := v1beta1.CoordinationPolicyRollingUpdate, v1beta1.CoordinationPolicyBlueGreen
@@ -2520,6 +2540,8 @@ func singlePodDecoder(promoted int32) *v1beta1.InferenceReplica {
 // for, not of the 5 rows. Once the old gang leaves rotation and before the
 // replacement is promoted in its place, the engine serves 4 again and the
 // answer is the same.
+//
+// Cells: coordination/Surging/ratio.met/before
 func TestComputeTransition_AReplacementGangServingBesideItsSourceRaisesNoSkew(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -2551,6 +2573,8 @@ func TestComputeTransition_AReplacementGangServingBesideItsSourceRaisesNoSkew(t 
 // of a fifth, and the signal says so. With one gang's pods down and no surge
 // open, 3 gangs serve beside 4 decoders, and the decoder's next step would
 // widen the gap to 3:5, so the signal says so as well.
+//
+// Cells: coordination/Surging/ratio.lost/before
 func TestComputeTransition_ARealSkewWithoutAGangSurgeStillRaisesTheSignal(t *testing.T) {
 	t.Parallel()
 	gangDown := gangRollReplica(gangRollFixture{desired: 4})
@@ -2643,6 +2667,8 @@ func restingAtPartition(m map[v1beta1.ComponentType]*ComponentObservation) {
 // trails, for one resting at its partition and for a standing side with a
 // scale-up pending. A member with a start left that runs ahead is still
 // named.
+//
+// Cells: coordination/Surging/ratio.met/before, coordination/ScalingDown/ratio.met/before, coordination/Shifting/ratio.met/before, coordination/Surging/ratio.lost/before
 func TestComputeTransition_AMemberWithNoStartLeftIsNeverNamedHeld(t *testing.T) {
 	t.Parallel()
 	rolling, blueGreen := v1beta1.CoordinationPolicyRollingUpdate, v1beta1.CoordinationPolicyBlueGreen

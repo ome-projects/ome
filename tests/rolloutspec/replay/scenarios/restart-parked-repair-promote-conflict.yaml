@@ -1,0 +1,50 @@
+# A repair stopped at Failed resumes, and the write that promotes the row is
+# refused with a conflict for every attempt of the adapter's retry. Nothing
+# commits in that pass; the next pass re-derives the same exit from the
+# evidence and promotes.
+scenario: restart-parked-repair-promote-conflict
+arrows:
+  - T-ready-restart
+  - T-restart-stuck
+  - T-failedrepair-resume
+cells:
+  - instance/Failed/Repair/api.conflict/before
+intentional: >-
+  a Failed row another verb still claims is that verb's: the Create pass
+  does not re-prove a spent repair's set, so the restart pass's own promote
+  is the only Ready stamp and the only InstanceReady announcement
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: the Ready row is steady on its one serving pod
+  - tick: 2
+    note: the pod is deleted out from under the Instance, so the repair opens a Restart and rebuilds it
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the rebuilt pod crash-loops and is older than the grace when the wedge is read, so the row fails with its operation preserved
+    events:
+      - clock.advance: 2m
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0}, message: "back-off restarting failed container"}
+  - tick: 4
+    note: the pod reports ContainersReady and PodReady, and the write that promotes the row is refused on every retry, so nothing commits
+    events:
+      - pod.containersReady[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 0}}
+      - api.conflict: {write: 1, count: 5}
+  - tick: 5
+    note: the next pass re-derives the resume from the same evidence and promotes the row

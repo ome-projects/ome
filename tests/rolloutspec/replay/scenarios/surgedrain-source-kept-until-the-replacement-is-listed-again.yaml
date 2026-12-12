@@ -1,0 +1,56 @@
+# One engine under SurgeThenDrain with no availability window. The
+# replacement is Ready and listed, so the source leaves the serving gate
+# and drains. The replacement then drops out of the routed Service while
+# the source finishes draining: the source is kept, out of rotation, until
+# the Service lists the replacement again, and is deleted on that pass.
+scenario: surgedrain-source-kept-until-the-replacement-is-listed-again
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Update/SurgeDrain/endpoint.rotationOut[target]/before
+  - instance/Update/SurgeDrain/endpoint.rotationOut[source]/before
+  - instance/Update/SurgeDrain/endpoint.rotationIn[target]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the source becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: the pod template changes, so the rollout surges a replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement is Ready and the routed Service of version 2 lists it, so the step moves to the drain and the source leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: the replacement drops out of the routed Service while the source is still listed; the drain waits on the source as before
+    events:
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 6
+    note: the source has left the Service, but the replacement is not listed, so the source is kept out of rotation instead of deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 7
+    note: the Service lists the replacement again, so the drained source is deleted
+    events:
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 8
+    note: the drained source is gone and the surge promotes
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}

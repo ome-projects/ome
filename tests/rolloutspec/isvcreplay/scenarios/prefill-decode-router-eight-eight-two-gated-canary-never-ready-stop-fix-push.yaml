@@ -1,0 +1,165 @@
+scenario: prefill-decode-router-eight-eight-two-gated-canary-never-ready-stop-fix-push
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+  - canary/Failed/target.new[runOpen]/before
+  - run/Open/spec.revision[new]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Analysis/analysis.unavailable[noFreshSample]/before
+  - canary/Serving/Analysis/analysis.sample[passBaked]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  eight prefill and eight decode behind two routers, all three in the unit
+  under a four-step canary (10, 30, 60 and 100 percent, a metric gate on every
+  step but the cutover, a ninety-second ready timeout): version 2 is pushed
+  and its pods never become Ready, which is what a pull failure, a crash at
+  every start, a missing config key and a readiness probe that never passes
+  all look like to the unit; the first step stages 1 Instance of each member
+  and none serves, the capacity wait is clocked from when it began, and once
+  it outlives the ready timeout the unit stops Failed with the reason
+  CapacityTimeout while the stable revision keeps serving and no traffic names
+  version 2; the gates sample nothing before the stop; the operator pushes
+  version 3 without the broken runner: the run toward version 2 closes, a
+  fresh run opens toward version 3 with version 1 carried as the stable, the
+  record starts again at step 0 with the stop cleared, and the canary walks
+  its gates and completes on version 3 with every Instance serving it
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          readyTimeout: "90s"
+          steps:
+            - {capacity: "10%", traffic: 10, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "30%", traffic: 30, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "60%", traffic: 60, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: "a settled service of eight prefill and eight decode behind two routers, all three in the unit; the unit reads Stable with no run"
+  - tick: 2
+    note: "the templates change in one edit: version 2; its pods never become Ready (a pull failure, a crash at every start, a missing config key and a readiness probe that never passes all look the same to the unit)"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+  - tick: 3
+    note: "the run opens toward version 2; the record starts at step 0, which holds 7 Instances of each member on version 1 and stages the rest, whose pods come up and never report Ready"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "a minute in, the capacity wait holds with its clock; the stable side serves every Instance the step did not stage"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: "the wait outlives the ninety-second ready timeout; the unit stops Failed with the reason CapacityTimeout and the stable revision keeps serving"
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 6
+    note: "a minute later the stop stands; the stable revision serves every Instance the broken revision had not replaced and no traffic names version 2"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: "the operator pushes version 3, the fix without the broken runner; the pass that first sees it waits for the projection"
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v3}
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v3}
+  - tick: 8
+    note: "the run toward version 2 closes and a fresh run opens toward version 3 with version 1 as the stable; the record starts again at step 0 and the stop is cleared"
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: "the staged Instances are Ready; the split serves at 10 percent and the metric gate, with no sample landed yet, holds"
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 10
+    note: "thirty seconds on, the samples of all 3 members pass at step 0; the step has no timed wait, so the record advances to step 1"
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+      - analysis.sample[passBaked]: {component: router, outcome: pass}
+  - tick: 11
+    note: "the next pass projects the second step's partition, which keeps 5 Instances of each member on version 1; the staged Instances are still coming up"
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: "the second step's Instances are Ready on version 3; the split serves at 30 percent and the gate, with no sample landed yet, holds"
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 13
+    note: "thirty seconds on, the samples of all 3 members pass at step 1; the step has no timed wait, so the record advances to step 2"
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+      - analysis.sample[passBaked]: {component: router, outcome: pass}
+  - tick: 14
+    note: "the next pass projects the third step's partition, which keeps 3 Instances of each member on version 1; the staged Instances are still coming up"
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: "the third step's Instances are Ready on version 3; the split serves at 60 percent and the gate, with no sample landed yet, holds"
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 16
+    note: "thirty seconds on, the samples of all 3 members pass at step 2; the step has no timed wait, so the record advances to step 3"
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+      - analysis.sample[passBaked]: {component: router, outcome: pass}
+  - tick: 17
+    note: "the next pass projects the final step's partition, which keeps one Instance of each member on version 1 until the cutover; the released Instances are still coming up"
+    events:
+      - ctrl.resync
+  - tick: 18
+    note: "the final step's capacity is Ready; 100 percent shifts onto version 3"
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 19
+    note: "with no drain window the next pass sets the done step, which releases the kept Instance; the projection follows on the pass after"
+    events:
+      - ctrl.resync
+  - tick: 20
+    note: "the released Instances rolled and the pass projects partition 0; every Instance stands on version 3 while the replicas still name version 1 as current"
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+      - pod.lastStableRolled: {component: router}
+  - tick: 21
+    note: "every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable"
+    events:
+      - ctrl.resync
+  - tick: 22
+    note: "the replicas promote their current revision; the run closes Completed"
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+      - member.converged: {component: router}
+  - tick: 23
+    note: "a resync a minute after the close opens nothing"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

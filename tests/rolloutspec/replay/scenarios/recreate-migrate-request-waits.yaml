@@ -1,0 +1,52 @@
+# An operator asks one instance to leave node-0 while OME rebuilds it.
+# The rebuilt pod can run on node-1 and completes the move at the same index.
+scenario: recreate-migrate-request-waits
+intentional: The rollout puts the rebuilt pods off the requested node and completes the move at the same index.
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Update/Drain/spec.migrateRequest/before
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the pod template changes and the strategy rebuilds in place of surging
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the operator asks the Instance off node-0 mid-recreate, and the migrate pass declines the fresh record without taking ownership so the recreate converges
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 5
+    note: the source leaves rotation, so Phase A deletes it
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the source is gone, so Phase B rebuilds it at the bumped incarnation
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the rebuilt pod runs on node-1 and reports Ready
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-1}
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 8
+    note: OME completes the move at index 0 because the rebuilt pod runs on node-1

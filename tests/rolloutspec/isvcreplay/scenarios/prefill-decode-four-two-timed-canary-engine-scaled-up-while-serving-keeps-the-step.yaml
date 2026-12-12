@@ -1,0 +1,100 @@
+scenario: prefill-decode-four-two-timed-canary-engine-scaled-up-while-serving-keeps-the-step
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/spec.replicas[up]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/canary.completed/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/capacity.reached[secondary]/before
+intentional: >-
+  four engines and two decoders in one canary group: the operator scales the
+  engine to eight while the first step serves its split at 50 percent; the
+  engine's staged count is recomputed from the new count, the step keeps its
+  index and weight while the new engine Instances come up, the wait elapses
+  and the canary completes
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of four engines and two decoders; the unit reads Stable with no run
+  - tick: 2
+    note: the templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds two engine Instances on the stable revision and stages two; one decoder Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged decoder Instances are Ready first; the engine's is still coming up, so the step waits
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instance is Ready; the split serves at 50 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: the operator scales the engine to eight while the split serves; the engine's staged count is recomputed and the step keeps its weight
+    events:
+      - clock.advance: 5s
+      - spec.replicas[up]: {component: engine, to: 8}
+  - tick: 7
+    note: "the next pass projects the recomputed engine partition: four held on version 1, four to stage"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 8
+    note: the new engine Instances are Ready; the split still serves at 50 percent and the wait keeps its clock
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 9
+    note: the pause elapsed; the record advances to the final step, which keeps one Instance of each member on the stable revision
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 10
+    note: "the next pass projects the step's partition: one engine Instance on the stable revision and stages seven; one decoder Instance on the stable revision and stages one"
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the final step's capacity stands on every member; 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 12
+    note: the done mark is set; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 14
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 16
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

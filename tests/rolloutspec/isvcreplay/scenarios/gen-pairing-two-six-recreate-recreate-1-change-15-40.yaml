@@ -1,0 +1,666 @@
+scenario: gen-pairing-two-six-recreate-recreate-1-change-15-40
+cells:
+- coordination/Idle/member.targetChanged[first]/before
+- coordination/ScalingDown/member.converged/before
+- coordination/Surging/member.oldPodsGone/before
+- coordination/Surging/member.readyOnTarget/before
+- coordination/Surging/member.surgePodCreated/before
+- revision/Settled/replica.targetBumped[spec]/before
+intentional: The protocol changes from pair-v1 to pair-v2 in service edits. The runner
+  images stay the same. One blueGreen group rolls 2 prefill pods and 6 decode pods,
+  one at a time a side. Prefill waits 15 seconds and decode waits 40 seconds before
+  reporting Ready.
+initial:
+  service:
+    components:
+      engine:
+        replicas: 2
+        image: registry.example.com/runtime:v1
+        updateStrategy:
+          type: RecreatePod
+          rollingUpdate:
+            maxSurge: 0
+            maxUnavailable: 1
+      decoder:
+        replicas: 6
+        image: registry.example.com/runtime:v1
+        updateStrategy:
+          type: RecreatePod
+          rollingUpdate:
+            maxSurge: 0
+            maxUnavailable: 1
+    groups:
+    - components:
+      - engine
+      - decoder
+      blueGreen: {}
+    pairingProtocol: pair-v1
+    runtime:
+      image: registry.example.com/runtime:v1
+      schedulerName: example-scheduler
+  config:
+    requeue: 10s
+    ratioTolerancePercent: 5
+    instanceReadyTimeout: 30m
+  replicas:
+    engine:
+      nodeName: node-a
+      terminationGracePeriodSeconds: 60
+    decoder:
+      nodeName: node-a
+      terminationGracePeriodSeconds: 60
+timeline:
+- tick: 1
+  note: The two sides serve the starting revision.
+- tick: 2
+  note: The operator edits the pairing protocol.
+  events:
+  - clock.advance: 5s
+  - spec.pairingProtocol:
+      protocol: pair-v2
+- tick: 3
+  note: The replicas publish the changed revisions.
+  events:
+  - clock.advance: 5s
+- tick: 4
+  note: Decode 0 starts its rebuild.
+  events:
+  - clock.advance: 5s
+  - member.recreateStarted:
+      component: decoder
+      index: 0
+- tick: 5
+  note: Old decode pod 0 is gone.
+  events:
+  - clock.advance: 5s
+  - member.capacityLost[oldRevision]:
+      component: decoder
+      index: 0
+      gone: true
+- tick: 6
+  note: Replacement decode pod 0 is created.
+  events:
+  - clock.advance: 5s
+  - member.surgePodCreated:
+      component: decoder
+      index: 0
+- tick: 7
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 8
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 9
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 10
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 11
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 12
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 13
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 14
+  note: Replacement decode pod 0 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady:
+      component: decoder
+      index: 0
+      ordinal: 0
+- tick: 15
+  note: Replacement decode pod 0 is Ready; decode 0 serves the new protocol.
+  events:
+  - clock.advance: 5s
+  - pod.ready:
+      component: decoder
+      index: 0
+      ordinal: 0
+  - member.readyOnTarget:
+      component: decoder
+      index: 0
+- tick: 16
+  note: Decode 0 promotes.
+  events:
+  - clock.advance: 5s
+  - member.oldPodsGone:
+      component: decoder
+      index: 0
+- tick: 17
+  note: Prefill 0 starts its rebuild.
+  events:
+  - clock.advance: 5s
+  - member.recreateStarted:
+      component: engine
+      index: 0
+- tick: 18
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 19
+  note: Old prefill pod 0 is gone.
+  events:
+  - clock.advance: 5s
+  - member.capacityLost[oldRevision]:
+      component: engine
+      index: 0
+      gone: true
+- tick: 20
+  note: Replacement prefill pod 0 is created.
+  events:
+  - clock.advance: 5s
+  - member.surgePodCreated:
+      component: engine
+      index: 0
+- tick: 21
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 22
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 23
+  note: Replacement prefill pod 0 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady:
+      component: engine
+      index: 0
+      ordinal: 0
+- tick: 24
+  note: Replacement prefill pod 0 is Ready; prefill 0 serves the new protocol.
+  events:
+  - clock.advance: 5s
+  - pod.ready:
+      component: engine
+      index: 0
+      ordinal: 0
+  - member.readyOnTarget:
+      component: engine
+      index: 0
+- tick: 25
+  note: Prefill 0 promotes.
+  events:
+  - clock.advance: 5s
+  - member.oldPodsGone:
+      component: engine
+      index: 0
+- tick: 26
+  note: Decode 1 starts its rebuild.
+  events:
+  - member.recreateStarted:
+      component: decoder
+      index: 1
+- tick: 27
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 28
+  note: Old decode pod 1 is gone.
+  events:
+  - clock.advance: 5s
+  - member.capacityLost[oldRevision]:
+      component: decoder
+      index: 1
+      gone: true
+- tick: 29
+  note: Replacement decode pod 1 is created.
+  events:
+  - clock.advance: 5s
+  - member.surgePodCreated:
+      component: decoder
+      index: 1
+- tick: 30
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 31
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 32
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 33
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 34
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 35
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 36
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 37
+  note: Replacement decode pod 1 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady:
+      component: decoder
+      index: 1
+      ordinal: 0
+- tick: 38
+  note: Replacement decode pod 1 is Ready; decode 1 serves the new protocol.
+  events:
+  - clock.advance: 5s
+  - pod.ready:
+      component: decoder
+      index: 1
+      ordinal: 0
+  - member.readyOnTarget:
+      component: decoder
+      index: 1
+- tick: 39
+  note: Decode 1 promotes.
+  events:
+  - clock.advance: 5s
+  - member.oldPodsGone:
+      component: decoder
+      index: 1
+- tick: 40
+  note: Decode 2 starts its rebuild.
+  events:
+  - clock.advance: 5s
+  - member.recreateStarted:
+      component: decoder
+      index: 2
+- tick: 41
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 42
+  note: Old decode pod 2 is gone.
+  events:
+  - clock.advance: 5s
+  - member.capacityLost[oldRevision]:
+      component: decoder
+      index: 2
+      gone: true
+- tick: 43
+  note: Replacement decode pod 2 is created.
+  events:
+  - clock.advance: 5s
+  - member.surgePodCreated:
+      component: decoder
+      index: 2
+- tick: 44
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 45
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 46
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 47
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 48
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 49
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 50
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 51
+  note: Replacement decode pod 2 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady:
+      component: decoder
+      index: 2
+      ordinal: 0
+- tick: 52
+  note: Replacement decode pod 2 is Ready; decode 2 serves the new protocol.
+  events:
+  - clock.advance: 5s
+  - pod.ready:
+      component: decoder
+      index: 2
+      ordinal: 0
+  - member.readyOnTarget:
+      component: decoder
+      index: 2
+- tick: 53
+  note: Decode 2 promotes.
+  events:
+  - clock.advance: 5s
+  - member.oldPodsGone:
+      component: decoder
+      index: 2
+- tick: 54
+  note: Decode 3 starts its rebuild.
+  events:
+  - clock.advance: 5s
+  - member.recreateStarted:
+      component: decoder
+      index: 3
+- tick: 55
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 56
+  note: Old decode pod 3 is gone.
+  events:
+  - clock.advance: 5s
+  - member.capacityLost[oldRevision]:
+      component: decoder
+      index: 3
+      gone: true
+- tick: 57
+  note: Replacement decode pod 3 is created.
+  events:
+  - clock.advance: 5s
+  - member.surgePodCreated:
+      component: decoder
+      index: 3
+- tick: 58
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 59
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 60
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 61
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 62
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 63
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 64
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 65
+  note: Replacement decode pod 3 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady:
+      component: decoder
+      index: 3
+      ordinal: 0
+- tick: 66
+  note: Replacement decode pod 3 is Ready; decode 3 serves the new protocol.
+  events:
+  - clock.advance: 5s
+  - pod.ready:
+      component: decoder
+      index: 3
+      ordinal: 0
+  - member.readyOnTarget:
+      component: decoder
+      index: 3
+- tick: 67
+  note: Decode 3 promotes.
+  events:
+  - clock.advance: 5s
+  - member.oldPodsGone:
+      component: decoder
+      index: 3
+- tick: 68
+  note: Decode 4 starts its rebuild.
+  events:
+  - clock.advance: 5s
+  - member.recreateStarted:
+      component: decoder
+      index: 4
+- tick: 69
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 70
+  note: Old decode pod 4 is gone.
+  events:
+  - clock.advance: 5s
+  - member.capacityLost[oldRevision]:
+      component: decoder
+      index: 4
+      gone: true
+- tick: 71
+  note: Replacement decode pod 4 is created.
+  events:
+  - clock.advance: 5s
+  - member.surgePodCreated:
+      component: decoder
+      index: 4
+- tick: 72
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 73
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 74
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 75
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 76
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 77
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 78
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 79
+  note: Replacement decode pod 4 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady:
+      component: decoder
+      index: 4
+      ordinal: 0
+- tick: 80
+  note: Replacement decode pod 4 is Ready; decode 4 serves the new protocol.
+  events:
+  - clock.advance: 5s
+  - pod.ready:
+      component: decoder
+      index: 4
+      ordinal: 0
+  - member.readyOnTarget:
+      component: decoder
+      index: 4
+- tick: 81
+  note: Decode 4 promotes.
+  events:
+  - clock.advance: 5s
+  - member.oldPodsGone:
+      component: decoder
+      index: 4
+- tick: 82
+  note: Prefill 1 starts its rebuild.
+  events:
+  - clock.advance: 5s
+  - member.recreateStarted:
+      component: engine
+      index: 1
+- tick: 83
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 84
+  note: Old prefill pod 1 is gone.
+  events:
+  - clock.advance: 5s
+  - member.capacityLost[oldRevision]:
+      component: engine
+      index: 1
+      gone: true
+- tick: 85
+  note: Replacement prefill pod 1 is created.
+  events:
+  - clock.advance: 5s
+  - member.surgePodCreated:
+      component: engine
+      index: 1
+- tick: 86
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 87
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 88
+  note: Replacement prefill pod 1 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady:
+      component: engine
+      index: 1
+      ordinal: 0
+- tick: 89
+  note: Replacement prefill pod 1 is Ready; prefill 1 serves the new protocol.
+  events:
+  - clock.advance: 5s
+  - pod.ready:
+      component: engine
+      index: 1
+      ordinal: 0
+  - member.readyOnTarget:
+      component: engine
+      index: 1
+- tick: 90
+  note: Prefill 1 promotes. The prefill side converges.
+  events:
+  - clock.advance: 5s
+  - member.oldPodsGone:
+      component: engine
+      index: 1
+  - member.converged:
+      component: engine
+- tick: 91
+  note: Decode 5 starts its rebuild.
+  events:
+  - member.recreateStarted:
+      component: decoder
+      index: 5
+- tick: 92
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 93
+  note: Old decode pod 5 is gone.
+  events:
+  - clock.advance: 5s
+  - member.capacityLost[oldRevision]:
+      component: decoder
+      index: 5
+      gone: true
+- tick: 94
+  note: Replacement decode pod 5 is created.
+  events:
+  - clock.advance: 5s
+  - member.surgePodCreated:
+      component: decoder
+      index: 5
+- tick: 95
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 96
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 97
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 98
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 99
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 100
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 101
+  note: Nothing moves on this pass.
+  events:
+  - clock.advance: 5s
+- tick: 102
+  note: Replacement decode pod 5 passes its probe.
+  events:
+  - clock.advance: 5s
+  - pod.containersReady:
+      component: decoder
+      index: 5
+      ordinal: 0
+- tick: 103
+  note: Replacement decode pod 5 is Ready; decode 5 serves the new protocol.
+  events:
+  - clock.advance: 5s
+  - pod.ready:
+      component: decoder
+      index: 5
+      ordinal: 0
+  - member.readyOnTarget:
+      component: decoder
+      index: 5
+- tick: 104
+  note: Decode 5 promotes; the decode side converges.
+  events:
+  - clock.advance: 5s
+  - member.oldPodsGone:
+      component: decoder
+      index: 5
+  - member.converged:
+      component: decoder
+- tick: 105
+  note: A quiet pass on the settled service.
+  events:
+  - clock.advance: 5s

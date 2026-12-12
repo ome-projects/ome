@@ -1,0 +1,41 @@
+tick=1 note the Pending row sits with its pod present and not yet Ready, so the Create pass creates nothing
+tick=1 hold cleared
+tick=1 pass result=after:5s
+tick=2 note the pod runs without readiness past the grace; a Pending row carries no operation, so no deadline runs and nothing is written
+tick=2 apply pod.runningNotReady[source] pod=svc-a-engine-0-default-0 unreadySince=t+0s to=t+1m1s now=t+1m1s
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the pod's serving gate flips on while the pod is not Ready, which promotes nothing
+tick=3 apply pod.servingOn[source] pod=svc-a-engine-0-default-0 now=t+1m1s
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the serving gate flips off again, which changes nothing on a row that was not serving
+tick=4 apply pod.servingOff[source] pod=svc-a-engine-0-default-0 now=t+1m1s
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the operator pauses the rollout; a row with no operation has nothing to hold
+tick=5 apply spec.pauseTrue paused=true freeze=false generation=1 now=t+1m1s
+tick=5 pass result=none
+tick=6 note the pause is cleared; the pod is present, so the Create pass still creates nothing
+tick=6 apply spec.unpause paused=false freeze=false generation=2 now=t+1m1s
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the operator sets the pause mode to Freeze; a row with no operation has nothing to hold
+tick=7 apply spec.pauseFreeze paused=true freeze=true generation=3 now=t+1m1s
+tick=7 pass result=none
+tick=8 note the Freeze pause is cleared and nothing changes
+tick=8 apply spec.unpause paused=false freeze=false generation=4 now=t+1m1s
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the cached client lags a pass behind the apiserver; the pass re-reads the same pod set and writes nothing
+tick=9 apply ctrl.staleRead cache=end-of-tick-8 now=t+1m1s
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note an already-exists answer is set up for the next pod create; no pass creates, so it is not consumed
+tick=10 apply api.alreadyExists verb=create resource=pods count=1 now=t+1m1s
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note a terminating-namespace answer is set up for the next pod create; no pass creates, so it is not consumed
+tick=11 apply api.namespaceTerminating verb=create resource=pods count=1 now=t+1m1s
+tick=11 hold cleared
+tick=11 pass result=after:5s

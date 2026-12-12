@@ -1,0 +1,99 @@
+# Two gangs of a leader and a worker serve version 1 under SurgeThenDrain
+# with one surge allowed. A push to version 2 opens one replacement gang;
+# its leader becomes Ready, takes over serving, and then dies under load
+# and is restarted by the kubelet. The operator re-applies version 1 while
+# the attempt's pods still stand. Once the operator takes a revision back,
+# no pod is created on it again: the pair ends, the source gang returns to rotation
+# on version 1, and the retries open nothing toward version 2.
+scenario: gang-surge-crash-after-ready-rolled-back-builds-nothing-on-the-dropped-revision
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-deadline
+  - T-failedgangcleanup-done
+cells:
+  - instance/Update/SurgeDrain/pod.waiting[CrashLoopBackOff]/before
+  - instance/Update/SurgeDrain/timer.operationDeadline/before
+  - instance/Failed/GangSurgeDrain/spec.revision/before
+  - instance/Ready/timer.retryAt/before
+intentional: >-
+  a revision the operator took back is never built again: the attempt that
+  crash-looped is not retried toward it when its backoff comes due, the
+  source gang returns to rotation on the starting revision, and the
+  retired replacement members are not rebuilt at their surge index
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-3}
+timeline:
+  - tick: 1
+    note: the template moves to version 2, so the first gang claims the free index as its replacement and the other gang waits on the surge budget
+    events:
+      - clock.advance: 1m
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 2
+    note: the replacement's PodGroup is written before its first member, and both members are created toward version 2
+  - tick: 3
+    note: both replacement members report Ready and the leader enters rotation, so the source advances to the drain and leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 4
+    note: a minute of serving, then the replacement leader dies under load; a mid-flight row reads no restart, so the pass changes nothing
+    events:
+      - clock.advance: 1m
+      - pod.containerRestart: {pod: {index: 2, runner: leader}, message: Error}
+  - tick: 5
+    note: the leader keeps dying and the kubelet backs off restarting it
+    events:
+      - clock.advance: 10s
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 2, runner: leader}, message: "back-off restarting failed container"}
+  - tick: 6
+    note: the attempt's deadline passes with the replacement crash-looping, so the attempt fails and counts against version 2, and the replacement members are deleted
+    events:
+      - clock.advance: 25s
+  - tick: 7
+    note: the operator re-applies version 1 while the replacement members are still on their way out
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 8
+    note: the retired members are gone
+    events:
+      - pod.deleted[target]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 2, runner: worker}}
+  - tick: 9
+    note: a later pass
+    events:
+      - clock.advance: 10s
+  - tick: 10
+    note: the first retry comes due with version 2 taken back; nothing opens toward it
+    events:
+      - clock.advance: 2m
+  - tick: 11
+    note: a later pass with the clock well past every backoff
+    events:
+      - clock.advance: 10m

@@ -1,0 +1,250 @@
+scenario: prefill-decode-recreate-group-budget-lowered-mid-roll
+cells:
+  - run/Open/spec.planEdit[pacing]/before
+  - coordination/Surging/spec.groupEdited[policyChanged]/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - run/Open/ir.converged/before
+intentional: >-
+  the whole-service view of a prefill/decode roll under RecreatePod with the operator's ratio rule on, 12 prefill beside 8 decode at a 10 percent budget on each side and the group's tolerance at 5, the operator lowering the group's maxUnavailable to 5 percent at the first new pod, with the first batch (2 prefill and 1 decode) in flight; the run keeps its revisions and the plan it recorded, and RolloutPlanDrift stays InSync, since a rolling group's budgets are read from the spec by the gates; the attempts open at the edit finish first, and from the next start on the steps read 1 and 1, so the batches are planned at steps of one to the tolerance of 5 and no batch after the edit moves more than 1 prefill or 1 decode; the generator stages each start the batch step and the group budget admit on the previous pass's picture, the prefill replacement Ready one tick after its create and the decode replacement three ticks after; the member stand-in has no event that deletes one old pod before its replacement exists, so each replaced Instance is staged as a new pod beside its old one; the gate record beside this trace shows the replica-side gate refusing the prefill side's next start while the attempts open at the edit serve and admitting one start per side per batch after it
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: "10%"}
+        maintainRatio: {tolerance: 5}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service; twelve prefill pods and eight decode pods serve version 1 and the group is first observed Idle"
+  - tick: 2
+    note: "version 2 is pushed on both templates; the group reads Surging and the replica specs move"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens and records the plan with the group's tolerance of 5; no replacement starts before the plan is recorded"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "batch 1 under tolerance 5: 2 prefill and 1 decode; old prefill pods 0 and 1 and old decode pod 0 stop serving and their replacements are created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "the operator lowers the group's maxUnavailable to 5 percent while the first batch is in flight; the run keeps the plan it recorded and reads no drift; new prefill pods 0 and 1 Ready and the old pods gone, and the prefill side's next start waits as batch 3 of the plan at steps 1 and 1 until the open decode attempt serves; version 2 runs 2 prefill beside 0 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - spec.planEdit[pacing]: {groups: [{components: [engine, decoder], rollingUpdate: {maxUnavailable: "5%"}, maintainRatio: {tolerance: 5}}]}
+  - tick: 6
+    note: "a decode replacement is starting; version 2 runs 2 prefill beside 0 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "Ready and the old pods gone: decoder 0; version 2 runs 2 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 8
+    note: "created under the budget of 5 percent, one per side per batch: decoder 1, engine 2; version 2 runs 2 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 9
+    note: "Ready and the old pods gone: engine 2; version 2 runs 3 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 10
+    note: "a decode replacement is starting; version 2 runs 3 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "Ready and the old pods gone: decoder 1; version 2 runs 3 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 12
+    note: "created under the budget of 5 percent, one per side per batch: decoder 2, engine 3; version 2 runs 3 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 2}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 13
+    note: "Ready and the old pods gone: engine 3; version 2 runs 4 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 14
+    note: "a decode replacement is starting; version 2 runs 4 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "Ready and the old pods gone: decoder 2; version 2 runs 4 prefill beside 3 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 16
+    note: "created under the budget of 5 percent, one per side per batch: engine 4; version 2 runs 4 prefill beside 3 decode"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 17
+    note: "Ready and the old pods gone: engine 4; version 2 runs 5 prefill beside 3 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 18
+    note: "created under the budget of 5 percent, one per side per batch: decoder 3, engine 5; version 2 runs 5 prefill beside 3 decode"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 3}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 19
+    note: "Ready and the old pods gone: engine 5; version 2 runs 6 prefill beside 3 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 20
+    note: "a decode replacement is starting; version 2 runs 6 prefill beside 3 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: "Ready and the old pods gone: decoder 3; version 2 runs 6 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 22
+    note: "created under the budget of 5 percent, one per side per batch: decoder 4, engine 6; version 2 runs 6 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 4}
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 23
+    note: "Ready and the old pods gone: engine 6; version 2 runs 7 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 24
+    note: "a decode replacement is starting; version 2 runs 7 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: "Ready and the old pods gone: decoder 4; version 2 runs 7 prefill beside 5 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 26
+    note: "created under the budget of 5 percent, one per side per batch: engine 7; version 2 runs 7 prefill beside 5 decode"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 27
+    note: "Ready and the old pods gone: engine 7; version 2 runs 8 prefill beside 5 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 28
+    note: "created under the budget of 5 percent, one per side per batch: decoder 5, engine 8; version 2 runs 8 prefill beside 5 decode"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 5}
+      - member.surgePodCreated: {component: engine, index: 8}
+  - tick: 29
+    note: "Ready and the old pods gone: engine 8; version 2 runs 9 prefill beside 5 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 8}
+  - tick: 30
+    note: "a decode replacement is starting; version 2 runs 9 prefill beside 5 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 31
+    note: "Ready and the old pods gone: decoder 5; version 2 runs 9 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 32
+    note: "created under the budget of 5 percent, one per side per batch: decoder 6, engine 9; version 2 runs 9 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 6}
+      - member.surgePodCreated: {component: engine, index: 9}
+  - tick: 33
+    note: "Ready and the old pods gone: engine 9; version 2 runs 10 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 9}
+  - tick: 34
+    note: "a decode replacement is starting; version 2 runs 10 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 35
+    note: "Ready and the old pods gone: decoder 6; version 2 runs 10 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 36
+    note: "created under the budget of 5 percent, one per side per batch: engine 10; version 2 runs 10 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 10}
+  - tick: 37
+    note: "Ready and the old pods gone: engine 10; version 2 runs 11 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+  - tick: 38
+    note: "created under the budget of 5 percent, one per side per batch: decoder 7, engine 11; version 2 runs 11 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 7}
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 39
+    note: "Ready and the old pods gone: engine 11; every prefill Instance is on version 2; version 2 runs 12 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+      - member.converged: {component: engine}
+  - tick: 40
+    note: "a decode replacement is starting; version 2 runs 12 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 41
+    note: "Ready and the old pods gone: decoder 7; every decode Instance is on version 2 and the run closes Completed; version 2 runs 12 prefill beside 8 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+      - member.converged: {component: decoder}
+  - tick: 42
+    note: "a quiet pass on the settled service"
+    events:
+      - clock.advance: 5s

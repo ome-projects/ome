@@ -495,6 +495,8 @@ func TestStampRestartRevision_OnlyAnOpenRepairRecordsIt(t *testing.T) {
 
 // The unpark write: a Failed, operation-free row returns to Ready with
 // its anchor and record time kept and the note appended once; other rows stay.
+//
+// Cells: instance/Failed/pod.containersReady[source]/before
 func TestUnparkServing_ReturnsAParkToReadyKeepingItsAnchor(t *testing.T) {
 	readySince := metav1.NewTime(time.Date(2026, time.August, 15, 12, 0, 0, 0, time.UTC))
 	crashedAt := metav1.NewTime(readySince.Add(10 * time.Minute))
@@ -650,6 +652,8 @@ func TestUpdateEntryStamps_OpenANewAttemptOverAParkedOne(t *testing.T) {
 // reports a start as begun only from the write that takes a row no update
 // owned into the roll: a pass behind that write goes on and reports no
 // second start.
+//
+// Cells: instance/Update/InPlace/ctrl.staleRead/before, instance/Ready/ctrl.staleRead/before
 func TestInPlaceEntry_OpensANewAttemptOnlyOnTheRowThePassRead(t *testing.T) {
 	now := time.Date(2026, time.September, 21, 0, 0, 0, 0, time.UTC)
 	before := types.InstanceStatus{Index: 0, Incarnation: 1, Phase: types.InstancePhaseReady, RunningRevision: "rev-a"}
@@ -908,6 +912,8 @@ func TestEntryStamps_LadderFlipFollowsTheAttempt(t *testing.T) {
 // carries, is stamped Failed like the Restarting row the observation
 // showed. Only the deadline stamp withholds itself from a cleared
 // operation.
+//
+// Cells: instance/Restart/Drain/pod.containersReady[source]/boundary@T-restart-stuck, instance/Restart/Drain/pod.containersReady[source]/boundary@T-restart-stuckgrace
 func TestStampFailedOnStuckPod_LandsOnARowPromotedSinceTheObservation(t *testing.T) {
 	now := metav1.NewTime(time.Date(2026, time.September, 21, 0, 0, 0, 0, time.UTC))
 	termination := &types.InstanceTermination{PodName: "engine-0-default-0", Reason: "CrashLoopBackOff", Time: now}

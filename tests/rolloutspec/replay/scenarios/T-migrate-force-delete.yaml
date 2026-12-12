@@ -1,0 +1,67 @@
+# A move whose source pod never leaves on its own. The surge serves and is
+# counted available, the source leaves rotation and the drive deletes its
+# pod, but the kubelet behind that pod is gone, so the deletion never completes. The
+# drive skips a pod on its way out and the source's delete expectation
+# stays open, so the move waits. With a force-delete policy configured the
+# overdue clock frees the pod at grace zero, and the same pass finds no
+# source pod left: the surge is promoted at its own index, the source row
+# is removed and the record closes Completed.
+scenario: T-migrate-force-delete
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-force-delete
+  - T-migratetarget-promote
+  - T-migrate-complete
+cells:
+  - instance/Migrate/CreateSurge/pod.stuckTerminating/before
+  - instance/Migrate/CreateSurge/timer.forceDelete[overdueSlack]/boundary@T-migrate-force-delete
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the surge binds off node-0, reports Ready and enters rotation, so the drive writes its serving gate and waits on its published availability, which the publication after this pass is the first to count
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.ready[target]: {pod: {index: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1}}
+  - tick: 5
+    note: the pass reads the surge available, so the record advances to SurgeReady and Draining and the source leaves the serving gate; the drain waits on the source leaving rotation
+  - tick: 6
+    note: the source leaves rotation, so the drain has converged and its pod is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the kubelet behind the source is gone, so its deletion never finishes; the drive skips a pod on its way out and the open delete expectation holds the tail
+    events:
+      - pod.stuckTerminating: {pod: {index: 0}}
+  - tick: 8
+    note: the overdue clock passes the pod's deletion deadline plus the slack, so the sweep force-deletes it ahead of the drive, which then finds no source pod, promotes the surge at its own index, removes the source row and closes the record Completed
+    events:
+      - timer.forceDelete[overdueSlack]: {slack: 1s}
+  - tick: 9
+    note: the Instance serves at its new index and nothing is left to drive

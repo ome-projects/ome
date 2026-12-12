@@ -1,0 +1,69 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "P/version-off-the-line[new,decoder]"
+    scenarios:
+      - gen-pd-group-edits-twelve-four-add-rolling-group-at-draining
+      - gen-pd-group-edits-twelve-four-add-rolling-group-at-draining-named-scheduler
+      - gen-pd-group-edits-twelve-four-remove-ratio-group-at-idle
+      - gen-pd-group-edits-twelve-four-remove-ratio-group-at-idle-named-scheduler
+  - class: "P/version-off-the-line[new,engine]"
+    scenarios:
+      - gen-pd-group-edits-fifteen-fifteen-add-ratio-group-at-last
+      - gen-pd-group-edits-fifteen-fifteen-add-ratio-group-at-last-named-scheduler
+      - gen-pd-group-edits-twelve-eight-add-ratio-group-at-last
+      - gen-pd-group-edits-twelve-eight-add-ratio-group-at-last-named-scheduler
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-last
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-last-named-scheduler
+      - gen-pd-group-edits-twenty-four-eight-add-rolling-group-at-last
+      - gen-pd-group-edits-twenty-four-eight-add-rolling-group-at-last-named-scheduler
+  - class: "P/version-off-the-line[old,decoder]"
+    scenarios:
+      - gen-pd-group-edits-fifteen-fifteen-add-ratio-group-at-last
+      - gen-pd-group-edits-fifteen-fifteen-add-ratio-group-at-last-named-scheduler
+      - gen-pd-group-edits-twelve-eight-add-ratio-group-at-last
+      - gen-pd-group-edits-twelve-eight-add-ratio-group-at-last-named-scheduler
+      - gen-pd-group-edits-twelve-eight-add-ratio-rule-at-last
+      - gen-pd-group-edits-twelve-eight-add-ratio-rule-at-last-named-scheduler
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-draining
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-draining-named-scheduler
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-idle
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-idle-named-scheduler
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-last
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-last-named-scheduler
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-rotating
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-rotating-named-scheduler
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-settling
+      - gen-pd-group-edits-twelve-eight-add-rolling-group-at-settling-named-scheduler
+      - gen-pd-group-edits-twelve-eight-remove-ratio-group-at-idle
+      - gen-pd-group-edits-twelve-eight-remove-ratio-group-at-idle-named-scheduler
+      - gen-pd-group-edits-twelve-eight-remove-ratio-rule-at-idle
+      - gen-pd-group-edits-twelve-eight-remove-ratio-rule-at-idle-named-scheduler
+      - gen-pd-group-edits-twelve-eight-remove-rolling-group-at-idle
+      - gen-pd-group-edits-twelve-eight-remove-rolling-group-at-idle-named-scheduler
+      - gen-pd-group-edits-twelve-eight-remove-rolling-group-at-last
+      - gen-pd-group-edits-twelve-eight-remove-rolling-group-at-last-named-scheduler
+      - gen-pd-group-edits-twelve-eight-routers-four-remove-ratio-rule-at-settling
+      - gen-pd-group-edits-twelve-eight-routers-four-remove-ratio-rule-at-settling-named-scheduler
+      - gen-pd-group-edits-twenty-four-eight-add-rolling-group-at-last
+      - gen-pd-group-edits-twenty-four-eight-add-rolling-group-at-last-named-scheduler
+  - class: "P/version-off-the-line[old,engine]"
+    scenarios:
+      - gen-pd-group-edits-twelve-four-add-rolling-group-at-draining
+      - gen-pd-group-edits-twelve-four-add-rolling-group-at-draining-named-scheduler
+      - gen-pd-group-edits-twelve-four-remove-ratio-group-at-idle
+      - gen-pd-group-edits-twelve-four-remove-ratio-group-at-idle-named-scheduler

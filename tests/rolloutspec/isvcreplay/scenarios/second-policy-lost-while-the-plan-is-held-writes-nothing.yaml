@@ -1,0 +1,88 @@
+scenario: second-policy-lost-while-the-plan-is-held-writes-nothing
+cells:
+  - run/NoRun/policy.unresolved[notFound]/before
+  - run/Parked/policy.unresolved[notFound]/before
+  - run/Parked/ctrl.resync/before
+  - run/Open/ir.converged/before
+intentional: >-
+  an engine group and a decoder group, each behind its own blueGreen
+  policy. The operator deletes the engine's policy and pushes version 2 on
+  both; the plan cannot be composed, RolloutPlanReady reads False with the
+  reason PolicyNotFound and one RolloutPlanParked event is sent. The
+  decoder's policy is then deleted too: the reason is the same, so the
+  condition is not rewritten and no further event is sent, though the
+  message names what is missing. Restoring the engine's policy alone leaves
+  the hold standing on the decoder's; restoring the decoder's lets the plan
+  compose and the run opens for both groups and completes
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: engine-policy, progression: blueGreen}
+      - components: [decoder]
+        policyRef: {name: decoder-policy, progression: blueGreen}
+  policies:
+    - name: engine-policy
+      spec: {blueGreen: {}}
+    - name: decoder-policy
+      spec: {blueGreen: {}}
+  config: {requeue: 10s, parkedRequeue: 1m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; both policies resolve and no run is on file
+  - tick: 2
+    note: the operator deletes the engine's policy while nothing rolls; nothing diverges, so nothing is held
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: engine-policy}
+  - tick: 3
+    note: version 2 is pushed on both templates; the projection catches up one pass later
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: both members diverge but the plan cannot be composed; no run opens, RolloutPlanReady reads False with the reason PolicyNotFound and one RolloutPlanParked event is sent
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: the decoder's policy is deleted under the hold; the reason stays PolicyNotFound, so what the pass writes and sends is what this golden records
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: decoder-policy}
+  - tick: 6
+    note: a minute later the pass finds the same hold and writes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator restores the engine's policy; the decoder's is still missing, so the plan does not compose and the hold stands
+    events:
+      - clock.advance: 1m
+      - policy.resolved: {name: engine-policy}
+  - tick: 8
+    note: the operator restores the decoder's policy; the plan composes and the run opens for both groups
+    events:
+      - clock.advance: 1m
+      - policy.resolved: {name: decoder-policy}
+  - tick: 9
+    note: every Instance of both members stands Ready on version 2, the old pods are gone and both replicas promote; the run closes Completed
+    events:
+      - clock.advance: 1m
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+      - member.surgePodCreated: {component: decoder}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.converged: {component: decoder}
+  - tick: 10
+    note: a resync after the close changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

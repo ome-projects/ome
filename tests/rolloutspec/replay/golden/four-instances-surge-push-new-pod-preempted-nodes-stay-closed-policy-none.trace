@@ -1,0 +1,75 @@
+tick=1 note Four single-pod Instances serve version 1 and nothing rolls. The engine writes nothing.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note Version 2 is pushed. The engine opens a surge for Instance 0 and creates the replacement of Instance 0 on version 2.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+2m5s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note The replacement of Instance 0 is placed. The scheduler preempts the replacement of Instance 0 for a higher-priority pod: it is marked for deletion before it ever served. From this moment every node is closed to the service's pods. The engine writes nothing.
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.scheduled[target] pod=svc-a-engine-0-default-1 node=node-0-1 now=t+2m10s
+tick=3 apply pod.terminating[target] pod=svc-a-engine-0-default-1 now=t+2m10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note The preempted pod, the replacement of Instance 0, is gone. The engine creates the replacement of Instance 0 again on version 2.
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+2m15s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note The scheduler finds no node for the replacement of Instance 0. The engine shows Instance 0 waiting with reason Unschedulable.
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply pod.unschedulable[target] pod=svc-a-engine-0-default-1 now=t+2m20s
+tick=5 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc waiting=Unschedulable strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} lastFailure={pod=svc-a-engine-0-default-1 reason=Unschedulable} precondition=ok
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=5 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc waiting=Unschedulable strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=nil} lastFailure={pod=svc-a-engine-0-default-1 reason=Unschedulable} precondition=ok
+tick=6 note The nodes stay closed, 5 seconds after the wait first showed. The engine writes nothing.
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note The nodes stay closed, 10 seconds after the wait first showed. The engine writes nothing.
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note The nodes stay closed, 15 seconds after the wait first showed. The engine writes nothing.
+tick=8 apply clock.advance by=5s now=t+2m35s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note The nodes stay closed, 20 seconds after the wait first showed. The engine writes nothing.
+tick=9 apply clock.advance by=5s now=t+2m40s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note The nodes stay closed, 55 seconds after the wait first showed. The engine writes nothing.
+tick=10 apply clock.advance by=35s now=t+3m15s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 row=0 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note The nodes stay closed, 90 seconds after the wait first showed. The engine writes nothing.
+tick=11 apply clock.advance by=35s now=t+3m50s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 row=0 write no-op precondition=no-change
+tick=11 hold cleared
+tick=11 pass result=after:5s

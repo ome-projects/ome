@@ -1,0 +1,92 @@
+scenario: prefill-decode-canary-engine-canary-pod-keeps-dying-at-the-manual-step
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/pass.resync/before
+  - canary/Serving/Manual/pod.canaryCrashed[primary]/before
+  - canary/Failed/pass.resync/before
+  - run/Open/canary.failed/before
+intentional: >-
+  Four engines and four decoders roll out in two steps. One Instance of each serves version 2 at 10 percent traffic.
+  Before the operator promotes the first step, the engine pod crashes a second time.
+  OME reports CrashLoop at step 0 and returns both members' traffic to version 1.
+  The next pass holds every Instance on its current revision. The rollout stays open.
+initial:
+  service:
+    containerName: ome-container
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of four engines and four decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds three Instances of each member on version 1 and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instance is Ready on version 2 first; the engine's is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: The engine runner on Instance 3 starts and waits for its readiness probe.
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.dropped: {component: engine, index: 3}
+  - tick: 6
+    note: The runner passes its readiness probe after 15 seconds.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 7
+    note: a minute later the manual step holds for a promote
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: The runner exits after serving for 75 seconds. The kubelet restarts it at once on the same pod.
+    events:
+      - clock.advance: 15s
+      - pod.canaryRestarted[primary]: {component: engine, index: 3, ready: false}
+  - tick: 9
+    note: Ten seconds into its next run, the runner still waits for its readiness probe.
+    events:
+      - clock.advance: 10s
+  - tick: 10
+    note: The restarted runner passes its readiness probe after 15 seconds.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 11
+    note: The engine pod crashes again 110 seconds after the split began. OME reports CrashLoop at step 0 and returns both members to version 1.
+    events:
+      - clock.advance: 20s
+      - pod.canaryCrashed[primary]: {component: engine, index: 3}
+  - tick: 12
+    note: the stop holds the roll where it stands; the pass projects each member's whole count as its partition and the dispatch waits for the replicas' status to follow that write
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: both replicas' status is fresh again; the stop stands at the cadence of a stopped unit, the crash-looping pod still named by its Instance row, and the run stays open
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 14
+    note: five minutes later nothing has changed; the stop stands and no run closes
+    events:
+      - clock.advance: 5m
+      - ctrl.resync

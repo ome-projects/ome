@@ -1,0 +1,88 @@
+tick=1 note Four single-pod Instances serve version 1 and nothing rolls. The engine writes nothing.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The scheduler preempts the pod of Instance 0 for a higher-priority pod: it is marked for deletion and leaves rotation. From this moment every node is closed to the service's pods. The engine writes nothing.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply pod.terminating[source] pod=svc-a-engine-0-default-0 now=t+2m5s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+2m5s
+tick=2 hold cleared
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 row=3 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=3 note The preempted pod, the pod of Instance 0, is gone. The engine records a restart of Instance 0 and creates the pod of Instance 0 again on version 1.
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+2m10s
+tick=3 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 0 below desired 1 started=t+2m10s lastProgressAt=t+2m10s deadline=t+32m10s} precondition=ok
+tick=3 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod count 0 below desired 1 (incarnation=2)
+tick=3 pod create name=svc-a-engine-0-default-0 revision=8aa14b8b incarnation=2 ordinal=0
+tick=3 pass result=after:5s
+tick=4 note The scheduler finds no node for the new pod of Instance 0. The engine shows Instance 0 waiting with reason Unschedulable.
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.unschedulable[source] pod=svc-a-engine-0-default-0 now=t+2m15s
+tick=4 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 0 below desired 1 waiting=Unschedulable started=t+2m10s lastProgressAt=t+2m10s deadline=t+32m10s} lastFailure={pod=svc-a-engine-0-default-0 reason=Unschedulable} precondition=ok
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=4 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 0 below desired 1 waiting=Unschedulable started=t+2m10s lastProgressAt=t+2m10s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=Unschedulable} precondition=ok
+tick=5 note The nodes stay closed, 5 seconds after the wait first showed. The engine writes nothing.
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pass result=after:5s
+tick=6 note The nodes stay closed, 10 seconds after the wait first showed. The engine writes nothing.
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pass result=after:5s
+tick=7 note The nodes stay closed, 15 seconds after the wait first showed. The engine writes nothing.
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=0 write no-op precondition=no-change
+tick=7 pass result=after:5s
+tick=8 note Twenty seconds after the wait first showed, the nodes open again. The new pod of Instance 0 is placed. The engine ends the wait of Instance 0.
+tick=8 apply clock.advance by=5s now=t+2m35s
+tick=8 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+2m35s
+tick=8 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 0 below desired 1 started=t+2m10s lastProgressAt=t+2m10s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=Unschedulable} precondition=ok
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pass result=after:5s
+tick=8 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 0 below desired 1 started=t+2m10s lastProgressAt=t+2m10s deadline=t+32m35s} lastFailure={pod=svc-a-engine-0-default-0 reason=Unschedulable} precondition=ok
+tick=9 note The new pod of Instance 0 is still starting. The engine writes nothing.
+tick=9 apply clock.advance by=5s now=t+2m40s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 pass result=after:5s
+tick=10 note The new pod of Instance 0 reports Ready and enters rotation. The engine marks Instance 0 Ready on version 1.
+tick=10 apply clock.advance by=5s now=t+2m45s
+tick=10 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+2m45s
+tick=10 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+2m45s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=10 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+2m45s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=Unschedulable} precondition=ok
+tick=10 event Normal RestartCompleted OMENative component=engine instance=0 restart complete (incarnation=2)
+tick=10 hold cleared
+tick=10 row=0 write no-op precondition=no-change
+tick=10 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=10 row=1 write no-op precondition=no-change
+tick=10 row=2 write no-op precondition=no-change
+tick=10 row=3 write no-op precondition=no-change
+tick=10 pass result=none
+tick=11 note A quiet pass: nothing changes and the engine writes nothing.
+tick=11 apply clock.advance by=5s now=t+2m50s
+tick=11 hold cleared
+tick=11 row=0 write no-op precondition=no-change
+tick=11 row=1 write no-op precondition=no-change
+tick=11 row=2 write no-op precondition=no-change
+tick=11 row=3 write no-op precondition=no-change
+tick=11 pass result=none
+tick=12 note A quiet pass: nothing changes and the engine writes nothing.
+tick=12 apply clock.advance by=5s now=t+2m55s
+tick=12 hold cleared
+tick=12 row=0 write no-op precondition=no-change
+tick=12 row=1 write no-op precondition=no-change
+tick=12 row=2 write no-op precondition=no-change
+tick=12 row=3 write no-op precondition=no-change
+tick=12 pass result=none

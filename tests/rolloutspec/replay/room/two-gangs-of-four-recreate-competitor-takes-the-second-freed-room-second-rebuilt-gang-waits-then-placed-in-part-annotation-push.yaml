@@ -1,0 +1,18 @@
+scenario: two-gangs-of-four-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part-annotation-push
+room:
+  # Every node's spare CPU is filled, so the cluster holds exactly 8 pods: 2
+  # gangs of 4. The competing gang is as wide as one gang of the service. It
+  # waited in the scheduler's queue, and it takes the room the pods deleted on
+  # tick 10 leave. Its pods leave one tick apart: the first on tick 13, where
+  # the walk places the leader, and the rest on tick 14, where the walk places
+  # the three workers.
+  places: 8
+  others:
+    - who: the first pod of a competing gang of 4 pods
+      takes: 1
+      from: 10
+      until: 13
+    - who: the other 3 pods of that competing gang
+      takes: 3
+      from: 10
+      until: 14

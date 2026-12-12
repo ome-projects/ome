@@ -1,0 +1,45 @@
+scenario: engine-four-behind-two-routers-router-instance-zero-failed-engine-scaled-up-to-five
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  a service with no rollout group whose router's Instance 0 is broken by a
+  crash at every start while the operator scales the engine from 4 to 5: the
+  engine is the negative control of the router's break, the scale is its only
+  change, a run opens for the new engine Instance alone and closes Completed
+  once it is Ready, nothing rotates or surges on the router, the router's
+  Instance 0 serves again once the repair rebuilt it or the cause is removed,
+  and every row settles Ready with no operation open
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service with no rollout group; four engines, two routers serve version 1
+  - tick: 2
+    note: "the router's Instance 0 crashes at every start: its row reads Failed naming CrashLoopBackOff; the engine is untouched"
+    events:
+      - member.failed: {component: router, index: 0, reason: CrashLoopBackOff}
+  - tick: 3
+    note: "once the status reports the router's Instance 0 broken the operator scales the engine from 4 to 5; the break is the router's and not the scale's to take, and nothing rotates or surges on the router"
+    events:
+      - spec.replicas[up]: {component: engine, to: 5}
+  - tick: 4
+    note: "the new engine Instance 4's pod is created on the running revision; a run opens for the new Instance's revision pair, the running revision its target and its stable, and the group stays Idle"
+    events:
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 5
+    note: the new engine pod is Ready on the running revision and the Instance promotes; the run closes Completed and five engines serve
+    events:
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 6
+    note: "the router's Instance 0 serves again on its running revision, rebuilt by the repair or serving again once the cause is removed; the router's other Instances kept their pods throughout"
+    events:
+      - member.recovered: {component: router, index: 0}
+  - tick: 7
+    note: "a resync after the scale changes nothing: every row Ready with no operation open and no run open"
+    events:
+      - ctrl.resync

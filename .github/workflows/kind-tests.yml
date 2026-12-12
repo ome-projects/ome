@@ -1,0 +1,366 @@
+name: KIND Tests
+
+# The KIND suites run OME against a real kubelet, scheduler and container
+# runtime, in clusters that kind starts in Docker on the runner.
+#
+# Two tiers:
+#   - smoke: a few spec files, on every pull request;
+#   - full:  every spec group of tests/integration/kind-spec-groups.json, one
+#            job per group, on every push to main and on a manual run.
+#
+# A group is the set of spec files one job runs in its own cluster. The plan
+# job reads the groups from the file, so a new group needs no change here.
+#
+# A suite of that file may also list quarantined spec files: files that fail
+# for a known reason and have left their group. The full tier runs them in one
+# more job per suite, and a failure of that job does not fail the workflow.
+# The smoke tier leaves them out.
+
+on:
+  pull_request:
+    branches: [ main, release-* ]
+    types: [ opened, synchronize, reopened ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: Which tier to run
+        type: choice
+        options: [ full, smoke ]
+        default: full
+      only:
+        description: >-
+          Run only these groups of the full tier, as space-separated
+          suite/group names (for example "coordination/ratio-core
+          rawdeployment/rawdeployment"). Empty runs every group.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A newer commit on a pull request replaces the run of the older one. A
+  # main run always finishes, so every commit on main has a full result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    name: Plan the KIND jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      tier: ${{ steps.plan.outputs.tier }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Read the spec groups and build the job list
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TIER: ${{ inputs.tier }}
+          INPUT_ONLY: ${{ inputs.only }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          GROUPS_FILE = "tests/integration/kind-spec-groups.json"
+
+          # What each suite needs to run. "timeout" is the suite's own go test
+          # timeout. The job gets 30 minutes more: it builds the xet library,
+          # compiles the suite, starts the cluster and builds the test images
+          # before the first spec runs.
+          #   scheduler:    the scheduler the suite installs and selects
+          #   workers:      worker nodes a scheduler install insists on
+          #   helm:         the suite installs a chart
+          #   kueue:        the suite installs Kueue from the rendered manifest
+          #   experimental: a failure does not fail the workflow
+          SUITES = {
+              "coordination": {"timeout": 90},
+              # Three clusters per job is the heaviest shape on a 4-CPU
+              # runner. Experimental until the suite has a record here.
+              "multicluster": {"timeout": 60, "kueue": True, "experimental": True},
+              "scheduler": {"timeout": 45, "scheduler": "ome-scheduler", "helm": True},
+              "irmanaged": {"timeout": 30},
+              "rawdeployment": {"timeout": 20},
+          }
+          # Groups that differ from their suite.
+          GROUPS = {
+              ("multicluster", "scheduling"): {"scheduler": "ome-scheduler", "workers": "2", "helm": True},
+          }
+          SETUP_MINUTES = 30
+
+          # The smoke tier: the least that proves a pull request did not break
+          # the KIND path. One job creates a service, rolls it by recreating
+          # pods, serves a prefill and decode pair and rolls a multi-pod
+          # group. The other runs the RawDeployment suite, the smallest one.
+          SMOKE = [
+              {
+                  "suite": "coordination",
+                  "group": "smoke",
+                  "label": "Smoke: create, roll, prefill and decode, multi-pod",
+                  "specs": ["baseline_no_coord", "lifecycle_basic", "rolling_recreatepod", "pd", "multipod_recreatepod"],
+                  "timeout": 45,
+              },
+              {"suite": "rawdeployment", "group": "rawdeployment"},
+          ]
+
+          def fail(message):
+              print(f"::error::{message}")
+              sys.exit(1)
+
+          document = json.loads(pathlib.Path(GROUPS_FILE).read_text())
+          suites = {suite["name"]: suite for suite in document["suites"]}
+
+          # Every spec file of a listed suite belongs to exactly one group or
+          # to the suite's quarantined list, and every KIND suite is listed: a
+          # spec nothing owns would run in no job, silently.
+          QUARANTINED = "quarantined"
+          describes = re.compile(r"ginkgo\.(?:Describe|DescribeTable)\(")
+          listed = set()
+          for suite in suites.values():
+              directory = pathlib.Path(suite["directory"])
+              listed.add(directory.as_posix())
+              owners = {}
+              for group in suite["groups"]:
+                  for spec in group["specs"]:
+                      name = f"{spec}_kind_test.go"
+                      if name in owners:
+                          fail(f"{GROUPS_FILE}: {name} belongs to both {owners[name]} and {group['slug']}")
+                      owners[name] = group["slug"]
+              if any(group["slug"] == QUARANTINED for group in suite["groups"]):
+                  fail(f"{GROUPS_FILE}: a group of {suite['name']} is named {QUARANTINED}, the name of the quarantine job")
+              for spec in suite.get(QUARANTINED, []):
+                  name = f"{spec}_kind_test.go"
+                  if name in owners:
+                      fail(f"{GROUPS_FILE}: {name} belongs to both {owners[name]} and the quarantined list")
+                  owners[name] = QUARANTINED
+              actual = {
+                  path.name for path in directory.glob("*_kind_test.go") if describes.search(path.read_text())
+              }
+              if missing := sorted(actual - set(owners)):
+                  fail(f"{GROUPS_FILE}: no group or quarantined list of {suite['name']} owns {', '.join(missing)}")
+              if stale := sorted(set(owners) - actual):
+                  fail(f"{GROUPS_FILE}: {suite['name']} lists spec files that do not exist: {', '.join(stale)}")
+          on_disk = {
+              path.as_posix() for path in pathlib.Path("tests/integration").rglob("*_kind") if path.is_dir()
+          }
+          if unlisted := sorted(on_disk - listed):
+              fail(f"{GROUPS_FILE} lists no suite in {', '.join(unlisted)}")
+          if unknown := sorted(set(suites) - set(SUITES)):
+              fail(f"this workflow has no settings for the suites {', '.join(unknown)}")
+
+          def job(suite_name, slug, label, specs, overrides=None):
+              suite = suites[suite_name]
+              settings = {**SUITES[suite_name], **GROUPS.get((suite_name, slug), {}), **(overrides or {})}
+              files = "|".join(re.escape(f"{spec}_kind_test.go") for spec in specs)
+              return {
+                  "id": f"{suite_name}-{slug}",
+                  "name": f"{label} ({len(specs)} {'file' if len(specs) == 1 else 'files'})",
+                  "package": "./" + suite["directory"],
+                  "focus": f"/({files})$",
+                  "timeout": f"{settings['timeout']}m",
+                  "job_minutes": settings["timeout"] + SETUP_MINUTES,
+                  "scheduler": settings.get("scheduler", ""),
+                  "workers": settings.get("workers", ""),
+                  "helm": bool(settings.get("helm")),
+                  "kueue": bool(settings.get("kueue")),
+                  "experimental": bool(settings.get("experimental")),
+              }
+
+          def group_of(suite_name, slug):
+              for group in suites[suite_name]["groups"]:
+                  if group["slug"] == slug:
+                      return group
+              fail(f"{GROUPS_FILE}: suite {suite_name} has no group {slug}")
+
+          event = os.environ["EVENT_NAME"]
+          tier = "smoke" if event == "pull_request" else (os.environ.get("INPUT_TIER") or "full")
+          jobs = []
+          if tier == "smoke":
+              for entry in SMOKE:
+                  if "specs" not in entry:
+                      group = group_of(entry["suite"], entry["group"])
+                      jobs.append(job(entry["suite"], group["slug"], "Smoke: " + group["label"], group["specs"]))
+                      continue
+                  owned = {spec for group in suites[entry["suite"]]["groups"] for spec in group["specs"]}
+                  held = set(suites[entry["suite"]].get(QUARANTINED, []))
+                  if gone := sorted(set(entry["specs"]) - owned - held):
+                      fail(f"the smoke tier names spec files {GROUPS_FILE} does not list: {', '.join(gone)}")
+                  specs = [spec for spec in entry["specs"] if spec not in held]
+                  if skipped := sorted(set(entry["specs"]) & held):
+                      print(f"the smoke tier leaves out quarantined spec files: {', '.join(skipped)}")
+                  if specs:
+                      jobs.append(job(entry["suite"], entry["group"], entry["label"], specs, {"timeout": entry["timeout"]}))
+          else:
+              only = set(os.environ.get("INPUT_ONLY", "").split())
+              known = {f"{name}/{group['slug']}" for name, suite in suites.items() for group in suite["groups"]}
+              known |= {f"{name}/{QUARANTINED}" for name, suite in suites.items() if suite.get(QUARANTINED)}
+              if wrong := sorted(only - known):
+                  fail(f"no such groups: {', '.join(wrong)}")
+              for name, suite in suites.items():
+                  for group in suite["groups"]:
+                      if not only or f"{name}/{group['slug']}" in only:
+                          jobs.append(job(name, group["slug"], group["label"], group["specs"]))
+                  # The quarantined spec files of the suite run in one job of
+                  # their own. It is experimental: its failure is expected.
+                  held = suite.get(QUARANTINED, [])
+                  if held and (not only or f"{name}/{QUARANTINED}" in only):
+                      jobs.append(job(name, QUARANTINED, f"Quarantined: {name}", held, {"experimental": True}))
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"tier={tier}\n")
+              output.write("matrix=" + json.dumps({"include": jobs}) + "\n")
+          print(f"{tier} tier: {len(jobs)} jobs")
+          for entry in jobs:
+              print(f"  {entry['id']}: {entry['name']}, test timeout {entry['timeout']}, job {entry['job_minutes']} minutes")
+          PY
+
+  kind:
+    name: ${{ matrix.name }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.job_minutes }}
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      # About 20 jobs run at once across the repository. The full tier takes
+      # 14 of them and leaves the rest to the other workflows of the push.
+      max-parallel: 14
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Use a throwaway kubeconfig
+        # kind writes its context into whatever KUBECONFIG names. Every later
+        # step of this job reads the same throwaway file.
+        run: |
+          echo "KUBECONFIG=$RUNNER_TEMP/ome-kind.kubeconfig" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/kind-logs"
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+          cache: true
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache test dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            bin/
+            ~/.cargo/registry
+            ~/.cargo/git
+            pkg/xet/target
+          key: ${{ runner.os }}-kind-${{ hashFiles('**/go.sum', 'pkg/xet/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-kind-
+            ${{ runner.os }}-test-
+
+      - name: Raise the inotify limits
+        # Every node of a kind cluster runs a kubelet and a container runtime
+        # that hold file watches. At the default limits they run out without
+        # an error and pods stop short of Ready.
+        run: |
+          sudo sysctl -w fs.inotify.max_user_watches=1048576
+          sudo sysctl -w fs.inotify.max_user_instances=8192
+
+      - name: Build the xet library
+        run: make xet-build
+
+      - name: Install kind and the optional CRDs
+        # make kind installs the version the tools module pins into bin/.
+        run: |
+          make kind
+          make dep-crds
+
+      - name: Install helm
+        if: matrix.helm
+        run: make helm
+
+      - name: Render the Kueue install manifest
+        if: matrix.kueue
+        run: make kueue-install
+
+      - name: Run the specs
+        env:
+          PACKAGE: ${{ matrix.package }}
+          FOCUS: ${{ matrix.focus }}
+          TEST_TIMEOUT: ${{ matrix.timeout }}
+          OME_TEST_SCHEDULER: ${{ matrix.scheduler }}
+          OME_TEST_SCHEDULER_WORKERS: ${{ matrix.workers }}
+          # The cluster stays up after the run so that a failed job can
+          # export its logs. The last step deletes it.
+          KIND_KEEP_CLUSTER: 'true'
+        # Without pipefail the step would report the exit status of tee, and a
+        # failed spec would pass the job.
+        run: |
+          set -o pipefail
+          export PATH="$PWD/bin:$PATH"
+          export LD_LIBRARY_PATH="$PWD/pkg/xet/target/release"
+          if [ -f .kind-node-image ]; then
+            KIND_NODE_IMAGE="$(tr -d '[:space:]' < .kind-node-image)"
+            export KIND_NODE_IMAGE
+          fi
+          kind --version
+          go test "$PACKAGE/..." -count=1 -v -timeout "$TEST_TIMEOUT" \
+            -ginkgo.v "-ginkgo.focus-file=$FOCUS" 2>&1 | tee "$RUNNER_TEMP/kind-logs/go-test.log"
+
+      - name: Export the cluster logs
+        if: failure() || cancelled()
+        run: |
+          export PATH="$PWD/bin:$PATH"
+          for cluster in $(kind get clusters 2>/dev/null); do
+            kind export logs "$RUNNER_TEMP/kind-logs/$cluster" --name "$cluster" || true
+          done
+          docker ps -a > "$RUNNER_TEMP/kind-logs/docker-ps.txt" 2>&1 || true
+          df -h > "$RUNNER_TEMP/kind-logs/df.txt" 2>&1 || true
+          free -m > "$RUNNER_TEMP/kind-logs/free.txt" 2>&1 || true
+
+      - name: Upload the logs
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@v7
+        with:
+          name: kind-logs-${{ matrix.id }}
+          path: ${{ runner.temp }}/kind-logs
+          retention-days: 7
+
+      - name: Delete the clusters and the kubeconfig
+        if: always()
+        run: |
+          export PATH="$PWD/bin:$PATH"
+          for cluster in $(kind get clusters 2>/dev/null); do
+            kind delete cluster --name "$cluster" || true
+          done
+          rm -f "$KUBECONFIG"
+
+  summary:
+    name: KIND Tests Summary
+    needs: [ plan, kind ]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Report the tier's result
+        env:
+          TIER: ${{ needs.plan.outputs.tier }}
+          PLAN: ${{ needs.plan.result }}
+          KIND: ${{ needs.kind.result }}
+        run: |
+          echo "## KIND tests ($TIER tier)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- plan: $PLAN" >> "$GITHUB_STEP_SUMMARY"
+          echo "- specs: $KIND" >> "$GITHUB_STEP_SUMMARY"
+          [ "$PLAN" = success ] && [ "$KIND" = success ]

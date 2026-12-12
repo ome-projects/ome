@@ -1,0 +1,113 @@
+scenario: fault-node-loss-gangs-refused-admission-idle-rp-none-listed-gang
+cells:
+  - instance/Create/CreatePods/pod.ready[source]/before
+intentional: >-
+  Two gangs of a leader and one worker serve version 1 under SurgeThenDrain
+  with a surge of 1, and nothing rolls. They run under restart policy None,
+  under which OME replaces a lost pod alone. The pods name the gang scheduler.
+  The leader of gang 0 is marked Failed with the reason
+  UnexpectedAdmissionError. The kubelet's container and readiness reports stay
+  in place. The pod object stays and holds its name. OME's next pass still
+  finds the pod in the endpoints, which drop it one step later. Its container
+  still runs. OME deletes the Failed leader, which frees its name, and builds
+  that one pod again on version 1. The worker keeps its pod. One of two gangs
+  serves meanwhile, and no pod is added beside the four. The walk ends with
+  two gangs Ready on version 1 and no operation open. The scheduler places a
+  new pod 5 s after OME creates it. Its containers run for 15 s before they
+  report ready. The serving gate is the switch OME sets on a pod before it may
+  take traffic.
+initial:
+  runtime: {schedulerName: gang-scheduler}
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: "OME creates two PodGroups and four pods on version 1."
+    events:
+      - clock.advance: 5s
+  - tick: 2
+    note: "The scheduler binds the leader and worker of each gang."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-1-0}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-1-1}
+  - tick: 3
+    note: "OME waits for the first container readiness reports."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "All four containers pass readiness. OME opens their serving gates."
+    events:
+      - clock.advance: 10s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}, runningFor: 15s}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}, runningFor: 15s}
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}, runningFor: 15s}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}, runningFor: 15s}
+  - tick: 5
+    note: "All four pods report Ready. Both leaders enter the Service, and both gangs serve version 1."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+  - tick: 6
+    note: "The leader of gang 0 is marked Failed with the reason UnexpectedAdmissionError. The kubelet's container and readiness reports stay in place. The pod object stays and holds its name. The endpoints still list the pod in this pass. The engine starts to build the lost pod of gang 0 again. The engine deletes the leader of gang 0. It records the event TerminalPodRecycled."
+    events:
+      - clock.advance: 5s
+      - pod.refusalStatus[UnexpectedAdmissionError]: {pod: {index: 0, runner: leader}, message: "Pod was rejected: the kubelet refused to admit the pod (UnexpectedAdmissionError); written by the scenario"}
+  - tick: 7
+    note: "The endpoints drop the Failed pod. The leader of gang 0 is gone. The engine creates the new leader of gang 0 on version 1."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}, afterRequest: true}
+  - tick: 8
+    note: "The scheduler places the new leader of gang 0. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+  - tick: 9
+    note: "The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "The containers of the new leader of gang 0 are ready. The engine opens the serving gate of the new leader of gang 0."
+    events:
+      - clock.advance: 10s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}, runningFor: 15s}
+  - tick: 11
+    note: "The new leader of gang 0 reports Ready and enters the endpoints. The engine marks gang 0 Ready. It records the event InstanceReady."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 12
+    note: "The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: "A last pass changes nothing: two gangs serve version 1 and no operation is open."
+    events:
+      - clock.advance: 5s

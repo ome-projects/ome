@@ -1,0 +1,72 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=12 ready=12 serving=12 updated=12 updatedReady=12 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b]
+tick=0 publish component=decoder current=svc-a-decoder-32fc6bb7 update=svc-a-decoder-32fc6bb7 observedGeneration=1 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@32fc6bb7 1:Ready@32fc6bb7 2:Ready@32fc6bb7 3:Ready@32fc6bb7 4:Ready@32fc6bb7 5:Ready@32fc6bb7 6:Ready@32fc6bb7 7:Ready@32fc6bb7]
+tick=1 note a settled service; 12 prefill, 8 decode pods serve version 1; the group reads Idle
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=disabled
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-decoder-rev-32fc6bb7 stage=coordination
+tick=1 service create name=svc-a-decoder-rev-32fc6bb7-headless stage=coordination
+tick=1 event Normal MixedPairingObserved RollingUpdate group 0 observed distinct per-Component revision hashes
+tick=1 coordination group=0 before=nil after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor={decoder:8 engine:12}}
+tick=1 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=0:added
+tick=1 pass result=none
+tick=2 note the node under the version 1 pod of decode Instance 7 is cordoned and drained: the pod is evicted and gone, so the Instance stands with no pod; the replica rebuilds the pod on the Instance's own revision at once; the group reads Idle
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply pod.stableGone component=decoder index=7 gone now=t+5s
+tick=2 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/decode:v1 now=t+5s
+tick=2 publish component=decoder current=svc-a-decoder-32fc6bb7 update=svc-a-decoder-32fc6bb7 observedGeneration=1 replicas=8 ready=7 serving=7 updated=8 updatedReady=7 rows=[0:Ready@32fc6bb7 1:Ready@32fc6bb7 2:Ready@32fc6bb7 3:Ready@32fc6bb7 4:Ready@32fc6bb7 5:Ready@32fc6bb7 6:Ready@32fc6bb7 7:Updating@32fc6bb7]
+tick=2 pass cache=live generation=1
+tick=2 run outcome=none policies=disabled
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor={decoder:8 engine:12}} after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor={decoder:8 engine:12}}
+tick=2 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note the pods started last pass are still coming up; the group reads Idle
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 pass cache=live generation=1
+tick=3 run outcome=none policies=disabled
+tick=3 run active=nil
+tick=3 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=3 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor={decoder:8 engine:12}} after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor={decoder:8 engine:12}}
+tick=3 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note the rebuilt pod of decode Instance 7 is Ready on its own revision and the Instance serves again; the group reads Idle
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply member.readyOnTarget component=decoder pods=1 now=t+15s
+tick=4 apply member.oldPodsGone component=decoder instance=7 removed=0 now=t+15s
+tick=4 publish component=decoder current=svc-a-decoder-32fc6bb7 update=svc-a-decoder-32fc6bb7 observedGeneration=1 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@32fc6bb7 1:Ready@32fc6bb7 2:Ready@32fc6bb7 3:Ready@32fc6bb7 4:Ready@32fc6bb7 5:Ready@32fc6bb7 6:Ready@32fc6bb7 7:Ready@32fc6bb7]
+tick=4 pass cache=live generation=1
+tick=4 run outcome=none policies=disabled
+tick=4 run active=nil
+tick=4 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=4 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor={decoder:8 engine:12}} after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor={decoder:8 engine:12}}
+tick=4 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note a quiet pass on the settled service; the group reads Idle
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 pass cache=live generation=1
+tick=5 run outcome=none policies=disabled
+tick=5 run active=nil
+tick=5 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=5 coordination group=0 before={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor={decoder:8 engine:12}} after={phase=Idle composite=Idle current=nil previous=nil transition=t+0s anchor={decoder:8 engine:12}}
+tick=5 coordination conditions RolloutCoordinationReady=True(Idle)
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 revisions component=decoder ready=32fc6bb7 latest=32fc6bb7 previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none

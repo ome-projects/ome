@@ -1,0 +1,70 @@
+scenario: ready-podless-twice-under-the-restart-policy
+arrows:
+  - T-ready-restart
+  - T-restart-ready
+cells:
+  - instance/Ready/pod.deleted[source]/boundary@T-ready-restart
+  - instance/Restart/Drain/pod.ready[source]/boundary@T-restart-ready
+intentional: >-
+  the decode side of a reference prefill/decode service, 8 single-pod Instances under RecreateInstanceOnPodRestart with one allowed down, when two Instances lose their only pod one pass apart with no roll in flight: a repair of a pod set that serves nothing is not paced by the budget, so the second rebuild opens beside the first
+initial:
+  spec:
+    replicas: 8
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "1"
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "eight decode pods serve version 1; nothing rolls"
+  - tick: 2
+    note: "Instance 3's only pod is deleted by hand; the restart policy rebuilds the Instance at once on the revision it ran"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 3
+    note: "while Instance 3's new pod is still starting, Instance 5's only pod is deleted by hand; a repair of an Instance that serves nothing is not paced, so its rebuild opens beside the first"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5}}
+  - tick: 4
+    note: "Instance 3's new pod reports Ready and enters rotation, so Instance 3 is Ready again on version 1"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 5
+    note: "Instance 5's new pod reports Ready and enters rotation, so every Instance serves version 1 again"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 6
+    note: "a quiet pass; nothing is in flight"
+    events:
+      - clock.advance: 5s

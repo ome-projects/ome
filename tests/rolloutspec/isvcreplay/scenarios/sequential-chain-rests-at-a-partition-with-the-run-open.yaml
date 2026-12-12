@@ -1,0 +1,66 @@
+scenario: sequential-chain-rests-at-a-partition-with-the-run-open
+cells:
+  - run/Open/ir.staged[sequential]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - revision/Pinned/Stable/replica.currentWithdrawn/before
+intentional: >-
+  a Sequential chain of 4 engines then 2 decoders is pushed to version 2
+  with a partition of 3 on the engine, so one engine rolls and three stay
+  on version 1 on purpose. The engine rests at its partition, the chain
+  passes to the decoders, the decoders roll and finish, and every
+  member rests at the shape its spec asks for. The run layer closes a run
+  on a staged member only through its group's Staged phase, which a
+  Sequential chain never computes (its group reads the staged engine as
+  done for the next turn and the whole chain as complete, Idle), so the
+  run stays open for as long as the partition stands and the service
+  reports an active run beside an Idle group; the golden records that
+  open run on the quiet passes after the decoders finish
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1, partition: 3}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+      - components: [decoder]
+        blueGreen: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service under a partition of three on the engine; the two single-Component groups collapse into one Sequential chain, engine then decoder
+  - tick: 2
+    note: version 2 is pushed on both templates; the engine's target moves first and the decoder's push is deferred behind it
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan; the engine rolls first
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 4
+    note: engine Instance 3 comes up on version 2 while Instances 0 to 2 stay on version 1 under the partition, and the replica clears its current revision; the engine rests at its staged shape, which the chain reads as done, so the decoder's turn comes
+    events:
+      - clock.advance: 5s
+      - ir.straggling: {component: engine, trailing: 3}
+      - replica.currentWithdrawn: {component: engine}
+  - tick: 5
+    note: the decoder's target moves and both decode Instances are rebuilt on version 2 and promoted; every member now rests at the shape its spec asks for, partition included
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.converged: {component: decoder}
+  - tick: 6
+    note: a quiet pass; the chain reads complete and Idle, and the run stays open because the close reads the staged engine only through a Staged group phase the chain never computes
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 7
+    note: another quiet pass a minute later; the run is still open and nothing names a way out short of clearing the partition or pushing again
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

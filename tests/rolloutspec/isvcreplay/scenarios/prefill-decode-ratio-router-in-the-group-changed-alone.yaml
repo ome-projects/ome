@@ -1,0 +1,66 @@
+scenario: prefill-decode-ratio-router-in-the-group-changed-alone
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - revision/Settled/run.open[stableFromSettledCurrent]/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/Shifting/member.converged/before
+  - coordination/Surging/ratio.met/before
+  - coordination/ScalingDown/ratio.met/before
+intentional: >-
+  4 prefill, 4 decode and 2 router pods in one rollingUpdate group with
+  maintainRatio at tolerance 20; the router template alone changes; the ratio
+  rule reads prefill against decode and neither moves, so the router surges
+  one Instance at a time with no Ratio hold (the gate record beside this trace
+  shows each router start admitted while nothing of its own is open) while no
+  prefill pod and no decode pod moves; the run closes Completed with the
+  engine and the decoder still on version 1
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; 4 prefill, 4 decode and 2 router pods serve version 1 and the group is first observed Idle with its ratio anchor
+  - tick: 2
+    note: the router template alone changes; the projection writes the new generation after the run layer read the replicas, so the open waits one pass
+    events:
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+  - tick: 3
+    note: the router's pair is fresh and diverged, so the run opens with the engine and the decoder recorded at the revision each already runs; the group reads Surging on the router alone
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: router Instance 0 surges its replacement on version 2; its old pod keeps serving beside it; prefill pods and decode pods never move
+    events:
+      - member.surgePodCreated: {component: router, index: 0}
+  - tick: 5
+    note: new router pod 0 is Ready and old router pod 0 leaves; Instance 0 serves version 2 (1 of 2)
+    events:
+      - member.readyOnTarget: {component: router, index: 0}
+      - member.oldPodsGone: {component: router, index: 0}
+  - tick: 6
+    note: router Instance 1 surges its replacement on version 2; its old pod keeps serving beside it
+    events:
+      - member.surgePodCreated: {component: router, index: 1}
+  - tick: 7
+    note: new router pod 1 is Ready and old router pod 1 leaves; Instance 1 serves version 2 (2 of 2)
+    events:
+      - member.readyOnTarget: {component: router, index: 1}
+      - member.oldPodsGone: {component: router, index: 1}
+  - tick: 8
+    note: the router replica promotes its current revision; the group reads Idle and the run closes Completed with the engine and the decoder still on version 1
+    events:
+      - member.converged: {component: router}
+  - tick: 9
+    note: a resync after the close changes nothing
+    events:
+      - ctrl.resync

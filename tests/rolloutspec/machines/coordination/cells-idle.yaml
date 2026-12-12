@@ -1,0 +1,678 @@
+# Cells for Unobserved, Idle and the Sequential soak window: no member
+# rolls. The first observation writes the entry at the phase the facts
+# compute; an Idle group leaves on the first bump; an Awaiting group leaves
+# when the next member in Order rolls and the soak has elapsed
+# (reconciler.go Reconcile, buildGroupObservation, buildRatioState;
+# state.go sequentialTransition; status.go MergeGroupStatus).
+
+cells:
+  # --- Unobserved ------------------------------------------------------------
+  - state: Unobserved
+    event: ctrl.resync
+    windows: [before]
+    outcome: transition
+    to: Idle
+    guard: "the first pass that resolves the group finds no member rolling, no Failed row and no pause"
+    note: "the first observation writes the entry at whatever phase the member facts compute: Surging, Waiting, Shifting or ScalingDown for a roll in flight (T-unobs-rolling), Failed for a Failed row (T-unobs-failed), Paused under the annotation (T-unobs-paused), Staged for a converged partition (T-unobs-staged); no transition event or metric fires because there is no prior phase, and the anchor is snapshotted once every member reports a replica count"
+    invariants: [phase.follows.members]
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_WritesGroupStatus, TestEmitPhaseEvents_OnlyOnTransition, TestBuildRatioState_DefersSnapshotUntilEveryReplicaExists], kind: [], replay: [first-observation-of-a-roll-in-flight, failed-row-at-each-phase-and-its-recovery, pause-at-each-rolling-phase, sequential-chain-starts-the-next-member-from-each-phase, rolling-update-group-walks-scaling-down-before-shifting, sequential-next-member-starts-when-the-previous-converges, staged-group-reshaped-by-pod-losses-a-scale-up-and-a-partition-move, staged-group-through-a-failed-row-a-pause-a-revert-and-a-push, group-removed-from-each-rolling-phase, new-pods-lose-readiness-at-each-rolling-phase, replica-removed-at-each-phase-reads-idle-until-it-publishes-again, scale-up-mid-roll-counts-on-no-revision-until-ready-from-each-phase, staged-group-whose-held-pods-disappear-reads-scaling-down-until-rebuilt, group-edited-mid-roll-is-drift-and-applies-at-rest, sequential-wait-reads-the-finished-member-again-on-every-pass, sequential-wait-dropped-when-the-chain-collapses-into-one-group, member-pods-all-leave-rotation-at-each-phase, failed-surge-keeps-its-pod-at-each-phase, failed-surge-between-batches-of-a-rolling-group, old-partner-loses-readiness-at-each-phase-of-a-prefill-decode-roll, replica-publishes-behind-its-generation-at-each-phase, sequential-wait-elapses-while-the-finished-member-is-not-ready, sequential-wait-removed-by-a-plan-edit-keeps-the-open-runs-window]}
+    status: decided
+  - state: Unobserved
+    event: ctrl.resync
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the entry is written once and read back by the next pass as the group's only memory; a resync that finds the same facts keeps it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed, TestMergeGroupStatus_PreservesLastTransitionTimeOnSamePhase], kind: [], replay: [idle-group-reads-each-fact-on-the-next-pass, open-and-close]}
+    status: decided
+  # --- Idle ------------------------------------------------------------------
+  - state: Idle
+    event: member.targetChanged
+    variants: [first]
+    windows: [before]
+    outcome: transition
+    to: Surging
+    guard: "a member's target differs from its current revision and it has no new-revision pod yet"
+    note: "BlueGreen and RollingUpdate read Surging until every rolling member has a new pod; Independent reads Shifting for the whole roll; Sequential names the first rolling member in Order on the composite phase, skipping idle members ahead of it"
+    invariants: [phase.follows.members, one.rolls.at.a.time]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_BlueGreenSurging, TestComputeTransition_RollingUpdateSurging, TestComputeTransition_IndependentInFlight, TestComputeTransition_SequentialActiveComponent, TestCheckSequentialGate_LaterOnlyBumpReleasesLaterComponent, TestCheckSequentialGate_ALaterComponentWaitsUntilTheStagedOneRecordsThePush], kind: [bluegreen_kind_test.go, sequential_kind_test.go, sequential_later_only_bump_kind_test.go], replay: [flush-overwrites-group-fields, open-and-close, sequential-chain-starts-the-next-member-from-each-phase, rolling-update-group-walks-scaling-down-before-shifting, sequential-next-member-starts-when-the-previous-converges, group-removed-from-each-rolling-phase, new-pods-lose-readiness-at-each-rolling-phase, replica-removed-at-each-phase-reads-idle-until-it-publishes-again, scale-up-mid-roll-counts-on-no-revision-until-ready-from-each-phase, group-edited-mid-roll-is-drift-and-applies-at-rest, sequential-wait-reads-the-finished-member-again-on-every-pass, sequential-wait-dropped-when-the-chain-collapses-into-one-group, member-pods-all-leave-rotation-at-each-phase, failed-surge-keeps-its-pod-at-each-phase, failed-surge-between-batches-of-a-rolling-group, old-partner-loses-readiness-at-each-phase-of-a-prefill-decode-roll, replica-publishes-behind-its-generation-at-each-phase, prefill-decode-recreate-fifteen-fifteen-ten-percent-tolerance-five, prefill-decode-recreate-fifteen-fifteen-ten-percent-tolerance-twenty, prefill-decode-recreate-sixteen-eight-decode-version-two-pod-lost-at-rotating, prefill-decode-recreate-sixteen-eight-prefill-version-one-pod-lost-at-rotating, prefill-decode-recreate-thirty-ten-ten-percent-tolerance-twenty, prefill-decode-recreate-twelve-eight-resized-both-sides-to-eighteen-twelve-at-idle, prefill-decode-recreate-twelve-eight-resized-both-sides-to-eighteen-twelve-at-rotating, prefill-decode-recreate-twelve-eight-resized-one-side-to-twelve-four-at-idle, prefill-decode-recreate-twelve-eight-resized-one-side-to-twelve-four-at-rotating, prefill-decode-recreate-twelve-eight-resized-the-ratio-to-twenty-ten-at-idle, prefill-decode-recreate-twelve-eight-resized-the-ratio-to-twenty-ten-at-rotating, prefill-decode-recreate-twelve-eight-ten-percent-with-four-routers, prefill-decode-recreate-twelve-four-ten-percent-tolerance-twenty, prefill-decode-recreate-twenty-four-eight-resized-both-sides-to-eighteen-six-at-idle, prefill-decode-recreate-twenty-four-eight-resized-both-sides-to-eighteen-six-at-rotating, prefill-decode-recreate-twenty-four-eight-resized-one-side-to-sixteen-eight-at-idle, prefill-decode-recreate-twenty-four-eight-resized-one-side-to-sixteen-eight-at-rotating, prefill-decode-recreate-twenty-four-eight-resized-the-ratio-to-twenty-ten-at-idle, prefill-decode-recreate-twenty-four-eight-resized-the-ratio-to-twenty-ten-at-rotating, prefill-decode-recreate-twenty-four-eight-ten-percent-tolerance-twenty, prefill-decode-recreate-twenty-ten-decode-version-one-pod-lost-at-rotating, prefill-decode-recreate-twenty-ten-prefill-version-two-pod-lost-at-rotating, prefill-decode-recreate-twenty-ten-ten-percent-tolerance-twenty, prefill-decode-surge-fifteen-fifteen-resized-to-thirty-ten-while-rotating, prefill-decode-surge-fifteen-fifteen-ten-percent-tolerance-five, prefill-decode-surge-fifteen-fifteen-ten-percent-tolerance-twenty, prefill-decode-surge-thirty-ten-ten-percent-tolerance-twenty, prefill-decode-surge-thirty-ten-ten-percent-with-four-routers, prefill-decode-surge-twelve-four-ten-percent-tolerance-twenty, prefill-decode-surge-twenty-four-eight-ten-percent-tolerance-twenty, prefill-decode-surge-twenty-ten-ten-percent-tolerance-twenty, sequential-wait-elapses-while-the-finished-member-is-not-ready, sequential-wait-removed-by-a-plan-edit-keeps-the-open-runs-window, prefill-decode-recreate-twelve-eight-ratio-tolerance-twenty-slow-decode, prefill-decode-in-place-eight-eight-ratio-tolerance-twenty-slow-decode, prefill-decode-surge-twelve-eight-protocol-change-ratio-tolerance-twenty, sequential-router-waits-for-the-decoder-to-record-the-push, runtime-edit-mid-roll-under-a-rolling-update-recreate, runtime-edit-mid-roll-under-a-rolling-update-surge, spec-push-under-a-runtime-drift-waits-for-the-sync, prefill-decode-bluegreen-decoder-only-change-router-in-the-group, prefill-decode-bluegreen-engine-only-change, prefill-decode-bluegreen-router-in-the-group-changed-alone, prefill-decode-ratio-decoder-only-change, prefill-decode-ratio-engine-only-change-router-in-the-group, prefill-decode-ratio-router-in-the-group-changed-alone, prefill-decode-rolling-decoder-changed-while-the-engine-rolls, prefill-decode-rolling-decoder-only-change-routers-outside, prefill-decode-rolling-engine-only-change-beside-a-decoder-scale-up, prefill-decode-rolling-engine-only-change-router-in-the-group, prefill-decode-rolling-engine-then-decoder-changed-in-turn, sequential-chain-first-member-changed-alone, sequential-chain-last-member-router-changed-alone, sequential-chain-later-member-changed-alone, scale-up-mid-roll-counts-on-no-revision-until-ready-from-each-phase]}
+    status: decided
+  - state: Idle
+    event: member.targetChanged
+    variants: [first]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed], kind: [], replay: [open-and-close, stale-copy-restamps-every-phase]}
+    status: decided
+  - state: Idle
+    event: member.surgePodCreated
+    windows: [before]
+    outcome: transition
+    to: Waiting
+    guard: "the bump and its first new-revision pod are observed in one pass and not every new pod is Ready"
+    note: "a coordination pass that lags the replica sees the bump and an Instance already counted on the target together; the phase is the facts', not the history's"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-surge-pod-observed-with-the-bump], kind: [], replay: [failed-row-at-each-phase-and-its-recovery, staged-group-reshaped-by-pod-losses-a-scale-up-and-a-partition-move, staged-group-through-a-failed-row-a-pause-a-revert-and-a-push, new-pods-lose-readiness-at-each-rolling-phase]}
+    status: decided
+  - state: Idle
+    event: member.surgePodCreated
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-surge-pod-observed-with-the-bump], kind: []}
+    status: decided
+  - state: Idle
+    event: member.readyOnTarget
+    windows: [before]
+    outcome: transition
+    to: Shifting
+    guard: "the bump and its Ready new-revision pods are observed in one pass while old pods remain"
+    note: "observed late, the group enters at Shifting while old pods remain and at ScalingDown when none does"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-ready-target-observed-with-the-bump, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-ready-target-observed-with-no-old-pod], kind: [], replay: [failed-row-at-each-phase-and-its-recovery, staged-group-reshaped-by-pod-losses-a-scale-up-and-a-partition-move, staged-group-through-a-failed-row-a-pause-a-revert-and-a-push]}
+    status: decided
+  - state: Idle
+    event: member.readyOnTarget
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-ready-target-observed-with-the-bump], kind: []}
+    status: decided
+  - state: Idle
+    event: member.capacityLost
+    outcome: ignore
+    note: "no roll is in flight; a readiness loss moves the pod-proportional traffic weights and the replica's own Ready condition, not the group phase"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-capacity-lost-keeps-idle], kind: [], replay: [idle-group-reads-each-fact-on-the-next-pass]}
+    status: decided
+  - state: Idle
+    event: member.converged
+    outcome: ignore
+    note: "already Idle; nothing changes"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-converged-members-keep-idle], kind: [], replay: [stale-copy-after-the-promotion]}
+    status: decided
+  - state: Idle
+    event: member.staged
+    windows: [before]
+    outcome: transition
+    to: Staged
+    guard: "a roll under a non-zero partition is observed already at its staged shape"
+    note: "observed late, the group enters at Staged"
+    invariants: [staged.is.rest]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_BlueGreenStaged, TestBuildComponentObservation_AtDesiredShapeWithStaticPartition], kind: [], replay: [staged-group-reshaped-by-pod-losses-a-scale-up-and-a-partition-move, staged-group-through-a-failed-row-a-pause-a-revert-and-a-push, replica-removed-at-each-phase-reads-idle-until-it-publishes-again, staged-group-whose-held-pods-disappear-reads-scaling-down-until-rebuilt, member-pods-all-leave-rotation-at-each-phase, replica-publishes-behind-its-generation-at-each-phase]}
+    status: decided
+  - state: Idle
+    event: member.staged
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed, TestComputeTransition_BlueGreenStaged], kind: []}
+    status: decided
+  - state: Idle
+    event: member.failed
+    windows: [before]
+    outcome: transition
+    to: Failed
+    guard: "an Instance row of a member reads Failed"
+    note: "any Failed row marks the member Failed and every policy rolls that into the group's Failed phase, with the failed indices on the message and RolloutCoordinationReady False"
+    invariants: [failed.is.not.latched]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_BlueGreenFailed, TestComputeTransition_RollingUpdateFailed, TestComputeTransition_IndependentFailed, TestBuildComponentObservation_AnyFailedInstanceMarksComponentFailed, TestBuildComponentObservation_FailedPropagatesThroughBlueGreen], kind: [sequential_failure_hold_kind_test.go], replay: [failed-row-at-each-phase-and-its-recovery, replica-removed-at-each-phase-reads-idle-until-it-publishes-again, scale-up-mid-roll-counts-on-no-revision-until-ready-from-each-phase, group-edited-mid-roll-is-drift-and-applies-at-rest, member-pods-all-leave-rotation-at-each-phase, replica-publishes-behind-its-generation-at-each-phase]}
+    status: decided
+  - state: Idle
+    event: member.failed
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed], kind: [], replay: [stale-copy-restamps-every-phase]}
+    status: decided
+  - state: Idle
+    event: member.dark
+    outcome: ignore
+    note: "the group phase keys on revisions, not on capacity: a dark member with no Failed row is not rolling and not failed, so the group stays Idle and RolloutCoordinationReady True while the replica's own Ready condition reports the loss"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-dark-member-keeps-idle], kind: [], replay: [idle-group-reads-each-fact-on-the-next-pass]}
+    status: decided
+  - state: Idle
+    event: ratio.anchorMissing
+    outcome: ignore
+    note: "the anchor is taken now from the Instance counts the members' specs ask for once every member's replica exists, and deferred to a later pass otherwise; until then the surge budget is the MaxSurge alone and no skew is possible"
+    invariants: [anchor.follows.the.spec]
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildRatioState_DefersSnapshotUntilEveryReplicaExists, TestBuildRatioState_OneReplicaMissingDefersSnapshot, TestBuildRatioState_AllAnchorsStaleFallsBackToSnapshot, TestCheckRatioGate_NoAnchorWithCompleteIRAllowed], kind: []}
+    status: decided
+  - state: Idle
+    event: spec.pause
+    windows: [before]
+    outcome: transition
+    to: Paused
+    guard: "the pause annotation is set, with either accepted value"
+    note: "the pause is checked before any member fact; pause and freeze hold the group identically, and the replica keeps repairing under a plain pause while a freeze stops it"
+    invariants: [pause.holds.every.group]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PausedGlobal, TestComputeTransition_BlueGreenPaused], kind: [pause_midrollout_kind_test.go, sequential_pause_mid_kind_test.go, ratio_pause_resume_kind_test.go], replay: [pause-at-each-rolling-phase, replica-removed-at-each-phase-reads-idle-until-it-publishes-again, scale-up-mid-roll-counts-on-no-revision-until-ready-from-each-phase, group-edited-mid-roll-is-drift-and-applies-at-rest, member-pods-all-leave-rotation-at-each-phase, replica-publishes-behind-its-generation-at-each-phase]}
+    status: decided
+  - state: Idle
+    event: spec.pause
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed], kind: [], replay: [idle-group-reads-each-fact-on-the-next-pass]}
+    status: decided
+  - state: Idle
+    event: spec.groupEdited
+    variants: [memberAdded]
+    outcome: ignore
+    note: "the member joins the group on the next pass; once its replica exists the anchor is rewritten from every member's spec, which adds the new member's count and leaves the others at the counts their specs ask for"
+    invariants: [anchor.follows.the.spec]
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildRatioState_LateMemberGainsAnchor, TestBuildRatioState_LateMemberWithoutAReplicaDeferred], kind: [ratio_late_member_anchor_kind_test.go], replay: [group-edited-mid-roll-is-drift-and-applies-at-rest]}
+    status: decided
+  - state: Idle
+    event: spec.groupEdited
+    variants: [memberRemoved]
+    outcome: ignore
+    note: "the member's anchor entry is dropped so a stale entry cannot keep constraining the band, and the phase is recomputed over the remaining members"
+    invariants: [anchor.follows.the.spec]
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildRatioState_RemovedMemberAnchorDropped, TestCheckRatioGate_RemovedMemberStaleAnchorIgnored], kind: [], replay: [group-edited-mid-roll-is-drift-and-applies-at-rest]}
+    status: decided
+  - state: Idle
+    event: spec.groupEdited
+    variants: [policyChanged]
+    outcome: ignore
+    note: "the group is re-resolved from the effective plan every pass under the same index-derived name, so its entry, anchor and transition time carry over and the phase is recomputed under the new policy from the same facts; an Idle group reads Idle under every policy"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-under-rollingupdate, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-under-independent, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-under-sequential], kind: [], replay: [group-edited-mid-roll-is-drift-and-applies-at-rest]}
+    status: decided
+  - state: Idle
+    event: spec.groupEdited
+    variants: [groupRemoved]
+    windows: [before]
+    outcome: transition
+    to: Unobserved
+    guard: "the group is absent from the effective plan"
+    note: "entries absent from the freshly computed set are pruned, and with no coordination-style group left the whole status block and the RolloutCoordinationReady condition are cleared"
+    placement: unit
+    coverage: {cluster: [], unit: [TestMergeAndPersistGroupStatuses_PrunesRemovedGroups, TestReconcile_ClearsStaleCoordinationStatusWhenGroupsGone, TestReconcile_ARemovedGroupIsPrunedFromEveryPhase/idle], kind: [], replay: [idle-group-reads-each-fact-on-the-next-pass]}
+    status: decided
+  - state: Idle
+    event: spec.groupEdited
+    variants: [groupRemoved]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the entry is gone; a redeclared group starts Unobserved and is written at the phase its facts compute"
+    placement: sim
+    coverage: {cluster: [], unit: [TestMergeAndPersistGroupStatuses_PrunesRemovedGroups], kind: [], replay: [idle-group-reads-each-fact-on-the-next-pass]}
+    status: decided
+  - state: Idle
+    event: ir.readError
+    outcome: defer
+    note: "the pass fails before any group status is written, so the entry is untouched and the pass is retried; fabricating a zero observation would fake an Idle group and reset its soak anchor"
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_IRReadErrorFailsReconcile, TestReconcile_ARefusalBeforeTheGroupLeavesItsEntryInEveryPhase/idle-ir-read-error], kind: []}
+    status: decided
+  - state: Idle
+    event: ctrl.staleRead
+    variants: [anchorMissing]
+    outcome: transition
+    to: Idle
+    note: "a copy with no anchor takes one from the desired counts the pass sees and the flush copies it over the live anchor; since the anchor follows the spec, a scale between the anchor write and the stale pass gives the same anchor a current copy would write. Only the pass after the first observation can miss the anchor, which is written with the first entry"
+    invariants: [anchor.follows.the.spec]
+    placement: sim
+    coverage: {cluster: [], unit: [TestBuildRatioState_CopyWithoutAnchorSnapshotsTodaysReplicas], kind: [], replay: [anchor-resnapshot-on-a-copy-without-one]}
+    status: decided
+  - state: Idle
+    event: ctrl.staleRead
+    variants: [phaseRegressed]
+    outcome: ignore
+    note: "the pass recomputes Idle from fresh facts, and the merge against a cached entry still at the previous phase sees the change again: it re-fires the transition event and the dwell metric and carries lastTransitionTime at now, but the flush keeps the live entry's transition time, finish record and readiness time for a phase the live entry already holds, so the live entry does not move; a pass whose run layer moved a run boundary in the same pass kept the live entries at its boundary flush (flush.staleOverwrite) and compares against them, so it sees no change again and fires no second event"
+    invariants: [transition.time.marks.base.phase]
+    placement: sim
+    coverage: {cluster: [], unit: [TestMergeGroupStatus_NewPhaseUpdatesTransitionTime, TestEmitPhaseEvents_OnlyOnTransition, TestFlushKeepsTheLivePhaseTimeOverAStalePass, TestKeepPhaseTimes], kind: [], replay: [stale-copy-restamps-every-phase, stale-pass-closes-the-first-run-again-then-a-push-reverted-a-second-later, stale-pass-closes-a-completed-roll-again-then-a-push-reverted-a-second-later]}
+    status: decided
+  - state: Idle
+    event: flush.staleOverwrite
+    outcome: ignore
+    note: "the flush keeps the live group entries when the pass's copy predates them: a status write made before the coordination step (at a run boundary, or at an early exit of the pass) copies the live entries and the RolloutCoordinationReady condition over the pass's, and the pass's copy reads them from then on, so a pass that read a stale copy and opens or closes a run leaves the live phase, its transition time and its readiness condition as they stand and its coordination step compares against the live entry; the final flush writes the entry the pass computed from fresh facts and keeps the live transition time, finish record and readiness time of a phase it computed again (a stale copy with no run boundary still sees its fresh phase as a change against its stale entry and fires the event again: ctrl.staleRead[phaseRegressed]); the run's recorded plan, the canary record and the group entry are all kept against a stale writer"
+    placement: sim
+    coverage: {cluster: [], unit: [TestRunBoundaryFlushKeepsTheLiveGroupEntryOverAStalePass], kind: [], replay: [stale-copy-restamps-every-phase, anchor-resnapshot-on-a-copy-without-one, stale-pass-closes-the-first-run-again-then-a-push-reverted-a-second-later, stale-pass-closes-a-completed-roll-again-then-a-push-reverted-a-second-later]}
+    status: decided
+  - state: Idle
+    event: api.serviceWriteFailed
+    variants: [ensure]
+    outcome: defer
+    note: "the per-revision Service write fails before the group is evaluated, whatever the phase; the pass fails for a retry and the entry stays as the previous pass wrote it"
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_ServiceWriteFailureLeavesTheGroupEntry, TestReconcile_ARefusalBeforeTheGroupLeavesItsEntryInEveryPhase/idle-service-write-refused], kind: []}
+    status: decided
+  - state: Idle
+    event: api.serviceWriteFailed
+    variants: [namespaceTerminating]
+    outcome: ignore
+    note: "a create the apiserver refuses for a terminating namespace ends the pass cleanly before the group is evaluated; the entry stays as the previous pass wrote it and the service goes away with its namespace"
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_NamespaceTerminatingStopsBeforeTheGroup, TestReconcile_ARefusalBeforeTheGroupLeavesItsEntryInEveryPhase/idle-namespace-terminating], kind: []}
+    status: decided
+  - state: Idle
+    event: api.conflict
+    outcome: defer
+    note: "a 409 on the status write is rebased onto the live object inside the pass and the group entry lands from the pass's copy; the Lifecycle, canary and run fields have preserve rules, the group fields do not"
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [apiserver-refusals-leave-the-group-entry]}
+    status: decided
+  - state: Idle
+    event: spec.replicas
+    variants: [up]
+    outcome: ignore
+    note: "the phase keys on revisions and readiness, not on counts; the anchor is rewritten to the new desired counts, so the band measures against the counts the spec asks for now, and the gate reads the new desired count from the replica spec"
+    invariants: [anchor.follows.the.spec]
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildRatioState_ReferenceFollowsTheSpec, TestReconcile_RatioReferenceFollowsAScaleMidRoll], kind: [scale_during_rollout_kind_test.go], replay: [scale-up-mid-roll-counts-on-no-revision-until-ready-from-each-phase, prefill-decode-recreate-twelve-eight-resized-both-sides-to-eighteen-twelve-at-idle, prefill-decode-recreate-twelve-eight-resized-the-ratio-to-twenty-ten-at-idle, prefill-decode-recreate-twenty-four-eight-resized-the-ratio-to-twenty-ten-at-idle]}
+    status: decided
+  - state: Idle
+    event: spec.replicas
+    variants: [down]
+    outcome: ignore
+    note: "the phase keys on revisions and readiness, not on counts; the anchor follows a deliberate scale-down to the smaller counts, so a side complete at its new count is finished and the band measures against the shape the operator asked for; when the new shape leaves a side no single step inside the tolerance (8 prefill beside 2 decode at tolerance 20), the band admits one step of that side at a time from a balanced fleet and says so with RatioStepOutsideTolerance, so the next push still rolls both sides"
+    invariants: [anchor.follows.the.spec]
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildRatioState_ReferenceFollowsTheSpec, TestReconcile_RatioReferenceFollowsAScaleMidRoll, TestEvaluateSurge_DrainAdmitsTheOneStepWhenNoneFitsTheTolerance, TestEvaluateUpdateGate_AnnouncesTheStepOutsideTheTolerance, TestPrefillDecodeRatioBandGateProbe], kind: [ratio_anchor_scaledown_kind_test.go], replay: [prefill-decode-ratio-decode-scaled-to-two-rolls-one-step-at-a-time, prefill-decode-recreate-twelve-eight-resized-one-side-to-twelve-four-at-idle, prefill-decode-recreate-twenty-four-eight-resized-both-sides-to-eighteen-six-at-idle, prefill-decode-recreate-twenty-four-eight-resized-one-side-to-sixteen-eight-at-idle, prefill-decode-recreate-twenty-four-eight-resized-the-ratio-to-twenty-ten-at-idle]}
+    status: decided
+  - state: Idle
+    event: spec.partition
+    variants: [set]
+    outcome: ignore
+    note: "the partition takes effect through the replica, which stops the roll at the staged shape; the phase keys on the rows and reads Staged only once the shape holds (member.staged)"
+    invariants: [staged.is.rest]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-partition-set-keeps-idle, TestSequentialGate_APartitionSetAfterTheChainEndedChangesNothing], kind: [], replay: [idle-group-reads-each-fact-on-the-next-pass, staged-group-through-a-failed-row-a-pause-a-revert-and-a-push, replica-removed-at-each-phase-reads-idle-until-it-publishes-again, member-pods-all-leave-rotation-at-each-phase]}
+    status: decided
+  - state: Idle
+    event: spec.partition
+    variants: [cleared]
+    outcome: ignore
+    note: "the held Instances roll on through the replica; the phase keys on the rows and the group leaves through member.converged"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-partition-cleared-keeps-idle], kind: [], replay: [idle-group-reads-each-fact-on-the-next-pass]}
+    status: decided
+  - state: Idle
+    event: ir.missing
+    outcome: ignore
+    note: "a member with no replica reads as a zero observation: not rolling, not failed; the group stays Idle"
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildComponentObservation_NoStatusReturnsZero], kind: [], replay: [replica-removed-at-each-phase-reads-idle-until-it-publishes-again]}
+    status: decided
+  - state: Idle
+    event: ir.stale
+    outcome: ignore
+    note: >-
+      When the replica records a target version, it writes how many Instances are on that
+      version and how many of them are Ready. The group reads those published counts
+      even when the replica spec or the pods have changed.
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildComponentObservation_CountersTrailingThePodsReadTheCounters, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/idle-counters-trailing-keep-idle, TestCheckSequentialGate_ALaterComponentWaitsUntilTheStagedOneRecordsThePush, TestReconcile_TargetRecordCountsNoInstanceOnTheNewRevision, TestReconcile_RevertRecordCountsTheInstancesOnTheRevertedToRevision, TestReconcile_RevertRecordCountsAGangShortOfAWorkerAsNotReady, TestReconcile_RevertRecordCountsAGangWithAPodOnAMissingNodeAsNotReady], kind: [], replay: [idle-group-reads-each-fact-on-the-next-pass, sequential-router-waits-for-the-decoder-to-record-the-push]}
+    status: decided
+  - state: Idle
+    event: ctrl.resync
+    outcome: ignore
+    note: "the phase is recomputed and found unchanged; lastTransitionTime is kept, no event or metric fires, and the status write is skipped when nothing differs"
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_SteadyStateEmitsNoGroupEvents, TestEmitPhaseEvents_OnlyOnTransition, TestMergeGroupStatus_PreservesLastTransitionTimeOnSamePhase], kind: [], replay: [first-observation-of-a-roll-in-flight, sequential-chain-starts-the-next-member-from-each-phase, sequential-next-member-starts-when-the-previous-converges, group-removed-from-each-rolling-phase, manager-restart-blue-green-closed, manager-restart-blue-green-idle]}
+    status: decided
+  # --- SeqAwaiting -----------------------------------------------------------
+  - state: SeqAwaiting
+    event: member.targetChanged
+    variants: [first]
+    windows: [before]
+    outcome: transition
+    to: Surging
+    guard: "a member before the waiting one records a new target under the window and becomes the active member again; the waiting member's own edit never lands here, since the group reads Awaiting only once that member has a new target"
+    note: "the member that rolls again names the composite phase and its recorded finish is dropped, so when it finishes again the waiting member's whole window runs from the new finish; an edit of a member after the waiting one stays deferred and the group keeps Awaiting until timer.soak"
+    invariants: [one.rolls.at.a.time]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_SequentialNextStartsAfterPrevious, TestComputeTransition_SequentialNoSoakRunsImmediately], kind: [sequential_kind_test.go, n3_sequential_kind_test.go], replay: [sequential-earlier-member-edited-again-while-the-later-one-waits]}
+    status: decided
+  - state: SeqAwaiting
+    event: member.targetChanged
+    variants: [first]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-soak-elapsed-enters-the-member-phase], kind: []}
+    status: decided
+  - state: SeqAwaiting
+    event: member.surgePodCreated
+    windows: [before]
+    outcome: ignore
+    note: "the soak hold is judged before the active member's pods, so an Instance counted on the target under the window leaves the group Awaiting, a scale-up of the waiting member coming up on the target included; the member enters at Waiting when the soak elapses, and once it has elapsed no later fact of the member's own roll brings the group back to Awaiting; a member before the waiting one that rolls again under the window has no window of its own, so its first new pod in the pass of its edit reads Waiting at once (T-await-waiting)"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-surge-pod-under-the-soak-keeps-awaiting, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-soak-elapsed-enters-the-member-phase], kind: [], replay: [sequential-chain-starts-the-next-member-from-each-phase, sequential-earlier-member-edited-again-while-the-later-one-waits]}
+    status: decided
+  - state: SeqAwaiting
+    event: member.surgePodCreated
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-surge-pod-under-the-soak-keeps-awaiting], kind: []}
+    status: decided
+  - state: SeqAwaiting
+    event: member.readyOnTarget
+    windows: [before]
+    outcome: ignore
+    note: "the soak hold is judged before the active member's pods, so pods Ready on the target under the window leave the group Awaiting; the member enters at the phase its pods compute when the soak elapses; a member before the waiting one that rolls again under the window has no window of its own, so its new pods Ready beside old ones in the pass of its edit read Shifting at once (T-await-shifting); the finished member's pods Ready again once the window has elapsed start the next member in that pass, which the table reads as the window's transition (timer.soak)"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-ready-target-under-the-soak-keeps-awaiting, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-soak-elapsed-enters-the-member-phase], kind: [], replay: [sequential-chain-starts-the-next-member-from-each-phase, sequential-wait-reads-the-finished-member-again-on-every-pass, sequential-earlier-member-edited-again-while-the-later-one-waits, sequential-wait-elapses-while-the-finished-member-is-not-ready]}
+    status: decided
+  - state: SeqAwaiting
+    event: member.readyOnTarget
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-ready-target-under-the-soak-keeps-awaiting], kind: []}
+    status: decided
+  - state: SeqAwaiting
+    event: member.capacityLost
+    outcome: ignore
+    note: "the soak hold is judged before any pod fact and measured from the finish the group recorded when the completed member first read done; a readiness loss on the completed member moves traffic weights, not the phase and not the window, unless a row reads Failed; while that member's Ready condition is False the group names it in memberNotReady and the next member is held, on the group and on the replica side, until it is Ready again"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-completed-member-capacity-lost-keeps-awaiting, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-completed-member-out-of-rotation-keeps-the-recorded-window, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-completed-member-recovered-keeps-the-recorded-window, TestReconcile_TheWaitAfterAMemberRunsFromItsFinishThroughAReadinessLoss, TestCheckSequentialGate_TheWaitRunsFromTheRecordedFinishThroughAReadinessLoss, TestSequentialGate_AScaleUpOfTheFinishedMemberUnderTheWaitHoldsTheNextMemberUntilItServes], kind: [], replay: [sequential-wait-reads-the-finished-member-again-on-every-pass, sequential-wait-elapses-while-the-finished-member-is-not-ready]}
+    status: decided
+  - state: SeqAwaiting
+    event: member.converged
+    windows: [before]
+    outcome: transition
+    to: Idle
+    guard: "every member in Order is done for handoff"
+    note: "the chain is complete and the composite phase returns to Idle; a member converging while others remain keeps the group Awaiting"
+    placement: unit
+    coverage: {cluster: [], unit: [TestCompletedSequentialComponents_CountsAtDesiredShape], kind: [sequential_kind_test.go], replay: [sequential-chain-starts-the-next-member-from-each-phase, sequential-wait-elapses-while-the-finished-member-is-not-ready]}
+    status: decided
+  - state: SeqAwaiting
+    event: member.converged
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed, TestCompletedSequentialComponents_CountsAtDesiredShape], kind: []}
+    status: decided
+  - state: SeqAwaiting
+    event: member.staged
+    outcome: ignore
+    note: "a member at its staged shape counts as done for handoff, so it advances the completed count rather than making the group read Staged; a Sequential group never rests Staged. A held Instance's failed replacement toward a revision no push asks for any more is removed and its row returns to Ready on the revision it serves, so a member whose partition holds every Instance it has left reaches its staged shape and the next member starts"
+    invariants: [staged.is.rest]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_SequentialHandsOffOnStaged, TestActiveSequentialComponent_SkipsAtDesiredShape, TestSequentialChains_AFailedReplacementOfALeftRevisionUnderAHeldInstanceIsRemovedAndTheChainGoesOn], kind: [runtime_partition_sequential_kind_test.go]}
+    status: decided
+  - state: SeqAwaiting
+    event: member.failed
+    windows: [before]
+    outcome: transition
+    to: Failed
+    guard: "an Instance row of a member reads Failed"
+    note: "any Failed row marks the member Failed and every policy rolls that into the group's Failed phase, with the failed indices on the message and RolloutCoordinationReady False; the composite phase reads Sequential.Failed and the members after the failed one stay held"
+    invariants: [failed.is.not.latched]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_BlueGreenFailed, TestComputeTransition_RollingUpdateFailed, TestComputeTransition_IndependentFailed, TestBuildComponentObservation_AnyFailedInstanceMarksComponentFailed, TestBuildComponentObservation_FailedPropagatesThroughBlueGreen], kind: [sequential_failure_hold_kind_test.go], replay: [sequential-chain-starts-the-next-member-from-each-phase]}
+    status: decided
+  - state: SeqAwaiting
+    event: member.failed
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/failed-under-sequential], kind: []}
+    status: decided
+  - state: SeqAwaiting
+    event: member.dark
+    outcome: ignore
+    note: "a dark completed member with no Failed row keeps the group Awaiting and holds the next member while it is not Ready: the group names it in memberNotReady, the replica-side gate holds the next member on its readiness, and the wait runs on from the finish the group recorded when the member first read done, so the next member starts once the member is Ready again and the wait has elapsed, at once when it elapsed during the loss; the recovery never starts the window over"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-completed-member-capacity-lost-keeps-awaiting, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-completed-member-out-of-rotation-keeps-the-recorded-window, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-completed-member-recovered-keeps-the-recorded-window, TestReconcile_TheWaitAfterAMemberRunsFromItsFinishThroughAReadinessLoss, TestCheckSequentialGate_TheWaitRunsFromTheRecordedFinishThroughAReadinessLoss], kind: [], replay: [sequential-wait-reads-the-finished-member-again-on-every-pass]}
+    status: decided
+  - state: SeqAwaiting
+    event: timer.soak
+    windows: [before]
+    outcome: transition
+    to: Surging
+    guard: "the next member rolls and now minus the previous member's recorded finish exceeds the configured soak"
+    note: "the state side and the replica-side gate read one clock, the finish the group's status recorded when the previous member first read done (its Ready transition when the replica had recorded the roll done, else that pass's time), kept while the member reads done and dropped when it rolls again; the previous member losing readiness or its replica afterwards neither cuts the window short nor starts it over, and the next member starts only once the previous member is Ready as well, at once on its recovery when the window elapsed meanwhile; the group's own lastTransitionTime moves on every base-phase change and decides nothing. An Unknown Ready condition gives the next member no time to measure from. It waits for the group to record the finish before starting the configured wait."
+    invariants: [transition.time.marks.base.phase]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_SequentialSoakHolds, TestComputeTransition_SequentialSoakReleases, TestCheckSequentialGate_TheNextMemberWaitsUntilTheGroupRecordsTheFinish, TestSequentialChains_TheNextMembersFirstStartWaitsUntilTheFinishIsRecorded, TestCheckSequentialGate_SoakReleasesAfterDuration, TestCheckSequentialGate_TheWaitAfterReadinessIsMeasuredAfterAStagedComponent, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-completed-member-recovered-releases-at-the-recorded-deadline, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-unrecorded-finish-is-recorded-from-the-ready-transition, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-unrecorded-finish-with-no-ready-transition-is-recorded-now, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-completed-member-rolling-again-drops-the-record, TestReconcile_TheWaitAfterAMemberRunsFromItsFinishThroughAReadinessLoss, TestReconcile_TheWaitAfterAMemberRunsOnWhenItsReplicaIsRecreated, TestCheckSequentialGate_TheWaitRunsFromTheRecordedFinishThroughAReadinessLoss], kind: [sequential_soak_kind_test.go], replay: [sequential-chain-starts-the-next-member-from-each-phase, sequential-wait-reads-the-finished-member-again-on-every-pass, sequential-wait-elapses-while-the-finished-member-is-not-ready, sequential-next-member-waits-for-the-recorded-finish]}
+    status: decided
+  - state: SeqAwaiting
+    event: timer.soak
+    windows: [boundary, after]
+    outcome: ignore
+    note: "once the soak elapsed and the next member's phase is written, a later reading of the clock changes nothing: the window is measured from the previous member's recorded finish on both sides, so a transition time that moved (a phase change of the next member's own roll, a stale copy, a pause) never opens it again, and SequentialAwaitingNext fires once for each member that waits; the after window of this row is any later pass, whatever arrows the group walked since the release: a pause during the wait and its release leave by T-await-paused and T-paused-unpause-surging, and a clock read after that release, two arrows from SeqAwaiting, is this row's too"
+    invariants: [transition.time.marks.base.phase]
+    placement: sim
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-soak-long-elapsed-reads-the-member-phase, TestCheckSequentialGate_SoakReleasesAfterDuration], kind: [], replay: [sequential-handoff-on-stale-copy, sequential-wait-keeps-its-deadline-through-a-pause, sequential-wait-measured-after-a-staged-engine]}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.pause
+    windows: [before]
+    outcome: transition
+    to: Paused
+    guard: "the pause annotation is set, with either accepted value"
+    note: "the pause is checked before any member fact; pause and freeze hold the group identically, and the replica keeps repairing under a plain pause while a freeze stops it"
+    invariants: [pause.holds.every.group]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PausedGlobal, TestComputeTransition_BlueGreenPaused], kind: [pause_midrollout_kind_test.go, sequential_pause_mid_kind_test.go, ratio_pause_resume_kind_test.go], replay: [sequential-chain-starts-the-next-member-from-each-phase]}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.pause
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the phase is written once per pass from the facts the pass read; a fact that lands after that read is the next pass's, which recomputes the phase from it"
+    placement: sim
+    coverage: {cluster: [], unit: [TestReconcile_EachPassWritesThePhaseItsOwnReadComputed], kind: [], replay: [sequential-wait-keeps-its-deadline-through-a-pause]}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.groupEdited
+    variants: [memberAdded]
+    outcome: ignore
+    note: "the member joins the group on the next pass; once its replica exists the anchor is rewritten from every member's spec, which adds the new member's count and leaves the others at the counts their specs ask for"
+    invariants: [anchor.follows.the.spec]
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildRatioState_LateMemberGainsAnchor, TestBuildRatioState_LateMemberWithoutAReplicaDeferred], kind: [ratio_late_member_anchor_kind_test.go]}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.groupEdited
+    variants: [memberRemoved]
+    outcome: ignore
+    note: "the member's anchor entry is dropped so a stale entry cannot keep constraining the band, and the phase is recomputed over the remaining members"
+    invariants: [anchor.follows.the.spec]
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildRatioState_RemovedMemberAnchorDropped, TestCheckRatioGate_RemovedMemberStaleAnchorIgnored], kind: []}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.groupEdited
+    variants: [policyChanged]
+    outcome: transition
+    to: Surging
+    guard: "the run reads a plan again in which the members no longer form a Sequential chain"
+    note: "the soak hold is a Sequential rule: a plan edit that collapses the pair into one BlueGreen or RollingUpdate group under the same index drops the hold once the run reads the plan again, and the group reads the rolling member's phase; the entry, anchor and transition time carry over. An edit that only removes the wait and keeps the chain changes nothing the run compares: the plan reread finds the same plan and the group keeps Awaiting until the window the run opened with elapses"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-collapsed-to-bluegreen-reads-the-rolling-member], kind: [], replay: [sequential-wait-dropped-when-the-chain-collapses-into-one-group, sequential-wait-removed-by-a-plan-edit-keeps-the-open-runs-window]}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.groupEdited
+    variants: [groupRemoved]
+    windows: [before]
+    outcome: transition
+    to: Unobserved
+    guard: "the group is absent from the effective plan"
+    note: "entries absent from the freshly computed set are pruned, and with no coordination-style group left the whole status block and the RolloutCoordinationReady condition are cleared"
+    placement: unit
+    coverage: {cluster: [], unit: [TestMergeAndPersistGroupStatuses_PrunesRemovedGroups, TestReconcile_ClearsStaleCoordinationStatusWhenGroupsGone, TestReconcile_ARemovedGroupIsPrunedFromEveryPhase/seq-awaiting], kind: [], replay: [sequential-chain-starts-the-next-member-from-each-phase]}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.groupEdited
+    variants: [groupRemoved]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the entry is gone; a redeclared group starts Unobserved and is written at the phase its facts compute"
+    placement: sim
+    coverage: {cluster: [], unit: [TestMergeAndPersistGroupStatuses_PrunesRemovedGroups], kind: [], replay: [sequential-chain-starts-the-next-member-from-each-phase]}
+    status: decided
+  - state: SeqAwaiting
+    event: ir.readError
+    outcome: defer
+    note: "the pass fails before any group status is written, so the entry is untouched and the pass is retried; fabricating a zero observation would fake an Idle group and reset its soak anchor"
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_IRReadErrorFailsReconcile, TestReconcile_ARefusalBeforeTheGroupLeavesItsEntryInEveryPhase/seq-awaiting-ir-read-error], kind: []}
+    status: decided
+  - state: SeqAwaiting
+    event: ctrl.staleRead
+    variants: [anchorMissing]
+    outcome: n/a
+    reason: "a Sequential group carries no ratio anchor, since RatioBalanced pacing is ignored on its single-member groups, so no copy can miss one"
+    status: decided
+  - state: SeqAwaiting
+    event: ctrl.staleRead
+    variants: [phaseRegressed]
+    outcome: ignore
+    note: "the pass recomputes the wait after the finished member from fresh facts, and the merge against a cached entry still at the previous phase sees the change again: it re-fires the transition event and the dwell metric and carries lastTransitionTime at now, but the flush keeps the live entry's transition time, finish record and readiness time for a phase the live entry already holds, so the live entry does not move; both sides measure the wait from the previous member's recorded finish, and the flush keeps the earlier record for the same member; a pass whose run layer moved a run boundary in the same pass kept the live entries at its boundary flush (flush.staleOverwrite) and compares against them, so it sees no change again and fires no second event"
+    invariants: [transition.time.marks.base.phase]
+    placement: sim
+    coverage: {cluster: [], unit: [TestMergeGroupStatus_NewPhaseUpdatesTransitionTime, TestEmitPhaseEvents_OnlyOnTransition, TestFlushKeepsTheLivePhaseTimeOverAStalePass, TestKeepPhaseTimes], kind: [], replay: [sequential-handoff-on-stale-copy]}
+    status: decided
+  - state: SeqAwaiting
+    event: flush.staleOverwrite
+    outcome: ignore
+    note: "the flush keeps the live group entries when the pass's copy predates them: a status write made before the coordination step (at a run boundary, or at an early exit of the pass) copies the live entries and the RolloutCoordinationReady condition over the pass's, and the pass's copy reads them from then on, so a pass that read a stale copy and opens or closes a run leaves the live phase, its transition time and its readiness condition as they stand and its coordination step compares against the live entry; the final flush writes the entry the pass computed from fresh facts and keeps the live transition time, finish record and readiness time of a phase it computed again (a stale copy with no run boundary still sees its fresh phase as a change against its stale entry and fires the event again: ctrl.staleRead[phaseRegressed]); the run's recorded plan, the canary record and the group entry are all kept against a stale writer"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [sequential-handoff-on-stale-copy]}
+    status: decided
+  - state: SeqAwaiting
+    event: api.serviceWriteFailed
+    variants: [ensure]
+    outcome: defer
+    note: "the per-revision Service write fails before the group is evaluated, whatever the phase; the pass fails for a retry and the entry stays as the previous pass wrote it"
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_ServiceWriteFailureLeavesTheGroupEntry, TestReconcile_ARefusalBeforeTheGroupLeavesItsEntryInEveryPhase/seq-awaiting-service-write-refused], kind: []}
+    status: decided
+  - state: SeqAwaiting
+    event: api.serviceWriteFailed
+    variants: [namespaceTerminating]
+    outcome: ignore
+    note: "a create the apiserver refuses for a terminating namespace ends the pass cleanly before the group is evaluated; the entry stays as the previous pass wrote it and the service goes away with its namespace"
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_NamespaceTerminatingStopsBeforeTheGroup, TestReconcile_ARefusalBeforeTheGroupLeavesItsEntryInEveryPhase/seq-awaiting-namespace-terminating], kind: []}
+    status: decided
+  - state: SeqAwaiting
+    event: api.conflict
+    outcome: defer
+    note: "a 409 on the status write is rebased onto the live object inside the pass and the group entry lands from the pass's copy; the Lifecycle, canary and run fields have preserve rules, the group fields do not"
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [status-conflict-during-the-sequential-wait]}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.replicas
+    variants: [up]
+    outcome: ignore
+    note: "the phase keys on revisions and readiness, not on counts; the anchor is rewritten to the new desired counts, so the band measures against the counts the spec asks for now, and the gate reads the new desired count from the replica spec"
+    invariants: [anchor.follows.the.spec]
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildRatioState_ReferenceFollowsTheSpec, TestReconcile_RatioReferenceFollowsAScaleMidRoll, TestSequentialGate_AScaleUpOfTheFinishedMemberUnderTheWaitHoldsTheNextMemberUntilItServes], kind: [scale_during_rollout_kind_test.go], replay: [sequential-wait-reads-the-finished-member-again-on-every-pass, sequential-earlier-member-edited-again-while-the-later-one-waits]}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.replicas
+    variants: [down]
+    outcome: ignore
+    note: "the phase keys on revisions and readiness, not on counts; the anchor follows a deliberate scale-down to the smaller counts, so a side complete at its new count is finished and the band measures against the shape the operator asked for"
+    invariants: [anchor.follows.the.spec]
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildRatioState_ReferenceFollowsTheSpec, TestReconcile_RatioReferenceFollowsAScaleMidRoll], kind: [ratio_anchor_scaledown_kind_test.go], replay: [sequential-wait-reads-the-finished-member-again-on-every-pass]}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.partition
+    variants: [set]
+    outcome: ignore
+    note: "the partition takes effect through the replica, which stops the roll at the staged shape; the phase keys on the rows and reads Staged only once the shape holds (member.staged)"
+    invariants: [staged.is.rest]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-partition-on-the-next-member-keeps-awaiting], kind: [], replay: [sequential-wait-reads-the-finished-member-again-on-every-pass]}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.partition
+    variants: [cleared]
+    outcome: ignore
+    note: "the held Instances roll on through the replica; the phase keys on the rows and the group leaves through member.converged"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-partition-cleared-keeps-awaiting], kind: [], replay: [sequential-wait-reads-the-finished-member-again-on-every-pass]}
+    status: decided
+  - state: SeqAwaiting
+    event: ir.missing
+    outcome: transition
+    to: Idle
+    note: "a member with no replica reads as a zero observation and counts as done for handoff: with the next member gone the chain reads complete and the group Idle, and the recorded finish survives the pass; with the completed member gone the next member is held on its readiness (memberNotReady, no Ready condition on the fresh object) while the wait keeps running from the recorded finish, which the fresh object's empty status and its new Ready transition do not move"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-next-member-missing-reads-complete, TestReconcile_MissingReplicaReadsIdleOnTheNextPass, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-completed-member-missing-keeps-the-recorded-window, TestReconcile_TheWaitAfterAMemberRunsOnWhenItsReplicaIsRecreated], kind: [], replay: [sequential-wait-reads-the-finished-member-again-on-every-pass]}
+    status: decided
+  - state: SeqAwaiting
+    event: ir.stale
+    outcome: ignore
+    note: "the observation applies no freshness rule; the replica-side gate waits for a fresh replica before it releases the next member, so a trailing counter here costs a pass of Awaiting"
+    placement: unit
+    coverage: {cluster: [], unit: [TestBuildComponentObservation_CountersTrailingThePodsReadTheCounters, TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-counters-trailing-keep-awaiting], kind: [], replay: [sequential-wait-reads-the-finished-member-again-on-every-pass]}
+    status: decided
+  - state: SeqAwaiting
+    event: ctrl.resync
+    outcome: ignore
+    note: "the phase is recomputed unchanged and lastTransitionTime is kept; the message carries the remaining soak, so the entry is rewritten while the window runs and no event or metric fires"
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_PhaseFollowsTheMembersFromEveryState/awaiting-resync-keeps-awaiting, TestMergeGroupStatus_PreservesLastTransitionTimeOnSamePhase], kind: [], replay: [sequential-wait-keeps-its-deadline-through-a-pause, sequential-wait-measured-after-a-staged-engine, sequential-wait-reads-the-finished-member-again-on-every-pass, sequential-earlier-member-edited-again-while-the-later-one-waits, sequential-wait-elapses-while-the-finished-member-is-not-ready]}
+    status: decided
+  - state: Idle
+    event: spec.memberBudget
+    variants: [raised]
+    outcome: ignore
+    note: "the phase keys on revisions and readiness, not on budgets; no member rolls, so no start is asked, and the step the next push's first batch is counted in is read from the spec then"
+    invariants: [phase.follows.members, batch.step]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_AMemberBudgetIsNoFactOfThePhase/Idle], kind: []}
+    status: decided
+  - state: Idle
+    event: spec.memberBudget
+    variants: [lowered]
+    outcome: ignore
+    note: "the phase keys on revisions and readiness, not on budgets; no member rolls, so no start is asked, and the step the next push's first batch is counted in is read from the spec then"
+    invariants: [phase.follows.members, batch.step]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_AMemberBudgetIsNoFactOfThePhase/Idle], kind: []}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.memberBudget
+    variants: [raised]
+    outcome: ignore
+    note: "the phase keys on revisions and readiness, not on budgets; no start is asked between members, and the next member's step is read from its spec when its turn comes"
+    invariants: [phase.follows.members, batch.step]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_AMemberBudgetIsNoFactOfThePhase/SeqAwaiting], kind: []}
+    status: decided
+  - state: SeqAwaiting
+    event: spec.memberBudget
+    variants: [lowered]
+    outcome: ignore
+    note: "the phase keys on revisions and readiness, not on budgets; no start is asked between members, and the next member's step is read from its spec when its turn comes"
+    invariants: [phase.follows.members, batch.step]
+    placement: unit
+    coverage: {cluster: [], unit: [TestComputeTransition_AMemberBudgetIsNoFactOfThePhase/SeqAwaiting], kind: []}
+    status: decided

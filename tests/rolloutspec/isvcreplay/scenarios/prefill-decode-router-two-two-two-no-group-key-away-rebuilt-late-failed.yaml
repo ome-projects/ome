@@ -1,0 +1,64 @@
+scenario: prefill-decode-router-two-two-two-no-group-key-away-rebuilt-late-failed
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  Two engines, two decoders and two routers serve version 1. No rollout group is
+  declared. The service has just settled. The ConfigMap key the runner of engine
+  Instance 1 reads is removed and the runner restarted, so the pod waits in
+  CreateContainerConfigError and stops serving. The key stays away. The replica
+  rebuilds the Instance only at its retry time, and the new pod waits on the
+  same key until its time to come up runs out. The row reads Failed. The key is
+  put back once the row reads Failed. The rebuilt pod serves and the row is
+  Ready again. A repair is no roll: no run opens and no new revision appears.
+  The decoders and the routers keep every pod, and the engine never goes above
+  its count.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "Two engines, two decoders and two routers serve version 1 and have just settled. No rollout group is declared."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The ConfigMap key the runner of engine Instance 1 reads is removed and the runner is restarted. The pod waits in CreateContainerConfigError and stops serving. The replica counts a failed start and rebuilds nothing yet. The trace shows the row as Restarting from this tick, because the service lane writes that phase for a row that has served and whose pods do not all serve. No run opens, and the decoders and the routers keep every pod."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1}
+  - tick: 3
+    note: "One minute on, the key is still away and nothing has been rebuilt. A resync finds the same picture."
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 4
+    note: "Forty-six seconds on, the replica's retry time has come. The repair has deleted the pod and created a new one, which waits on the same key."
+    events:
+      - clock.advance: 46s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1, waiting: CreateContainerConfigError}
+  - tick: 5
+    note: "One minute on, the new pod's time to come up runs out. The repair stops and the row of engine Instance 1 reads Failed. No run opens, and the decoders and the routers keep every pod."
+    events:
+      - clock.advance: 1m1s
+      - member.failed: {component: engine, index: 1, reason: CreateContainerConfigError}
+  - tick: 6
+    note: "Five seconds on, the key is put back. A resync finds the same picture."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 7
+    note: "Twenty seconds on, the kubelet has started the runner on the rebuilt pod. The stopped repair completes and engine Instance 1 serves again."
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.recovered: {component: engine, index: 1}
+  - tick: 8
+    note: "A resync changes nothing. Every Instance serves version 1 and no run ever opened. The decoders and the routers kept every pod."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

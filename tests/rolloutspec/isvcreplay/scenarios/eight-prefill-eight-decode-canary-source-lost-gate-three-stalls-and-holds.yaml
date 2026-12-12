@@ -1,0 +1,108 @@
+scenario: eight-prefill-eight-decode-canary-source-lost-gate-three-stalls-and-holds
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Analysis/analysis.unavailable[noFreshSample]/before
+  - canary/Serving/Analysis/analysis.sample[passBaked]/before
+  - canary/Serving/Analysis/analysis.sample[inconclusive]/before
+  - canary/Serving/Analysis/analysis.sample[stalled]/before
+  - canary/Failed/pass.resync/before
+  - run/Open/canary.failed/before
+intentional: >-
+  eight prefill and eight decode Instances in one canary group, with a
+  router of two outside it roll through a four-step canary (10, 30, 60 and
+  100 percent) whose first three steps are gated on a metric read every 20
+  seconds under the Hold policy for an unreadable source and a ready timeout
+  of 150 seconds; at step 2 the source cannot be read and never answers
+  again: every sample reads inconclusive and holds the step with no breach
+  counted, and the sample past the ready timeout stops the unit Failed with
+  the reason AnalysisStalled; the roll is held where it stands, the
+  Instances on version 1 keep serving, the split stays and nothing rolls
+  back until the operator acts
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          readyTimeout: 150s
+          steps:
+            - {capacity: "10%", traffic: 10, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, onInconclusive: Hold, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "30%", traffic: 30, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, onInconclusive: Hold, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "60%", traffic: 60, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, onInconclusive: Hold, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight prefill and eight decode Instances in one canary group, with a router of two outside it; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with the unit recorded at version 2; the record starts at step 0, which holds 7 Instances of each member on version 1 and stages 1
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance of each member is Ready on version 2; the split serves at 10 percent and the metric gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: thirty seconds on, the unit's sample passes at step 0; the step has no timed wait, so the record advances to step 1
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+  - tick: 6
+    note: the next pass projects step 1's partition, which stages 2 more Instances of each member; the rebuild is still coming up
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: step 1's Instances of each member are Ready on version 2; the split serves at 30 percent and the gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 8
+    note: thirty seconds on, the unit's sample passes at step 1; the step has no timed wait, so the record advances to step 2
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+      - analysis.sample[passBaked]: {component: decoder, outcome: pass}
+  - tick: 9
+    note: the next pass projects step 2's partition, which stages 2 more Instances of each member; the rebuild is still coming up
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: step 2's Instances of each member are Ready on version 2; the split serves at 60 percent and the gate, with no sample landed yet, holds
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 11
+    note: thirty seconds into step 2's split the metrics source cannot be read, so the sample reads inconclusive, the step holds, no breach is counted and the stall clock runs from the split's first serving
+    events:
+      - clock.advance: 30s
+      - analysis.sample[inconclusive]: {component: engine, outcome: inconclusive}
+      - analysis.sample[inconclusive]: {component: decoder, outcome: inconclusive}
+  - tick: 12
+    note: a minute later the source still answers nothing the checks can read; the step holds, ninety seconds into a ready timeout of 150 seconds
+    events:
+      - clock.advance: 1m
+      - analysis.sample[inconclusive]: {component: engine, outcome: inconclusive}
+      - analysis.sample[inconclusive]: {component: decoder, outcome: inconclusive}
+  - tick: 13
+    note: the sample that lands past the ready timeout still reads inconclusive; the stall has outlived the timeout, so the unit stops Failed with the reason AnalysisStalled at step 2 and the roll is held where it stands
+    events:
+      - clock.advance: 70s
+      - analysis.sample[stalled]: {component: engine, outcome: inconclusive}
+      - analysis.sample[stalled]: {component: decoder, outcome: inconclusive}
+  - tick: 14
+    note: a minute later the stop stands; the pass projects a partition that holds every Instance on the revision it runs, the unit comes back at the slower cadence of a stopped unit, the Instances still on version 1 keep serving and the split stays as the stop left it; nothing rolls back
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

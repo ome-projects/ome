@@ -1,0 +1,241 @@
+scenario: twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-the-kubelet-under-a-stable-pod-stopped-on-the-decode-side-while-settling
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.capacityLost[oldRevision]/before
+intentional: >-
+  12 prefill and 8 decode single-pod Instances, both sides RecreatePod at
+  maxUnavailable 10 percent, the decode side slow to start; the prefill and
+  decode sides roll in one rollingUpdate group with maintainRatio at tolerance
+  10, so neither side's share of version 2 runs ahead of the other's by more
+  than the tolerance and the serving ratio stays within it; version 2 is
+  pushed on both templates; the moment the push has landed, before any
+  Instance has moved the kubelet under a serving decode pod of version 1
+  stops: the pod leaves Ready, and at the force-delete threshold the pod is
+  removed and the Instance rebuilt elsewhere; the Instance serves nothing, so
+  the roll rebuilds it on version 2 at once without consulting the group gate,
+  which already counts it as unavailable, and the batches that follow line up
+  around it; every Instance of both sides ends on version 2 serving, the run
+  closes Completed once and no hold is left standing; each replaced Instance
+  is staged as its old pod gone and a new one started, and reads as not
+  serving until the new pod is Ready
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: "10%"}}}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: "10%"}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 10}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    decoder:
+      nodeName: node-b
+      podNodes:
+        svc-a-decoder-7-default-0: [node-a, node-b]
+    engine: {nodeName: node-b}
+timeline:
+  - tick: 1
+    note: a settled service; 12 prefill, 8 decode pods serve version 1 and the group is first observed Idle; the group reads Idle
+  - tick: 2
+    note: version 2 is pushed on the prefill and decode templates; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the kubelet under the pod of decode Instance 7 stops; the pod leaves Ready and the Instance serves nothing while the node is down; the run opens and records the plan; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 7, kubeletStopped: true}
+  - tick: 4
+    note: the node has been unreachable for the force-delete threshold, so the pod of decode Instance 7 is removed; the Instance is to be rebuilt on another node; the group reads Surging
+    events:
+      - clock.advance: 5m
+      - member.capacityLost[oldRevision]: {component: decoder, index: 7, gone: true}
+  - tick: 5
+    note: "OME starts a replacement for decoder 7. OME starts replacements for prefill 0 and 1."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 7}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 6
+    note: the new pods of prefill Instances 0 and 1 are Ready and the old ones are gone; each stands on the new revision; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 7
+    note: "The replacement serves the requested version for decoder 7."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 8
+    note: "OME starts a replacement for decoder 0. OME starts replacements for prefill 2 and 3."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 9
+    note: "the new pods of prefill Instances 2 and 3 are Ready and the old ones are gone; each stands on the new revision; the decode side waits: Ratio: decoder batch 3 waits for engine batch 2 to serve (2 of 4 serving); the group reads ScalingDown"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 10
+    note: "The replacement serves the requested version for decoder 0."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 11
+    note: "OME starts replacements for prefill 4 and 5. OME starts a replacement for decoder 1."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 12
+    note: "The replacements serve the requested version for prefill 4 and 5."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 13
+    note: "The replacement serves the requested version for decoder 1."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 14
+    note: "OME starts replacements for prefill 6 and 7. OME starts a replacement for decoder 2."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 6, gone: true}
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 15
+    note: "The replacements serve the requested version for prefill 6 and 7."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 16
+    note: "The replacement serves the requested version for decoder 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 17
+    note: "OME starts replacements for prefill 8 and 9. OME starts a replacement for decoder 3."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 8, gone: true}
+      - member.surgePodCreated: {component: engine, index: 8}
+      - member.capacityLost[oldRevision]: {component: engine, index: 9, gone: true}
+      - member.surgePodCreated: {component: engine, index: 9}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 18
+    note: "The replacements serve the requested version for prefill 8 and 9."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 9}
+  - tick: 19
+    note: "The replacement serves the requested version for decoder 3."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 20
+    note: "OME starts replacements for prefill 10 and 11. OME starts a replacement for decoder 4."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 10, gone: true}
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.capacityLost[oldRevision]: {component: engine, index: 11, gone: true}
+      - member.surgePodCreated: {component: engine, index: 11}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 4, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 21
+    note: "The replacements serve the requested version for prefill 10 and 11."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 22
+    note: "The replacement serves the requested version for decoder 4. The replica reports that its instances have updated on prefill."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+      - member.converged: {component: engine}
+  - tick: 23
+    note: "OME starts a replacement for decoder 5."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 5, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 24
+    note: "The controller checks the service again."
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: "The replacement serves the requested version for decoder 5."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 26
+    note: "OME starts a replacement for decoder 6."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 6, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 27
+    note: "The controller checks the service again."
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    note: "The replacement serves the requested version for decoder 6."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 29
+    note: "The replica reports that its instances have updated on decode."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: decoder}
+  - tick: 30
+    note: "The controller checks the service again."
+    events:
+      - clock.advance: 5s

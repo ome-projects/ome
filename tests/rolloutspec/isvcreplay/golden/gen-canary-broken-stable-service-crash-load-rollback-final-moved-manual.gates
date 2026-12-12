@@ -1,0 +1,340 @@
+tick=1 now=t+0s
+tick=1 engine pods adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=1 engine replica current=adf0ca5b update=adf0ca5b replicas=8 ready=8 serving=8 updated=8
+tick=1 group phase=none run=unpinned
+tick=1 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 now=t+10s
+tick=2 engine pods adf0ca5b=[svc-a-engine-0-default-0:notReady/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=2 engine replica current=adf0ca5b update=adf0ca5b replicas=8 ready=7 serving=7 updated=8
+tick=2 group phase=none run=unpinned
+tick=2 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=3 now=t+15s
+tick=3 engine pods adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=3 engine replica current=adf0ca5b update=adf0ca5b replicas=8 ready=8 serving=8 updated=8
+tick=3 group phase=none run=unpinned
+tick=3 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=3 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=4 now=t+25s
+tick=4 engine pods adf0ca5b=[svc-a-engine-0-default-0:notReady/notServing svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=4 engine replica current=adf0ca5b update=adf0ca5b replicas=8 ready=7 serving=7 updated=8
+tick=4 group phase=none run=unpinned
+tick=4 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=4 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=5 now=t+25s
+tick=5 engine pods adf0ca5b=[svc-a-engine-0-default-0:notReady/notServing svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=5 engine replica current=adf0ca5b update=adf0ca5b replicas=8 ready=7 serving=7 updated=8
+tick=5 group phase=none run=unpinned
+tick=5 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=5 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=6 now=t+25s
+tick=6 engine pods adf0ca5b=[svc-a-engine-0-default-0:notReady/notServing svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=6 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=7 serving=7 updated=0
+tick=6 group phase=none run=pinned
+tick=6 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=6 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=7 now=t+35s
+tick=7 engine pods adf0ca5b=[svc-a-engine-0-default-0:notReady/notServing svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=7 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=7 serving=7 updated=0
+tick=7 group phase=none run=pinned
+tick=7 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=7 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=8 now=t+35s
+tick=8 engine pods adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=8 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=0
+tick=8 group phase=none run=pinned
+tick=8 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=8 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=9 now=t+1m35s
+tick=9 engine pods adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=9 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=0
+tick=9 group phase=none run=pinned
+tick=9 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=9 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=10 now=t+1m35s
+tick=10 engine pods 9234b624=[svc-a-engine-7-default-0:notReady/notServing] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving]
+tick=10 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=7 serving=7 updated=0
+tick=10 group phase=none run=pinned
+tick=10 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=10 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=11 now=t+1m35s
+tick=11 engine pods 9234b624=[svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving]
+tick=11 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=1
+tick=11 group phase=none run=pinned
+tick=11 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=11 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=12 now=t+1m35s
+tick=12 engine pods 9234b624=[svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving]
+tick=12 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=1
+tick=12 group phase=none run=pinned
+tick=12 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=12 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=13 now=t+1m35s
+tick=13 engine pods 9234b624=[svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving]
+tick=13 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=1
+tick=13 group phase=none run=pinned
+tick=13 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=13 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=14 now=t+1m35s
+tick=14 engine pods 9234b624=[svc-a-engine-5-default-0:notReady/notServing svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving]
+tick=14 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=7 serving=7 updated=1
+tick=14 group phase=none run=pinned
+tick=14 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=14 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=15 now=t+1m35s
+tick=15 engine pods 9234b624=[svc-a-engine-5-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving]
+tick=15 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=2
+tick=15 group phase=none run=pinned
+tick=15 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=15 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=16 now=t+1m35s
+tick=16 engine pods 9234b624=[svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:notReady/notServing svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving]
+tick=16 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=7 serving=7 updated=2
+tick=16 group phase=none run=pinned
+tick=16 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=16 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=17 now=t+1m35s
+tick=17 engine pods 9234b624=[svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving]
+tick=17 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=3
+tick=17 group phase=none run=pinned
+tick=17 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=17 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=18 now=t+1m35s
+tick=18 engine pods 9234b624=[svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving]
+tick=18 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=3
+tick=18 group phase=none run=pinned
+tick=18 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=18 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=19 now=t+1m35s
+tick=19 engine pods 9234b624=[svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving]
+tick=19 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=3
+tick=19 group phase=none run=pinned
+tick=19 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=19 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=20 now=t+1m35s
+tick=20 engine pods 9234b624=[svc-a-engine-3-default-0:notReady/notServing svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving]
+tick=20 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=7 serving=7 updated=3
+tick=20 group phase=none run=pinned
+tick=20 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=20 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=21 now=t+1m35s
+tick=21 engine pods 9234b624=[svc-a-engine-3-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving]
+tick=21 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=4
+tick=21 group phase=none run=pinned
+tick=21 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=21 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=22 now=t+1m35s
+tick=22 engine pods 9234b624=[svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:notReady/notServing svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving]
+tick=22 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=7 serving=7 updated=4
+tick=22 group phase=none run=pinned
+tick=22 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=22 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=23 now=t+1m35s
+tick=23 engine pods 9234b624=[svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving]
+tick=23 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=5
+tick=23 group phase=none run=pinned
+tick=23 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=23 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=24 now=t+1m35s
+tick=24 engine pods 9234b624=[svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving]
+tick=24 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=5
+tick=24 group phase=none run=pinned
+tick=24 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=24 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=25 now=t+1m35s
+tick=25 engine pods 9234b624=[svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving]
+tick=25 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=5
+tick=25 group phase=none run=pinned
+tick=25 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=25 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=26 now=t+1m35s
+tick=26 engine pods 9234b624=[svc-a-engine-1-default-0:notReady/notServing svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving]
+tick=26 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=7 serving=7 updated=5
+tick=26 group phase=none run=pinned
+tick=26 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=26 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=27 now=t+1m35s
+tick=27 engine pods 9234b624=[svc-a-engine-1-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving]
+tick=27 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=6
+tick=27 group phase=none run=pinned
+tick=27 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=27 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=28 now=t+1m35s
+tick=28 engine pods 9234b624=[svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:notReady/notServing svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving]
+tick=28 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=7 serving=7 updated=6
+tick=28 group phase=none run=pinned
+tick=28 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=28 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=29 now=t+1m35s
+tick=29 engine pods 9234b624=[svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving]
+tick=29 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=7
+tick=29 group phase=none run=pinned
+tick=29 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=29 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=30 now=t+2m35s
+tick=30 engine pods 9234b624=[svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving]
+tick=30 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=7
+tick=30 group phase=none run=pinned
+tick=30 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=30 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=31 now=t+2m35s
+tick=31 engine pods 9234b624=[svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving]
+tick=31 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=7
+tick=31 group phase=none run=pinned
+tick=31 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=31 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=32 now=t+2m35s
+tick=32 engine pods 9234b624=[svc-a-engine-0-default-0:notReady/notServing svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=32 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=7 serving=7 updated=7
+tick=32 group phase=none run=pinned
+tick=32 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=32 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=33 now=t+2m35s
+tick=33 engine pods 9234b624=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=33 engine replica current=adf0ca5b update=9234b624 replicas=8 ready=8 serving=8 updated=8
+tick=33 group phase=none run=pinned
+tick=33 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=33 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=34 now=t+2m35s
+tick=34 engine pods 9234b624=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=34 engine replica current=9234b624 update=9234b624 replicas=8 ready=8 serving=8 updated=8
+tick=34 group phase=none run=pinned
+tick=34 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=34 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=35 now=t+2m35s
+tick=35 engine pods 9234b624=[svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:notReady/notServing]
+tick=35 engine replica current= update=9234b624 replicas=8 ready=7 serving=7 updated=7
+tick=35 group phase=none run=pinned
+tick=35 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=35 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=36 now=t+2m35s
+tick=36 engine pods 9234b624=[svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving]
+tick=36 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=7
+tick=36 group phase=none run=pinned
+tick=36 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=36 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=37 now=t+2m35s
+tick=37 engine pods 9234b624=[svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:notReady/notServing]
+tick=37 engine replica current= update=9234b624 replicas=8 ready=7 serving=7 updated=6
+tick=37 group phase=none run=pinned
+tick=37 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=37 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=38 now=t+2m35s
+tick=38 engine pods 9234b624=[svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving]
+tick=38 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=6
+tick=38 group phase=none run=pinned
+tick=38 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=38 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=39 now=t+2m35s
+tick=39 engine pods 9234b624=[svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:notReady/notServing]
+tick=39 engine replica current= update=9234b624 replicas=8 ready=7 serving=7 updated=5
+tick=39 group phase=none run=pinned
+tick=39 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=39 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=40 now=t+2m35s
+tick=40 engine pods 9234b624=[svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving]
+tick=40 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=5
+tick=40 group phase=none run=pinned
+tick=40 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=40 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=41 now=t+2m35s
+tick=41 engine pods 9234b624=[svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:notReady/notServing]
+tick=41 engine replica current= update=9234b624 replicas=8 ready=7 serving=7 updated=4
+tick=41 group phase=none run=pinned
+tick=41 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=41 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=42 now=t+2m35s
+tick=42 engine pods 9234b624=[svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving]
+tick=42 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=4
+tick=42 group phase=none run=pinned
+tick=42 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=42 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=43 now=t+2m35s
+tick=43 engine pods 9234b624=[svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:notReady/notServing]
+tick=43 engine replica current= update=9234b624 replicas=8 ready=7 serving=7 updated=3
+tick=43 group phase=none run=pinned
+tick=43 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=43 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=44 now=t+2m35s
+tick=44 engine pods 9234b624=[svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving]
+tick=44 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=3
+tick=44 group phase=none run=pinned
+tick=44 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=44 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=45 now=t+2m35s
+tick=45 engine pods 9234b624=[svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:notReady/notServing]
+tick=45 engine replica current= update=9234b624 replicas=8 ready=7 serving=7 updated=2
+tick=45 group phase=none run=pinned
+tick=45 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=45 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=46 now=t+2m35s
+tick=46 engine pods 9234b624=[svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving]
+tick=46 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=2
+tick=46 group phase=none run=pinned
+tick=46 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=46 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=47 now=t+2m35s
+tick=47 engine pods 9234b624=[svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:notReady/notServing]
+tick=47 engine replica current= update=9234b624 replicas=8 ready=7 serving=7 updated=1
+tick=47 group phase=none run=pinned
+tick=47 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=47 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=48 now=t+2m35s
+tick=48 engine pods 9234b624=[svc-a-engine-7-default-0:Ready/serving] adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving]
+tick=48 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=1
+tick=48 group phase=none run=pinned
+tick=48 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=48 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=49 now=t+2m35s
+tick=49 engine pods adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:notReady/notServing]
+tick=49 engine replica current= update=9234b624 replicas=8 ready=7 serving=7 updated=0
+tick=49 group phase=none run=pinned
+tick=49 gate engine recreate-start pods-already-out=0 allow reason=""
+tick=49 gate engine recreate-start pods-already-out=1 allow reason=""
+tick=50 now=t+2m35s
+tick=50 engine pods adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=50 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=0
+tick=50 group phase=none run=unpinned
+tick=50 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=50 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=51 now=t+2m35s
+tick=51 engine pods adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=51 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=0
+tick=51 group phase=none run=unpinned
+tick=51 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=51 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=52 now=t+2m35s
+tick=52 engine pods adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=52 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=0
+tick=52 group phase=none run=unpinned
+tick=52 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=52 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=53 now=t+2m35s
+tick=53 engine pods adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=53 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=0
+tick=53 group phase=none run=unpinned
+tick=53 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=53 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=54 now=t+2m35s
+tick=54 engine pods adf0ca5b=[svc-a-engine-0-default-0:Ready/serving svc-a-engine-1-default-0:Ready/serving svc-a-engine-2-default-0:Ready/serving svc-a-engine-3-default-0:Ready/serving svc-a-engine-4-default-0:Ready/serving svc-a-engine-5-default-0:Ready/serving svc-a-engine-6-default-0:Ready/serving svc-a-engine-7-default-0:Ready/serving]
+tick=54 engine replica current= update=9234b624 replicas=8 ready=8 serving=8 updated=0
+tick=54 group phase=none run=unpinned
+tick=54 gate engine recreate-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=54 gate engine recreate-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 gate engine recreate-start instance=7 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=13 gate engine recreate-start instance=5 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=15 gate engine recreate-start instance=6 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=19 gate engine recreate-start instance=3 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=21 gate engine recreate-start instance=4 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=25 gate engine recreate-start instance=1 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=27 gate engine recreate-start instance=2 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=31 gate engine recreate-start instance=0 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=34 gate engine recreate-start instance=0 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=36 gate engine recreate-start instance=1 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=38 gate engine recreate-start instance=2 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=40 gate engine recreate-start instance=3 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=42 gate engine recreate-start instance=4 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=44 gate engine recreate-start instance=5 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=46 gate engine recreate-start instance=6 pods-already-out=0 allow reason="the replica selected this engine to drain"
+tick=48 gate engine recreate-start instance=7 pods-already-out=0 allow reason="the replica selected this engine to drain"

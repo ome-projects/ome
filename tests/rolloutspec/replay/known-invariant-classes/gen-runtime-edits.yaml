@@ -1,0 +1,85 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I1/below-floor[Create/CreatePods,Update/Drain]"
+    scenarios:
+      - four-instances-recreate-scaled-to-five-then-runtime-edit-as-the-new-pod-starts
+  - class: "I1/below-floor[Ready]"
+    scenarios:
+      - four-instances-surge-crash-at-start-then-runtime-edit-as-the-rebuilt-pod-starts
+  - class: "I1/below-floor[Restart/Drain]"
+    scenarios:
+      - four-instances-surge-crash-at-start-then-runtime-edit-as-the-rebuilt-pod-starts
+      - two-gangs-surge-crash-at-start-then-runtime-edit-as-the-rebuilt-gang-starts
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    scenarios:
+      - four-instances-recreate-scaled-to-five-then-runtime-edit-as-the-new-pod-starts
+      - gen-runtime-edits-four-engines-in-place-scale-four-to-five
+  - class: "I4/podcount-differs[Restart/Drain]"
+    scenarios:
+      - four-instances-in-place-crash-at-start-then-env-edit-as-the-rebuilt-pod-starts
+      - four-instances-surge-crash-at-start-then-runtime-edit-as-the-rebuilt-pod-starts
+      - gen-runtime-edits-four-engines-recreate-crash-repair-at-idle
+      - gen-runtime-edits-three-engines-recreate-crash-repair-at-idle
+      - gen-runtime-edits-two-gangs-in-place-crash-repair-at-idle
+      - gen-runtime-edits-two-gangs-recreate-crash-then-image-edit
+      - two-gangs-surge-crash-at-start-then-runtime-edit-as-the-rebuilt-gang-starts
+  - class: "I4/podcount-differs[Update/Drain]"
+    scenarios:
+      - four-instances-in-place-crash-at-start-then-env-edit-as-the-rebuilt-pod-starts
+      - four-instances-recreate-push-then-runtime-edit-as-the-first-new-pod-starts
+      - four-instances-recreate-push-then-runtime-edit-as-the-first-old-pod-goes
+      - four-instances-recreate-scaled-to-five-then-runtime-edit-as-the-new-pod-starts
+      - gen-runtime-edits-four-engines-env-after-the-last-pod-is-patched
+      - gen-runtime-edits-four-engines-recreate-image-edit-at-idle
+      - gen-runtime-edits-four-engines-recreate-push-at-idle
+      - gen-runtime-edits-three-decoders-recreate-push-at-idle
+      - gen-runtime-edits-three-engines-recreate-push-at-idle
+      - gen-runtime-edits-two-gangs-in-place-held-then-image-edit
+      - gen-runtime-edits-two-gangs-in-place-width-one-to-two-at-idle
+      - gen-runtime-edits-two-gangs-recreate-crash-then-image-edit
+      - gen-runtime-edits-two-gangs-recreate-held-then-image-edit
+      - gen-runtime-edits-two-gangs-recreate-push-at-idle
+      - gen-runtime-edits-two-gangs-recreate-width-one-to-two-at-idle
+      - two-gangs-in-place-push-then-env-edit-as-the-first-new-gang-starts
+      - two-gangs-in-place-push-then-env-edit-as-the-first-old-gang-goes
+      - two-gangs-in-place-push-then-env-edit-as-the-last-new-gang-starts
+      - two-gangs-in-place-push-then-env-edit-as-the-last-old-gang-goes
+      - two-gangs-in-place-push-then-image-edit-as-the-first-new-gang-starts
+      - two-gangs-in-place-push-then-image-edit-as-the-first-old-gang-goes
+      - two-gangs-recreate-push-then-runtime-edit-as-the-last-new-gang-starts
+      - two-gangs-recreate-push-then-runtime-edit-as-the-last-old-gang-goes
+      - two-gangs-recreate-runtime-edit-five-seconds-after-ready
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    scenarios:
+      - two-gangs-surge-crash-at-start-then-runtime-edit-as-the-rebuilt-gang-starts
+      - two-gangs-surge-push-then-runtime-edit-as-the-first-new-gang-starts
+      - two-gangs-surge-runtime-edit-five-seconds-after-ready
+  - class: "I4/podcount-differs[Update/Surge]"
+    scenarios:
+      - four-instances-surge-crash-at-start-then-runtime-edit-as-the-rebuilt-pod-starts
+      - four-instances-surge-push-then-runtime-edit-as-the-first-old-pod-goes
+      - four-instances-surge-push-then-runtime-edit-as-the-last-new-pod-starts
+      - four-instances-surge-push-then-runtime-edit-as-the-second-new-pod-starts
+      - four-instances-surge-push-then-runtime-edit-as-the-third-old-pod-goes
+      - four-instances-surge-runtime-edit-five-seconds-after-ready
+  - class: "I4/ready-row-dark[pods-not-serving]"
+    scenarios:
+      - four-instances-in-place-crash-at-start-then-env-edit-as-the-rebuilt-pod-starts
+      - four-instances-surge-crash-at-start-then-runtime-edit-as-the-rebuilt-pod-starts
+      - gen-runtime-edits-four-engines-recreate-crash-repair-at-idle
+      - gen-runtime-edits-three-engines-recreate-crash-repair-at-idle

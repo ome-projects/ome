@@ -1,0 +1,52 @@
+scenario: canary-group-stops-resolving-under-analysis
+cells:
+  - canary/Serving/Analysis/plan.unresolved/before
+  - canary/Staging/capacity.reached[primary]/before
+intentional: >-
+  a split serving under the metric gate loses its run and its policy in the
+  same tick; with no recorded plan to fall back on the group has no executable body,
+  so the run layer stops the plan, the projection holds every Instance, and
+  the unit is not dispatched: its record, sampling state and split freeze
+  where they are
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: canary-policy, progression: canary}
+  policies:
+    - name: canary-policy
+      spec:
+        canary:
+          prometheus: {providerRef: {name: prom}}
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {duration: 1h}, analysis: {interval: 1m, failureLimit: 3, metrics: [{name: err, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, rolloutPolicyEnabled: true, boundProviders: [prom]}
+timeline:
+  - tick: 1
+    note: a settled service; the policy resolves and the unit reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens from the live policy and the unit arms at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% and the gate, with no sampler to read, holds
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the pin is lost and the policy is deleted; the run layer parks and the unit is not dispatched
+    events:
+      - clock.advance: 1m
+      - run.lost
+      - plan.unresolved: {name: canary-policy}
+  - tick: 6
+    note: a later pass finds the same park; nothing samples
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

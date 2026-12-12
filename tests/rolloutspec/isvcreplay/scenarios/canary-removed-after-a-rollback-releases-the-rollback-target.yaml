@@ -1,0 +1,78 @@
+scenario: canary-removed-after-a-rollback-releases-the-rollback-target
+cells:
+  - run/RejectedSticky/spec.planEdit[allGroupsRemoved]/before
+  - revision/Pinned/Stable/read.rollbackStable[activeRun]/before
+  - revision/Pinned/Stable/read.stableCR[retained]/before
+  - revision/Pinned/Stable/run.close[rolledBack]/before
+intentional: >-
+  a canary rolls back and its run closes RolledBack, leaving the replica
+  with the rollback target the dispatch wrote; the operator then removes
+  the canary group, and the projector drops the target in the same pass,
+  since no canary governs the member any more; a third revision pushed
+  after that lands on a replica nothing holds back
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit arms at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator rolls back; the executor records the rejection and the dispatch writes the rollback target onto the replica
+    events:
+      - clock.advance: 1m
+      - verb.rollback[stableServes]
+  - tick: 6
+    note: the rejected pod is gone and the rows stand on the stable revision; the dispatch still reads the revert draining
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 7
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run open
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the run closes RolledBack on the settled revert; the member still targets the rejected revision, which is now a hold, and the replica keeps the rollback target
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the operator removes the canary group; no canary governs the engine any more, so the projector drops the rollback target with the partition
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[allGroupsRemoved]: {groups: []}
+  - tick: 10
+    note: a third template edit lands; nothing on the replica holds it back and no run opens, since nothing is declared
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 11
+    note: the replica rolls to the third revision on its own; every Instance is Ready on it and the pair is promoted
+    events:
+      - clock.advance: 1m
+      - ir.converged: {component: engine}
+  - tick: 12
+    note: a later pass finds the service settled on the third revision with no run and no rollback target
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

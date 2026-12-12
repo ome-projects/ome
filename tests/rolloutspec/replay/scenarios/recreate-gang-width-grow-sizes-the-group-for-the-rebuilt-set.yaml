@@ -1,0 +1,51 @@
+# OME changes the gang from two pods to three. Its PodGroup must ask for three before the new pods exist.
+scenario: recreate-gang-width-grow-sizes-the-group-for-the-rebuilt-set
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.gangWidth[grow]/before
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: OME creates the group for two members, then creates their pods.
+  - tick: 2
+    note: All two pods report Ready and the leader enters rotation.
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: The operator requests three pods. OME starts draining the gang.
+    events:
+      - spec.gangWidth[grow]: {to: 2}
+  - tick: 4
+    note: OME resizes the group to three while the old pods still exist. The leader leaves rotation and OME deletes the old pods.
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: OME creates three replacement pods under the resized group.
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 6
+    note: All three pods report Ready and the leader enters rotation.
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}

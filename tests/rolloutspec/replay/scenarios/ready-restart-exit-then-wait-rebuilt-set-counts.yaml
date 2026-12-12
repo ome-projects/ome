@@ -1,0 +1,98 @@
+# A Ready Instance under RecreateInstanceOnPodRestart loses its runner
+# twenty seconds after it entered Ready. The policy rebuilds the set at
+# once, the one free rebuild it promises, and the row records the exit:
+# the pod, the runner container and its exit code. The scheduler cannot
+# place the rebuilt pod, so the repair waits with the Unschedulable token
+# and the row keeps the exit record beside it. Room comes back, the
+# rebuilt pod serves, and its runner dies again inside the crash window.
+# The set was built inside the window after the recorded exit, so its
+# death is the revision's crash loop: the retry schedule counts one
+# failed attempt, the row remembers the crash, no rebuild opens, the hold names
+# the Instance, and the rebuild opens only when the backoff comes due.
+scenario: ready-restart-exit-then-wait-rebuilt-set-counts
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-restart-crash
+  - T-restart-ready
+cells:
+  - instance/Ready/pod.containerRestart/before
+  - instance/Restart/Drain/pod.unschedulable[source]/before
+  - instance/Ready/timer.retryAt/before
+intentional: >-
+  a wait that lands on a repair never replaces the exit record the repair
+  opened with: the wait is the state of the attempt in flight and lives on
+  its token, the exit is a fact about the set that died, and the rebuilt
+  set's death inside the crash window is read against that record, so the
+  retry schedule counts it and paces every further rebuild instead of the
+  policy rebuilding the set again at once with nothing in status naming it
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start opens the attempt on the Component's current revision and creates the pod
+  - tick: 2
+    note: the pod reports Ready, so the Instance promotes and ReadySince is written
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 3
+    note: twenty seconds of steady serving, inside the crash window
+    events:
+      - clock.advance: 20s
+  - tick: 4
+    note: the runner dies and the kubelet starts it again, so the policy rebuilds the set and the row records the exit with the runner named
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 5
+    note: the drained pod is gone, so the rebuild creates the set at the bumped incarnation
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the scheduler cannot place the rebuilt pod, so the hold pass writes the Unschedulable token on the repair; the exit record stays beside it
+    events:
+      - pod.unschedulable[source]: {pod: {index: 0}}
+  - tick: 7
+    note: twenty seconds of waiting for room, inside the crash window of the recorded exit
+    events:
+      - clock.advance: 20s
+  - tick: 8
+    note: room comes back, the rebuilt pod is placed and reports Ready, so the repair completes with the exit record still on the row
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-1}
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 9
+    note: ten seconds of steady serving, inside the crash window of the rebuilt set
+    events:
+      - clock.advance: 10s
+  - tick: 10
+    note: the rebuilt runner dies and the kubelet starts it again; the set was built inside the window after the recorded exit, so its death is the revision's crash loop and the retry schedule counts one failed attempt, the row remembers the crash, and no rebuild opens
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 11
+    note: ten seconds later the pass reports the retry schedule in backoff, naming the Instance as the rebuild its attempt makes
+    events:
+      - clock.advance: 10s
+  - tick: 12
+    note: the backoff comes due, so the retry schedule admits the rebuild and the attempt opens, draining the crashed pod
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 13
+    note: the drained pod is gone, so the attempt's rebuild creates the set
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 14
+    note: the rebuilt pod reports Ready, so the attempt completes and the Instance is Ready on its revision again
+    events:
+      - pod.ready[source]: {pod: {index: 0}}

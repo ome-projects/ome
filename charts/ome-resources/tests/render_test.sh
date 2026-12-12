@@ -192,6 +192,25 @@ grace_controller="$("${helm_bin}" template ome-resources "${chart_dir}" \
 grep -Eq '^ +terminationGracePeriodSeconds: 45$' <<<"${grace_controller}" ||
   fail "managerTerminationGracePeriodSeconds was not applied to the controller pod"
 
+if [ "$("${yq_bin}" '.spec.template.spec | has("initContainers")' <<<"${controller}")" != "false" ]; then
+  fail "the controller pod rendered initContainers without extraInitContainers"
+fi
+init_controller="$("${helm_bin}" template ome-resources "${chart_dir}" \
+  --namespace ome \
+  --set-json 'ome.controller.extraInitContainers=[{"name":"stage-tools","image":"busybox","command":["cp","/src/tool","/shared/tool"],"volumeMounts":[{"name":"shared-tools","mountPath":"/shared"}]}]' \
+  --set-json 'ome.controller.extraVolumes=[{"name":"shared-tools","emptyDir":{}}]' \
+  --set-json 'ome.controller.extraVolumeMounts=[{"name":"shared-tools","mountPath":"/shared","readOnly":true}]' \
+  --show-only templates/ome-controller/deployment.yaml)"
+init_pod="$("${yq_bin}" '.spec.template.spec' <<<"${init_controller}")"
+[ "$("${yq_bin}" '.initContainers[0].name' <<<"${init_pod}")" = "stage-tools" ] ||
+  fail "extraInitContainers did not render on the controller pod"
+[ "$("${yq_bin}" '.initContainers[0].volumeMounts[0].mountPath' <<<"${init_pod}")" = "/shared" ] ||
+  fail "extraInitContainers lost its volumeMounts"
+[ "$("${yq_bin}" '.volumes[] | select(.name == "shared-tools") | has("emptyDir")' <<<"${init_pod}")" = "true" ] ||
+  fail "the shared emptyDir extraVolume did not render alongside extraInitContainers"
+[ "$("${yq_bin}" '.containers[0].volumeMounts[] | select(.name == "shared-tools") | .mountPath' <<<"${init_pod}")" = "/shared" ] ||
+  fail "the manager did not mount the volume its init container staged"
+
 # The manager's own PodDisruptionBudget is opt-in. Enabled, it selects exactly
 # the pods the controller Deployment selects and lets a drain take one at a time.
 if grep -Fq 'templates/ome-controller/poddisruptionbudget.yaml' <<<"${rendered}"; then

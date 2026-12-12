@@ -90,6 +90,8 @@ func applySurge(t *testing.T, store *rowStore, pods []*corev1.Pod, slices ...*di
 // nothing. Both views the rollout owns can say so on their own — the
 // lifecycle serving gate and the pod's endpoint in the per-revision
 // routed Service — and either one saying "out" is out.
+//
+// Cells: instance/Update/Surge/pod.servingOff[source]/before, instance/Update/Surge/endpoint.rotationOut[source]/before, instance/Update/SurgeDrain/pod.servingOff[source]/before
 func TestSourceRotation_ReportsASourceTakenOutFromUnderTheSurge(t *testing.T) {
 	t.Run("the serving gate going false is a report", func(t *testing.T) {
 		store, _ := newStore(surgingRow(""))

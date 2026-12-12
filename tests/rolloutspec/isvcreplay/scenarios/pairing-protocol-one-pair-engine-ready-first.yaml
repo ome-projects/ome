@@ -1,0 +1,71 @@
+scenario: pairing-protocol-one-pair-engine-ready-first
+cells:
+  - revision/Settled/replica.targetBumped[spec]/before
+intentional: >-
+  The operator changes the pairing protocol.
+  The runner images stay fixed. The replay allows 20 seconds for a new engine to serve
+  and 25 seconds for a new decoder to serve.
+initial:
+  service:
+    components:
+      engine:
+        replicas: 1
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+      decoder:
+        replicas: 1
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+    pairingProtocol: nixl-v1
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: The original pods serve.
+  - tick: 2
+    note: The operator sets the protocol.
+    events:
+      - clock.advance: 5s
+      - spec.pairingProtocol: {protocol: nixl-v2}
+  - tick: 3
+    note: The changed replicas publish their target revisions.
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 9
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 10
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 11
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    events:
+      - clock.advance: 5s

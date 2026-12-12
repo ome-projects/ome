@@ -80,6 +80,8 @@ func singleInstancePlan(idx, pods int32) workloadtypes.ComponentPlan {
 // path), fires WarnInstanceFailed once, and records a DeadlineExceeded
 // LastFailure. Single-pod Update / Create expiries take the deadline
 // disposition instead — see the disposition tests.
+//
+// Cells: instance/Update/Surge/timer.operationDeadline/before
 func TestExpireOperations_ExpiredDeadlineFailsInstance(t *testing.T) {
 	now := time.Now()
 	surgeIdx := int32(2)
@@ -397,6 +399,7 @@ func TestExpireOperations_NoOperationUntouched(t *testing.T) {
 	}
 }
 
+// Cells: instance/Update/Surge/spec.pauseTrue/before, instance/Update/Surge/spec.unpause/before
 func TestReconcileGatedDeadlines_PausedHoldParksAndRearms(t *testing.T) {
 	now := time.Now()
 	held := []workloadtypes.InstanceStatus{{
@@ -805,6 +808,8 @@ func TestGangSurgeSource_HeldWhileItsSurgeWaitsOnQuota(t *testing.T) {
 // A parked attempt holds no clock: its deadline stays parked whether or
 // not another authority holds the row, so the pass that re-arms released
 // deadlines leaves it alone.
+//
+// Cells: instance/Update/Parked/timer.operationDeadline/before
 func TestReconcileGatedDeadlines_ParkedAttemptKeepsItsDeadlineParked(t *testing.T) {
 	parked := []workloadtypes.InstanceStatus{{
 		Index: 0,
@@ -884,6 +889,8 @@ func (f *migrationClockFixture) record(t *testing.T, uuid string) workloadtypes.
 // record and a relocation record are not touched, a paused pass that finds
 // the clocks already cleared writes nothing, and a record that no pause
 // held keeps the deadline the accept pass gave it.
+//
+// Cells: instance/Migrate/CreateSurge/spec.pauseTrue/before, instance/Migrate/CreateSurge/spec.unpause/before, instance/Migrate/SurgeTarget/spec.pauseTrue/before, instance/Migrate/SurgeTarget/spec.unpause/before
 func TestReconcilePausedMigrationDeadlines_PauseClearsTheRecordsClockAndTheUnpauseStartsItAgain(t *testing.T) {
 	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	const window = 30 * time.Minute

@@ -1,0 +1,141 @@
+scenario: four-instances-recreate-push-the-manager-restarted-three-times-the-first-before-a-replacement-serves
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/ctrl.crash/before
+intentional: >-
+  four single-pod Instances serve version 1; version 2 is pushed and rolls by
+  recreate one Instance at a time (maxSurge 0, maxUnavailable 1); the manager
+  pod is deleted three times, each time once the new manager is up: it waits
+  60 seconds for the leader Lease, reads every record back and resumes, the
+  first before the first replacement serves; at the end four Instances are
+  Ready and serving version 2 with no operation open and nothing held; nothing
+  is created or deleted twice, the operation resumes from the rows the stopped
+  manager wrote, and no repair opens
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "four single-pod Instances serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; the roll takes down Instance 0; the engine takes Instance 0 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the manager pod is deleted (restart 1 of 3); the new manager waits 60 seconds for the leader Lease, then reads every record back; the pod of Instance 0 leaves rotation; the engine deletes the pod of Instance 0"
+    events:
+      - clock.advance: 5s
+      - ctrl.crash: {leaseWait: 60s}
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "the old pod of Instance 0 is gone; the manager pod is deleted (restart 2 of 3); the new manager waits 60 seconds for the leader Lease, then reads every record back; the engine creates a pod again for Instance 0"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 5
+    note: "the new pod of Instance 0 is placed, reports Ready and enters rotation; the manager pod is deleted (restart 3 of 3); the new manager waits 60 seconds for the leader Lease, then reads every record back; Instance 0 is marked Ready"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 6
+    note: "the engine takes Instance 1 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the pod of Instance 1 leaves rotation; the engine deletes the pod of Instance 1"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 8
+    note: "the old pod of Instance 1 is gone; the engine creates a pod again for Instance 1"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 9
+    note: "the new pod of Instance 1 is placed, reports Ready and enters rotation; Instance 1 is marked Ready"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 10
+    note: "the engine takes Instance 2 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the pod of Instance 2 leaves rotation; the engine deletes the pod of Instance 2"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 12
+    note: "the old pod of Instance 2 is gone; the engine creates a pod again for Instance 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 13
+    note: "the new pod of Instance 2 is placed, reports Ready and enters rotation; Instance 2 is marked Ready"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 14
+    note: "the engine takes Instance 3 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "the pod of Instance 3 leaves rotation; the engine deletes the pod of Instance 3"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 16
+    note: "the old pod of Instance 3 is gone; the engine creates a pod again for Instance 3"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 17
+    note: "the new pod of Instance 3 is placed, reports Ready and enters rotation; Instance 3 is marked Ready"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-3}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 18
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: "a quiet pass; four Instances are Ready and serving version 2 with no operation open and nothing held; nothing is created or deleted twice, the operation resumes from the rows the stopped manager wrote, and no repair opens"
+    events:
+      - clock.advance: 5s

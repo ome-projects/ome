@@ -1,0 +1,37 @@
+tick=1 note the gang's PodGroup is announced before its first member, and the Create pass materializes all three
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-3df7ede3 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 3 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=3df7ede3 incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=3df7ede3 incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-1 revision=3df7ede3 incarnation=1 ordinal=1
+tick=1 pass result=after:5s
+tick=2 note the group's controller reference is rewritten to another owner; the gang verdict ends the attempt, Failed with its Create operation kept
+tick=2 apply gang.podGroup[OwnershipConflict] podGroup=svc-a-engine-0 state=OwnershipConflict now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold cleared
+tick=2 row=0 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-3df7ede3 started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=2 warn instanceFailed index=0 pod=nil reason=PodGroupOwnershipConflict: PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner
+tick=2 pass result=after:5s
+tick=3 note the leader exits, one worker is refused by its node and the other is evicted; no roll opens at the pinned revision and nothing recycles a kept Create, so the row stays Failed and the occupants stay where they are
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-0 now=t+0s
+tick=3 apply pod.scheduled[source] pod=svc-a-engine-0-worker-1 node=node-0 now=t+0s
+tick=3 apply pod.phaseTerminal[Failed] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=3 apply pod.admissionRejected[OutOfResource] pod=svc-a-engine-0-worker-0 reason=OutOfcpu now=t+0s
+tick=3 apply pod.evicted pod=svc-a-engine-0-worker-1 reason=Evicted now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 hold cleared
+tick=3 pass result=none
+tick=4 note a further pass writes nothing; no replacement gang is built beside the dead one
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 hold cleared
+tick=4 pass result=none
+tick=5 note the dead occupants are collected; the row still rests with its Create kept
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-worker-1 now=t+0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 hold cleared
+tick=5 pass result=none

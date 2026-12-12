@@ -1,0 +1,48 @@
+tick=1 note two gangs of a leader and one worker serve version 1 on the surge strategy with nothing rolling; two minutes pass and no pass has anything to do
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator pauses the Component; a plain pause holds back new fleet changes and leaves the restart policy its repairs
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.pauseTrue paused=true freeze=false generation=1 now=t+2m5s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 pass result=none
+tick=3 note the leader of gang 0 is deleted by hand; the restart policy rebuilds the whole gang: a Restart opens and, with no pod of the gang left in rotation, the remaining workers are deleted at once; the plain pause holds no repair
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+2m10s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 1 below desired 2 started=t+2m10s lastProgressAt=t+2m10s deadline=t+32m10s} precondition=ok
+tick=3 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod count 1 below desired 2 (incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=3 pod delete name=svc-a-engine-0-worker-0 grace=default uidPrecondition=set
+tick=3 pass result=after:5s
+tick=3 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 1 below desired 2 started=t+2m10s lastProgressAt=t+2m10s deadline=nil} precondition=ok
+tick=4 note the old pods are gone, so the whole gang is created again on version 1
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+2m15s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-leader-0 revision=72a34684 incarnation=2 ordinal=0
+tick=4 pod create name=svc-a-engine-0-worker-0 revision=72a34684 incarnation=2 ordinal=0
+tick=4 pass result=after:5s
+tick=5 note every member reports Ready and the leader enters rotation; the Restart completes
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+2m20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+2m20s
+tick=5 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+2m20s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=5 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=5 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-72a34684 readySince=t+2m20s op=nil precondition=ok
+tick=5 event Normal RestartCompleted OMENative component=engine instance=0 restart complete (incarnation=2)
+tick=5 pass result=none
+tick=6 note a quiet pass: the pause still stands and every gang serves version 1, no operation is open and no further pod is created or deleted
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 pass result=none

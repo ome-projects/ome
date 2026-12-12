@@ -1,0 +1,94 @@
+# A move whose surge pod is bound and not yet ready, beside a second Ready
+# Instance. The source's gate switches off and its endpoint is written again,
+# the controller restarts and then reads stale for a pass, a second move is
+# requested over the in-flight cap and held with nothing naming the wait,
+# three apiserver refusals are set up for writes no pass issues, and the
+# surge pod's node stops reporting, which holds the pair's deadlines; the pair
+# keeps waiting on the surge and no record moves.
+scenario: migrate-surge-pending-observations-and-refusals
+intentional: >-
+  the held name records the attempt's placement wait (placementWaitSince)
+  in the hold's own write, so the unschedulable grace of a member rebuilt
+  after the node loss runs from the start of the attempt's wait.
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+cells:
+  - instance/Migrate/CreateSurge/pod.servingOff[source]/before
+  - instance/Migrate/SurgeTarget/pod.servingOff[source]/before
+  - instance/Migrate/CreateSurge/endpoint.rotationIn[source]/before
+  - instance/Migrate/SurgeTarget/endpoint.rotationIn[source]/before
+  - instance/Migrate/SurgeTarget/ctrl.crash/before
+  - instance/Migrate/SurgeTarget/ctrl.staleRead/before
+  - instance/Migrate/SurgeTarget/spec.migrateRequest/before
+  - instance/Migrate/SurgeTarget/api.quotaDenied/before
+  - instance/Migrate/SurgeTarget/api.throttled[TooManyRequests]/before
+  - instance/Migrate/SurgeTarget/api.alreadyExists/before
+  - instance/Migrate/SurgeTarget/pod.phaseTerminal[Unknown]/before
+initial:
+  spec:
+    replicas: 2
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: both indexes are planned and no row exists, so the Create pass opens both attempts
+  - tick: 2
+    note: both pods are bound, become Ready and enter rotation, so each row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 3
+    note: the operator asks Instance 0 off node-0, and the migrate pass admits the request and establishes the pair on the first free index
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the surge binds to a node off node-0, which is observed and writes nothing on either row
+    events:
+      - pod.scheduled[target]: {pod: {index: 2}, message: node-2}
+  - tick: 5
+    note: the source's serving gate flips off while it still holds its endpoint; the drive reads the surge, not the source, and nothing is written
+    events:
+      - pod.servingOff[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the source's endpoint is written again, which no step of the migration reads
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the controller restarts and re-derives the pair from the rows and the record alone
+    events:
+      - ctrl.crash: {}
+  - tick: 8
+    note: the cached client lags a pass behind the apiserver; the pair is re-read as it was and nothing is written
+    events:
+      - ctrl.staleRead: {}
+  - tick: 9
+    note: the operator asks Instance 1 off node-1 while one move is in flight and the cap is one, so the request is recorded Accepted and held behind it with nothing naming the wait
+    events:
+      - spec.migrateRequest: {instance: 1, fromNode: node-1, reason: NodeDrain}
+  - tick: 10
+    note: a quota refusal is set up for the next pod create; the surge already stands, so no create is issued and it is not consumed
+    events:
+      - api.quotaDenied: {}
+  - tick: 11
+    note: a shed write is set up for the next pod create and is not consumed either
+    events:
+      - api.throttled[TooManyRequests]: {retryAfter: 30s}
+  - tick: 12
+    note: an already-exists answer is set up for the next pod create and is not consumed either
+    events:
+      - api.alreadyExists: {}
+  - tick: 13
+    note: the node under the surge pod stops reporting and its phase reads Unknown; the pair keeps waiting on the surge
+    events:
+      - pod.phaseTerminal[Unknown]: {pod: {index: 2}}

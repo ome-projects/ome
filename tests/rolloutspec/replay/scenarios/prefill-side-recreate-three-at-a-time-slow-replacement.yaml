@@ -1,0 +1,159 @@
+# The prefill side of a prefill/decode service, rolled on its own: six
+# pods on version 1 under RecreatePod with maxUnavailable 3, and every
+# replacement Ready eight ticks (40 s) after it is created. The trace is
+# the engine's own order of deletes and creates, which the whole-service
+# timeline in tests/rolloutspec/isvcreplay lines up against the fast
+# decode side.
+scenario: prefill-side-recreate-three-at-a-time-slow-replacement
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 6
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "3"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all six prefill pods serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the budget of three takes prefill pods 0, 1 and 2 out of rotation and holds the other three
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: old prefill pods 0, 1 and 2 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 4
+    note: the three old pods are gone and new prefill pods 0, 1 and 2 are created on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 5
+    note: the replacements are still starting; three old prefill pods serve version 1
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: forty seconds after their create, new prefill pods 0, 1 and 2 are Ready and in rotation; three Instances are Ready on version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 13
+    note: the budget is free again, so the engine takes old prefill pods 3, 4 and 5 out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: old prefill pods 3, 4 and 5 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 15
+    note: the three old pods are gone and new prefill pods 3, 4 and 5 are created on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+      - pod.deleted[source]: {pod: {index: 4}}
+      - pod.deleted[source]: {pod: {index: 5}}
+  - tick: 16
+    note: the second batch is still starting; three new prefill pods serve version 2
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: forty seconds after their create, new prefill pods 3, 4 and 5 are Ready and in rotation; all six Instances are Ready on version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 24
+    note: a quiet pass; the prefill side is settled on version 2
+    events:
+      - clock.advance: 5s

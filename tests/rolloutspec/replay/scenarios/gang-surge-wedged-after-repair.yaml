@@ -1,0 +1,88 @@
+# A gang a repair has rebuilt once rolls to a revision whose replacement
+# gang cannot start. The source row is one incarnation above the
+# replacement's pods, and the broken replacement fails the source all
+# the same: the surge is abandoned at the stuck-pod grace, the retired
+# revision's block is recorded and the source is reset Ready on its running
+# revision, exactly as for a source never repaired.
+scenario: gang-surge-wedged-after-repair
+arrows:
+  - T-ready-restart
+  - T-restart-ready
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-surge-stuck
+  - T-gangtarget-stuck-failed
+  - T-failedgangtarget-cleanup-failed
+  - T-failedgangcleanup-done
+cells:
+  - instance/Update/Surge/pod.waiting[CreateContainerConfigError]/before
+  - instance/Update/GangSurgeTarget/pod.waiting[CreateContainerConfigError]/before
+intentional: >-
+  a broken replacement fails its source whatever the source's incarnation:
+  the stamp names the incarnation of the source's own row, and the
+  replacement gang's pods, at the surge record's incarnation one, never stand for
+  the source's, so a source a repair rebuilt once is failed on the pass that
+  reads the broken pod and the surge is abandoned at the stuck-pod grace
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, ready: true, serving: true}
+timeline:
+  - tick: 1
+    note: the Ready gang is steady on its two serving members
+  - tick: 2
+    note: the worker is deleted out from under the Instance, so the repair opens a Restart at incarnation two and takes the leader out of serving
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 3
+    note: the leader leaves rotation, so the drain deletes it
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: the old leader is gone, so the gang is rebuilt at incarnation two
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: both rebuilt members report Ready and the leader enters rotation, so the repair promotes the row on its revision at incarnation two
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: the template changes, and with no free ordinal inside the gang the repaired source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 7
+    note: the replacement's PodGroup is announced before its first member, and both members are created at the marker's incarnation one
+  - tick: 8
+    note: the replacement gang is still booting two minutes on, which is longer than the grace but proves nothing on its own
+    events:
+      - clock.advance: 2m
+  - tick: 9
+    note: the replacement leader wedges on a ConfigMap key it cannot find, on a pod already older than the grace, so the escalation fails the repaired source on this pass with the surge kept
+    events:
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 1, runner: leader}, message: "couldn't find key value in ConfigMap"}
+  - tick: 10
+    note: the source abandons the surge, claiming the marker as a cleanup and deleting the replacement members
+  - tick: 11
+    note: the retired members are gone, so the marker is removed, the source is reset Ready at incarnation two and the retired revision's block is recorded
+    events:
+      - pod.deleted[target]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}

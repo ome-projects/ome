@@ -1,0 +1,75 @@
+scenario: two-failed-replacements-on-one-attempt
+cells: ["revision/Settled/replica.targetBumped[spec]/before"]
+initial:
+  replicas:
+    engine: {nodeName: node-a, terminationGracePeriodSeconds: 5}
+  config:
+    podFailureGrace: 60s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  service:
+    components:
+      engine:
+        replicas: 8
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: "25%", maxUnavailable: 0}}
+timeline:
+  - tick: 1
+  - tick: 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:missing}
+  - tick: 3
+    events:
+      - member.surgePodCreated: {component: engine, index: 0, containerWaiting: ImagePullBackOff}
+  - tick: 4
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1, containerWaiting: ImagePullBackOff}
+  - tick: 5
+    events:
+      - clock.advance: 55s
+      - member.surgeFailed: {component: engine, index: 0, reason: ImagePullBackOff}
+  - tick: 6
+    events:
+      - clock.advance: 5s
+      - member.surgeFailed: {component: engine, index: 1, reason: ImagePullBackOff, recordedAttempt: 1}
+  - tick: 7
+    events:
+      - clock.advance: 55s
+      - member.surgeRetryStarted: {component: engine}
+  - tick: 8
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 0, gone: true}
+      - member.capacityLost: {component: engine, index: 1, gone: true}
+  - tick: 9
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, containerWaiting: ImagePullBackOff}
+      - member.surgePodCreated: {component: engine, index: 1, containerWaiting: ImagePullBackOff}
+  - tick: 10
+    events:
+      - clock.advance: 60s
+      - member.surgeFailed: {component: engine, index: 0, reason: ImagePullBackOff}
+      - member.surgeFailed: {component: engine, index: 1, reason: ImagePullBackOff, recordedAttempt: 2}
+  - tick: 11
+    events:
+      - clock.advance: 2m
+      - member.surgeRetryStarted: {component: engine}
+  - tick: 12
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 0, gone: true}
+      - member.capacityLost: {component: engine, index: 1, gone: true}
+  - tick: 13
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, containerWaiting: ImagePullBackOff}
+      - member.surgePodCreated: {component: engine, index: 1, containerWaiting: ImagePullBackOff}
+  - tick: 14
+    events:
+      - clock.advance: 60s
+      - member.surgeFailed: {component: engine, index: 0, reason: ImagePullBackOff}
+      - member.surgeFailed: {component: engine, index: 1, reason: ImagePullBackOff, recordedAttempt: 3}
+  - tick: 15
+    events:
+      - spec.replicas[down]: {component: engine, to: 4}

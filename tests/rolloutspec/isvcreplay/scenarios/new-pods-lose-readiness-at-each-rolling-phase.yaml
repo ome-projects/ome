@@ -1,0 +1,77 @@
+scenario: new-pods-lose-readiness-at-each-rolling-phase
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Shifting/member.capacityLost[newRevision]/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/ScalingDown/member.capacityLost[newRevision]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/Idle/member.surgePodCreated/before
+intentional: >-
+  the phase keys on the Instances counted on the target and the readiness
+  of their pods: a new pod that leaves readiness while the group reads
+  Shifting or ScalingDown returns the group to Waiting until it is Ready
+  again, and a push read together with its first new pod enters at Waiting
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the group is first observed Idle
+  - tick: 2
+    note: the template edit lands; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: Instance 1 stands Ready on the new revision while Instance 0 serves the old one; the group reads Shifting
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 4
+    note: the new pod leaves readiness while the group shifts; the group reads Waiting
+    events:
+      - member.capacityLost[newRevision]: {component: engine}
+  - tick: 5
+    note: the new pod is Ready again; the group reads Shifting
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 6
+    note: Instance 0 stands Ready on the new revision and no old pod remains; the group reads ScalingDown
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 7
+    note: the new pods leave readiness as the replica's promotion lands; with the pair agreed the group reads Idle and the run closes Completed
+    events:
+      - member.capacityLost[newRevision]: {component: engine}
+  - tick: 8
+    note: the new pods are Ready again; the group stays Idle
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 9
+    note: the converged reading changes nothing
+    events:
+      - member.converged: {component: engine}
+  - tick: 10
+    note: a third revision is pushed and both Instances are rebuilt on it in the same pass with their pods not Ready; the group enters at Waiting
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - member.surgePodCreated: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 11
+    note: the new pods are Ready with no old pod left; the group reads ScalingDown
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 12
+    note: the replica promotes its current revision; the group reads Idle
+    events:
+      - member.converged: {component: engine}

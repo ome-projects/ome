@@ -1,0 +1,333 @@
+scenario: node-fault-twenty-four-instances-in-place-ten-percent-restart-none-newest-new-pod-refused-node-affinity-while-the-roll-is-held
+cells:
+  - instance/Failed/pod.phaseTerminal[Failed]/before
+  - instance/Failed/timer.retryAt/before
+  - instance/Ready/spec.revision/before
+  - instance/Update/Drain/pod.runningNotReady[source]/before
+  - instance/Update/InPlace/pod.runningNotReady[source]/before
+intentional: >-
+  24 single-pod Instances patched in place where it can be, at maxUnavailable
+  10%; restart policy None, so a lost or broken pod is replaced alone and the
+  Instance's other pods stay; the node under the newest pod of the pushed
+  version refuses it (the kubelet reports the pod Failed for its node
+  affinity) once the roll is held on a first batch whose readiness probe never
+  passes; the loss is answered under the hold, the retry tries the held attempts
+  once more, and the fix push to version 3 then lands on every Instance: every
+  Instance ends on version 3 serving with no row held; the set never runs more
+  Instances than its ceiling and the lane's serving minimum nets out the
+  Instances the loss took
+initial:
+  spec:
+    replicas: 24
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "10%"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 16, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 17, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 18, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 19, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 20, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 21, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 22, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 23, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 4, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 5, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 6, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 8, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 9, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 10, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 11, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 12, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 13, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 14, ready: true, serving: true, routed: true, node: node-7}
+    - {index: 15, ready: true, serving: true, routed: true, node: node-7}
+    - {index: 16, ready: true, serving: true, routed: true, node: node-8}
+    - {index: 17, ready: true, serving: true, routed: true, node: node-8}
+    - {index: 18, ready: true, serving: true, routed: true, node: node-9}
+    - {index: 19, ready: true, serving: true, routed: true, node: node-9}
+    - {index: 20, ready: true, serving: true, routed: true, node: node-10}
+    - {index: 21, ready: true, serving: true, routed: true, node: node-10}
+    - {index: 22, ready: true, serving: true, routed: true, node: node-11}
+    - {index: 23, ready: true, serving: true, routed: true, node: node-11}
+timeline:
+  - tick: 1
+    note: 24 Instances serve version 1; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: version 2 is pushed; the engine takes Instances 0, 1 and 2 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the pods of Instances 0, 1 and 2 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 4
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "the version 2 pods of Instances 0, 1 and 2 start and the readiness probe never passes: the pods stay Running and not Ready past the 60s grace a pod gets to come up, so the attempt fails and the row reads Failed with the readiness wait as its reason; the engine marks Instances 0, 1 and 2 Failed"
+    events:
+      - clock.advance: 5s
+      - pod.runningNotReady[source]: {pod: {index: 0}, slack: 1s}
+      - pod.runningNotReady[source]: {pod: {index: 1}, slack: 1s}
+      - pod.runningNotReady[source]: {pod: {index: 2}, slack: 1s}
+  - tick: 6
+    note: "the node under the version 2 pod of Instance 2 refuses it for its node affinity: the kubelet reports the pod Failed, which the engine reads as a terminal pod, and the object stays, holding the Instance's pod name; the roll holds (RetryBlock: update to svc-a-engine-c500c9bc in backoff after 1 failed attempt(s): ContainersNotReady)"
+    events:
+      - clock.advance: 5s
+      - pod.phaseTerminal[Failed]: {pod: {index: 2}}
+  - tick: 7
+    note: "the first retry delay the configuration names (1m) elapses: the held attempts try version 2 again"
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 8
+    note: the pod of Instance 2 the engine deleted is gone; the engine creates a pod for Instance 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 9
+    note: "the fix push lands: version 3 drops the readiness probe that never passed, so the held attempts retarget and every Instance is to end on version 3; the version 2 pod of Instance 2 starts and the readiness probe never passes: the pod stays Running and not Ready past the 60s grace a pod gets to come up, so the attempt fails and the row reads Failed with the readiness wait as its reason"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-r2}
+      - pod.runningNotReady[source]: {pod: {index: 2}, slack: 1s}
+  - tick: 10
+    note: the pod of Instance 2 the engine deleted is gone; the engine creates a pod for Instance 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 11
+    note: the new pods of Instances 0, 1 and 2 are bound, report Ready and enter rotation; the engine marks Instances 0, 1 and 2 Ready
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-r2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 12
+    note: the engine takes Instances 3, 4 and 5 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: the pods of Instances 3, 4 and 5 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 14
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: the pods of Instances 3, 4 and 5 are rolled onto the patched image by the kubelet, pass readiness and re-enter rotation; the engine marks Instances 3, 4 and 5 Ready
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 16
+    note: the engine takes Instances 6, 7 and 8 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: the pods of Instances 6, 7 and 8 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+      - endpoint.rotationOut[source]: {pod: {index: 8}}
+  - tick: 18
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: the pods of Instances 6, 7 and 8 are rolled onto the patched image by the kubelet, pass readiness and re-enter rotation; the engine marks Instances 6, 7 and 8 Ready
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+      - pod.ready[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+      - pod.ready[source]: {pod: {index: 8}}
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+  - tick: 20
+    note: the engine takes Instances 9, 10 and 11 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: the pods of Instances 9, 10 and 11 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 9}}
+      - endpoint.rotationOut[source]: {pod: {index: 10}}
+      - endpoint.rotationOut[source]: {pod: {index: 11}}
+  - tick: 22
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: the pods of Instances 9, 10 and 11 are rolled onto the patched image by the kubelet, pass readiness and re-enter rotation; the engine marks Instances 9, 10 and 11 Ready
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 9}}
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+      - pod.ready[source]: {pod: {index: 10}}
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+      - pod.ready[source]: {pod: {index: 11}}
+      - endpoint.rotationIn[source]: {pod: {index: 11}}
+  - tick: 24
+    note: the engine takes Instances 12, 13 and 14 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: the pods of Instances 12, 13 and 14 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 12}}
+      - endpoint.rotationOut[source]: {pod: {index: 13}}
+      - endpoint.rotationOut[source]: {pod: {index: 14}}
+  - tick: 26
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: the pods of Instances 12, 13 and 14 are rolled onto the patched image by the kubelet, pass readiness and re-enter rotation; the engine marks Instances 12, 13 and 14 Ready
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 12}}
+      - endpoint.rotationIn[source]: {pod: {index: 12}}
+      - pod.ready[source]: {pod: {index: 13}}
+      - endpoint.rotationIn[source]: {pod: {index: 13}}
+      - pod.ready[source]: {pod: {index: 14}}
+      - endpoint.rotationIn[source]: {pod: {index: 14}}
+  - tick: 28
+    note: the engine takes Instances 15, 16 and 17 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 29
+    note: the pods of Instances 15, 16 and 17 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 15}}
+      - endpoint.rotationOut[source]: {pod: {index: 16}}
+      - endpoint.rotationOut[source]: {pod: {index: 17}}
+  - tick: 30
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 31
+    note: the pods of Instances 15, 16 and 17 are rolled onto the patched image by the kubelet, pass readiness and re-enter rotation; the engine marks Instances 15, 16 and 17 Ready
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 15}}
+      - endpoint.rotationIn[source]: {pod: {index: 15}}
+      - pod.ready[source]: {pod: {index: 16}}
+      - endpoint.rotationIn[source]: {pod: {index: 16}}
+      - pod.ready[source]: {pod: {index: 17}}
+      - endpoint.rotationIn[source]: {pod: {index: 17}}
+  - tick: 32
+    note: the engine takes Instances 18, 19 and 20 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 33
+    note: the pods of Instances 18, 19 and 20 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 18}}
+      - endpoint.rotationOut[source]: {pod: {index: 19}}
+      - endpoint.rotationOut[source]: {pod: {index: 20}}
+  - tick: 34
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 35
+    note: the pods of Instances 18, 19 and 20 are rolled onto the patched image by the kubelet, pass readiness and re-enter rotation; the engine marks Instances 18, 19 and 20 Ready
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 18}}
+      - endpoint.rotationIn[source]: {pod: {index: 18}}
+      - pod.ready[source]: {pod: {index: 19}}
+      - endpoint.rotationIn[source]: {pod: {index: 19}}
+      - pod.ready[source]: {pod: {index: 20}}
+      - endpoint.rotationIn[source]: {pod: {index: 20}}
+  - tick: 36
+    note: the engine takes Instances 21, 22 and 23 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 37
+    note: the pods of Instances 21, 22 and 23 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 21}}
+      - endpoint.rotationOut[source]: {pod: {index: 22}}
+      - endpoint.rotationOut[source]: {pod: {index: 23}}
+  - tick: 38
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 39
+    note: the pods of Instances 21, 22 and 23 are rolled onto the patched image by the kubelet, pass readiness and re-enter rotation; the engine marks Instances 21, 22 and 23 Ready
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 21}}
+      - endpoint.rotationIn[source]: {pod: {index: 21}}
+      - pod.ready[source]: {pod: {index: 22}}
+      - endpoint.rotationIn[source]: {pod: {index: 22}}
+      - pod.ready[source]: {pod: {index: 23}}
+      - endpoint.rotationIn[source]: {pod: {index: 23}}
+  - tick: 40
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 41
+    note: a quiet pass; every Instance serves version 3, the Instance the loss took whole again, and nothing is held
+    events:
+      - clock.advance: 5s

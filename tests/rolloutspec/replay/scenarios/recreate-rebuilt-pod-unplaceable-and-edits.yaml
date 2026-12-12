@@ -1,0 +1,63 @@
+# A recreate whose old pod is gone and whose rebuilt pod cannot be placed. The
+# attempt waits on the scheduler with its deadline held, the requeue cadences
+# are re-tuned and a shed write is set up for a create no pass issues; the
+# attempt completes once the pod is bound and reports Ready.
+scenario: recreate-rebuilt-pod-unplaceable-and-edits
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Update/Drain/pod.unschedulable[source]/before
+  - instance/Update/Drain/config.changed[requeue]/before
+  - instance/Update/Drain/api.throttled[TooManyRequests]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the pod is bound to node-0, becomes Ready and enters rotation
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the pod template changes, so the rollout opens a recreate and takes the pod out of the serving gate
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the pod leaves rotation, so the drain deletes it
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the old pod is gone, so the attempt creates the rebuilt pod at the target
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the scheduler cannot place the rebuilt pod, so the attempt waits on the scheduler with its deadline held
+    events:
+      - pod.unschedulable[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the requeue cadences are re-tuned; the next pass is asked for on the new cadence and nothing is written
+    events:
+      - config.changed[requeue]: {config: {requeueOperation: 7s, requeueGate: 4s}}
+  - tick: 8
+    note: a shed write is set up for the next pod create; the rebuilt pod already stands, so no create is issued and it is not consumed
+    events:
+      - api.throttled[TooManyRequests]: {retryAfter: 30s}
+  - tick: 9
+    note: the pod is bound, so the scheduler wait ends and the clock runs again
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-1}
+  - tick: 10
+    note: the rebuilt pod reports Ready and enters rotation, so the attempt promotes
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

@@ -1,0 +1,106 @@
+scenario: paused-canary-holds-its-final-step-while-a-canary-pod-is-rebuilt
+cells:
+  - canary/Draining/verb.pause/before
+  - canary/Draining/capacity.dropped[primary]/before
+  - canary/Draining/verb.unpause/before
+  - canary/Staging/capacity.reached[secondary]/before
+intentional: >-
+  a prefill/decode unit behind a router walks a two-step timed canary of
+  both the engine and the decoder; the operator pauses the rollout on the
+  pass after 100 percent of the traffic shifted, while the final step has
+  no timed wait and no drain window, and a canary engine pod is deleted
+  and rebuilt under the pause; the record keeps the final step through every
+  paused pass, and the done step that releases the last stable Instance is set only
+  on the first pass after the pause is removed
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service behind a router; the unit has no record and reads Stable
+  - tick: 2
+    note: the second version is pushed on the engine and the decoder; the router keeps its revision
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens over the three members and the bind starts the unit at step 0, which holds four Instances of each pushed member on the stable revision
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: four engines and four decoders stand Ready on the second version; the split serves at 50 percent and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the step's wait has elapsed, so the record advances to the final step, which stages every Instance but the held one on each side
+    events:
+      - clock.advance: 30s
+      - ctrl.resync
+  - tick: 6
+    note: a current pass projects the final step's partition onto both replicas, holding the last stable Instance of each
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 7
+    note: seven engines and seven decoders stand Ready on the second version; 100 percent of the traffic shifts onto them and the unit reads Promoting with the last stable Instance of each member still held
+    events:
+      - clock.advance: 10s
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 8
+    note: The operator pauses before OME can mark the rollout complete. OME reports the pause and keeps the final canary step.
+    events:
+      - clock.advance: 2s
+      - spec.pause
+  - tick: 9
+    note: a canary engine pod is deleted under the pause; the paused pass writes nothing and the record keeps the final step
+    events:
+      - clock.advance: 5s
+      - capacity.dropped: {component: engine, index: 7}
+  - tick: 10
+    note: a later paused pass finds the same record at the final step
+    events:
+      - clock.advance: 20s
+      - ctrl.resync
+  - tick: 11
+    note: the rebuilt engine pod is Ready again; the pause still holds the record at the final step
+    events:
+      - clock.advance: 10s
+      - capacity.reached: {component: engine}
+  - tick: 12
+    note: the operator removes the pause; the projector removes the pause from every replica, so the dispatch waits a pass for their status to follow and the record still reads the final step
+    events:
+      - clock.advance: 10s
+      - spec.unpause
+  - tick: 13
+    note: the first current pass after the pause sets the done step, which releases the held stable Instance of each member
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 14
+    note: a current pass projects partition 0 onto both replicas while the released Instances roll
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 15
+    note: every Instance of both members serves the second version; the cutover is complete and the unit reads Stable
+    events:
+      - clock.advance: 20s
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 16
+    note: the run closes Completed on the pass that reads the completion
+    events:
+      - clock.advance: 10s
+      - ctrl.resync

@@ -1,0 +1,114 @@
+scenario: group-removed-from-each-rolling-phase
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/ctrl.resync/before
+  - coordination/Surging/spec.groupEdited[groupRemoved]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Waiting/spec.groupEdited[groupRemoved]/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/Shifting/spec.groupEdited[groupRemoved]/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/ScalingDown/spec.groupEdited[groupRemoved]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/Idle/ctrl.resync/before
+  - run/Closed/spec.planEdit[groupShape]/before
+  - coordination/ScalingDown/spec.groupEdited[groupRemoved]/boundary@T-sd-removed
+intentional: >-
+  while a run is open on a plan, a plan edit that removes the group prunes the
+  group's entry at once: the recorded members roll on their own budgets while
+  the run keeps its revisions and reports the edit as drift; once the operator
+  asks the run to read the edited plan, an empty plan closes the run; declared
+  again, the group starts Unobserved and is written at the phase its members
+  compute on that first pass, Surging, Waiting, Shifting or ScalingDown for
+  the roll still in flight
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the group is first observed Idle
+  - tick: 2
+    note: the template edit lands; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens; nothing changes for the group
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the group is edited away while Surging; its entry is pruned at once while the run keeps its revisions and reports the edit as drift
+    events:
+      - spec.planEdit: {groups: []}
+  - tick: 5
+    note: the operator asks the run to read the edited plan; an empty plan closes the run
+    events:
+      - verb.repin
+  - tick: 6
+    note: the group is declared again; it starts Unobserved and is written Surging
+    events:
+      - spec.planEdit: {groups: [{components: [engine], blueGreen: {}}]}
+  - tick: 7
+    note: Instance 1 is rebuilt on the new revision with its pod not Ready; the group reads Waiting
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 8
+    note: the group is edited away while Waiting; its entry is pruned at once while the run keeps its revisions
+    events:
+      - spec.planEdit: {groups: []}
+  - tick: 9
+    note: the operator asks the run to read the edited plan; the run closes
+    events:
+      - verb.repin
+  - tick: 10
+    note: the group is declared again; it starts Unobserved and is written Waiting
+    events:
+      - spec.planEdit: {groups: [{components: [engine], blueGreen: {}}]}
+  - tick: 11
+    note: the new pod is Ready while Instance 0 still serves the old revision; the group reads Shifting
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 12
+    note: the group is edited away while Shifting; its entry is pruned at once while the run keeps its revisions
+    events:
+      - spec.planEdit: {groups: []}
+  - tick: 13
+    note: the operator asks the run to read the edited plan; the run closes
+    events:
+      - verb.repin
+  - tick: 14
+    note: the group is declared again; it starts Unobserved and is written Shifting
+    events:
+      - spec.planEdit: {groups: [{components: [engine], blueGreen: {}}]}
+  - tick: 15
+    note: Instance 0 stands Ready on the new revision and no old pod remains; the group reads ScalingDown
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 16
+    note: the replica promotes its current revision in the pass the group is edited away; its entry is pruned at once while the run keeps its revisions
+    events:
+      - spec.planEdit: {groups: []}
+  - tick: 17
+    note: the operator asks the run to read the edited plan; the run closes
+    events:
+      - verb.repin
+  - tick: 18
+    note: the group is declared again; it starts Unobserved and, with the pair agreed, is written Idle
+    events:
+      - spec.planEdit: {groups: [{components: [engine], blueGreen: {}}]}
+  - tick: 19
+    note: the converged reading changes nothing; the group reads Idle
+    events:
+      - member.converged: {component: engine}
+  - tick: 20
+    note: a resync after the roll changes nothing
+    events:
+      - ctrl.resync

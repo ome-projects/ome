@@ -1,0 +1,183 @@
+# The eviction uses the one allowed outage while the replacement starts.
+scenario: four-instances-switch-to-recreate-pod-evicted-in-the-same-pass
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/spec.strategy/before
+  - instance/Ready/spec.strategy/before
+  - instance/Update/Surge/pod.terminating[source]/before
+intentional: >-
+  four single-pod Instances serve version 1 under SurgeThenDrain with maxSurge
+  1 and maxUnavailable 1 and the default restart policy, which creates a pod
+  again when it is gone. Version 2 is pushed and the engine creates the
+  replacement of Instance 0. As the replacement appears the operator switches
+  the strategy to RecreatePod with maxUnavailable 1. In the same pass the pod
+  of Instance 0, which serves version 1, is evicted through the Eviction API.
+  The disruption budget admits it: all four pods are healthy and the budget
+  keeps three. The surge of Instance 0 stays open and its replacement takes
+  its place when Ready. The engine starts no other recreation in that pass:
+  Instance 0 has no pod in rotation while it surges, so it is the one Instance
+  maxUnavailable allows out, and Instance 1 is recreated once the replacement
+  serves. Three of the four serve from the eviction on. The roll recreates
+  Instances 1 to 3 one at a time, the live pods never exceed five, and every
+  Instance ends Ready on version 2 with nothing held.
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    ports: [{name: http, containerPort: 8080, protocol: TCP}]
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "Four single-pod Instances serve version 1 and nothing rolls. The engine writes nothing."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Version 2 is pushed. The engine opens a surge for Instance 0 and creates the replacement of Instance 0 on version 2."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The replacement of Instance 0 is placed on its node. The operator switches the strategy to RecreatePod with maxUnavailable 1 as the first new pod exists. The pod of Instance 0 is evicted through the Eviction API: it is marked for deletion and leaves rotation. The engine notes that the old pod of Instance 0 left rotation before the replacement serves. The engine starts no other recreation: Instance 0 has no pod in rotation while it surges, so it is the one Instance maxUnavailable allows out. The status carries the Budget hold that names Instance 0."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}, message: node-0-1}
+      - spec.strategy: {strategy: RecreatePod, maxSurge: "0", maxUnavailable: "1"}
+      - pod.terminating[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "The evicted pod of Instance 0 is gone. The replacement of Instance 0 passes its probes, so the engine opens its serving gate. The roll waits for it. The status carries the Budget hold that names Instance 0."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: "The kubelet reports the new pod of instance 0 Ready. The routing Service has yet to list its address."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 6
+    note: "The routing Service lists the new pod of instance 0. OME starts recreating instance 1."
+    events:
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 7
+    note: "Instance 0 serves version 2. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "The pod of Instance 1 leaves rotation. The engine deletes the pod of Instance 1."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 9
+    note: "The pod of Instance 1 is gone. The engine creates the pod of Instance 1 again on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 10
+    note: "The new pod of Instance 1 is placed. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+  - tick: 11
+    note: "The new pod of Instance 1 passes its probes. The engine opens its serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 1}}
+  - tick: 12
+    note: "The kubelet reports the new pod of instance 1 Ready. The routing Service has yet to list its address."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 13
+    note: "The routing Service lists the new pod of instance 1. OME starts recreating instance 2."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 14
+    note: "The pod of Instance 2 leaves rotation. The engine deletes the pod of Instance 2."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 15
+    note: "The pod of Instance 2 is gone. The engine creates the pod of Instance 2 again on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 16
+    note: "The new pod of Instance 2 is placed. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+  - tick: 17
+    note: "The new pod of Instance 2 passes its probes. The engine opens its serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 2}}
+  - tick: 18
+    note: "The kubelet reports the new pod of instance 2 Ready. The routing Service has yet to list its address."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+  - tick: 19
+    note: "The routing Service lists the new pod of instance 2. OME starts recreating instance 3."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 20
+    note: "The pod of Instance 3 leaves rotation. The engine deletes the pod of Instance 3."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 21
+    note: "The pod of Instance 3 is gone. The engine creates the pod of Instance 3 again on version 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 22
+    note: "The new pod of Instance 3 is placed. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-3}
+  - tick: 23
+    note: "The new pod of Instance 3 passes its probes. The engine opens its serving gate."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 3}}
+  - tick: 24
+    note: "The kubelet reports the new pod of instance 3 Ready. The routing Service has yet to list its address."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+  - tick: 25
+    note: "The routing Service lists the new pod of instance 3."
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 26
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s

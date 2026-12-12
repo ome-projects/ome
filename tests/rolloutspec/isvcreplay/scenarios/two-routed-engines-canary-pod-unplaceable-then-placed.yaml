@@ -1,0 +1,118 @@
+scenario: two-routed-engines-canary-pod-unplaceable-then-placed
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/pass.resync/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  two engines behind two routers outside the unit under a four-step canary
+  (10, 30, 60 and 100 percent, 20-second pauses, a 240-second ready timeout):
+  every schedulable node carries a NoSchedule taint before version 2 is
+  pushed, so the first step's canary pod cannot be placed; the Instance waits
+  with the reason Unschedulable on its row, no row reads Failed and nothing
+  settled is taken down to make room; the taint is removed twenty seconds
+  after the wait showed, the pod is placed and serves inside the ready
+  timeout, and the canary walks every step and completes with every Instance
+  on version 2 serving
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          readyTimeout: "240s"
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: "a settled service of two engines behind two routers outside the unit; the unit reads Stable with no run"
+  - tick: 2
+    note: "the template changes: version 2; every schedulable node carries a NoSchedule taint, so no new pod can be placed"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens toward version 2; the record starts at step 0, which holds 1 Instance of each member on version 1 and stages the rest"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "the staged pod of each member exists and cannot be placed; its attempt names Unschedulable, no row reads Failed and nothing settled is taken down to make room"
+    events:
+      - member.surgePodCreated: {component: engine, index: 1, waiting: Unschedulable}
+  - tick: 5
+    note: "twenty seconds on, the capacity wait holds with its clock and the wait is still reported"
+    events:
+      - clock.advance: 20s
+      - ctrl.resync
+  - tick: 6
+    note: "the taint is removed; the staged pods are placed and report Ready; the split serves at 10 percent and the first 20-second pause starts"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 7
+    note: "the pause has elapsed, so the unit advances to the second step"
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 8
+    note: "the next pass projects the second step's partition, which keeps 1 Instance of each member on version 1; the staged Instances are still coming up"
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: "the second step's Instances are Ready on version 2; the split serves at 30 percent and the second pause starts"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 10
+    note: "the pause has elapsed, so the unit advances to the third step"
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 11
+    note: "the next pass projects the third step's partition, which keeps 0 Instances of each member on version 1; the staged Instances are still coming up"
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: "the third step's Instances are Ready on version 2; the split serves at 60 percent and the third pause starts"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 13
+    note: "the pause has elapsed, so the unit advances to the final step"
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 14
+    note: "the next pass projects the final step's partition, which keeps one Instance of each member on version 1 until the cutover; the released Instances are still coming up"
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: "the final step's capacity is Ready; 100 percent shifts onto version 2"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 16
+    note: "with no drain window the next pass sets the done step, which releases the kept Instance; the projection follows on the pass after"
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: "the released Instances rolled and the pass projects partition 0; every Instance stands on version 2 while the replicas still name version 1 as current"
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 18
+    note: "every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable"
+    events:
+      - ctrl.resync
+  - tick: 19
+    note: "the replicas promote their current revision; the run closes Completed"
+    events:
+      - member.converged: {component: engine}
+  - tick: 20
+    note: "a resync a minute after the close opens nothing"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

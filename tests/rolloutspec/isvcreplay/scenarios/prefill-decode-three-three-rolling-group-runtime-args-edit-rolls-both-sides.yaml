@@ -1,0 +1,176 @@
+scenario: prefill-decode-three-three-rolling-group-runtime-args-edit-rolls-both-sides
+cells:
+  - revision/Settled/replica.targetBumped[runtime]/before
+intentional: >-
+  A shared runner argument rolls three prefill pods and three decode pods.
+  Each side keeps two pods serving while its replica admits one replacement.
+initial:
+  service:
+    runtime:
+      image: registry.example.com/runtime:v1
+      autoSync: true
+      env: [{name: TEST_REV, value: v1}, {name: TEST_STARTUP_DELAY, value: "15"}]
+    components:
+      engine: {replicas: 3, annotations: {ome.io/deploymentMode: OMENative}, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+      decoder: {replicas: 3, annotations: {ome.io/deploymentMode: OMENative}, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    engine: {nodeName: node-a, headlessEndpoints: true}
+    decoder: {nodeName: node-b, headlessEndpoints: true}
+timeline:
+  - tick: 1
+    note: All six pods serve the original version.
+  - tick: 2
+    note: The operator changes one argument in the shared runtime.
+    events:
+      - clock.advance: 5s
+      - replica.targetBumped[runtime]: {args: ['--rev=v2']}
+  - tick: 3
+    note: Both replicas publish the update revision and the rollout opens.
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: Each replica admits Instance 0 for a rebuild and takes its pod out of service.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+      - member.recreateStarted: {component: decoder, index: 0}
+  - tick: 5
+    note: The old pods for Instance 0 leave both components.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+  - tick: 6
+    note: Both replicas create a replacement for Instance 0.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, unassigned: true}
+      - member.surgePodCreated: {component: decoder, index: 0, unassigned: true}
+  - tick: 7
+    note: The scheduler binds both pods. Their kubelets report that the containers are waiting.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled: {component: engine, index: 0, ordinal: 0, containerWaiting: ContainerCreating}
+      - pod.scheduled: {component: decoder, index: 0, ordinal: 0, containerWaiting: ContainerCreating}
+  - tick: 8
+    note: Both containers for Instance 0 pass their startup probes.
+    events:
+      - clock.advance: 15s
+      - pod.containersReady: {component: engine, index: 0, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 0, ordinal: 0}
+  - tick: 9
+    note: The kubelets mark the two replacements Ready.
+    events:
+      - clock.advance: 5s
+      - pod.ready: {component: engine, index: 0, ordinal: 0}
+      - pod.ready: {component: decoder, index: 0, ordinal: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 10
+    note: Both replacements serve traffic and their replicas finish Instance 0.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 11
+    note: Each replica admits Instance 1 for a rebuild and takes its pod out of service.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 1}
+      - member.recreateStarted: {component: decoder, index: 1}
+  - tick: 12
+    note: The old pods for Instance 1 leave both components.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+  - tick: 13
+    note: Both replicas create a replacement for Instance 1.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1, unassigned: true}
+      - member.surgePodCreated: {component: decoder, index: 1, unassigned: true}
+  - tick: 14
+    note: The scheduler binds both pods. Their kubelets report that the containers are waiting.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled: {component: engine, index: 1, ordinal: 0, containerWaiting: ContainerCreating}
+      - pod.scheduled: {component: decoder, index: 1, ordinal: 0, containerWaiting: ContainerCreating}
+  - tick: 15
+    note: Both containers for Instance 1 pass their startup probes.
+    events:
+      - clock.advance: 15s
+      - pod.containersReady: {component: engine, index: 1, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 1, ordinal: 0}
+  - tick: 16
+    note: The kubelets mark the two replacements Ready.
+    events:
+      - clock.advance: 5s
+      - pod.ready: {component: engine, index: 1, ordinal: 0}
+      - pod.ready: {component: decoder, index: 1, ordinal: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 17
+    note: Both replacements serve traffic and their replicas finish Instance 1.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 18
+    note: Each replica admits Instance 2 for a rebuild and takes its pod out of service.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 2}
+      - member.recreateStarted: {component: decoder, index: 2}
+  - tick: 19
+    note: The old pods for Instance 2 leave both components.
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+  - tick: 20
+    note: Both replicas create a replacement for Instance 2.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2, unassigned: true}
+      - member.surgePodCreated: {component: decoder, index: 2, unassigned: true}
+  - tick: 21
+    note: The scheduler binds both pods. Their kubelets report that the containers are waiting.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled: {component: engine, index: 2, ordinal: 0, containerWaiting: ContainerCreating}
+      - pod.scheduled: {component: decoder, index: 2, ordinal: 0, containerWaiting: ContainerCreating}
+  - tick: 22
+    note: Both containers for Instance 2 pass their startup probes.
+    events:
+      - clock.advance: 15s
+      - pod.containersReady: {component: engine, index: 2, ordinal: 0}
+      - pod.containersReady: {component: decoder, index: 2, ordinal: 0}
+  - tick: 23
+    note: The kubelets mark the two replacements Ready.
+    events:
+      - clock.advance: 5s
+      - pod.ready: {component: engine, index: 2, ordinal: 0}
+      - pod.ready: {component: decoder, index: 2, ordinal: 0}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 2}
+  - tick: 24
+    note: Both replacements serve traffic and their replicas finish Instance 2.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 25
+    note: All six replacements serve the edited revision.
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 26
+    note: Both components stay settled.
+    events:
+      - clock.advance: 5s

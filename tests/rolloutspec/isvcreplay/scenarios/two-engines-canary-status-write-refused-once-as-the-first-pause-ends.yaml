@@ -1,0 +1,80 @@
+scenario: two-engines-canary-status-write-refused-once-as-the-first-pause-ends
+cells:
+  - run/Open/api.conflict/before
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/boundary@T-staging-serve-timed
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/boundary@T-servt-advance-final
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  two engines under a two-step canary whose first step serves half the
+  fleet at 50 percent for a twenty-second pause: one competing write
+  changes the service's metadata while the first step's pause runs, so the
+  status write that carries the advance to the final step is refused once
+  with a conflict and is rebased onto the live object in the same pass.
+  The step index moves once and never goes back, the canary never reads
+  Failed; it walks to Stable with each Instance rolled once, and the run
+  closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands; the projection records the new generation and the open waits one pass
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at the first step, which holds one Instance on version 1 and stages one on version 2
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 50 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: ten seconds into the pause the step holds and nothing is written
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 6
+    note: the pause has elapsed, so the unit advances to the final step; the status write that carries the advance is refused once and rebased onto the live object, and the step index moves once
+    events:
+      - clock.advance: 11s
+      - ctrl.resync
+      - api.conflict: {write: 1}
+  - tick: 7
+    note: the final step keeps one Instance on version 1 and its capacity already stands, so 100 percent shifts onto version 2 and the held Instance drains with no window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the done mark is set at step two; the unit keeps Promoting until the held Instance has rolled
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the released Instance rolled and the pass projects partition 0; every Instance stands on version 2 while the replica still names version 1 as current, and the pass writes nothing
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 10
+    note: the replica promotes its current revision; every Instance serves on version 2 alone, the promoted revision is recorded, the canary completes and the unit reads Stable at step two, the step index never having gone back
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+  - tick: 12
+    note: the pass after the close records the last run and the engine Stable; nothing moves
+    events:
+      - ctrl.resync

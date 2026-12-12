@@ -1,0 +1,255 @@
+name: Rollout Lock
+
+# The rollout lock holds the rollout engine to its decided behaviour: the
+# state tables under tests/rolloutspec/machines, and thousands of scenario
+# files that are replayed and compared with their recorded output.
+#
+# Jobs:
+#   - tables: checks the five state tables against their history files and
+#             their tests, and runs the lock's small packages;
+#   - replay: the two scenario corpora. Both gates run on every scenario,
+#             split over several jobs. The slow sweeps, tests that replay
+#             every row of a long list of their own, run in jobs of their
+#             own, a long one split by row. The other tests of a corpus are
+#             dealt out over more jobs. The plan job builds the job list.
+
+on:
+  pull_request:
+    branches: [ main, release-* ]
+    types: [ opened, synchronize, reopened ]
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A newer commit on a pull request replaces the run of the older one. A
+  # main run always finishes, so every commit on main has a full result.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  tables:
+    name: Tables and small packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+          cache: true
+
+      - name: Install PyYAML
+        # The history check reads YAML.
+        run: python3 -c 'import yaml' 2>/dev/null || sudo apt-get install -y --no-install-recommends python3-yaml
+
+      - name: Check the state tables
+        # Each check renders one table, then holds it to its history files,
+        # to the tests its cells name and to the test file layout.
+        run: |
+          for machine in canary coordination instance revision run; do
+            make rolloutspec-check MACHINE="$machine"
+          done
+
+      - name: Test the table tooling
+        run: python3 -m unittest discover -s hack/rolloutspec -p '*_test.py'
+
+      - name: Run the lock's small packages
+        # Every package under tests/rolloutspec except the two scenario
+        # corpora, which the replay jobs run.
+        env:
+          ROLLOUT_LOCK_SHARD_PACKAGES: ./tests/rolloutspec/...
+          ROLLOUT_LOCK_SHARD_WITHOUT: ./tests/rolloutspec/replay ./tests/rolloutspec/isvcreplay
+          GO_TEST_TIMEOUT: 30m
+        run: make rollout-behavior-lock-shard
+
+  plan:
+    name: Plan the replay jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Read the tests and build the job list
+        id: plan
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          # The two scenario corpora. Each replays thousands of scenario files.
+          #   gate_shards: jobs that share the two gates, TestReplayMatchesGolden
+          #                and TestReplayIsDeterministic. Job k of n replays the
+          #                k-th part of the scenarios (ROLLOUT_LOCK_SCENARIO_SHARD).
+          #   other_jobs:  jobs that share the tests that are neither a gate nor
+          #                a slow sweep, dealt out in name order.
+          #   heavy:       the slow sweeps, as jobs: the tests a job runs and the
+          #                number of parts. A sweep replays every row of a long
+          #                list of its own, and part k of n replays the k-th part
+          #                of each list (ROLLOUT_LOCK_SCENARIO_SHARD). On a
+          #                four-core runner no part should take more than about
+          #                half an hour.
+          LANES = {
+              "replay": {
+                  "label": "instance replay",
+                  "package": "./tests/rolloutspec/replay",
+                  "gate_shards": 4,
+                  "other_jobs": 5,
+                  "heavy": [
+                      (["TestRollPlaysToItsEnd"], 2),
+                      (["TestRollHoldsItsCeilingAndMinimum"], 2),
+                      (["TestWalksOpenNoTryPastTheRetryBudget"], 1),
+                  ],
+              },
+              "isvcreplay": {
+                  "label": "service replay",
+                  "package": "./tests/rolloutspec/isvcreplay",
+                  "gate_shards": 4,
+                  "other_jobs": 5,
+                  "heavy": [
+                      (["TestServiceSettlesAtItsEnd"], 3),
+                      (["TestServiceHoldsItsCeilingAndMinimum"], 1),
+                      ([
+                          "TestServiceRecordsTheEventsItsScenariosOwe",
+                          "TestPrefillDecodePairingMatrixGateProbe",
+                          "TestPrefillDecodeBudgetEditWalks",
+                      ], 1),
+                      ([
+                          "TestPublishedHoldsClearWithinTheirLimit",
+                          "TestNodeFaultServiceWalksReadTheRatioAndStartUnderTheGate",
+                          "TestGenPDGroupEditsMidRollShape",
+                      ], 1),
+                  ],
+              },
+          }
+          GATES = ["TestReplayIsDeterministic", "TestReplayMatchesGolden"]
+          GATE_MINUTES = 45
+          OTHER_MINUTES = 60
+          HEAVY_MINUTES = 60
+          # A job may run ten minutes past its go test budget, so a test that
+          # hangs ends with go test's report and not with the job's limit.
+          JOB_EXTRA_MINUTES = 10
+
+          def fail(message):
+              print(f"::error::{message}")
+              sys.exit(1)
+
+          declared = re.compile(r"^func (Test[A-Za-z0-9_]*)\(\w+ \*testing\.T\)", re.M)
+
+          def tests_of(package):
+              names = set()
+              for path in pathlib.Path(package).glob("*_test.go"):
+                  names.update(declared.findall(path.read_text()))
+              return sorted(names)
+
+          jobs = []
+          for lane, settings in LANES.items():
+              tests = tests_of(settings["package"])
+              heavy = [name for names, _ in settings["heavy"] for name in names]
+              if len(set(heavy)) != len(heavy):
+                  fail(f"a slow sweep of {settings['package']} is in two jobs")
+              for name in GATES + heavy:
+                  if name not in tests:
+                      fail(f"{settings['package']} declares no test {name}")
+              shards = settings["gate_shards"]
+              for part in range(1, shards + 1):
+                  jobs.append({
+                      "id": f"{lane}-gates-{part}-of-{shards}",
+                      "name": f"{settings['label']}: both gates [{part}/{shards}]",
+                      "package": settings["package"],
+                      "run": "|".join(GATES),
+                      "shard": f"{part}/{shards}",
+                      "minutes": GATE_MINUTES,
+                      "experimental": False,
+                  })
+              others = [name for name in tests if name not in GATES and name not in heavy]
+              buckets = settings["other_jobs"]
+              for part in range(1, buckets + 1):
+                  names = others[part - 1::buckets]
+                  jobs.append({
+                      "id": f"{lane}-others-{part}-of-{buckets}",
+                      "name": f"{settings['label']}: the other tests [{part}/{buckets}] ({len(names)} tests)",
+                      "package": settings["package"],
+                      "run": "|".join(names),
+                      "shard": "",
+                      "minutes": OTHER_MINUTES,
+                      "experimental": False,
+                  })
+              for index, (names, parts) in enumerate(settings["heavy"], start=1):
+                  what = names[0] if len(names) == 1 else f"{len(names)} slow sweeps"
+                  for part in range(1, parts + 1):
+                      jobs.append({
+                          "id": f"{lane}-sweeps-{index}-part-{part}-of-{parts}",
+                          "name": f"{settings['label']}: {what}" + (f" [{part}/{parts}]" if parts > 1 else ""),
+                          "package": settings["package"],
+                          "run": "|".join(names),
+                          "shard": f"{part}/{parts}" if parts > 1 else "",
+                          "minutes": HEAVY_MINUTES,
+                          "experimental": False,
+                      })
+
+          for entry in jobs:
+              entry["job_minutes"] = entry["minutes"] + JOB_EXTRA_MINUTES
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("matrix=" + json.dumps({"include": jobs}) + "\n")
+          print(f"{len(jobs)} jobs")
+          for entry in jobs:
+              print(f"  {entry['id']}: {entry['name']}, limit {entry['minutes']} minutes")
+          PY
+
+  replay:
+    name: ${{ matrix.name }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.job_minutes }}
+    continue-on-error: ${{ matrix.experimental }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+          cache: true
+
+      - name: Run the tests
+        env:
+          ROLLOUT_LOCK_SHARD_PACKAGES: ${{ matrix.package }}
+          ROLLOUT_LOCK_SHARD_RUN: ${{ matrix.run }}
+          ROLLOUT_LOCK_SCENARIO_SHARD: ${{ matrix.shard }}
+          GO_TEST_TIMEOUT: ${{ matrix.minutes }}m
+        run: make rollout-behavior-lock-shard
+
+  summary:
+    name: Rollout Lock Summary
+    needs: [ tables, plan, replay ]
+    runs-on: ubuntu-latest
+    if: always()
+    steps:
+      - name: Report the result
+        env:
+          TABLES: ${{ needs.tables.result }}
+          PLAN: ${{ needs.plan.result }}
+          REPLAY: ${{ needs.replay.result }}
+        run: |
+          echo "## Rollout lock" >> "$GITHUB_STEP_SUMMARY"
+          echo "- tables: $TABLES" >> "$GITHUB_STEP_SUMMARY"
+          echo "- plan: $PLAN" >> "$GITHUB_STEP_SUMMARY"
+          echo "- replay: $REPLAY" >> "$GITHUB_STEP_SUMMARY"
+          [ "$TABLES" = success ] && [ "$PLAN" = success ] && [ "$REPLAY" = success ]

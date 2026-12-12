@@ -1,0 +1,88 @@
+# Bugfix provenance for the review cells in
+# tests/rolloutspec/machines/instance/cells-restart.yaml.
+# Selectors match the cells file exactly: an empty variants, windows or
+# transition matches all of them. Each entry states, in words, the rule a
+# past change settled for its rows.
+history:
+  - state: Restart/Drain
+    event: pod.deleted
+    variants: [source]
+    windows: [before]
+    transition: ""
+    decision: "The restart pass, not the create pass, repairs a gang that loses a member before it is Ready. Only a full rebuild puts all members back on one placement."
+  - state: Restart/Drain
+    event: pod.waiting
+    variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError]
+    windows: [before]
+    transition: ""
+    decision: "A failure record carries the time the kubelet says the container ended, not the time OME saw it, so an unchanged failure does not rewrite status on every pass."
+  - state: Restart/Drain
+    event: pod.containerRestart
+    variants: []
+    windows: []
+    transition: ""
+    decision: "Under the RecreateInstanceOnPodRestart policy, a main container that restarts after its Instance became Ready restarts the whole Instance, because the other gang members still hold the old process."
+  - state: Restart/Drain
+    event: spec.replicasUp
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A scale-up creates its new Instances while other Instances are still restarting, because a restart elsewhere must not block new capacity."
+  - state: Restart/Drain
+    event: spec.pauseTrue
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A plain pause stops creates, updates and migrations but still repairs existing Instances on the revision they run. Only the stricter pause value stops repair as well. While paused, an Instance whose pods are all gone reports Pending, not Ready, so status tells the truth about a service that is held on purpose."
+  - state: Restart/Drain
+    event: spec.pauseFreeze
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A plain pause stops creates, updates and migrations but still repairs existing Instances on the revision they run. Only the stricter pause value stops repair as well. While paused, an Instance whose pods are all gone reports Pending, not Ready, so status tells the truth about a service that is held on purpose."
+  - state: Restart/Drain
+    event: pod.waiting
+    variants: [DeadlineExceeded]
+    windows: []
+    transition: ""
+    decision: "A pod in phase Failed or Succeeded never runs again, so OME treats it as absent, deletes it and creates a replacement instead of waiting for the deadline."
+  - state: Restart/Drain
+    event: pod.evicted
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A pod in phase Failed or Succeeded never runs again, so OME treats it as absent, deletes it and creates a replacement instead of waiting for the deadline."
+  - state: Restart/Drain
+    event: pod.phaseTerminal
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A pod in phase Failed or Succeeded never runs again, so OME treats it as absent, deletes it and creates a replacement instead of waiting for the deadline."
+  - state: Restart/Drain
+    event: timer.operationDeadline
+    variants: []
+    windows: [before]
+    transition: ""
+    decision: "Only failures the workload caused count toward holding a revision, so repeated node or deadline failures never hold a good revision. A pod in phase Failed or Succeeded never runs again, so OME treats it as absent, deletes it and creates a replacement instead of waiting for the deadline."
+  - state: Restart/Drain
+    event: pod.containersReady
+    variants: [source]
+    windows: [after]
+    transition: T-restart-deadline
+    decision: "A pod in phase Failed or Succeeded never runs again, so OME treats it as absent, deletes it and creates a replacement instead of waiting for the deadline."
+
+  # --- apiserver-rejection classification and scheduler-hold evidence ------
+  - {state: Restart/Drain, event: api.quotaDenied, variants: [], windows: [], transition: "", decision: "OME handles an API server refusal by its cause, so the reason shows on the Instance before any deadline runs out. An invalid pod spec or a terminating namespace fails the Instance, a quota refusal waits with its deadline stopped, and a throttled call retries when the server asks."}
+  - {state: Restart/Drain, event: api.invalid, variants: [], windows: [], transition: "", decision: "OME handles an API server refusal by its cause, so the reason shows on the Instance before any deadline runs out. An invalid pod spec or a terminating namespace fails the Instance, a quota refusal waits with its deadline stopped, and a throttled call retries when the server asks."}
+  - {state: Restart/Drain, event: api.throttled, variants: [], windows: [], transition: "", decision: "OME handles an API server refusal by its cause, so the reason shows on the Instance before any deadline runs out. An invalid pod spec or a terminating namespace fails the Instance, a quota refusal waits with its deadline stopped, and a throttled call retries when the server asks."}
+  - {state: Restart/Drain, event: api.namespaceTerminating, variants: [], windows: [], transition: "", decision: "OME handles an API server refusal by its cause, so the reason shows on the Instance before any deadline runs out. An invalid pod spec or a terminating namespace fails the Instance, a quota refusal waits with its deadline stopped, and a throttled call retries when the server asks."}
+  - {state: Restart/Drain, event: pod.unschedulable, variants: [source], windows: [], transition: "", decision: "An Instance whose pod cannot be scheduled reports that reason and stops its deadline, and fails only after the configured grace period, without blaming the revision. A pod that the kubelet refuses at admission is deleted and created again, also without blaming the revision."}
+
+  # --- PodGroup status as a decision input --------------------------------
+  - {state: Restart/Drain, event: gang.podGroup, variants: [Deleted], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Restart/Drain, event: gang.podGroup, variants: [OwnershipConflict], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Restart/Drain, event: gang.podGroup, variants: [PhaseFailed], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Restart/Drain, event: gang.podGroup, variants: [Terminating], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Restart/Drain, event: gang.podGroup, variants: [Unschedulable, ScheduleTimeout], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Restart/Drain, event: api.invalid, variants: [], windows: [], transition: "", decision: "Deadline checks and retry-record cleanup run at the end of every pass, even after an operation error, so one failing Instance cannot stop the deadlines of the others."}
+  - {state: Restart/Drain, event: api.throttled, variants: [], windows: [], transition: "", decision: "Deadline checks and retry-record cleanup run at the end of every pass, even after an operation error, so one failing Instance cannot stop the deadlines of the others."}

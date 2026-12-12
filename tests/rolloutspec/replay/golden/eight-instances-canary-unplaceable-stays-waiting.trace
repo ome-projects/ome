@@ -1,0 +1,48 @@
+tick=1 note all eight Instances serve version 1 under the step's partition of seven; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed; the step releases Instance 7 alone, which surges a replacement, and holds the seven below it
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+2m5s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=7 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=7 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-7-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note every schedulable node carries a NoSchedule taint, so the replacement cannot be placed; the Instance waits with the reason Unschedulable, no row reads Failed and nothing settled is taken down to make room
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.unschedulable[target] pod=svc-a-engine-7-default-1 now=t+2m10s
+tick=3 row=7 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc waiting=Unschedulable strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} lastFailure={pod=svc-a-engine-7-default-1 reason=Unschedulable} precondition=ok
+tick=3 row=7 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=3 row=7 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc waiting=Unschedulable strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=nil} lastFailure={pod=svc-a-engine-7-default-1 reason=Unschedulable} precondition=ok
+tick=4 note twenty seconds on the wait holds; the taint stays
+tick=4 apply clock.advance by=20s now=t+2m30s
+tick=4 row=7 write no-op precondition=no-change
+tick=4 row=7 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the canary's ninety-second ready timeout ends with the pod still unplaced; the unit stops Failed and projects its whole count as the partition, so every Instance is held where it stands
+tick=5 apply clock.advance by=5s now=t+2m35s
+tick=5 apply spec.partition canaryPartition=8 generation=2 now=t+2m35s
+tick=5 row=7 write no-op precondition=no-change
+tick=5 row=7 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note a minute later nothing has changed: the Instance still waits with its reason, no row reads Failed and nothing settled was taken down
+tick=6 apply clock.advance by=1m0s now=t+3m35s
+tick=6 row=7 write no-op precondition=no-change
+tick=6 row=7 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s

@@ -1,0 +1,120 @@
+# Three Instances roll in place one at a time under a two hour ready
+# timeout. The first is patched and promotes onto the new version. The
+# operator lowers the timeout to ten minutes, and the second Instance's
+# patch opens under it; the operator then lowers it to five minutes, and
+# the first Instance's runner restarts, so the restart policy opens a
+# repair with that deadline. The rebuilt pod does not come up in time, so
+# the repair stops and waits for its next retry; the second pod does not
+# come back in time either, so its attempt stops too, the new revision is
+# charged a failed attempt and its retry record waits in backoff. The
+# repair's retry comes due first, while the second Instance's attempt rests
+# with its pod serving again and the third Instance waits Ready: the first
+# Instance served the recorded revision, so the record in backoff, which
+# paces the push's attempts, does not hold its rebuild. The repair starts
+# again at once; the record comes due while the drained pod is still on
+# its way out, and the stopped roll attempt waits for the repair to
+# complete.
+scenario: repair-retry-due-beside-a-stopped-attempt-serving
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+  - T-ready-restart-crash
+  - T-restart-deadline
+  - T-inplace-deadline
+cells:
+  - instance/Update/Parked/timer.repairRetry/before
+  - instance/Ready/timer.repairRetry/before
+  - instance/Failed/Repair/timer.repairRetry/before
+initial:
+  spec:
+    replicas: 3
+    strategy: InPlaceIfPossible
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 2h
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 30m, maxDelay: 2h, multiplier: 2.0}
+timeline:
+  - tick: 1
+    note: cold start materializes the three Instances on the starting revision
+  - tick: 2
+    note: the three pods become Ready and enter rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 3
+    note: only the image changed, so the first Instance's update runs in place and its pod leaves the serving gate; the other two wait on the unavailability budget
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the first pod leaves rotation, so the transition record is written on it
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the image patch lands on the first pod while it is out of rotation
+  - tick: 6
+    note: the first pod reports Ready on the new image, so the first Instance promotes
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the operator lowers the ready timeout to ten minutes; the first pod is back in rotation, the budget frees, and the second Instance's update runs in place under the new timeout, its pod leaving the serving gate
+    events:
+      - spec.policyTuning[instanceReadyTimeout]: {value: 10m}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 8
+    note: the second pod leaves rotation, so the transition record is written on it
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 9
+    note: the image patch lands on the second pod, whose containers then drop readiness and stay down
+    events:
+      - pod.containersNotReady[source]: {pod: {index: 1}}
+  - tick: 10
+    note: two minutes later the operator lowers the ready timeout to five minutes, and the promoted runner of the first Instance restarts and leaves rotation, so the restart policy opens a repair with that deadline and takes the crashed pod out
+    events:
+      - clock.advance: 2m
+      - spec.policyTuning[instanceReadyTimeout]: {value: 5m}
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 11
+    note: the crashed pod is gone, so the repair rebuilds the set on the revision it ran
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 12
+    note: the rebuilt pod has not come up when the repair's deadline elapses, so the repair stops with its operation kept and waits for its next retry
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 13
+    note: three minutes later the second pod has still not come back and its attempt's deadline has elapsed, so the new revision is charged a failed attempt, its retry record waits in backoff, and the attempt stops with the row Failed and the pod kept
+    events:
+      - clock.advance: 3m
+  - tick: 14
+    note: the second pod comes up on the new image and is gated serving, so the stopped attempt's own set serves in full while the attempt stays stopped
+    events:
+      - pod.containersReady[source]: {pod: {index: 1}}
+      - pod.servingOn[source]: {pod: {index: 1}}
+  - tick: 15
+    note: the repair's retry comes due while the second Instance's attempt rests with its pod serving and the third Instance waits Ready; the first Instance served the recorded revision, so the record in backoff does not hold its rebuild, the repair starts again at once and drains the pod that never came up, and the other two rows are left as they are
+    events:
+      - timer.repairRetry: {slack: 1s}
+  - tick: 16
+    note: the retry record comes due and admits one attempt at the revision, but the repair in flight keeps the reconcile while its drained pod is still on its way out, so nothing is written and the stopped roll attempt keeps waiting
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 17
+    note: the pod that never came up is gone, so the repair rebuilds the set once more
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 18
+    note: the rebuilt pod reports Ready and enters rotation, so the repair completes
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

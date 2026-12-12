@@ -1,0 +1,135 @@
+# Two single-pod Instances serve one revision under
+# RecreateInstanceOnPodRestart with no readiness window configured, so
+# every death of a rebuilt set is the revision's own. The first Instance's
+# runner dies after it served, the policy rebuilds the set once for free,
+# and the rebuilt set dies: the revision's retry record counts one failed
+# attempt and waits a minute. The second
+# Instance's runner then dies for the first time and the policy rebuilds
+# that set for free too; it serves again before the record comes due. When
+# the backoff comes due the record's attempt rebuilds the first Instance.
+# While that set is still coming up, the second Instance's rebuilt set
+# dies. That set was built before the record came due, so the record never
+# admitted it: its death is remembered on the row and folded into the
+# attempt under way, the count stays at one, and the hold names both
+# Instances as the attempt's rebuilds. Once the first Instance's set is up
+# the attempt rebuilds the second Instance with the count unchanged. The
+# count moves to two only when the first Instance's attempt set, a set the
+# record built, dies; the second Instance's attempt set dying ten seconds
+# later is the same wave, and the third attempt opens when that backoff
+# comes due.
+scenario: ready-restart-policy-rebuild-dies-under-the-open-attempt
+arrows:
+  - T-ready-restart-crash
+  - T-restart-ready
+cells:
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/timer.retryAt/before
+intentional: >-
+  the retry record counts only the attempts it opened: the death of a set
+  built before the record came due, the policy's own rebuild, is folded
+  into the attempt under way and spends no attempt, so the operator's
+  bound of attempts is the number of sets the record built and watched die
+initial:
+  spec:
+    replicas: 2
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+timeline:
+  - tick: 1
+    note: both Instances serve
+  - tick: 2
+    note: twenty seconds in, the first runner dies and the kubelet starts it again; the first death after Ready is the policy's free rebuild, and the row records the exit
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 3
+    note: the drained pod is gone, so the rebuild creates the first set anew
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 4
+    note: the rebuilt pod reports Ready and enters rotation, so the repair completes and ReadySince is written again
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 5
+    note: twenty seconds later the first rebuilt runner dies, so the retry record counts one failed attempt, the row remembers the crash, and no rebuild opens
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 6
+    note: half a minute later the second runner dies for the first time; the policy rebuilds that set for free and records the exit
+    events:
+      - clock.advance: 30s
+      - pod.containerRestart: {pod: {index: 1}, message: Error}
+  - tick: 7
+    note: the drained pod is gone, so the rebuild creates the second set anew, before the record comes due
+    events:
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 8
+    note: the second rebuilt pod reports Ready and enters rotation, so its repair completes and the hold names the first Instance as the attempt's rebuild
+    events:
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 9
+    note: the backoff comes due, so the record admits one rebuild and the first Instance's attempt opens, draining its crashed pod
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 10
+    note: the drained pod is gone, so the attempt's rebuild creates the first set
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 11
+    note: ten seconds later the second Instance's rebuilt set dies while the attempt's set is still coming up; that set was built before the record came due, so the row remembers the death, the count stays at one, and the hold names both Instances as the attempt's rebuilds
+    events:
+      - clock.advance: 10s
+      - pod.containerRestart: {pod: {index: 1}, message: Error}
+  - tick: 12
+    note: the attempt's rebuilt pod reports Ready and enters rotation, so the first Instance's attempt completes
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 13
+    note: with no rebuild of the attempt in flight the record admits the second Instance's rebuild inside the same attempt, draining its crashed pod with the count unchanged
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: the drained pod is gone, so the attempt's rebuild creates the second set
+    events:
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 15
+    note: the second rebuilt pod reports Ready and enters rotation, so the second Instance's rebuild completes
+    events:
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 16
+    note: twenty seconds later the first Instance's attempt set dies; that set was built by the attempt, so the record counts the second failed attempt and the rebuild waits for the longer backoff
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 17
+    note: ten seconds later the second Instance's attempt set dies; the record already counts this wave, so the row remembers it and the hold names both Instances
+    events:
+      - clock.advance: 10s
+      - pod.containerRestart: {pod: {index: 1}, message: Error}
+  - tick: 18
+    note: ten seconds later nothing has rebuilt either set and the pass still names the attempt that will
+    events:
+      - clock.advance: 10s
+  - tick: 19
+    note: the longer backoff comes due, so the record admits the third attempt with two failed attempts counted, and the first Instance's rebuild opens
+    events:
+      - timer.retryAt: {slack: 1s}

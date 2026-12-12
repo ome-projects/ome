@@ -1,0 +1,97 @@
+scenario: three-instances-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-scaled-up-to-four
+cells:
+  - instance/Ready/spec.revision/before
+  - instance/Update/Surge/pod.runningNotReady[target]/before
+  - instance/Update/Surge/timer.operationDeadline/before
+  - instance/Failed/spec.replicasUp/before
+  - instance/Empty/spec.replicasUp/before
+  - instance/Failed/timer.retryAt/before
+intentional: >-
+  three single-pod Instances under SurgeThenDrain pushed onto a readiness
+  probe that never passes; the roll surges a replacement beside each serving
+  set, the first attempt fails and the revision's retry record counts it, with
+  the running pods still serving; the operator then scales from 3 to 4: the
+  new index is built on version 2 only, never on version 1, its pod breaks the
+  same way, and the retry schedule runs on until the revision is held with the
+  new Instance standing Failed on version 2
+initial:
+  spec:
+    replicas: 3
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+timeline:
+  - tick: 1
+    note: three Instances have served version 1 for two minutes; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: version 2 is pushed and carries a readiness probe that never passes on its pods; the roll takes Instance 0 first and surges a replacement beside its serving pod
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replacement runs and never reports Ready; past the grace nothing escalates a running pod, so the attempt stays open on it; the old pods keep serving
+    events:
+      - clock.advance: 5s
+      - pod.runningNotReady: {pod: {index: 0, ordinal: 1}, slack: 1s}
+  - tick: 4
+    note: "the Instance ready timeout runs out on the pod that never reported Ready: the attempt ends, the row is written Failed with the reason and the revision's retry record counts one attempt with a minute's pause before the next; the old pods keep serving"
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 5
+    note: "while its first attempt failed and the retry record waits out its minute the operator scales from 3 to 4: the new index 3 is the pushed revision's to build, so it waits on the record as the broken Instance 0 does; nothing is rendered from version 1"
+    events:
+      - spec.replicasUp: {to: 4}
+  - tick: 6
+    note: "the retry record comes due: Instance 0's surge opens again on its replacement, which still runs and never reports Ready, and the new Instance 3 is created on version 2 in the same pass, never on version 1"
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 7
+    note: "Instance 3's pod runs and never reports Ready; past the grace nothing escalates a running pod, so the attempt stays open on it; the old pods keep serving"
+    events:
+      - clock.advance: 5s
+      - pod.runningNotReady: {pod: {index: 3, ordinal: 0}, slack: 1s}
+  - tick: 8
+    note: "the Instance ready timeout runs out: Instance 3's create and Instance 0's surge are written Failed and the record counts two attempts with a two-minute pause before the last"
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 9
+    note: "the record comes due again: Instance 3 is rebuilt on version 2 and its pod is deleted; Instance 0's surge opens again on its standing replacement"
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 10
+    note: "Instance 3's pod is gone and is created again on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted: {pod: {index: 3, ordinal: 0}}
+  - tick: 11
+    note: "Instance 3's pod again runs and never reports Ready; past the grace nothing escalates a running pod, so the attempt stays open on it; the old pods keep serving"
+    events:
+      - clock.advance: 5s
+      - pod.runningNotReady: {pod: {index: 3, ordinal: 0}, slack: 1s}
+  - tick: 12
+    note: "the Instance ready timeout runs out: both attempts end and the record is spent: the revision is held after three failed attempts; Instance 3 stands Failed with its pod on version 2, Instance 0 Failed with its serving pod on version 1 and its replacement still running"
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 13
+    note: "a quiet pass: the revision is held, Instance 0's pods stand as the retries left them and the new Instance 3 stands on version 2 only; nothing was ever rendered from version 1 and the survivors kept serving"
+    events:
+      - clock.advance: 5s

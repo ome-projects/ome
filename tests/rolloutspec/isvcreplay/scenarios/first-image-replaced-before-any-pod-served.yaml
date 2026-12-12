@@ -1,0 +1,49 @@
+scenario: first-image-replaced-before-any-pod-served
+cells:
+  - revision/Empty/run.open[stableUnknown]/before
+  - revision/Pinned/NoStable/run.retarget[moved]/before
+  - revision/Pinned/NoStable/write.coordRolledOut/before
+  - revision/Pinned/NoStable/replica.currentPromoted[roll]/before
+  - revision/Pinned/NoStable/run.close[completed]/before
+intentional: >-
+  a new service whose two engines never become Ready on version 1: the
+  operator pushes version 2 before any pod served. The first run opened
+  with no stable revision; the push closes it and the fresh run
+  carries the unknown stable, since the engine moved and no revision ever
+  served. The engines come up on version 2, the first record lands under
+  the run and the run closes Completed once the replica promotes
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s}
+  replicas:
+    engine: {current: none}
+timeline:
+  - tick: 1
+    note: the replica has no current revision; the run opens with version 1 as the target and no stable revision
+  - tick: 2
+    note: version 2 is pushed before any pod is Ready; the projection catches up one pass behind the edit
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run closes for the new target and a fresh one opens toward version 2; the engine moved, so the fresh run carries the unknown stable
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the version 2 pods exist but are not Ready
+    events:
+      - member.surgePodCreated: {component: engine}
+  - tick: 5
+    note: both Instances stand Ready on version 2 and the version 1 pods are gone; the first record lands under the run
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 6
+    note: the replica promotes version 2 and the run closes Completed with the record level with it
+    events:
+      - replica.currentPromoted: {component: engine}

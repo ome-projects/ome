@@ -1,0 +1,104 @@
+scenario: two-gangs-surge-runtime-edit-five-seconds-after-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+intentional: >-
+  Two gangs of a leader and one worker serve version 1 under SurgeThenDrain
+  with maxSurge 1 and maxUnavailable 0. The service sets no restart policy, so
+  the engine applies its default for gangs, RecreateInstanceOnPodRestart. The
+  walk keeps the pace of a cluster: the pods are 20 s old and have been Ready
+  for 5 s when the fault lands. Nothing else is going on. The operator edits
+  the image of the runtime the service inherits, which makes version 2. A new
+  runner argument takes the same path under this strategy, which replaces the
+  pod for any change. The engine replaces gang 0 and gang 1 one at a time, and
+  every gang is Ready on version 2 39 s after the edit. The live pods never
+  exceed 3 gangs' worth, and at least 2 gangs serve throughout.
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "The four pods of the two gangs were created 15 s ago and have just reported Ready on version 1. Nothing rolls."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The fleet has been Ready for 5 s when the fault lands. The operator edits the runtime the service inherits: a new image, which is version 2. The engine starts gang 0 toward version 2 and claims index 2 for its replacement gang."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 3
+    note: "The engine's own writes bring its next pass 1 s later. The engine creates the two version 2 pods of the replacement gang at index 2."
+    events:
+      - clock.advance: 1s
+  - tick: 4
+    note: "The two version 2 pods of the replacement gang at index 2 report Ready, and the leader enters the endpoints. The engine marks the two version 2 pods of the replacement gang at index 2 as serving and takes the two version 1 pods of gang 0 out of rotation."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 5
+    note: "The version 1 leader of gang 0 leaves the endpoints. The engine deletes the two version 1 pods of gang 0."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: "The two version 1 pods of gang 0 are gone. The replacement gang at index 2 takes over from gang 0: it runs version 2, and the old gang's row is removed."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 7
+    note: "The engine's own writes bring its next pass 1 s later. The engine starts gang 1 toward version 2 and claims index 0 for its replacement gang."
+    events:
+      - clock.advance: 1s
+  - tick: 8
+    note: "The engine's own writes bring its next pass 1 s later. The engine creates the two version 2 pods of the replacement gang at index 0."
+    events:
+      - clock.advance: 1s
+  - tick: 9
+    note: "The two version 2 pods of the replacement gang at index 0 report Ready, and the leader enters the endpoints. The engine marks the two version 2 pods of the replacement gang at index 0 as serving and takes the two version 1 pods of gang 1 out of rotation."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 0, runner: leader}}
+      - pod.ready[target]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, runner: leader}}
+  - tick: 10
+    note: "The version 1 leader of gang 1 leaves the endpoints. The engine deletes the two version 1 pods of gang 1."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 11
+    note: "The two version 1 pods of gang 1 are gone. The replacement gang at index 0 takes over from gang 1: it runs version 2, and the old gang's row is removed."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 12
+    note: "A last pass on the settled Component changes nothing."
+    events:
+      - clock.advance: 5s

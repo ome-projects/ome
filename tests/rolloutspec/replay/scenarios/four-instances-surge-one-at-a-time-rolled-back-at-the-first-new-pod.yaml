@@ -1,0 +1,61 @@
+scenario: four-instances-surge-one-at-a-time-rolled-back-at-the-first-new-pod
+arrows:
+  - T-ready-surge
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/spec.revision/before
+intentional: >-
+  four Instances serve version 1 under SurgeThenDrain with maxSurge 1 and
+  maxUnavailable 0. Version 2 is pushed, and version 1 is applied again as
+  soon as the first replacement pod exists. The engine stops the surge it had
+  not finished. It deletes the replacement and resets Instance 0 to Ready on
+  version 1, which the Instance never stopped running. At most five pods
+  stand and four serve on every tick. The walk
+  four-instances-push-reverted-at-the-first-new-pod-every-write-refused-once
+  shows the same story while another writer has every first status write
+  refused once
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "All four Instances serve version 1. Nothing rolls."
+  - tick: 2
+    note: "Version 2 is pushed. The budget admits Instance 0, and the engine creates its replacement pod."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The replacement exists and reports ContainersReady when version 1 is applied again. The engine stops the surge and deletes the replacement."
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 4
+    note: "The deleted replacement is gone, so Instance 0 is reset to Ready on version 1."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: "A quiet pass. Every Instance serves version 1 on the pod it had, and no pod of version 2 is left."
+    events:
+      - clock.advance: 5s

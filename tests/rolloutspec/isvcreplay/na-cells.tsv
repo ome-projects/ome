@@ -1,0 +1,23 @@
+# The n/a cells of the before window the service goldens reach: a state
+# and an event the table says cannot meet, shown meeting by some golden
+# tick. One machine-prefixed key per line, in sorted order. The gate that
+# reads this file is TestNotApplicableCellsAgainstTheGoldens beside it.
+#
+# Each line pairs an event with the state the reader found. The recording
+# shows what the controller read and which changes it saved. A stale read
+# can give the controller an older state than the published one.
+#
+canary/Done/Rolling/run.adopted
+canary/Idle/plan.repin[holdOrTighten]
+canary/Idle/pod.canaryRestarted[primary]
+canary/RollingBack/analysis.sample[pass]
+canary/Serving/Manual/stable.crMissing
+coordination/Idle/member.oldPodsGone
+coordination/Idle/member.recovered
+coordination/Paused/member.recovered
+coordination/SeqAwaiting/member.oldPodsGone
+coordination/SeqAwaiting/member.recovered
+coordination/Staged/member.recovered
+coordination/Surging/timer.soak
+coordination/Waiting/member.recovered
+revision/Empty/replica.currentWithdrawn

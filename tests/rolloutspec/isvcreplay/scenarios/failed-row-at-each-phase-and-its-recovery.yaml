@@ -1,0 +1,125 @@
+scenario: failed-row-at-each-phase-and-its-recovery
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Failed/member.targetChanged[first]/before
+  - coordination/Failed/member.recovered/before
+  - coordination/Surging/member.failed/before
+  - coordination/Waiting/member.failed/before
+  - coordination/ScalingDown/member.failed/before
+  - coordination/Failed/spec.pause/before
+  - coordination/Paused/spec.unpause/before
+  - coordination/Idle/member.readyOnTarget/before
+  - coordination/Idle/member.surgePodCreated/before
+  - coordination/Shifting/member.failed/before
+  - coordination/Shifting/member.converged/before
+  - coordination/Idle/member.failed/before
+  - coordination/Failed/spec.groupEdited[groupRemoved]/before
+  - coordination/Failed/spec.groupEdited[groupRemoved]/boundary@T-failed-removed
+  - revision/Behind/run.open[stableFromCurrentOffPin]/before
+intentional: >-
+  Failed is a rollup of the Instance rows and latches nothing: a service
+  first observed with a Failed row is written Failed; a push under the
+  failure changes nothing until the row recovers, and the pass that finds
+  no Failed row writes whatever the members compute, Surging with no new
+  pod yet, Waiting, ScalingDown or Shifting further along, Idle after the
+  roll; a row that fails at every one of those phases takes the group back
+  to Failed, a pause outranks the failure and its removal returns it, and a
+  group edited away while Failed is observed Failed again when it returns
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    engine: {rows: [{index: 0, phase: Failed}, {index: 1}]}
+timeline:
+  - tick: 1
+    note: the first pass finds Instance 0 reading Failed; the group is written Failed
+  - tick: 2
+    note: the template is edited while the row is Failed; the group keeps Failed
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the row recovers with no Instance on the new revision yet; the group reads Surging
+    events:
+      - member.recovered: {component: engine, index: 0}
+  - tick: 4
+    note: Instance 1 fails while the group surges; the group reads Failed
+    events:
+      - member.failed: {component: engine, index: 1}
+  - tick: 5
+    note: the row recovers as both Instances are rebuilt on the new revision with their pods not Ready; the group reads Waiting
+    events:
+      - member.recovered: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 6
+    note: Instance 0 fails while the group waits; the group reads Failed
+    events:
+      - member.failed: {component: engine, index: 0}
+  - tick: 7
+    note: the row recovers as the new pods turn Ready with no old pod left; the group reads ScalingDown
+    events:
+      - member.recovered: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine}
+  - tick: 8
+    note: Instance 1 fails while the group scales down; the group reads Failed
+    events:
+      - member.failed: {component: engine, index: 1}
+  - tick: 9
+    note: the operator pauses the rollout; the pause outranks the failure
+    events:
+      - spec.pause
+  - tick: 10
+    note: the pause is removed with the row still Failed; the group reads Failed again
+    events:
+      - spec.unpause
+  - tick: 11
+    note: the row recovers; the replica promoted its current revision in the pass that read every Instance Ready, so the group reads Idle
+    events:
+      - member.recovered: {component: engine, index: 1}
+  - tick: 12
+    note: the replica's promotion already stands; the group keeps Idle
+    events:
+      - member.converged: {component: engine}
+  - tick: 13
+    note: a third revision is pushed and Instance 1 stands Ready on it in the same pass while Instance 0 still serves the second; the group reads Shifting
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 14
+    note: Instance 0 fails while the group shifts; the group reads Failed
+    events:
+      - member.failed: {component: engine, index: 0}
+  - tick: 15
+    note: the row recovers; the group reads Shifting again
+    events:
+      - member.recovered: {component: engine, index: 0}
+  - tick: 16
+    note: Instance 0 is rebuilt on the third revision and the replica promotes it; the group reads Idle
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.converged: {component: engine}
+  - tick: 17
+    note: Instance 0 fails on an idle group; the group reads Failed
+    events:
+      - member.failed: {component: engine, index: 0}
+  - tick: 18
+    note: the group is edited away while Failed; its entry is pruned
+    events:
+      - spec.planEdit: {groups: []}
+  - tick: 19
+    note: the group is declared again; it starts Unobserved and is written Failed
+    events:
+      - spec.planEdit: {groups: [{components: [engine], blueGreen: {}}]}
+  - tick: 20
+    note: the row recovers with nothing rolling; the group reads Idle
+    events:
+      - member.recovered: {component: engine, index: 0}

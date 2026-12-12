@@ -1,0 +1,97 @@
+# The trace floor of the instance table: how many of its rows a recorded
+# replay golden proves. TestTraceFloorHolds in tests/rolloutspec/replay reads
+# it; the citation floor beside this file (instance.coverage-floor.yaml)
+# counts a row as covered when its coverage block names a test or scenario
+# that exists, and this file counts only what the traces show.
+#
+# A row is one line of a cells file: a state, an event, the moment the event
+# lands (its window) and what the engine does (its outcome). A row is proven
+# when some tick of some golden shows all of this at once:
+#
+#   state     a row of the owner status is in the row's state when the tick's
+#             events land, read with the engine's own state reader;
+#   event     the tick stages the row's event with a variant the row admits.
+#             A tick with no staged event counts as ctrl.resync; a gate's
+#             answer read off a consult line or a published hold counts as
+#             gate.allow or gate.deny[<gate>], once per tick per gate name.
+#             A pod event is about the pod's own row or that row's
+#             surge partner; a migration request is about the named Instance
+#             or any slot the pass wrote; any other event is about every row;
+#   before    the row is in the state and walks no arrow of the state in that
+#             tick;
+#   boundary  an arrow the row is keyed on is walked by that row in that tick:
+#             a committed write from the arrow's source state to its
+#             destination, read the way the arrows gate reads it;
+#   after     the row sits in the arrow's destination, having walked that
+#             arrow in the tick before;
+#   outcome   transition is a committed write into the named state (any
+#             Failed shape for Failed, and for Delete/Drain also the write
+#             that leaves the row as a reapable extra); ignore and defer are
+#             no change of state on that row in that tick; escalate is a
+#             write into a Failed shape (for a row naming no target, a Failed
+#             write on another row or a Warning event); reject is no change
+#             of state plus a Warning event or a recorded hold.
+#
+# proven only goes up. A change that lowers it took a proof away: restore the
+# proof, or lower the number on purpose and give the reason in that change's
+# description. A change that raises it should raise the number here too.
+#
+# Three rules of this reading are provisional. The gate applies them as
+# written here and pins the rows that rest on each one exactly, so a change
+# to a rule moves a pinned number a reviewer sees instead of the proven
+# count alone:
+#
+#   self arrows. An arrow back into its own state writes no row, so no trace
+#   can walk it. A row that transitions to its own state is read as proven
+#   when the row stays put while the pass did something visible: a pod
+#   created or deleted, an event, a warning. self_transition_by_effect_only
+#   counts the rows proven that way alone. A row keyed on a self arrow in
+#   the boundary or after window has no write a trace can show and is never
+#   proven; self_arrow_window_rows counts them.
+#
+#   a same-destination boundary tick. When the row's own event also fires an
+#   arrow to the destination the keyed arrow has, the tick cannot tell "the
+#   event was ignored across the boundary" from "the event caused the move",
+#   so it is not accepted as a witness for an ignore or defer row.
+#   boundary_same_destination_only counts the rows whose only witness is
+#   such a tick; they are not proven.
+#
+#   the meaning of "after". The table says after means the event lands in
+#   the new state. The gate also accepts an after tick whose arrow fired more
+#   than one tick earlier; after_late_only counts the rows proven that way
+#   alone. For a transition or escalate row whose row did not move in the
+#   event's tick, it also accepts a move to the decided state in one of the
+#   next five ticks when only the clock moved in between; later_tick_move_only
+#   counts the rows proven that way alone.
+#
+# One more loose reading is pinned the same way: for a transition row, a
+# boundary tick in which the row left the state for the decided state while
+# the keyed arrow was not walked; boundary_redirect_only counts the rows
+# proven that way alone. mixed_loose_only counts the proven rows that rest on
+# more than one loose reading and on no strict witness. proven minus the
+# five *_only counts of proven rows is the strict reading, which the gate
+# logs beside the floor.
+#
+# not_applicable_reached counts the n/a cells of the before window (a state
+# and an event the table says cannot meet) that some golden tick reaches
+# anyway: the event is staged while a row sits in the state, read with the
+# same reader. TestNotApplicableCellsAgainstTheGoldens lists each one with
+# what the pass did to the row. The number only goes down: a cell the
+# goldens reach is decided into a row, or the scenario is moved off it.
+#
+# The four tables the InferenceService pass drives (run, coordination,
+# canary and revision) have no production state reader: the engine resolves
+# only the canary executor's coarse states, so nothing can read their rows
+# off a trace the way the engine reads an Instance row. The citation floor
+# alone holds their rows.
+proven: 2001
+set_on: "2026-11-27"
+provisional:
+  self_transition_by_effect_only: 36
+  self_arrow_window_rows: 30
+  boundary_same_destination_only: 27
+  boundary_redirect_only: 13
+  after_late_only: 53
+  later_tick_move_only: 6
+  mixed_loose_only: 0
+not_applicable_reached: 0

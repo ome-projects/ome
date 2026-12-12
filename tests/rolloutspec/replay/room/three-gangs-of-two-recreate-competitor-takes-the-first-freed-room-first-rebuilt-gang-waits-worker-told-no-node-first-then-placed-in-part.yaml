@@ -1,0 +1,20 @@
+scenario: three-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+room:
+  # Every node's spare CPU is filled, so the cluster holds exactly 6 pods: 3
+  # gangs of 2. The competing gang is as wide as one gang of the service. It
+  # waited in the scheduler's queue. The walk seats it on tick 5, where the
+  # scheduler first tells a pod of the waiting gang that no node fits. The
+  # engine created that gang's pods one tick earlier, so they stand one tick
+  # beside room that is still free. Its pods leave one tick apart: the first
+  # on tick 8, where the walk places the leader, and the rest on tick 9,
+  # where the walk places the worker.
+  places: 6
+  others:
+    - who: the first pod of a competing gang of 2 pods
+      takes: 1
+      from: 5
+      until: 8
+    - who: the other pod of that competing gang
+      takes: 1
+      from: 5
+      until: 9

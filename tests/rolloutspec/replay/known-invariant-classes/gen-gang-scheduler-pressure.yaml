@@ -1,0 +1,71 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I1/below-floor[Ready,Update/Drain]"
+    scenarios:
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-first-drains-leave-at-once-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-first-drains-leave-at-once-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-first-drains-leave-in-turn-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-first-drains-leave-in-turn-seated-whole
+  - class: "I4/podcount-differs[Update/Drain]"
+    scenarios:
+      - gen-gang-scheduler-pressure-2-gangs-of-2-leader-lost-while-forming-leave-at-once-seated-by-pod
+      - gen-gang-scheduler-pressure-2-gangs-of-2-leader-lost-while-forming-leave-at-once-seated-whole
+      - gen-gang-scheduler-pressure-2-gangs-of-2-leader-lost-while-forming-leave-in-turn-seated-by-pod
+      - gen-gang-scheduler-pressure-2-gangs-of-2-leader-lost-while-forming-leave-in-turn-seated-whole
+      - gen-gang-scheduler-pressure-2-gangs-of-2-rebuilt-gang-fits-after-drain-seated-by-pod
+      - gen-gang-scheduler-pressure-2-gangs-of-2-rebuilt-gang-fits-after-drain-seated-whole
+      - gen-gang-scheduler-pressure-2-gangs-of-8-rebuilt-gang-fits-after-drain-seated-by-pod
+      - gen-gang-scheduler-pressure-2-gangs-of-8-rebuilt-gang-fits-after-drain-seated-whole
+      - gen-gang-scheduler-pressure-2-gangs-of-8-rebuilt-gang-waits-for-room-leave-at-once-told-together-seated-whole
+      - gen-gang-scheduler-pressure-2-gangs-of-8-rebuilt-gang-waits-for-room-leave-at-once-told-worker-first-seated-worker-first
+      - gen-gang-scheduler-pressure-2-gangs-of-8-rebuilt-gang-waits-for-room-leave-in-turn-told-together-seated-by-pod
+      - gen-gang-scheduler-pressure-2-gangs-of-8-recreate-push-tight-room-leave-at-once-seated-by-pod
+      - gen-gang-scheduler-pressure-2-gangs-of-8-recreate-push-tight-room-leave-at-once-seated-whole
+      - gen-gang-scheduler-pressure-2-gangs-of-8-recreate-push-tight-room-leave-in-turn-seated-by-pod
+      - gen-gang-scheduler-pressure-2-gangs-of-8-recreate-push-tight-room-leave-in-turn-seated-whole
+      - gen-gang-scheduler-pressure-2-gangs-of-8-worker-lost-while-first-drains-leave-at-once-seated-by-pod
+      - gen-gang-scheduler-pressure-2-gangs-of-8-worker-lost-while-first-drains-leave-at-once-seated-whole
+      - gen-gang-scheduler-pressure-2-gangs-of-8-worker-lost-while-first-drains-leave-in-turn-seated-by-pod
+      - gen-gang-scheduler-pressure-2-gangs-of-8-worker-lost-while-first-drains-leave-in-turn-seated-whole
+      - gen-gang-scheduler-pressure-2-gangs-of-8-worker-lost-while-forming-leave-at-once-seated-by-pod
+      - gen-gang-scheduler-pressure-2-gangs-of-8-worker-lost-while-forming-leave-at-once-seated-whole
+      - gen-gang-scheduler-pressure-2-gangs-of-8-worker-lost-while-forming-leave-in-turn-seated-by-pod
+      - gen-gang-scheduler-pressure-2-gangs-of-8-worker-lost-while-forming-leave-in-turn-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-2-rebuilt-gang-waits-for-room-leave-at-once-told-together-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-2-rebuilt-gang-waits-for-room-leave-at-once-told-worker-first-seated-worker-first
+      - gen-gang-scheduler-pressure-3-gangs-of-2-rebuilt-gang-waits-for-room-leave-in-turn-told-together-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-2-worker-lost-while-first-drains-leave-at-once-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-2-worker-lost-while-first-drains-leave-at-once-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-2-worker-lost-while-first-drains-leave-in-turn-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-2-worker-lost-while-first-drains-leave-in-turn-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-4-in-place-push-tight-room-leave-at-once-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-4-in-place-push-tight-room-leave-at-once-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-4-in-place-push-tight-room-leave-in-turn-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-4-in-place-push-tight-room-leave-in-turn-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-first-drains-leave-at-once-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-first-drains-leave-at-once-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-first-drains-leave-in-turn-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-first-drains-leave-in-turn-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-forming-leave-at-once-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-forming-leave-at-once-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-forming-leave-in-turn-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-forming-leave-in-turn-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-4-worker-lost-while-forming-leave-at-once-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-4-worker-lost-while-forming-leave-at-once-seated-whole
+      - gen-gang-scheduler-pressure-3-gangs-of-4-worker-lost-while-forming-leave-in-turn-seated-by-pod
+      - gen-gang-scheduler-pressure-3-gangs-of-4-worker-lost-while-forming-leave-in-turn-seated-whole

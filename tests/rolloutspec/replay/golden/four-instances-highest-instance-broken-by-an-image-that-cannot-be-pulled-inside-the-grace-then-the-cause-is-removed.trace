@@ -1,0 +1,35 @@
+tick=1 note four Instances have served version 1 for twenty seconds, inside the grace a pod gets to come up; nothing rolls
+tick=1 apply clock.advance by=20s now=t+20s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the pod of Instance 3 is pointed at an image that cannot be pulled: the kubelet stops the runner, the pull fails and the pod sits in ImagePullBackOff, out of the endpoints; it serves nothing; the pod is younger than the grace, so no repair opens: the row stays Ready and publishes its set as serving nothing
+tick=2 apply clock.advance by=5s now=t+25s
+tick=2 apply pod.containerRestart pod=svc-a-engine-3-default-0 container=ome-container reason=Error now=t+25s
+tick=2 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-3-default-0 reason=ImagePullBackOff now=t+25s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+25s
+tick=2 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=nil lastFailure={pod=svc-a-engine-3-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=2 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 0 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving; no source leaves rotation
+tick=2 pass result=after:5s
+tick=3 note twenty seconds on, the pod is pointed back at the image it ran, so the kubelet starts the runner and the same pod serves again
+tick=3 apply clock.advance by=20s now=t+45s
+tick=3 apply pod.causeRemoved pod=svc-a-engine-3-default-0 now=t+45s
+tick=3 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+45s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+45s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 row=3 write no-op precondition=no-change
+tick=3 pass result=after:1m0s
+tick=4 note a pass that writes nothing; four Instances serve version 1 and nothing is held
+tick=4 apply clock.advance by=5s now=t+50s
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 pass result=after:55s

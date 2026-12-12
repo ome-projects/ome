@@ -1,0 +1,88 @@
+scenario: four-instances-broken-config-key-kept-away-recreate-to-surge-at-first-new-pod
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/spec.strategy/before
+  - instance/Ready/pod.containerRestart/before
+intentional: >-
+  four single-pod Instances serve version 1 under RecreatePod with maxSurge 1
+  and maxUnavailable 1; on the settled service the pod of Instance 3 is
+  broken: the ConfigMap key its runner reads is removed and the runner
+  restarted: its next start waits in CreateContainerConfigError, out of
+  rotation and serving nothing; the status reacts and version 2 is pushed; the
+  operator switches the strategy to SurgeThenDrain once the first new pod is
+  up; the key stays away for the whole walk, so no revision starts without it:
+  the push stops on its first pod, written Failed at the Instance ready
+  timeout with the retry record holding the revision, nothing of version 2
+  serves, and the edit stands on the live spec meanwhile.
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "all four Instances serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the ConfigMap key the runner of the pod of Instance 3 reads is removed and the runner restarted: its next start waits in CreateContainerConfigError, out of rotation and serving nothing; the status reacts before any push; the engine takes Instance 3 out of the serving gate, deletes its pod and records a repair of the broken Instance"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 3}, message: "couldn't find key value in ConfigMap"}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 3
+    note: "the old pod of Instance 3 is gone; version 2 is pushed over the broken fleet; the engine rebuilds Instance 3 on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the rebuilt pod of Instance 3 is bound and starting: the first new pod"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-3}
+  - tick: 5
+    note: "the operator switches the update strategy from RecreatePod to SurgeThenDrain once the first new pod is up; the attempt already open keeps RecreatePod and every later start runs under SurgeThenDrain"
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {strategy: SurgeThenDrain}
+  - tick: 6
+    note: "the rebuilt pod of Instance 3 waits in CreateContainerConfigError too: the key is still away"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 3}, message: "couldn't find key value in ConfigMap"}
+  - tick: 7
+    note: "the attempt on Instance 3 reaches the Instance ready timeout with its pod still waiting on the key, so the Instance is written Failed and the retry record holds the revision"
+    events:
+      - clock.advance: 5s
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 8
+    note: "the roll is held at Instance 3: nothing of version 2 serves, nothing else starts, and the live spec carries SurgeThenDrain"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "a quiet pass; the hold stands"
+    events:
+      - clock.advance: 5s

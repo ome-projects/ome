@@ -1,0 +1,52 @@
+scenario: repin-raises-traffic-at-a-staging-step
+cells:
+  - canary/Staging/plan.repin[raise]/before
+intentional: >-
+  the inline step list is edited to raise the first step's traffic while that
+  step still waits for its capacity; the repin clamps the step into the new
+  step list, and a clamped step whose traffic exceeds the weight on record sets
+  the pre-step hold, which stands while the capacity converges and holds the
+  split once it is up
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: 1, traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit is not armed and reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens, the bind arms the unit at step 0 and the first step waits for its canary Instance
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the inline ladder is edited to raise the first step to 20%; the pinned plan continues and drift is reported
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                steps:
+                  - {capacity: 1, traffic: 20, pause: {}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 5
+    note: the repin applies while the step still waits for its capacity; the clamped step would raise traffic, so the pre-step hold arms
+    events:
+      - clock.advance: 1m
+      - plan.repin[raise]
+  - tick: 6
+    note: the staged Instance is Ready; the hold keeps the traffic raise waiting for a promote
+    events:
+      - clock.advance: 1m
+      - capacity.reached: {component: engine}

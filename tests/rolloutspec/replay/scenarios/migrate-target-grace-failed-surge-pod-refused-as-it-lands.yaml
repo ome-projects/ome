@@ -1,0 +1,87 @@
+# OME sees the replacement get a node and the node refuse it in one observation.
+# The next pod waits for placement. After the move expires, the extra instance the operator requested can start.
+scenario: migrate-target-grace-failed-surge-pod-refused-as-it-lands
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-failedmigratetarget-placed
+  - T-migrate-deadline-restore
+cells:
+  - instance/Failed/MigrateTarget/pod.scheduled[target]/before
+  - instance/Failed/MigrateTarget/pod.admissionRejected[OutOfResource]/before
+  - instance/Migrate/SurgeTarget/pod.deleted[target]/before
+  - instance/Migrate/SurgeTarget/pod.unschedulable[target]/before
+  - instance/Migrate/SurgeTarget/spec.replicasUp/before
+  - instance/Failed/MigrateTarget/timer.migrationDeadline/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    minReadySeconds: 30
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    unschedulableGrace: 10m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the availability window elapses, so the Instance promotes on its running revision
+    events:
+      - clock.advance: 1m
+  - tick: 4
+    note: a minute into steady Ready the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - clock.advance: 1m
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 5
+    note: the scheduler finds the surge no node off node-0, so the scheduler hold is recorded on the surge row and both pair deadlines stop
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1}}
+  - tick: 6
+    note: the hold outlasts the configured grace, so the escalation writes the surge row Failed with its Migrate claim kept while the source keeps serving under its own claim
+    events:
+      - clock.advance: 11m
+  - tick: 7
+    note: The replacement still has no node. Its status stays Failed and the move stays open.
+  - tick: 8
+    note: OME sees placement and a node refusing the accelerator request together. It restores Creating before handling the refusal.
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.admissionRejected[OutOfResource]: {pod: {index: 1}, resource: nvidia.com/gpu, message: "Node didn't have enough resource: nvidia.com/gpu, requested: 1, used: 8, capacity: 8"}
+  - tick: 9
+    note: OME clears the placement hold, records the refusal and deletes the refused pod so the move can try again.
+  - tick: 10
+    note: The refused pod disappears. OME creates a pod on the source's revision under the same request.
+    events:
+      - pod.deleted[target]: {pod: {index: 1}}
+  - tick: 11
+    note: The scheduler finds no room off node-0 for the new pod. OME pauses both instance deadlines again.
+    events:
+      - pod.unschedulable[target]: {pod: {index: 1}}
+  - tick: 12
+    note: The operator requests a second instance. The move still owns the replacement index.
+    events:
+      - spec.replicasUp: {to: 2}
+  - tick: 13
+    note: The new pod also waits beyond the placement grace period. OME marks the replacement Failed again.
+    events:
+      - clock.advance: 11m
+  - tick: 14
+    note: the record's deadline elapses, so the expiry clears the claim from the Failed surge row, closes the record and restores the source to Ready on its running revision
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 15
+    note: The requested replica count includes the released index. OME deletes the unplaced pod to rebuild that instance on the running revision.

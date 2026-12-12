@@ -1,0 +1,62 @@
+tick=1 note the Ready row is steady on its one serving pod
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the pod leaves rotation and reports Failed, so the repair opens a Restart and deletes it; the kubelet still holds it Terminating
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+5s
+tick=2 apply pod.servingOff[source] pod=svc-a-engine-0-default-0 now=t+5s
+tick=2 apply pod.phaseTerminal[Failed] pod=svc-a-engine-0-default-0 now=t+5s
+tick=2 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-0-default-0 container main failed (Failed, exit 1) started=t+5s lastProgressAt=t+5s deadline=t+30m5s} lastFailure={pod=svc-a-engine-0-default-0 reason=Failed container=main exitCode=1} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod svc-a-engine-0-default-0 container main failed (Failed, exit 1) (incarnation=2)
+tick=2 pod delete name=svc-a-engine-0-default-0 grace=default uidPrecondition=set
+tick=2 pass result=after:5s
+tick=3 note version 2 is pushed while the repair has created no pod; the repair is driven on and waits for the old pod to clear
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note the old pod is gone, so the repair records version 2 on the row and rebuilds the Instance on it
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+15s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-0-default-0 container main failed (Failed, exit 1) started=t+5s lastProgressAt=t+5s deadline=t+30m5s} lastFailure={pod=svc-a-engine-0-default-0 reason=Failed container=main exitCode=1} precondition=ok
+tick=4 pod create name=svc-a-engine-0-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=4 pass result=after:5s
+tick=5 note the version 2 pod runs for a minute without passing readiness
+tick=5 apply clock.advance by=1m0s now=t+1m15s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold gate=Budget target=svc-a-engine-6f8b1e6c reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-6f8b1e6c not serving
+tick=5 pass result=after:5s
+tick=6 note version 3 is pushed; the repair's set runs a revision the roll has dropped and serves nothing, so the repair deletes the version 2 pod at once
+tick=6 apply clock.advance by=5s now=t+1m20s
+tick=6 apply spec.revision image=registry.example.com/runtime:v3 generation=2 now=t+1m20s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=0 write incarnation=3 phase=Restarting runningRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-0-default-0 container main failed (Failed, exit 1) started=t+5s lastProgressAt=t+1m20s deadline=t+31m20s} lastFailure={pod=svc-a-engine-0-default-0 reason=Failed container=main exitCode=1} precondition=ok
+tick=6 event Normal RestartRetargeted OMENative component=engine instance=0 restart replaces the pod set built on svc-a-engine-6f8b1e6c at svc-a-engine-2dd013c9 (incarnation=3)
+tick=6 pod delete name=svc-a-engine-0-default-0 grace=default uidPrecondition=set
+tick=6 pass result=after:5s
+tick=7 note the version 2 pod is gone, so the repair records version 3 on the row and rebuilds the Instance on it
+tick=7 apply clock.advance by=5s now=t+1m25s
+tick=7 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+1m25s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=0 write incarnation=3 phase=Restarting runningRevision=svc-a-engine-2dd013c9 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-0-default-0 container main failed (Failed, exit 1) started=t+5s lastProgressAt=t+1m20s deadline=t+31m20s} lastFailure={pod=svc-a-engine-0-default-0 reason=Failed container=main exitCode=1} precondition=ok
+tick=7 pod create name=svc-a-engine-0-default-0 revision=2dd013c9 incarnation=3 ordinal=0
+tick=7 pass result=after:5s
+tick=8 note the version 3 pod reports Ready and enters rotation, so the repair promotes the row on version 3
+tick=8 apply clock.advance by=5s now=t+1m30s
+tick=8 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+1m30s
+tick=8 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+1m30s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=8 row=0 write incarnation=3 phase=Ready runningRevision=svc-a-engine-2dd013c9 readySince=t+1m30s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=Failed container=main exitCode=1} precondition=ok
+tick=8 event Normal RestartCompleted OMENative component=engine instance=0 restart complete (incarnation=3)
+tick=8 hold gate=Budget target=svc-a-engine-2dd013c9 reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-2dd013c9 not serving
+tick=8 row=0 write no-op precondition=no-change
+tick=8 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=8 pass result=none
+tick=9 note the roll finds the repaired Instance already on version 3 and opens nothing
+tick=9 apply clock.advance by=5s now=t+1m35s
+tick=9 hold cleared
+tick=9 row=0 write no-op precondition=no-change
+tick=9 pass result=none

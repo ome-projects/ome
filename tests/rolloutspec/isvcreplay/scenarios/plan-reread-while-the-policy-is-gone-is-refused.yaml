@@ -1,0 +1,58 @@
+scenario: plan-reread-while-the-policy-is-gone-is-refused
+cells:
+  - run/Open/policy.unresolved[notFound]/before
+  - run/Open/verb.repin[unrenderable]/before
+  - run/RepinPending/verb.repin[unrenderable]/before
+  - run/Open/ctrl.resync/before
+intentional: >-
+  two engines under a canary policy, one serving version 2 at the first
+  step. The policy is deleted: the run reports drift and keeps executing
+  its recorded plan. The operator then asks for the plan to be read again:
+  the source does not render, so the request is refused with a warning
+  event naming PolicyNotFound, the annotation is removed and the recorded
+  plan keeps executing
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: canary-policy, progression: canary}
+  policies:
+    - name: canary-policy
+      spec:
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; the policy resolves and the unit reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens from the live policy and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the policy is deleted; the run reports drift and keeps executing its recorded plan
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: canary-policy}
+  - tick: 6
+    note: the operator asks for the plan to be read again; the source does not render, so the request is refused and removed, and the recorded plan stands
+    events:
+      - clock.advance: 1m
+      - verb.repin[unrenderable]
+  - tick: 7
+    note: the next pass still reports drift and keeps the run
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

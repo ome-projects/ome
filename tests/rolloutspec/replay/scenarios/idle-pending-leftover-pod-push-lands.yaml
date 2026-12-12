@@ -1,0 +1,42 @@
+# A single-pod Instance whose row reads Pending with a leftover pod present
+# that never became Ready, under restart policy None, when a new pod template
+# is published. A Pending row is not rolled and its pod is not replaced; when
+# the leftover pod comes up on the old revision the row promotes on that
+# revision, and the roll then surges a replacement for the Instance.
+scenario: idle-pending-leftover-pod-push-lands
+arrows:
+  - T-pending-promote
+  - T-ready-surge
+cells:
+  - instance/Pending/spec.revision/before
+  - instance/Pending/ctrl.resync/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Pending, runningRevision: current}
+  pods:
+    - {index: 0, node: node-0}
+timeline:
+  - tick: 1
+    note: the Pending row sits with its pod present and not yet Ready, so the Create pass creates nothing
+  - tick: 2
+    note: the pod template changes while the row is Pending on a pod of the old revision
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: a tick with nothing changed re-reads the row and its pod
+  - tick: 4
+    note: the leftover pod reports Ready on the old revision and enters rotation, so the Create pass promotes the row on the revision the pod runs
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the next pass finds a Ready Instance off the target, so the roll surges a replacement for it

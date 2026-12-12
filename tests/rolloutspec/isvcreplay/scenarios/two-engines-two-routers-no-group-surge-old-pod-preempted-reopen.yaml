@@ -1,0 +1,77 @@
+scenario: two-engines-two-routers-no-group-surge-old-pod-preempted-reopen
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  two engines behind two routers with no rollout group serve version 1. The lane
+  models single-pod Instances, so each engine Instance here stands for a gang of
+  a leader and one worker. The operator pushes version 2 on the engine alone,
+  and the engine rolls by surge one Instance at a time (maxSurge 1,
+  maxUnavailable 0). As the first new engine members are bound, the scheduler
+  preempts the leader of the old gang of Instance 0 for a higher-priority pod.
+  Every node is closed to the service from then on. Instance 0 stops serving
+  until its replacement, bound before the nodes closed, is Ready. The
+  replacement of Instance 1 then finds no node. Intent: the roll waits with
+  reason Unschedulable, the old gang of Instance 1 is not taken down to make
+  room, and never more than one engine is out. Twenty seconds after the wait
+  first shows, the nodes open again and the pod that waited is placed. The roll
+  goes on, every engine Instance ends on version 2, the routers are not pushed
+  and keep every pod, no run opens, and every row ends Ready with nothing held.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: two engines behind two routers serve version 1. No group is declared and no run is open."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The operator pushes version 2 on the engine alone. The routers are not pushed."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The pass reads the push with no group to coordinate it. No run opens."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The engine surges a replacement for Instance 0 beside the old gang. As the new members are bound, the scheduler preempts the leader of the old gang of Instance 0 for a higher-priority pod, and it is gone. Instance 0 stops serving. From this moment every node is closed to the service's pods. The replacement was bound before that."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 5
+    note: "The replacement of engine Instance 0 is Ready on version 2, so Instance 0 serves again."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 6
+    note: "The engine surges a replacement for Instance 1, and the scheduler finds no node for it. Instance 1 waits with reason Unschedulable, and its old gang keeps serving."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1, waiting: Unschedulable}
+  - tick: 7
+    note: "Fifteen seconds on, the nodes are still closed and the wait stands with its reason. Both engines serve and the routers hold every pod."
+    events:
+      - clock.advance: 15s
+      - ctrl.resync
+  - tick: 8
+    note: "Twenty seconds after the wait first showed, the nodes open again. The replacement of engine Instance 1 is placed and reports Ready on version 2, and the old gang leaves."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 9
+    note: "The engine has every Instance on version 2 and promotes it, with no group to read it."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 10
+    note: "A resync on the settled service changes nothing. The routers still hold the pods they started with."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

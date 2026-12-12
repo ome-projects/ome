@@ -1,0 +1,425 @@
+scenario: sixteen-prefill-eight-decode-recreate-after-a-pause
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  After a pause, 16 prefill and 8 decode pods roll to version 2. Each pod leaves
+  before a replacement starts under its name. Up to two prefill pods or one decode pod rebuild at a time.
+initial:
+  service:
+    components:
+      engine: {replicas: 16, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: 10%, maxSurge: 0}}}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: 10%, maxSurge: 0}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  replicas:
+    engine: {nodeName: node-a}
+    decoder: {nodeName: node-b}
+  config:
+    requeue: 5s
+timeline:
+  - tick: 1
+    note: "Both sides serve version 1."
+  - tick: 2
+    note: "The operator pushes version 2 to both sides and pauses the rollout at once."
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - spec.pause
+  - tick: 3
+    note: "Nothing was in flight, so nothing lands. The pause holds."
+    events:
+      - clock.advance: 15s
+  - tick: 4
+    note: "The operator resumes the rollout."
+    events:
+      - clock.advance: 60s
+      - spec.unpause
+  - tick: 5
+    note: "Decoder 0 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: decoder, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+  - tick: 6
+    note: "The new pod of decoder 0 is created."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 7
+    note: "Decoder 0 serves version 2."
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 8
+    note: "Engine 0 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 9
+    note: "Engine 1 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+  - tick: 10
+    note: "The new pod of engine 0 is created."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 11
+    note: "The new pod of engine 1 is created."
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 12
+    note: "Engine 0 serves version 2."
+    events:
+      - clock.advance: 18s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 13
+    note: "Engine 1 serves version 2."
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 14
+    note: "Decoder 1 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: decoder, index: 1}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+  - tick: 15
+    note: "The new pod of decoder 1 is created."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 16
+    note: "Decoder 1 serves version 2."
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 17
+    note: "Engine 2 starts its recreate and its old pod is gone."
+    events:
+      - clock.advance: 1s
+      - member.recreateStarted: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+  - tick: 18
+    note: "Engine 3 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+  - tick: 19
+    note: "The new pod of engine 2 is created."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 20
+    note: "The new pod of engine 3 is created."
+    events:
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 21
+    note: "Engine 2 serves version 2."
+    events:
+      - clock.advance: 18s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 22
+    note: "Engine 3 serves version 2."
+    events:
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 23
+    note: "Decoder 2 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: decoder, index: 2}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+  - tick: 24
+    note: "The new pod of decoder 2 is created."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 25
+    note: "Decoder 2 serves version 2."
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 26
+    note: "Engine 4 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+  - tick: 27
+    note: "Engine 5 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 5}
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+  - tick: 28
+    note: "The new pod of engine 4 is created."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 29
+    note: "The new pod of engine 5 is created."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 30
+    note: "Engine 4 serves version 2."
+    events:
+      - clock.advance: 17s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 31
+    note: "Engine 5 serves version 2."
+    events:
+      - clock.advance: 1s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 32
+    note: "Decoder 3 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: decoder, index: 3}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+  - tick: 33
+    note: "The new pod of decoder 3 is created."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 34
+    note: "Decoder 3 serves version 2."
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 35
+    note: "Engine 6 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 6}
+      - member.capacityLost[oldRevision]: {component: engine, index: 6, gone: true}
+  - tick: 36
+    note: "Engine 7 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 7}
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+  - tick: 37
+    note: "The new pod of engine 6 is created."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 38
+    note: "The new pod of engine 7 is created."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 39
+    note: "Engine 6 serves version 2."
+    events:
+      - clock.advance: 17s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 40
+    note: "Engine 7 serves version 2."
+    events:
+      - clock.advance: 1s
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 41
+    note: "Decoder 4 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: decoder, index: 4}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 4, gone: true}
+  - tick: 42
+    note: "The new pod of decoder 4 is created."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 43
+    note: "Decoder 4 serves version 2."
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 44
+    note: "Engine 8 starts its recreate and its old pod is gone."
+    events:
+      - clock.advance: 1s
+      - member.recreateStarted: {component: engine, index: 8}
+      - member.capacityLost[oldRevision]: {component: engine, index: 8, gone: true}
+  - tick: 45
+    note: "Engine 9 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 9}
+      - member.capacityLost[oldRevision]: {component: engine, index: 9, gone: true}
+  - tick: 46
+    note: "The new pod of engine 8 is created."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 8}
+  - tick: 47
+    note: "The new pod of engine 9 is created."
+    events:
+      - member.surgePodCreated: {component: engine, index: 9}
+  - tick: 48
+    note: "Engine 8 serves version 2."
+    events:
+      - clock.advance: 17s
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 8}
+  - tick: 49
+    note: "Engine 9 serves version 2."
+    events:
+      - clock.advance: 1s
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 9}
+  - tick: 50
+    note: "Decoder 5 starts its recreate and its old pod is gone."
+    events:
+      - clock.advance: 1s
+      - member.recreateStarted: {component: decoder, index: 5}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 5, gone: true}
+  - tick: 51
+    note: "The new pod of decoder 5 is created."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 52
+    note: "Decoder 5 serves version 2."
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 53
+    note: "Engine 10 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 10}
+      - member.capacityLost[oldRevision]: {component: engine, index: 10, gone: true}
+  - tick: 54
+    note: "Engine 11 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 11}
+      - member.capacityLost[oldRevision]: {component: engine, index: 11, gone: true}
+  - tick: 55
+    note: "The new pod of engine 10 is created."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: engine, index: 10}
+  - tick: 56
+    note: "The new pod of engine 11 is created."
+    events:
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 57
+    note: "Engine 10 serves version 2."
+    events:
+      - clock.advance: 18s
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+  - tick: 58
+    note: "Engine 11 serves version 2."
+    events:
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 59
+    note: "Decoder 6 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: decoder, index: 6}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 6, gone: true}
+  - tick: 60
+    note: "The new pod of decoder 6 is created."
+    events:
+      - clock.advance: 3s
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 61
+    note: "Decoder 6 serves version 2."
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 62
+    note: "Engine 12 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 12}
+      - member.capacityLost[oldRevision]: {component: engine, index: 12, gone: true}
+  - tick: 63
+    note: "Engine 13 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 13}
+      - member.capacityLost[oldRevision]: {component: engine, index: 13, gone: true}
+  - tick: 64
+    note: "The new pod of engine 12 is created."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 12}
+  - tick: 65
+    note: "The new pod of engine 13 is created."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 13}
+  - tick: 66
+    note: "Engine 12 serves version 2."
+    events:
+      - clock.advance: 17s
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 12}
+  - tick: 67
+    note: "Engine 13 serves version 2."
+    events:
+      - member.readyOnTarget: {component: engine, index: 13}
+      - member.oldPodsGone: {component: engine, index: 13}
+  - tick: 68
+    note: "Decoder 7 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: decoder, index: 7}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 7, gone: true}
+  - tick: 69
+    note: "The new pod of decoder 7 is created."
+    events:
+      - clock.advance: 2s
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 70
+    note: "Decoder 7 serves version 2."
+    events:
+      - clock.advance: 44s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 71
+    note: "Engine 14 starts its recreate and its old pod is gone."
+    events:
+      - member.recreateStarted: {component: engine, index: 14}
+      - member.capacityLost[oldRevision]: {component: engine, index: 14, gone: true}
+  - tick: 72
+    note: "Engine 15 starts its recreate and its old pod is gone."
+    events:
+      - clock.advance: 1s
+      - member.recreateStarted: {component: engine, index: 15}
+      - member.capacityLost[oldRevision]: {component: engine, index: 15, gone: true}
+  - tick: 73
+    note: "The new pod of engine 14 is created."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 14}
+  - tick: 74
+    note: "The new pod of engine 15 is created."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 15}
+  - tick: 75
+    note: "Engine 14 serves version 2."
+    events:
+      - clock.advance: 17s
+      - member.readyOnTarget: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 14}
+  - tick: 76
+    note: "Engine 15 serves version 2."
+    events:
+      - member.readyOnTarget: {component: engine, index: 15}
+      - member.oldPodsGone: {component: engine, index: 15}
+  - tick: 77
+    note: "Both sides serve version 2."
+    events:
+      - clock.advance: 1s
+  - tick: 78
+    note: "Nothing moves."
+    events:
+      - clock.advance: 1s

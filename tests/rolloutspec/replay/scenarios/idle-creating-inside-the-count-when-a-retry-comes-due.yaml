@@ -1,0 +1,94 @@
+# Two Instances roll by recreate one at a time under a five minute ready
+# timeout and a thirty minute retry delay. The first Instance's rebuilt pod
+# never comes up, so the attempt stops on its deadline with the pod still
+# running and the record waits thirty minutes. The operator then asks the
+# second Instance off its node: the move is admitted and surges a
+# replacement, which never comes up either, and five minutes later the
+# move's deadline closes it and releases the replacement index. The operator
+# raises the count to three at the same time, so no other row fills the
+# third slot and the released row, Creating with no operation, is kept
+# inside the desired set: the Create pass reads it as its own slot and waits
+# for its pod with no deadline. The record's retry then comes due: the
+# Creating row ignores the clock, and the first Instance's stopped attempt
+# retries when it comes due. The third instance never served, so the two
+# original instances can use their one allowed outage.
+scenario: idle-creating-inside-the-count-when-a-retry-comes-due
+arrows:
+  - T-ready-recreate
+  - T-drain-deadline
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-deadline-restore
+cells:
+  - instance/Creating/timer.retryAt/before
+initial:
+  spec:
+    replicas: 2
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 5m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+    updateRetry: {maxAttempts: 3, initialDelay: 30m, maxDelay: 30m, multiplier: 2.0}
+timeline:
+  - tick: 1
+    note: "cold start materializes the two Instances on the starting revision"
+  - tick: 2
+    note: "every pod is bound, becomes Ready and enters rotation"
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 3
+    note: "version 2 is pushed, so the first Instance's pod leaves the serving gate ahead of its rebuild"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the first Instance's old pod leaves rotation, so it is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the old pod is gone, so the first Instance is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "the rebuilt pod has not come up when the attempt's deadline elapses, so the attempt stops with the pod still running and the record waits thirty minutes"
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 7
+    note: "the operator asks the second Instance off node-1; that Instance is steady, so the move is admitted and a replacement is surged for it, and from here the move paces every pass"
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 1, fromNode: node-1, reason: NodeDrain}
+  - tick: 8
+    note: "the move's deadline comes due with its replacement never Ready, so the record is closed Failed, its source is restored and the surge index is released"
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 9
+    note: "the operator raises the count to three; no other row fills the third slot, so the released row, Creating with no operation, is kept inside the desired set, and the Create pass waits for its pod with no deadline while the record's wait holds the roll"
+    events:
+      - clock.advance: 5s
+      - spec.replicasUp: {to: 3}
+  - tick: 10
+    note: "a further pass changes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "The retry comes due. OME retries the first engine while one of the original two serves. The third engine has never served."
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 12
+    note: "The retry drains its old pod set. The third engine still has no active operation or deadline."
+    events:
+      - clock.advance: 5s

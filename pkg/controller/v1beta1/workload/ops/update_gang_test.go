@@ -195,6 +195,8 @@ func recordRetryBlockCalls(input *workload.ReconcileInput, existing []workload.R
 // phase: once the surge gang's pods are gone, abandon drops the surge
 // marker and resets the source to Ready on its running revision with the
 // failed Operation cleared — so the next reconcile fires a fresh surge.
+//
+// Cells: instance/Failed/pod.deleted[target]/before
 func TestAbandonFailedGangSurge_ResetsSourceAfterPodsGone(t *testing.T) {
 	legacyResetExpectations(t)
 	const isvc, ns = "gang-a", "test-ns"
@@ -258,6 +260,8 @@ func TestAbandonFailedGangSurge_ResetsSourceAfterPodsGone(t *testing.T) {
 // kept, no running revision. Ready would record capacity nothing serves,
 // since the source's own pods were never promoted. Both abandon tails
 // write the same shape.
+//
+// Cells: instance/Update/Surge/spec.revision/before
 func TestAbandonFailedGangSurge_NeverPromotedSourceEndsFailed(t *testing.T) {
 	const isvcName, namespace = "gang-never-promoted", "test-ns"
 	const targetRevision = "gang-never-promoted-engine-newrev"
@@ -355,6 +359,8 @@ func TestAbandonFailedGangSurge_NeverPromotedSourceEndsFailed(t *testing.T) {
 // counted Backoff wave: AttemptsStarted=1, NextRetryAt = now + initial
 // delay off the fake clock, evidence stamped — all landed in the SAME
 // pass that cleared the failed attempt's Operation.
+//
+// Cells: instance/Failed/pod.deleted[target]/before
 func TestAbandonFailedGangSurge_RecordsRetryBlockWithPolicy(t *testing.T) {
 	legacyResetExpectations(t)
 	const isvc, ns = "gang-a", "test-ns"
@@ -544,6 +550,8 @@ func TestAbandonFailedGangSurge_WorkloadCausedWavesHold(t *testing.T) {
 // rung and the gate admits it when due, and the wave that reaches
 // MaxAttempts Holds with WarnRetryHeld exactly once. The block records
 // the evidence the abandon carried.
+//
+// Cells: instance/Failed/pod.deleted[target]/before
 func TestAbandonFailedGangSurge_WavesHoldAtMaxAttempts(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -1904,6 +1912,8 @@ func TestAbandonFailedGangSurge_PersistsCleanupMarkerAcrossRemovalFailure(t *tes
 // configured abandoned-replacement grace, one that has carried it keeps
 // the pod's own grace, and one still in rotation leaves it a pass ahead
 // of its deletion.
+//
+// Cells: instance/Update/Surge/spec.revision/before
 func TestAbandonFailedGangSurge_AbandonGraceBoundsUnservedMembers(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, _ := surgeISVCReady("llama-70b", "prod", 1)
@@ -1966,6 +1976,7 @@ func TestAbandonFailedGangSurge_AbandonGraceBoundsUnservedMembers(t *testing.T) 
 	}
 }
 
+// Cells: instance/Failed/pod.deleted[target]/before
 func TestAbandonFailedGangSurge_AtomicallyRemovesMarkerAndResetsSource(t *testing.T) {
 	legacyResetExpectations(t)
 	const isvcName, namespace = "gang-abandon-atomic", "test-ns"
@@ -2937,6 +2948,8 @@ func assertGangSourceUntouched(t *testing.T, f *gangRejectionFixture) {
 // the node provably gone, the sweep frees the member on the pass that
 // reads it — nothing else is created on that pass — and the same attempt
 // rebuilds the gang under the surge index; the source row is untouched.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.phaseTerminal[Unknown]/before
 func TestGangSurgeUpdate_UnknownMemberSweptOnProvenNodeDeath(t *testing.T) {
 	f := quietGangSurgeFixture(t, &workload.ForceDeletePolicy{OverdueSlack: 2 * time.Minute, NodeUnreachableThreshold: 5 * time.Minute})
 
@@ -2979,6 +2992,8 @@ func TestGangSurgeUpdate_UnknownMemberSweptOnProvenNodeDeath(t *testing.T) {
 // force-delete policy nothing can prove the node dead, so the quiet member
 // keeps its name and the gang surge neither deletes it nor creates the
 // rest of the gang around it; the row waits, and the source is untouched.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.phaseTerminal[Unknown]/before
 func TestGangSurgeUpdate_UnknownMemberHeldWithoutForceDeletePolicy(t *testing.T) {
 	f := quietGangSurgeFixture(t, nil)
 
@@ -3002,6 +3017,8 @@ func TestGangSurgeUpdate_UnknownMemberHeldWithoutForceDeletePolicy(t *testing.T)
 // the drain-time gate: a PodReady replacement gang with a denying DrainGate
 // leaves every source pod serving; once the gate allows, the source gang
 // drains.
+//
+// Cells: instance/Update/Surge/gate.deny[Pairing]/before
 func TestGangSurgeUpdate_DrainGateHoldsTheSourceGang(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, _ := surgeISVCReady("gang-d", "prod", 1)
@@ -3091,6 +3108,8 @@ func TestGangSurgeUpdate_DrainGateHoldsTheSourceGang(t *testing.T) {
 // source members and takes them out of rotation when admitted, and an
 // event names the choice. The source gang leaves rotation only through the
 // gate; the replacement gang never does.
+//
+// Cells: instance/Update/Surge/spec.revision/before, instance/Update/Surge/gate.deny[Pairing]/before
 func TestGangSurgeUpdate_SupersededSurge_PairingHoldKeepsTheReplacementGang(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, _ := surgeISVCReady("gang-d", "prod", 1)
@@ -3322,6 +3341,8 @@ func TestGangSurge_PromotionKeepsAPendingMovesWaitForTheRoll(t *testing.T) {
 // of rotation before the flip writes: already terminating, or gone between
 // the list and the write. Such a member is left alone instead of failing
 // the pass, and the members still in rotation are taken out of it.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.terminating[source]/before
 func TestGangSurgeDrain_SkipsSourceMembersAlreadyOutOfRotation(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -3444,6 +3465,8 @@ func TestGangSurgeDrain_SkipsSourceMembersAlreadyOutOfRotation(t *testing.T) {
 // keeps serving, nothing is refilled while the object holds its name, and
 // once it is gone the same attempt refills the member; the whole gang then
 // clears the bar and the source drains.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.terminating[target]/before
 func TestGangSurgeUpdate_TerminatingReplacementMemberHoldsTheHandoff(t *testing.T) {
 	legacyResetExpectations(t)
 	ctx := context.Background()
@@ -3689,6 +3712,8 @@ func gangCleanupRejectionPass(t *testing.T, input *workload.ReconcileInput, stor
 // LastFailure, the revision in force held, one Warning; the marker keeps
 // the cleanup operation that pins it to its source, and the next pass
 // issues nothing while the ladder denies.
+//
+// Cells: instance/Update/GangSurgeTargetCleanup/api.invalid/before
 func TestAbandonFailedGangSurge_RejectedDeleteParksRetirementOnce(t *testing.T) {
 	input, store, base, surgeIndex, currentRev := gangCleanupRejectionFixture(t)
 	attempts := 0
@@ -3743,6 +3768,8 @@ func TestAbandonFailedGangSurge_RejectedDeleteParksRetirementOnce(t *testing.T) 
 // the delete over the retired members. Once no member stands there is
 // nothing left to refuse, so the retirement finalizes the marker and
 // resets the source as any abandon does, while the ladder still denies.
+//
+// Cells: instance/Update/GangSurgeTargetCleanup/api.invalid/before
 func TestAbandonFailedGangSurge_ParkedRetirementCompletesOnceMembersAreGone(t *testing.T) {
 	input, store, base, surgeIndex, currentRev := gangCleanupRejectionFixture(t)
 	attempts := 0
@@ -3797,6 +3824,8 @@ func TestAbandonFailedGangSurge_ParkedRetirementCompletesOnceMembersAreGone(t *t
 // counted, makes the ladder's Backoff the attempt in progress, announces
 // the rebuild, and deposits no wake-up for the delay. The attempt count
 // stays at one.
+//
+// Cells: instance/Update/SurgeDrain/pod.deleted[target]/before, instance/Failed/GangSurgeDrain/ctrl.resync/before
 func TestGangSurge_LostMemberIsRebuiltBeforeTheRetryDelayElapses(t *testing.T) {
 	legacyResetExpectations(t)
 	const isvcName, ns, targetRev = "gang-lost-member", "test-ns", "gang-lost-member-engine-newrev"
@@ -3926,6 +3955,8 @@ func TestGangSurge_LostMemberIsRebuiltBeforeTheRetryDelayElapses(t *testing.T) {
 // worker and opens the next attempt, and the one status write that opens
 // it also clears the wait, so the rebuilt worker waits on its own clock.
 // A row that carries no wait opens the next attempt the same way.
+//
+// Cells: instance/Failed/GangSurgeDrain/ctrl.resync/before
 func TestGangSurge_ReplacementKeepsEndedAttemptWait_NextAttemptWriteClearsIt(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -4150,6 +4181,8 @@ func TestFailedGangRetryWithoutAPodReason(t *testing.T) {
 // row sees what the pair waits for. A pass that finds the same members
 // still terminating writes nothing more, and the write that ends the pair
 // takes the token away with the operation.
+//
+// Cells: instance/Failed/GangSurge/pod.terminating[target]/before, instance/Failed/GangSurgeTargetCleanup/pod.terminating[target]/before, instance/Update/GangSurgeTargetCleanup/pod.terminating[target]/before
 func TestGangSurgeRetirement_RowsNameTheWaitWhileRetiredMembersTerminate(t *testing.T) {
 	input, store, c, surgeIndex, _ := gangCleanupRejectionFixture(t)
 	ctx := context.Background()

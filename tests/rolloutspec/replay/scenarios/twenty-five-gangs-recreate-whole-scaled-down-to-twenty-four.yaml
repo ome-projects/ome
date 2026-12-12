@@ -1,0 +1,136 @@
+scenario: twenty-five-gangs-recreate-whole-scaled-down-to-twenty-four
+cells:
+  - instance/Ready/spec.replicasDown/before
+intentional: >-
+  a reference shape: 25 gangs of a leader and one worker, drain-first at
+  maxUnavailable 100%; the Component is scaled from 25 to 24 at steady state;
+  the highest Instance goes and the survivors keep their pods and keep
+  serving; restart policy RecreateInstanceOnPodRestart; the surge ceiling and
+  the serving minimum hold through the whole walk
+initial:
+  spec:
+    replicas: 25
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "100%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 16, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 17, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 18, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 19, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 20, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 21, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 22, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 23, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 24, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-w0}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-w0}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-w0}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3-w0}
+    - {index: 4, runner: leader, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 4, runner: worker, ready: true, serving: true, node: node-4-w0}
+    - {index: 5, runner: leader, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 5, runner: worker, ready: true, serving: true, node: node-5-w0}
+    - {index: 6, runner: leader, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 6, runner: worker, ready: true, serving: true, node: node-6-w0}
+    - {index: 7, runner: leader, ready: true, serving: true, routed: true, node: node-7}
+    - {index: 7, runner: worker, ready: true, serving: true, node: node-7-w0}
+    - {index: 8, runner: leader, ready: true, serving: true, routed: true, node: node-8}
+    - {index: 8, runner: worker, ready: true, serving: true, node: node-8-w0}
+    - {index: 9, runner: leader, ready: true, serving: true, routed: true, node: node-9}
+    - {index: 9, runner: worker, ready: true, serving: true, node: node-9-w0}
+    - {index: 10, runner: leader, ready: true, serving: true, routed: true, node: node-10}
+    - {index: 10, runner: worker, ready: true, serving: true, node: node-10-w0}
+    - {index: 11, runner: leader, ready: true, serving: true, routed: true, node: node-11}
+    - {index: 11, runner: worker, ready: true, serving: true, node: node-11-w0}
+    - {index: 12, runner: leader, ready: true, serving: true, routed: true, node: node-12}
+    - {index: 12, runner: worker, ready: true, serving: true, node: node-12-w0}
+    - {index: 13, runner: leader, ready: true, serving: true, routed: true, node: node-13}
+    - {index: 13, runner: worker, ready: true, serving: true, node: node-13-w0}
+    - {index: 14, runner: leader, ready: true, serving: true, routed: true, node: node-14}
+    - {index: 14, runner: worker, ready: true, serving: true, node: node-14-w0}
+    - {index: 15, runner: leader, ready: true, serving: true, routed: true, node: node-15}
+    - {index: 15, runner: worker, ready: true, serving: true, node: node-15-w0}
+    - {index: 16, runner: leader, ready: true, serving: true, routed: true, node: node-16}
+    - {index: 16, runner: worker, ready: true, serving: true, node: node-16-w0}
+    - {index: 17, runner: leader, ready: true, serving: true, routed: true, node: node-17}
+    - {index: 17, runner: worker, ready: true, serving: true, node: node-17-w0}
+    - {index: 18, runner: leader, ready: true, serving: true, routed: true, node: node-18}
+    - {index: 18, runner: worker, ready: true, serving: true, node: node-18-w0}
+    - {index: 19, runner: leader, ready: true, serving: true, routed: true, node: node-19}
+    - {index: 19, runner: worker, ready: true, serving: true, node: node-19-w0}
+    - {index: 20, runner: leader, ready: true, serving: true, routed: true, node: node-20}
+    - {index: 20, runner: worker, ready: true, serving: true, node: node-20-w0}
+    - {index: 21, runner: leader, ready: true, serving: true, routed: true, node: node-21}
+    - {index: 21, runner: worker, ready: true, serving: true, node: node-21-w0}
+    - {index: 22, runner: leader, ready: true, serving: true, routed: true, node: node-22}
+    - {index: 22, runner: worker, ready: true, serving: true, node: node-22-w0}
+    - {index: 23, runner: leader, ready: true, serving: true, routed: true, node: node-23}
+    - {index: 23, runner: worker, ready: true, serving: true, node: node-23-w0}
+    - {index: 24, runner: leader, ready: true, serving: true, routed: true, node: node-24}
+    - {index: 24, runner: worker, ready: true, serving: true, node: node-24-w0}
+timeline:
+  - tick: 1
+    note: 25 gangs serve version 1; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: the operator scales the Component from 25 to 24 at steady state
+    events:
+      - clock.advance: 5s
+      - spec.replicasDown: {to: 24}
+  - tick: 3
+    note: the engine takes gang 24 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the pods of gang 24 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 24, runner: leader}}
+  - tick: 5
+    note: the pods of gang 24 the engine deleted are gone
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 24, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 24, runner: worker}}
+  - tick: 6
+    note: a quiet pass; 24 gangs serve version 1 and nothing is held
+    events:
+      - clock.advance: 5s

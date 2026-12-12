@@ -1,0 +1,568 @@
+tick=1 note 8 Instances serve version 1; nothing rolls
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed by annotation alone
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision annotations=[perm.test/rev:v2] generation=1 now=t+5s
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-decoder-fcdc8125 targetRevision=svc-a-decoder-fb19a8f4 readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-decoder-fb19a8f4 reason=revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4 strategy=RecreatePod started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=decoder instance=0 recreate (revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4, incarnation=2)
+tick=2 pod status-patch name=svc-a-decoder-0-default-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the old pod of Instance 0 is out of the routed Service, so the engine deletes it
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-decoder-0-default-0 now=t+10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod delete name=svc-a-decoder-0-default-0 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the old pod of Instance 0 is gone and the replacement is created on the new revision
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply pod.deleted[source] pod=svc-a-decoder-0-default-0 now=t+15s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-decoder-0-default-0 revision=fb19a8f4 incarnation=2 ordinal=0
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the scheduler binds the replacement of Instance 0 to its node
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 apply pod.scheduled[source] pod=svc-a-decoder-0-default-0 node=node-0 now=t+20s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note a quiet pass while the replacement starts
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note a quiet pass while the replacement starts
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note a quiet pass while the replacement starts
+tick=8 apply clock.advance by=5s now=t+35s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note a quiet pass while the replacement starts
+tick=9 apply clock.advance by=5s now=t+40s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note a quiet pass while the replacement starts
+tick=10 apply clock.advance by=5s now=t+45s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note a quiet pass while the replacement starts
+tick=11 apply clock.advance by=5s now=t+50s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note the replacement of Instance 0 reports Ready and enters rotation
+tick=12 apply clock.advance by=5s now=t+55s
+tick=12 apply pod.ready[source] pod=svc-a-decoder-0-default-0 now=t+55s
+tick=12 apply endpoint.rotationIn[source] pod=svc-a-decoder-0-default-0 now=t+55s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 pod status-patch name=svc-a-decoder-0-default-0 serving=absent→True
+tick=12 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-decoder-fb19a8f4 readySince=t+55s op=nil precondition=ok
+tick=12 event Normal RecreateUpdateCompleted OMENative component=decoder instance=0 recreate to revision svc-a-decoder-fb19a8f4 complete
+tick=12 hold cleared
+tick=12 pass result=after:3s
+tick=13 note the budget is free again, so the engine moves to the next batch
+tick=13 apply clock.advance by=5s now=t+1m0s
+tick=13 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=13 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-decoder-fcdc8125 targetRevision=svc-a-decoder-fb19a8f4 readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-decoder-fb19a8f4 reason=revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4 strategy=RecreatePod started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=13 event Normal RecreateUpdateStarted OMENative component=decoder instance=1 recreate (revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4, incarnation=2)
+tick=13 pod status-patch name=svc-a-decoder-1-default-0 serving=True→False
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note the old pod of Instance 1 is out of the routed Service, so the engine deletes it
+tick=14 apply clock.advance by=5s now=t+1m5s
+tick=14 apply endpoint.rotationOut[source] pod=svc-a-decoder-1-default-0 now=t+1m5s
+tick=14 row=1 write no-op precondition=no-change
+tick=14 pod delete name=svc-a-decoder-1-default-0 grace=default
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 note the old pod of Instance 1 is gone and the replacement is created on the new revision
+tick=15 apply clock.advance by=5s now=t+1m10s
+tick=15 apply pod.deleted[source] pod=svc-a-decoder-1-default-0 now=t+1m10s
+tick=15 row=1 write no-op precondition=no-change
+tick=15 pod create name=svc-a-decoder-1-default-0 revision=fb19a8f4 incarnation=2 ordinal=0
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 note the scheduler binds the replacement of Instance 1 to its node
+tick=16 apply clock.advance by=5s now=t+1m15s
+tick=16 apply pod.scheduled[source] pod=svc-a-decoder-1-default-0 node=node-1 now=t+1m15s
+tick=16 row=1 write no-op precondition=no-change
+tick=16 hold cleared
+tick=16 pass result=after:5s
+tick=17 note a quiet pass while the replacement starts
+tick=17 apply clock.advance by=5s now=t+1m20s
+tick=17 row=1 write no-op precondition=no-change
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note a quiet pass while the replacement starts
+tick=18 apply clock.advance by=5s now=t+1m25s
+tick=18 row=1 write no-op precondition=no-change
+tick=18 hold cleared
+tick=18 pass result=after:5s
+tick=19 note a quiet pass while the replacement starts
+tick=19 apply clock.advance by=5s now=t+1m30s
+tick=19 row=1 write no-op precondition=no-change
+tick=19 hold cleared
+tick=19 pass result=after:5s
+tick=20 note a quiet pass while the replacement starts
+tick=20 apply clock.advance by=5s now=t+1m35s
+tick=20 row=1 write no-op precondition=no-change
+tick=20 hold cleared
+tick=20 pass result=after:5s
+tick=21 note a quiet pass while the replacement starts
+tick=21 apply clock.advance by=5s now=t+1m40s
+tick=21 row=1 write no-op precondition=no-change
+tick=21 hold cleared
+tick=21 pass result=after:5s
+tick=22 note a quiet pass while the replacement starts
+tick=22 apply clock.advance by=5s now=t+1m45s
+tick=22 row=1 write no-op precondition=no-change
+tick=22 hold cleared
+tick=22 pass result=after:5s
+tick=23 note the replacement of Instance 1 reports Ready and enters rotation
+tick=23 apply clock.advance by=5s now=t+1m50s
+tick=23 apply pod.ready[source] pod=svc-a-decoder-1-default-0 now=t+1m50s
+tick=23 apply endpoint.rotationIn[source] pod=svc-a-decoder-1-default-0 now=t+1m50s
+tick=23 row=1 write no-op precondition=no-change
+tick=23 pod status-patch name=svc-a-decoder-1-default-0 serving=absent→True
+tick=23 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-decoder-fb19a8f4 readySince=t+1m50s op=nil precondition=ok
+tick=23 event Normal RecreateUpdateCompleted OMENative component=decoder instance=1 recreate to revision svc-a-decoder-fb19a8f4 complete
+tick=23 hold cleared
+tick=23 pass result=after:3s
+tick=24 note the budget is free again, so the engine moves to the next batch
+tick=24 apply clock.advance by=5s now=t+1m55s
+tick=24 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=24 row=2 write incarnation=2 phase=Updating runningRevision=svc-a-decoder-fcdc8125 targetRevision=svc-a-decoder-fb19a8f4 readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-decoder-fb19a8f4 reason=revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4 strategy=RecreatePod started=t+1m55s lastProgressAt=t+1m55s deadline=t+31m55s} precondition=ok
+tick=24 event Normal RecreateUpdateStarted OMENative component=decoder instance=2 recreate (revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4, incarnation=2)
+tick=24 pod status-patch name=svc-a-decoder-2-default-0 serving=True→False
+tick=24 hold cleared
+tick=24 pass result=after:5s
+tick=25 note the old pod of Instance 2 is out of the routed Service, so the engine deletes it
+tick=25 apply clock.advance by=5s now=t+2m0s
+tick=25 apply endpoint.rotationOut[source] pod=svc-a-decoder-2-default-0 now=t+2m0s
+tick=25 row=2 write no-op precondition=no-change
+tick=25 pod delete name=svc-a-decoder-2-default-0 grace=default
+tick=25 hold cleared
+tick=25 pass result=after:5s
+tick=26 note the old pod of Instance 2 is gone and the replacement is created on the new revision
+tick=26 apply clock.advance by=5s now=t+2m5s
+tick=26 apply pod.deleted[source] pod=svc-a-decoder-2-default-0 now=t+2m5s
+tick=26 row=2 write no-op precondition=no-change
+tick=26 pod create name=svc-a-decoder-2-default-0 revision=fb19a8f4 incarnation=2 ordinal=0
+tick=26 hold cleared
+tick=26 pass result=after:5s
+tick=27 note the scheduler binds the replacement of Instance 2 to its node
+tick=27 apply clock.advance by=5s now=t+2m10s
+tick=27 apply pod.scheduled[source] pod=svc-a-decoder-2-default-0 node=node-2 now=t+2m10s
+tick=27 row=2 write no-op precondition=no-change
+tick=27 hold cleared
+tick=27 pass result=after:5s
+tick=28 note a quiet pass while the replacement starts
+tick=28 apply clock.advance by=5s now=t+2m15s
+tick=28 row=2 write no-op precondition=no-change
+tick=28 hold cleared
+tick=28 pass result=after:5s
+tick=29 note a quiet pass while the replacement starts
+tick=29 apply clock.advance by=5s now=t+2m20s
+tick=29 row=2 write no-op precondition=no-change
+tick=29 hold cleared
+tick=29 pass result=after:5s
+tick=30 note a quiet pass while the replacement starts
+tick=30 apply clock.advance by=5s now=t+2m25s
+tick=30 row=2 write no-op precondition=no-change
+tick=30 hold cleared
+tick=30 pass result=after:5s
+tick=31 note a quiet pass while the replacement starts
+tick=31 apply clock.advance by=5s now=t+2m30s
+tick=31 row=2 write no-op precondition=no-change
+tick=31 hold cleared
+tick=31 pass result=after:5s
+tick=32 note a quiet pass while the replacement starts
+tick=32 apply clock.advance by=5s now=t+2m35s
+tick=32 row=2 write no-op precondition=no-change
+tick=32 hold cleared
+tick=32 pass result=after:5s
+tick=33 note a quiet pass while the replacement starts
+tick=33 apply clock.advance by=5s now=t+2m40s
+tick=33 row=2 write no-op precondition=no-change
+tick=33 hold cleared
+tick=33 pass result=after:5s
+tick=34 note the replacement of Instance 2 reports Ready and enters rotation
+tick=34 apply clock.advance by=5s now=t+2m45s
+tick=34 apply pod.ready[source] pod=svc-a-decoder-2-default-0 now=t+2m45s
+tick=34 apply endpoint.rotationIn[source] pod=svc-a-decoder-2-default-0 now=t+2m45s
+tick=34 row=2 write no-op precondition=no-change
+tick=34 pod status-patch name=svc-a-decoder-2-default-0 serving=absent→True
+tick=34 row=2 write incarnation=2 phase=Ready runningRevision=svc-a-decoder-fb19a8f4 readySince=t+2m45s op=nil precondition=ok
+tick=34 event Normal RecreateUpdateCompleted OMENative component=decoder instance=2 recreate to revision svc-a-decoder-fb19a8f4 complete
+tick=34 hold cleared
+tick=34 pass result=after:3s
+tick=35 note the budget is free again, so the engine moves to the next batch
+tick=35 apply clock.advance by=5s now=t+2m50s
+tick=35 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=35 row=3 write incarnation=2 phase=Updating runningRevision=svc-a-decoder-fcdc8125 targetRevision=svc-a-decoder-fb19a8f4 readySince=t+0s op=op#4{type=Update step=Drain target=svc-a-decoder-fb19a8f4 reason=revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4 strategy=RecreatePod started=t+2m50s lastProgressAt=t+2m50s deadline=t+32m50s} precondition=ok
+tick=35 event Normal RecreateUpdateStarted OMENative component=decoder instance=3 recreate (revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4, incarnation=2)
+tick=35 pod status-patch name=svc-a-decoder-3-default-0 serving=True→False
+tick=35 hold cleared
+tick=35 pass result=after:5s
+tick=36 note the old pod of Instance 3 is out of the routed Service, so the engine deletes it
+tick=36 apply clock.advance by=5s now=t+2m55s
+tick=36 apply endpoint.rotationOut[source] pod=svc-a-decoder-3-default-0 now=t+2m55s
+tick=36 row=3 write no-op precondition=no-change
+tick=36 pod delete name=svc-a-decoder-3-default-0 grace=default
+tick=36 hold cleared
+tick=36 pass result=after:5s
+tick=37 note the old pod of Instance 3 is gone and the replacement is created on the new revision
+tick=37 apply clock.advance by=5s now=t+3m0s
+tick=37 apply pod.deleted[source] pod=svc-a-decoder-3-default-0 now=t+3m0s
+tick=37 row=3 write no-op precondition=no-change
+tick=37 pod create name=svc-a-decoder-3-default-0 revision=fb19a8f4 incarnation=2 ordinal=0
+tick=37 hold cleared
+tick=37 pass result=after:5s
+tick=38 note the scheduler binds the replacement of Instance 3 to its node
+tick=38 apply clock.advance by=5s now=t+3m5s
+tick=38 apply pod.scheduled[source] pod=svc-a-decoder-3-default-0 node=node-3 now=t+3m5s
+tick=38 row=3 write no-op precondition=no-change
+tick=38 hold cleared
+tick=38 pass result=after:5s
+tick=39 note a quiet pass while the replacement starts
+tick=39 apply clock.advance by=5s now=t+3m10s
+tick=39 row=3 write no-op precondition=no-change
+tick=39 hold cleared
+tick=39 pass result=after:5s
+tick=40 note a quiet pass while the replacement starts
+tick=40 apply clock.advance by=5s now=t+3m15s
+tick=40 row=3 write no-op precondition=no-change
+tick=40 hold cleared
+tick=40 pass result=after:5s
+tick=41 note a quiet pass while the replacement starts
+tick=41 apply clock.advance by=5s now=t+3m20s
+tick=41 row=3 write no-op precondition=no-change
+tick=41 hold cleared
+tick=41 pass result=after:5s
+tick=42 note a quiet pass while the replacement starts
+tick=42 apply clock.advance by=5s now=t+3m25s
+tick=42 row=3 write no-op precondition=no-change
+tick=42 hold cleared
+tick=42 pass result=after:5s
+tick=43 note a quiet pass while the replacement starts
+tick=43 apply clock.advance by=5s now=t+3m30s
+tick=43 row=3 write no-op precondition=no-change
+tick=43 hold cleared
+tick=43 pass result=after:5s
+tick=44 note a quiet pass while the replacement starts
+tick=44 apply clock.advance by=5s now=t+3m35s
+tick=44 row=3 write no-op precondition=no-change
+tick=44 hold cleared
+tick=44 pass result=after:5s
+tick=45 note the replacement of Instance 3 reports Ready and enters rotation
+tick=45 apply clock.advance by=5s now=t+3m40s
+tick=45 apply pod.ready[source] pod=svc-a-decoder-3-default-0 now=t+3m40s
+tick=45 apply endpoint.rotationIn[source] pod=svc-a-decoder-3-default-0 now=t+3m40s
+tick=45 row=3 write no-op precondition=no-change
+tick=45 pod status-patch name=svc-a-decoder-3-default-0 serving=absent→True
+tick=45 row=3 write incarnation=2 phase=Ready runningRevision=svc-a-decoder-fb19a8f4 readySince=t+3m40s op=nil precondition=ok
+tick=45 event Normal RecreateUpdateCompleted OMENative component=decoder instance=3 recreate to revision svc-a-decoder-fb19a8f4 complete
+tick=45 hold cleared
+tick=45 pass result=after:3s
+tick=46 note the budget is free again, so the engine moves to the next batch
+tick=46 apply clock.advance by=5s now=t+3m45s
+tick=46 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=46 row=4 write incarnation=2 phase=Updating runningRevision=svc-a-decoder-fcdc8125 targetRevision=svc-a-decoder-fb19a8f4 readySince=t+0s op=op#5{type=Update step=Drain target=svc-a-decoder-fb19a8f4 reason=revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4 strategy=RecreatePod started=t+3m45s lastProgressAt=t+3m45s deadline=t+33m45s} precondition=ok
+tick=46 event Normal RecreateUpdateStarted OMENative component=decoder instance=4 recreate (revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4, incarnation=2)
+tick=46 pod status-patch name=svc-a-decoder-4-default-0 serving=True→False
+tick=46 hold cleared
+tick=46 pass result=after:5s
+tick=47 note the old pod of Instance 4 is out of the routed Service, so the engine deletes it
+tick=47 apply clock.advance by=5s now=t+3m50s
+tick=47 apply endpoint.rotationOut[source] pod=svc-a-decoder-4-default-0 now=t+3m50s
+tick=47 row=4 write no-op precondition=no-change
+tick=47 pod delete name=svc-a-decoder-4-default-0 grace=default
+tick=47 hold cleared
+tick=47 pass result=after:5s
+tick=48 note the old pod of Instance 4 is gone and the replacement is created on the new revision
+tick=48 apply clock.advance by=5s now=t+3m55s
+tick=48 apply pod.deleted[source] pod=svc-a-decoder-4-default-0 now=t+3m55s
+tick=48 row=4 write no-op precondition=no-change
+tick=48 pod create name=svc-a-decoder-4-default-0 revision=fb19a8f4 incarnation=2 ordinal=0
+tick=48 hold cleared
+tick=48 pass result=after:5s
+tick=49 note the scheduler binds the replacement of Instance 4 to its node
+tick=49 apply clock.advance by=5s now=t+4m0s
+tick=49 apply pod.scheduled[source] pod=svc-a-decoder-4-default-0 node=node-4 now=t+4m0s
+tick=49 row=4 write no-op precondition=no-change
+tick=49 hold cleared
+tick=49 pass result=after:5s
+tick=50 note a quiet pass while the replacement starts
+tick=50 apply clock.advance by=5s now=t+4m5s
+tick=50 row=4 write no-op precondition=no-change
+tick=50 hold cleared
+tick=50 pass result=after:5s
+tick=51 note a quiet pass while the replacement starts
+tick=51 apply clock.advance by=5s now=t+4m10s
+tick=51 row=4 write no-op precondition=no-change
+tick=51 hold cleared
+tick=51 pass result=after:5s
+tick=52 note a quiet pass while the replacement starts
+tick=52 apply clock.advance by=5s now=t+4m15s
+tick=52 row=4 write no-op precondition=no-change
+tick=52 hold cleared
+tick=52 pass result=after:5s
+tick=53 note a quiet pass while the replacement starts
+tick=53 apply clock.advance by=5s now=t+4m20s
+tick=53 row=4 write no-op precondition=no-change
+tick=53 hold cleared
+tick=53 pass result=after:5s
+tick=54 note a quiet pass while the replacement starts
+tick=54 apply clock.advance by=5s now=t+4m25s
+tick=54 row=4 write no-op precondition=no-change
+tick=54 hold cleared
+tick=54 pass result=after:5s
+tick=55 note a quiet pass while the replacement starts
+tick=55 apply clock.advance by=5s now=t+4m30s
+tick=55 row=4 write no-op precondition=no-change
+tick=55 hold cleared
+tick=55 pass result=after:5s
+tick=56 note the replacement of Instance 4 reports Ready and enters rotation
+tick=56 apply clock.advance by=5s now=t+4m35s
+tick=56 apply pod.ready[source] pod=svc-a-decoder-4-default-0 now=t+4m35s
+tick=56 apply endpoint.rotationIn[source] pod=svc-a-decoder-4-default-0 now=t+4m35s
+tick=56 row=4 write no-op precondition=no-change
+tick=56 pod status-patch name=svc-a-decoder-4-default-0 serving=absent→True
+tick=56 row=4 write incarnation=2 phase=Ready runningRevision=svc-a-decoder-fb19a8f4 readySince=t+4m35s op=nil precondition=ok
+tick=56 event Normal RecreateUpdateCompleted OMENative component=decoder instance=4 recreate to revision svc-a-decoder-fb19a8f4 complete
+tick=56 hold cleared
+tick=56 pass result=after:3s
+tick=57 note the budget is free again, so the engine moves to the next batch
+tick=57 apply clock.advance by=5s now=t+4m40s
+tick=57 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=57 row=5 write incarnation=2 phase=Updating runningRevision=svc-a-decoder-fcdc8125 targetRevision=svc-a-decoder-fb19a8f4 readySince=t+0s op=op#6{type=Update step=Drain target=svc-a-decoder-fb19a8f4 reason=revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4 strategy=RecreatePod started=t+4m40s lastProgressAt=t+4m40s deadline=t+34m40s} precondition=ok
+tick=57 event Normal RecreateUpdateStarted OMENative component=decoder instance=5 recreate (revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4, incarnation=2)
+tick=57 pod status-patch name=svc-a-decoder-5-default-0 serving=True→False
+tick=57 hold cleared
+tick=57 pass result=after:5s
+tick=58 note the old pod of Instance 5 is out of the routed Service, so the engine deletes it
+tick=58 apply clock.advance by=5s now=t+4m45s
+tick=58 apply endpoint.rotationOut[source] pod=svc-a-decoder-5-default-0 now=t+4m45s
+tick=58 row=5 write no-op precondition=no-change
+tick=58 pod delete name=svc-a-decoder-5-default-0 grace=default
+tick=58 hold cleared
+tick=58 pass result=after:5s
+tick=59 note the old pod of Instance 5 is gone and the replacement is created on the new revision
+tick=59 apply clock.advance by=5s now=t+4m50s
+tick=59 apply pod.deleted[source] pod=svc-a-decoder-5-default-0 now=t+4m50s
+tick=59 row=5 write no-op precondition=no-change
+tick=59 pod create name=svc-a-decoder-5-default-0 revision=fb19a8f4 incarnation=2 ordinal=0
+tick=59 hold cleared
+tick=59 pass result=after:5s
+tick=60 note the scheduler binds the replacement of Instance 5 to its node
+tick=60 apply clock.advance by=5s now=t+4m55s
+tick=60 apply pod.scheduled[source] pod=svc-a-decoder-5-default-0 node=node-5 now=t+4m55s
+tick=60 row=5 write no-op precondition=no-change
+tick=60 hold cleared
+tick=60 pass result=after:5s
+tick=61 note a quiet pass while the replacement starts
+tick=61 apply clock.advance by=5s now=t+5m0s
+tick=61 row=5 write no-op precondition=no-change
+tick=61 hold cleared
+tick=61 pass result=after:5s
+tick=62 note a quiet pass while the replacement starts
+tick=62 apply clock.advance by=5s now=t+5m5s
+tick=62 row=5 write no-op precondition=no-change
+tick=62 hold cleared
+tick=62 pass result=after:5s
+tick=63 note a quiet pass while the replacement starts
+tick=63 apply clock.advance by=5s now=t+5m10s
+tick=63 row=5 write no-op precondition=no-change
+tick=63 hold cleared
+tick=63 pass result=after:5s
+tick=64 note a quiet pass while the replacement starts
+tick=64 apply clock.advance by=5s now=t+5m15s
+tick=64 row=5 write no-op precondition=no-change
+tick=64 hold cleared
+tick=64 pass result=after:5s
+tick=65 note a quiet pass while the replacement starts
+tick=65 apply clock.advance by=5s now=t+5m20s
+tick=65 row=5 write no-op precondition=no-change
+tick=65 hold cleared
+tick=65 pass result=after:5s
+tick=66 note a quiet pass while the replacement starts
+tick=66 apply clock.advance by=5s now=t+5m25s
+tick=66 row=5 write no-op precondition=no-change
+tick=66 hold cleared
+tick=66 pass result=after:5s
+tick=67 note the replacement of Instance 5 reports Ready and enters rotation
+tick=67 apply clock.advance by=5s now=t+5m30s
+tick=67 apply pod.ready[source] pod=svc-a-decoder-5-default-0 now=t+5m30s
+tick=67 apply endpoint.rotationIn[source] pod=svc-a-decoder-5-default-0 now=t+5m30s
+tick=67 row=5 write no-op precondition=no-change
+tick=67 pod status-patch name=svc-a-decoder-5-default-0 serving=absent→True
+tick=67 row=5 write incarnation=2 phase=Ready runningRevision=svc-a-decoder-fb19a8f4 readySince=t+5m30s op=nil precondition=ok
+tick=67 event Normal RecreateUpdateCompleted OMENative component=decoder instance=5 recreate to revision svc-a-decoder-fb19a8f4 complete
+tick=67 hold cleared
+tick=67 pass result=after:3s
+tick=68 note the budget is free again, so the engine moves to the next batch
+tick=68 apply clock.advance by=5s now=t+5m35s
+tick=68 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=68 row=6 write incarnation=2 phase=Updating runningRevision=svc-a-decoder-fcdc8125 targetRevision=svc-a-decoder-fb19a8f4 readySince=t+0s op=op#7{type=Update step=Drain target=svc-a-decoder-fb19a8f4 reason=revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4 strategy=RecreatePod started=t+5m35s lastProgressAt=t+5m35s deadline=t+35m35s} precondition=ok
+tick=68 event Normal RecreateUpdateStarted OMENative component=decoder instance=6 recreate (revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4, incarnation=2)
+tick=68 pod status-patch name=svc-a-decoder-6-default-0 serving=True→False
+tick=68 hold cleared
+tick=68 pass result=after:5s
+tick=69 note the old pod of Instance 6 is out of the routed Service, so the engine deletes it
+tick=69 apply clock.advance by=5s now=t+5m40s
+tick=69 apply endpoint.rotationOut[source] pod=svc-a-decoder-6-default-0 now=t+5m40s
+tick=69 row=6 write no-op precondition=no-change
+tick=69 pod delete name=svc-a-decoder-6-default-0 grace=default
+tick=69 hold cleared
+tick=69 pass result=after:5s
+tick=70 note the old pod of Instance 6 is gone and the replacement is created on the new revision
+tick=70 apply clock.advance by=5s now=t+5m45s
+tick=70 apply pod.deleted[source] pod=svc-a-decoder-6-default-0 now=t+5m45s
+tick=70 row=6 write no-op precondition=no-change
+tick=70 pod create name=svc-a-decoder-6-default-0 revision=fb19a8f4 incarnation=2 ordinal=0
+tick=70 hold cleared
+tick=70 pass result=after:5s
+tick=71 note the scheduler binds the replacement of Instance 6 to its node
+tick=71 apply clock.advance by=5s now=t+5m50s
+tick=71 apply pod.scheduled[source] pod=svc-a-decoder-6-default-0 node=node-6 now=t+5m50s
+tick=71 row=6 write no-op precondition=no-change
+tick=71 hold cleared
+tick=71 pass result=after:5s
+tick=72 note a quiet pass while the replacement starts
+tick=72 apply clock.advance by=5s now=t+5m55s
+tick=72 row=6 write no-op precondition=no-change
+tick=72 hold cleared
+tick=72 pass result=after:5s
+tick=73 note a quiet pass while the replacement starts
+tick=73 apply clock.advance by=5s now=t+6m0s
+tick=73 row=6 write no-op precondition=no-change
+tick=73 hold cleared
+tick=73 pass result=after:5s
+tick=74 note a quiet pass while the replacement starts
+tick=74 apply clock.advance by=5s now=t+6m5s
+tick=74 row=6 write no-op precondition=no-change
+tick=74 hold cleared
+tick=74 pass result=after:5s
+tick=75 note a quiet pass while the replacement starts
+tick=75 apply clock.advance by=5s now=t+6m10s
+tick=75 row=6 write no-op precondition=no-change
+tick=75 hold cleared
+tick=75 pass result=after:5s
+tick=76 note a quiet pass while the replacement starts
+tick=76 apply clock.advance by=5s now=t+6m15s
+tick=76 row=6 write no-op precondition=no-change
+tick=76 hold cleared
+tick=76 pass result=after:5s
+tick=77 note a quiet pass while the replacement starts
+tick=77 apply clock.advance by=5s now=t+6m20s
+tick=77 row=6 write no-op precondition=no-change
+tick=77 hold cleared
+tick=77 pass result=after:5s
+tick=78 note the replacement of Instance 6 reports Ready and enters rotation
+tick=78 apply clock.advance by=5s now=t+6m25s
+tick=78 apply pod.ready[source] pod=svc-a-decoder-6-default-0 now=t+6m25s
+tick=78 apply endpoint.rotationIn[source] pod=svc-a-decoder-6-default-0 now=t+6m25s
+tick=78 row=6 write no-op precondition=no-change
+tick=78 pod status-patch name=svc-a-decoder-6-default-0 serving=absent→True
+tick=78 row=6 write incarnation=2 phase=Ready runningRevision=svc-a-decoder-fb19a8f4 readySince=t+6m25s op=nil precondition=ok
+tick=78 event Normal RecreateUpdateCompleted OMENative component=decoder instance=6 recreate to revision svc-a-decoder-fb19a8f4 complete
+tick=78 hold cleared
+tick=78 pass result=after:3s
+tick=79 note the budget is free again, so the engine moves to the next batch
+tick=79 apply clock.advance by=5s now=t+6m30s
+tick=79 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=79 row=7 write incarnation=2 phase=Updating runningRevision=svc-a-decoder-fcdc8125 targetRevision=svc-a-decoder-fb19a8f4 readySince=t+0s op=op#8{type=Update step=Drain target=svc-a-decoder-fb19a8f4 reason=revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4 strategy=RecreatePod started=t+6m30s lastProgressAt=t+6m30s deadline=t+36m30s} precondition=ok
+tick=79 event Normal RecreateUpdateStarted OMENative component=decoder instance=7 recreate (revision svc-a-decoder-fcdc8125 -> svc-a-decoder-fb19a8f4, incarnation=2)
+tick=79 pod status-patch name=svc-a-decoder-7-default-0 serving=True→False
+tick=79 hold cleared
+tick=79 pass result=after:5s
+tick=80 note the old pod of Instance 7 is out of the routed Service, so the engine deletes it
+tick=80 apply clock.advance by=5s now=t+6m35s
+tick=80 apply endpoint.rotationOut[source] pod=svc-a-decoder-7-default-0 now=t+6m35s
+tick=80 row=7 write no-op precondition=no-change
+tick=80 pod delete name=svc-a-decoder-7-default-0 grace=default
+tick=80 hold cleared
+tick=80 pass result=after:5s
+tick=81 note the old pod of Instance 7 is gone and the replacement is created on the new revision
+tick=81 apply clock.advance by=5s now=t+6m40s
+tick=81 apply pod.deleted[source] pod=svc-a-decoder-7-default-0 now=t+6m40s
+tick=81 row=7 write no-op precondition=no-change
+tick=81 pod create name=svc-a-decoder-7-default-0 revision=fb19a8f4 incarnation=2 ordinal=0
+tick=81 hold cleared
+tick=81 pass result=after:5s
+tick=82 note the scheduler binds the replacement of Instance 7 to its node
+tick=82 apply clock.advance by=5s now=t+6m45s
+tick=82 apply pod.scheduled[source] pod=svc-a-decoder-7-default-0 node=node-7 now=t+6m45s
+tick=82 row=7 write no-op precondition=no-change
+tick=82 hold cleared
+tick=82 pass result=after:5s
+tick=83 note a quiet pass while the replacement starts
+tick=83 apply clock.advance by=5s now=t+6m50s
+tick=83 row=7 write no-op precondition=no-change
+tick=83 hold cleared
+tick=83 pass result=after:5s
+tick=84 note a quiet pass while the replacement starts
+tick=84 apply clock.advance by=5s now=t+6m55s
+tick=84 row=7 write no-op precondition=no-change
+tick=84 hold cleared
+tick=84 pass result=after:5s
+tick=85 note a quiet pass while the replacement starts
+tick=85 apply clock.advance by=5s now=t+7m0s
+tick=85 row=7 write no-op precondition=no-change
+tick=85 hold cleared
+tick=85 pass result=after:5s
+tick=86 note a quiet pass while the replacement starts
+tick=86 apply clock.advance by=5s now=t+7m5s
+tick=86 row=7 write no-op precondition=no-change
+tick=86 hold cleared
+tick=86 pass result=after:5s
+tick=87 note a quiet pass while the replacement starts
+tick=87 apply clock.advance by=5s now=t+7m10s
+tick=87 row=7 write no-op precondition=no-change
+tick=87 hold cleared
+tick=87 pass result=after:5s
+tick=88 note a quiet pass while the replacement starts
+tick=88 apply clock.advance by=5s now=t+7m15s
+tick=88 row=7 write no-op precondition=no-change
+tick=88 hold cleared
+tick=88 pass result=after:5s
+tick=89 note the replacement of Instance 7 reports Ready and enters rotation
+tick=89 apply clock.advance by=5s now=t+7m20s
+tick=89 apply pod.ready[source] pod=svc-a-decoder-7-default-0 now=t+7m20s
+tick=89 apply endpoint.rotationIn[source] pod=svc-a-decoder-7-default-0 now=t+7m20s
+tick=89 row=7 write no-op precondition=no-change
+tick=89 pod status-patch name=svc-a-decoder-7-default-0 serving=absent→True
+tick=89 row=7 write incarnation=2 phase=Ready runningRevision=svc-a-decoder-fb19a8f4 readySince=t+7m20s op=nil precondition=ok
+tick=89 event Normal RecreateUpdateCompleted OMENative component=decoder instance=7 recreate to revision svc-a-decoder-fb19a8f4 complete
+tick=89 hold cleared
+tick=89 pass result=requeue
+tick=90 note a quiet pass; the side serves the new revision and nothing is held
+tick=90 apply clock.advance by=5s now=t+7m25s
+tick=90 hold cleared
+tick=90 row=0 write no-op precondition=no-change
+tick=90 row=1 write no-op precondition=no-change
+tick=90 row=2 write no-op precondition=no-change
+tick=90 row=3 write no-op precondition=no-change
+tick=90 row=4 write no-op precondition=no-change
+tick=90 row=5 write no-op precondition=no-change
+tick=90 row=6 write no-op precondition=no-change
+tick=90 row=7 write no-op precondition=no-change
+tick=90 pass result=none

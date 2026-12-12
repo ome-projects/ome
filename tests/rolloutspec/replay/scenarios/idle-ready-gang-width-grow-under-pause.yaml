@@ -1,0 +1,40 @@
+# A paused Component's Ready gang is widened by one worker. The width is
+# part of the revision, so the edit is a roll the pause withholds: no pass
+# adds the member in place, the gang keeps the two members its revision
+# records, and the unpause rolls it to the new width at the new revision.
+scenario: idle-ready-gang-width-grow-under-pause
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+cells:
+  - instance/Ready/spec.gangWidth[grow]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    paused: true
+    topologyKey: topology.example.com/fabric-domain
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-1}
+timeline:
+  - tick: 1
+    note: the paused Component's Ready gang is steady on its two serving members
+  - tick: 2
+    note: the gang is widened by one worker, which mints a new revision; the pause withholds the roll and no member is added in place, so the gang keeps its two members
+    events:
+      - spec.gangWidth[grow]: {to: 2}
+  - tick: 3
+    note: the pause is lifted, so the roll claims a replacement gang of the new width at the new revision
+    events:
+      - spec.unpause: {}
+  - tick: 4
+    note: the replacement's three members are created at the new revision while the source keeps serving

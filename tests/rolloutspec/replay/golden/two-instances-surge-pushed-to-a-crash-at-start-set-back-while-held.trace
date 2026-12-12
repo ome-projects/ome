@@ -1,0 +1,56 @@
+tick=1 note both Instances serve version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed and carries the break into its first pod
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+2m5s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=t+3m35s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the push's first pod shows the break: a runner that dies at every start
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff now=t+2m10s
+tick=3 apply pod.containerRestart pod=svc-a-engine-0-default-1 container=ome-container reason=Error now=t+2m10s
+tick=3 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff now=t+2m10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the pod has held its waiting reason past the grace a waiting pod gets to come up, so the attempt ends and the row is written Failed with the reason
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply timer.stuckPodGrace to=t+3m6s now=t+3m6s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 retryblock target=svc-a-engine-c500c9bc persist nil→{state=Backoff attempts=1 nextRetryAt=t+4m6s reason=CrashLoopBackOff}
+tick=4 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=4 warn instanceFailed index=0 pod=nil reason=CrashLoopBackOff: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=4 pass result=after:5s
+tick=5 note version 1 is set back on the pass after the status first says why the roll is held
+tick=5 apply clock.advance by=5s now=t+3m11s
+tick=5 apply spec.revision image=registry.example.com/runtime:v1 generation=2 now=t+3m11s
+tick=5 pod delete name=svc-a-engine-0-default-1 grace=default uidPrecondition=set
+tick=5 event Normal SupersededWreckageCleaned OMENative component=engine instance=0 deleted 1 superseded-revision pod(s); current target svc-a-engine-8aa14b8b
+tick=5 hold cleared
+tick=5 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+3m11s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=5 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=5 retryblock target=svc-a-engine-c500c9bc remove {state=Backoff attempts=1 nextRetryAt=t+4m6s reason=CrashLoopBackOff}→nil
+tick=5 pass result=after:5s
+tick=6 note the pod of Instance 0 on version 2 is gone
+tick=6 apply clock.advance by=5s now=t+3m16s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-0-default-1 now=t+3m16s
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note a quiet pass; nothing is left to drive
+tick=7 apply clock.advance by=5s now=t+3m21s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pass result=none

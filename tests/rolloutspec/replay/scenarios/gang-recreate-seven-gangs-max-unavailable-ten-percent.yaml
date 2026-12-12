@@ -1,0 +1,215 @@
+# Seven leader-and-worker gangs roll under RecreatePod with maxUnavailable 10
+# percent. 7 x 10 / 100 is 0.7, which the engine rounds up to 1 (rounded down
+# it would be 0), so a push rebuilds one gang at a time, every member deleted
+# before the gang is rebuilt, and holds the rest; the fleet never drops below
+# 6 serving gangs and nothing surges. Every gang ends on the new revision.
+scenario: gang-recreate-seven-gangs-max-unavailable-ten-percent
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/spec.revision/before
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/boundary@T-drain-ready
+initial:
+  spec:
+    replicas: 7
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "10%"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true, node: node-3-0}
+    - {index: 3, runner: worker, ready: true, serving: true, node: node-3-1}
+    - {index: 4, runner: leader, ready: true, serving: true, routed: true, node: node-4-0}
+    - {index: 4, runner: worker, ready: true, serving: true, node: node-4-1}
+    - {index: 5, runner: leader, ready: true, serving: true, routed: true, node: node-5-0}
+    - {index: 5, runner: worker, ready: true, serving: true, node: node-5-1}
+    - {index: 6, runner: leader, ready: true, serving: true, routed: true, node: node-6-0}
+    - {index: 6, runner: worker, ready: true, serving: true, node: node-6-1}
+timeline:
+  - tick: 1
+    note: "seven gangs serve version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 is pushed; the budget of 1 admits gang 0 and holds the other six, so every member leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the leader of gang 0 leaves the routed Service, so every member of the gang is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "the old pods are gone, so gang 0 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: "the rebuilt members report Ready and the leader enters rotation, so gang 0 promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: "with the published counters caught up, the budget of 1 admits gang 1, so every member leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the leader of gang 1 leaves the routed Service, so every member of the gang is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 8
+    note: "the old pods are gone, so gang 1 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 9
+    note: "the rebuilt members report Ready and the leader enters rotation, so gang 1 promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 10
+    note: "with the published counters caught up, the budget of 1 admits gang 2, so every member leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the leader of gang 2 leaves the routed Service, so every member of the gang is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 12
+    note: "the old pods are gone, so gang 2 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+  - tick: 13
+    note: "the rebuilt members report Ready and the leader enters rotation, so gang 2 promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+  - tick: 14
+    note: "with the published counters caught up, the budget of 1 admits gang 3, so every member leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "the leader of gang 3 leaves the routed Service, so every member of the gang is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, runner: leader}}
+  - tick: 16
+    note: "the old pods are gone, so gang 3 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 3, runner: worker}}
+  - tick: 17
+    note: "the rebuilt members report Ready and the leader enters rotation, so gang 3 promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3, runner: leader}}
+      - pod.ready[source]: {pod: {index: 3, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 3, runner: leader}}
+  - tick: 18
+    note: "with the published counters caught up, the budget of 1 admits gang 4, so every member leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: "the leader of gang 4 leaves the routed Service, so every member of the gang is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4, runner: leader}}
+  - tick: 20
+    note: "the old pods are gone, so gang 4 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 4, runner: worker}}
+  - tick: 21
+    note: "the rebuilt members report Ready and the leader enters rotation, so gang 4 promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4, runner: leader}}
+      - pod.ready[source]: {pod: {index: 4, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 4, runner: leader}}
+  - tick: 22
+    note: "with the published counters caught up, the budget of 1 admits gang 5, so every member leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: "the leader of gang 5 leaves the routed Service, so every member of the gang is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 5, runner: leader}}
+  - tick: 24
+    note: "the old pods are gone, so gang 5 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 5, runner: worker}}
+  - tick: 25
+    note: "the rebuilt members report Ready and the leader enters rotation, so gang 5 promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 5, runner: leader}}
+      - pod.ready[source]: {pod: {index: 5, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 5, runner: leader}}
+  - tick: 26
+    note: "with the published counters caught up, the budget of 1 admits gang 6, so every member leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: "the leader of gang 6 leaves the routed Service, so every member of the gang is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6, runner: leader}}
+  - tick: 28
+    note: "the old pods are gone, so gang 6 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 6, runner: worker}}
+  - tick: 29
+    note: "the rebuilt members report Ready and the leader enters rotation, so gang 6 promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6, runner: leader}}
+      - pod.ready[source]: {pod: {index: 6, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 6, runner: leader}}
+  - tick: 30
+    note: "a quiet pass; every gang serves version 2 and nothing is left to do"
+    events:
+      - clock.advance: 5s

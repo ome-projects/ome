@@ -1,0 +1,11 @@
+scenario: two-gangs-of-three-recreate-every-node-cordoned-first-rebuilt-gang-waits-past-the-placement-grace-default-scheduler
+room:
+  # The cluster has room for 6 pods: two gangs of three. Every node is
+  # cordoned, so the room that is free is closed to new pods. The free room is
+  # what the pods deleted on tick 4 leave, and it is closed from that tick.
+  # The cordon stays to the end of the walk, so no new pod is ever placed.
+  places: 6
+  others:
+    - who: the cordon on every node, which closes the free room for 3 pods
+      takes: 3
+      from: 4

@@ -1,0 +1,85 @@
+scenario: push-after-the-cutover-carries-a-collected-stable
+cells:
+  - run/Open/spec.revision[newOverAFinishedRoll]/before
+  - canary/Done/Rolling/run.lost/before
+  - revision/Pinned/Stable/cr.collected/before
+  - revision/Pinned/Disagrees/read.statusTrails/before
+  - revision/Pinned/Disagrees/run.close[completed]/before
+  - revision/Pinned/Stable/run.close[rolledBack]/before
+intentional: >-
+  Two engines finish version 2 as a push requests version 3. The revision history
+  has discarded version 1. OME records the completed run and opens the next one
+  with version 2 as the fallback. Rolling back keeps both engines on version 2.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with version 1 as the stable revision and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10 percent under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes; the record advances to the final step
+    events:
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: 100 percent shifts onto version 2; the held stable Instance drains through the window
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the drain window ends and OME finishes the last traffic step
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 8
+    note: OME lowers the partition to zero while the last version 1 Instance still serves
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the last engine moves to version 2. The service still sees replica status from the previous generation
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - member.converged: {component: engine}
+      - ir.stale: {component: engine, lag: generation}
+  - tick: 10
+    note: the sweep removes version 1 and a push requests version 3. OME waits for fresh replica status
+    events:
+      - cr.collected: {component: engine, image: registry.example.com/runtime:v1}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 11
+    note: OME closes the run as Completed and records version 2 as latest and version 1 as previous
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the new run opens with version 2 as its fallback. The operator requests rollback
+    events:
+      - clock.advance: 1m
+      - verb.rollback
+  - tick: 13
+    note: OME rolls back to version 2. Both engines already serve it
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 14
+    note: the rolled-back run stays closed with both engines serving version 2
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -1,0 +1,52 @@
+scenario: two-engines-group-removed-while-idle-makes-the-next-push-a-plain-rollout
+cells:
+  - canary/Idle/plan.drift/before
+  - run/NoRun/spec.planEdit[allGroupsRemoved]/before
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  two engines under a two-step timed canary: the operator deletes
+  spec.rollout while the service is idle and then pushes version 2; nothing
+  is declared, so no run opens and no canary phase is ever written, and the
+  replica rolls every Instance to version 2 on its own
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the operator deletes spec.rollout while the service is idle; nothing is held
+    events:
+      - spec.planEdit[allGroupsRemoved]:
+          groups:
+  - tick: 3
+    note: a minute later nothing has moved
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 4
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: nothing is declared, so no run opens and no canary phase is written; the replica rolls on its own
+    events:
+      - ctrl.resync
+  - tick: 6
+    note: every Instance is Ready on version 2 and the pair is promoted
+    events:
+      - clock.advance: 1m
+      - ir.converged: {component: engine}
+  - tick: 7
+    note: a later pass finds the service settled on version 2 with no run
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

@@ -1,0 +1,135 @@
+# Two gangs of a leader and one worker serve version 1 under SurgeThenDrain, one replacement at a time,
+# with restart policy None, under a canary step that holds all but the highest
+# gang on version 1. The held gang's whose runner waits on a config key removed and put back twenty seconds later once the first released Instance serves version 2.
+scenario: canary-held-gang-key-missing-then-back-while-the-step-serves
+arrows:
+  - T-ready-surge
+  - T-surgedrain-gang-complete
+  - T-gangtarget-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/SurgeDrain/pod.deleted[source]/boundary@T-surgedrain-gang-complete
+  - instance/Update/GangSurgeTarget/pod.deleted[source]/boundary@T-gangtarget-ready
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/pod.waiting[CreateContainerConfigError]/before
+  - instance/Ready/spec.partition/before
+intentional: >-
+  a canary step's held gang whose runner waits on a config key removed and put
+  back twenty seconds later once the first released Instance serves version 2 is
+  kept on the revision the step holds it on, not rolled: the roll may not take a
+  held gang; the repair rebuilds the pod on version 1, the rebuilt pod waits on
+  the same key, and it serves once the key is back; the roll then surges it onto
+  version 2 once the step releases it (restart policy None)
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    canaryPartition: 1
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, node: node-0, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, node: node-1, ready: true, serving: true, routed: true}
+    - {index: 1, runner: leader, node: node-2, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, node: node-3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: both gangs serve version 1 under the step's partition of one; nothing rolls
+  - tick: 2
+    note: two minutes on, version 2 is pushed; the step releases gang 1 alone, which claims index 2 for its replacement gang, and holds gang 0
+    events:
+      - clock.advance: 2m
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replacement's PodGroup is created before its first member, and both members are created
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the replacement gang reports Ready and its leader enters rotation, so the source gang advances to the drain and leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 5
+    note: the source leader's endpoint goes not-ready, which is the guard the drain waits on, so the whole source gang is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: the source's pods are gone, so its row is removed and index 2 is the Instance; the step serves with gang 0 held on version 1
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 7
+    note: "the ConfigMap key gang 0's runner reads is removed and the runner restarted: the leader waits in CreateContainerConfigError and leaves rotation; out of service past the engine's one-minute grace for a pod that is not Ready, gang 0 is repaired on version 1, the revision the step holds it on"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 0, runner: leader}, message: "couldn't find key value in ConfigMap"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 8
+    note: the leader the repair deleted is gone, so gang 0 is rebuilt whole on version 1
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 9
+    note: the rebuilt leader's runner waits on the same key
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 0, runner: leader}, message: "couldn't find key value in ConfigMap"}
+  - tick: 10
+    note: "the key is put back twenty seconds later: the kubelet's own retry starts the runner, the rebuilt leader reports Ready and enters rotation, so gang 0 serves version 1 again, where the step keeps it"
+    events:
+      - clock.advance: 20s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: the step advances and its partition drops to zero, so the roll may take gang 0, which claims the freed index 1 for its replacement gang
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 0, canary: true}
+  - tick: 12
+    note: the replacement's PodGroup is created before its first member, and both members are created
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: the replacement gang at index 1 reports Ready and its leader enters rotation, so gang 0 advances to the drain and leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+  - tick: 14
+    note: gang 0's leader endpoint goes not-ready, so the whole source gang is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 15
+    note: gang 0's pods are gone, so its row is removed and index 1 is the Instance
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 16
+    note: a pass that writes nothing; both gangs serve version 2 at indices 1 and 2, the rebuilt gang among them, and nothing is held
+    events:
+      - clock.advance: 5s

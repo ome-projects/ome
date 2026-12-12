@@ -1,0 +1,12 @@
+scenario: two-gangs-of-eight-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+room:
+  places: 24
+  others:
+    - who: 1 pod of the competing gang leaving on tick 20
+      takes: 1
+      from: 15
+      until: 20
+    - who: 7 pods of the competing gang leaving on tick 21
+      takes: 7
+      from: 15
+      until: 21

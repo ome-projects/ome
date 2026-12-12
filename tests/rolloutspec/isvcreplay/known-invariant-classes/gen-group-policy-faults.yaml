@@ -1,0 +1,125 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "N/lead-past-tolerance[decoder,finished]"
+    scenarios:
+      - twelve-prefill-four-decode-ratio-group-at-five-surge-ten-percent-a-stable-pod-evicted-through-the-eviction-api-on-the-decode-side-while-settling
+  - class: "N/lead-past-tolerance[decoder,started]"
+    scenarios:
+      - twelve-prefill-four-decode-ratio-group-at-five-surge-ten-percent-a-stable-pod-evicted-through-the-eviction-api-on-the-decode-side-while-settling
+  - class: "P/version-off-the-line[new,decoder]"
+    scenarios:
+      - twelve-prefill-four-decode-blue-green-group-recreate-ten-percent-the-node-under-a-stable-pod-drained-on-the-prefill-side-at-the-last-batch
+      - twelve-prefill-four-decode-ratio-group-at-five-surge-ten-percent-a-stable-pod-evicted-through-the-eviction-api-on-the-decode-side-while-settling
+      - twelve-prefill-four-decode-rolling-group-recreate-ten-percent-slow-decode-a-stable-pod-deleted-by-hand-on-the-prefill-side-on-the-held-roll
+      - twelve-prefill-four-decode-rolling-group-recreate-ten-percent-slow-decode-the-manager-restarted-at-the-first-new-pod
+      - twelve-prefill-four-decode-rolling-group-surge-ten-percent-the-node-under-a-stable-pod-deleted-on-the-decode-side-at-the-last-batch
+  - class: "P/version-off-the-line[new,engine]"
+    scenarios:
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-crashing-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-deleted-by-hand-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-deleted-by-hand-on-the-prefill-side-while-draining
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-evicted-through-the-eviction-api-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-preempted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-refused-by-its-kubelet-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-the-kubelet-under-a-stable-pod-stopped-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-the-manager-restarted-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-deleted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-drained-on-the-prefill-side-at-the-first-new-pod
+      - twenty-prefill-ten-decode-no-group-recreate-ten-percent-slow-decode-the-manager-restarted-at-the-last-batch
+  - class: "P/version-off-the-line[old,decoder]"
+    scenarios:
+      - fifteen-prefill-fifteen-decode-no-group-surge-ten-percent-slow-decode-a-stable-pod-preempted-on-the-decode-side-at-the-last-batch
+      - twelve-prefill-eight-decode-behind-four-routers-ratio-group-at-five-surge-ten-percent-slow-decode-the-kubelet-under-a-stable-pod-stopped-on-the-prefill-side-while-draining
+      - twelve-prefill-eight-decode-behind-four-routers-ratio-group-at-ten-recreate-ten-percent-slow-decode-a-stable-pod-refused-by-its-kubelet-on-the-prefill-side-at-the-last-batch
+      - twelve-prefill-eight-decode-behind-four-routers-ratio-group-at-ten-surge-ten-percent-a-stable-pod-deleted-by-hand-on-the-decode-side-at-the-last-batch
+      - twelve-prefill-eight-decode-behind-four-routers-rolling-group-recreate-ten-percent-slow-decode-the-manager-restarted-at-the-first-new-pod
+      - twelve-prefill-eight-decode-blue-green-group-recreate-ten-percent-slow-decode-a-stable-pod-crashing-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-blue-green-group-recreate-ten-percent-slow-decode-a-stable-pod-deleted-by-hand-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-blue-green-group-recreate-ten-percent-slow-decode-a-stable-pod-evicted-through-the-eviction-api-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-blue-green-group-recreate-ten-percent-slow-decode-a-stable-pod-preempted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-blue-green-group-recreate-ten-percent-slow-decode-a-stable-pod-refused-by-its-kubelet-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-blue-green-group-recreate-ten-percent-slow-decode-the-kubelet-under-a-stable-pod-stopped-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-blue-green-group-recreate-ten-percent-slow-decode-the-manager-restarted-at-the-first-new-pod
+      - twelve-prefill-eight-decode-blue-green-group-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-deleted-on-the-decode-side-on-the-held-roll
+      - twelve-prefill-eight-decode-blue-green-group-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-deleted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-blue-green-group-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-drained-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-crashing-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-deleted-by-hand-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-deleted-by-hand-on-the-prefill-side-while-draining
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-evicted-through-the-eviction-api-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-preempted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-a-stable-pod-refused-by-its-kubelet-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-the-kubelet-under-a-stable-pod-stopped-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-the-manager-restarted-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-deleted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-drained-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-no-group-surge-ten-percent-the-manager-restarted-on-the-held-roll
+      - twelve-prefill-eight-decode-ratio-group-at-five-recreate-ten-percent-slow-decode-a-stable-pod-crashing-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-five-recreate-ten-percent-slow-decode-a-stable-pod-deleted-by-hand-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-five-recreate-ten-percent-slow-decode-a-stable-pod-evicted-through-the-eviction-api-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-five-recreate-ten-percent-slow-decode-a-stable-pod-preempted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-five-recreate-ten-percent-slow-decode-a-stable-pod-refused-by-its-kubelet-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-five-recreate-ten-percent-slow-decode-the-kubelet-under-a-stable-pod-stopped-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-five-recreate-ten-percent-slow-decode-the-manager-restarted-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-five-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-deleted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-five-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-drained-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-five-surge-ten-percent-a-stable-pod-crashing-on-the-decode-side-while-draining
+      - twelve-prefill-eight-decode-ratio-group-at-five-surge-ten-percent-a-stable-pod-preempted-on-the-decode-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-a-stable-pod-crashing-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-a-stable-pod-deleted-by-hand-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-a-stable-pod-evicted-through-the-eviction-api-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-a-stable-pod-preempted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-a-stable-pod-refused-by-its-kubelet-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-a-stable-pod-refused-by-its-kubelet-on-the-prefill-side-while-settling
+      - twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-the-kubelet-under-a-stable-pod-stopped-on-the-decode-side-while-settling
+      - twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-the-kubelet-under-a-stable-pod-stopped-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-the-manager-restarted-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-deleted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-ten-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-drained-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-ratio-group-at-twenty-recreate-ten-percent-slow-decode-a-stable-pod-deleted-by-hand-on-the-prefill-side-at-the-last-batch
+      - twelve-prefill-eight-decode-ratio-group-at-twenty-recreate-ten-percent-slow-decode-a-stable-pod-evicted-through-the-eviction-api-on-the-prefill-side-at-the-last-batch
+      - twelve-prefill-eight-decode-ratio-group-at-twenty-recreate-ten-percent-slow-decode-a-stable-pod-preempted-on-the-prefill-side-at-the-last-batch
+      - twelve-prefill-eight-decode-ratio-group-at-twenty-recreate-ten-percent-slow-decode-a-stable-pod-refused-by-its-kubelet-on-the-prefill-side-at-the-last-batch
+      - twelve-prefill-eight-decode-ratio-group-at-twenty-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-deleted-on-the-prefill-side-at-the-last-batch
+      - twelve-prefill-eight-decode-ratio-group-at-twenty-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-drained-on-the-prefill-side-at-the-last-batch
+      - twelve-prefill-eight-decode-rolling-group-recreate-ten-percent-slow-decode-a-stable-pod-crashing-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-rolling-group-recreate-ten-percent-slow-decode-a-stable-pod-deleted-by-hand-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-rolling-group-recreate-ten-percent-slow-decode-a-stable-pod-evicted-through-the-eviction-api-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-rolling-group-recreate-ten-percent-slow-decode-a-stable-pod-preempted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-rolling-group-recreate-ten-percent-slow-decode-a-stable-pod-refused-by-its-kubelet-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-rolling-group-recreate-ten-percent-slow-decode-the-kubelet-under-a-stable-pod-stopped-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-rolling-group-recreate-ten-percent-slow-decode-the-manager-restarted-at-the-first-new-pod
+      - twelve-prefill-eight-decode-rolling-group-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-deleted-on-the-prefill-side-at-the-first-new-pod
+      - twelve-prefill-eight-decode-rolling-group-recreate-ten-percent-slow-decode-the-node-under-a-stable-pod-drained-on-the-prefill-side-at-the-first-new-pod
+      - twenty-prefill-ten-decode-no-group-recreate-ten-percent-slow-decode-the-manager-restarted-at-the-last-batch
+      - twenty-prefill-ten-decode-no-group-surge-ten-percent-slow-decode-the-node-under-a-stable-pod-drained-on-the-decode-side-on-the-held-roll
+  - class: "P/version-off-the-line[old,engine]"
+    scenarios:
+      - sixteen-prefill-eight-decode-blue-green-group-surge-ten-percent-a-stable-pod-deleted-by-hand-on-the-decode-side-while-draining
+      - sixteen-prefill-eight-decode-rolling-group-surge-ten-percent-a-stable-pod-crashing-on-the-decode-side-while-draining
+      - thirty-prefill-ten-decode-no-group-surge-ten-percent-the-kubelet-under-a-stable-pod-stopped-on-the-decode-side-at-the-first-new-pod
+      - thirty-prefill-ten-decode-rolling-group-surge-ten-percent-a-stable-pod-evicted-through-the-eviction-api-on-the-decode-side-while-draining
+      - twelve-prefill-four-decode-blue-green-group-recreate-ten-percent-the-node-under-a-stable-pod-drained-on-the-prefill-side-at-the-last-batch
+      - twelve-prefill-four-decode-no-group-surge-ten-percent-slow-decode-a-stable-pod-refused-by-its-kubelet-on-the-decode-side-at-the-first-new-pod
+      - twelve-prefill-four-decode-ratio-group-at-five-surge-ten-percent-a-stable-pod-evicted-through-the-eviction-api-on-the-decode-side-while-settling
+      - twelve-prefill-four-decode-rolling-group-recreate-ten-percent-slow-decode-a-stable-pod-deleted-by-hand-on-the-prefill-side-on-the-held-roll
+      - twelve-prefill-four-decode-rolling-group-recreate-ten-percent-slow-decode-the-manager-restarted-at-the-first-new-pod
+      - twelve-prefill-four-decode-rolling-group-surge-ten-percent-the-node-under-a-stable-pod-deleted-on-the-decode-side-at-the-last-batch
+      - twenty-four-prefill-eight-decode-ratio-group-at-five-recreate-ten-percent-a-stable-pod-refused-by-its-kubelet-on-the-decode-side-on-the-held-roll
+      - twenty-prefill-ten-decode-no-group-surge-ten-percent-slow-decode-the-node-under-a-stable-pod-drained-on-the-decode-side-on-the-held-roll
+      - twenty-prefill-ten-decode-rolling-group-surge-ten-percent-a-stable-pod-evicted-through-the-eviction-api-on-the-decode-side-on-the-held-roll

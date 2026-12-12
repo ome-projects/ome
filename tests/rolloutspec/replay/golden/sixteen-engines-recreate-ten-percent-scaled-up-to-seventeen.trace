@@ -1,0 +1,111 @@
+tick=1 note 16 Instances serve version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 row=8 write no-op precondition=no-change
+tick=1 row=9 write no-op precondition=no-change
+tick=1 row=10 write no-op precondition=no-change
+tick=1 row=11 write no-op precondition=no-change
+tick=1 row=12 write no-op precondition=no-change
+tick=1 row=13 write no-op precondition=no-change
+tick=1 row=14 write no-op precondition=no-change
+tick=1 row=15 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator scales the Component from 16 to 17 at steady state; the engine creates a pod for Instance 16
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.replicasUp replicas=17 generation=1 now=t+2m5s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 row=3 write no-op precondition=no-change
+tick=2 row=4 write no-op precondition=no-change
+tick=2 row=5 write no-op precondition=no-change
+tick=2 row=6 write no-op precondition=no-change
+tick=2 row=7 write no-op precondition=no-change
+tick=2 row=8 write no-op precondition=no-change
+tick=2 row=9 write no-op precondition=no-change
+tick=2 row=10 write no-op precondition=no-change
+tick=2 row=11 write no-op precondition=no-change
+tick=2 row=12 write no-op precondition=no-change
+tick=2 row=13 write no-op precondition=no-change
+tick=2 row=14 write no-op precondition=no-change
+tick=2 row=15 write no-op precondition=no-change
+tick=2 row=16 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal InstanceCreated OMENative component=engine instance=16 materialized; 1 pod(s) requested
+tick=2 pod create name=svc-a-engine-16-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note the pod of Instance 16 reports Ready and enters rotation; the engine marks Instance 16 Ready
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.ready[source] pod=svc-a-engine-16-default-0 now=t+2m10s
+tick=3 apply endpoint.rotationIn[source] pod=svc-a-engine-16-default-0 now=t+2m10s
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 row=3 write no-op precondition=no-change
+tick=3 row=4 write no-op precondition=no-change
+tick=3 row=5 write no-op precondition=no-change
+tick=3 row=6 write no-op precondition=no-change
+tick=3 row=7 write no-op precondition=no-change
+tick=3 row=8 write no-op precondition=no-change
+tick=3 row=9 write no-op precondition=no-change
+tick=3 row=10 write no-op precondition=no-change
+tick=3 row=11 write no-op precondition=no-change
+tick=3 row=12 write no-op precondition=no-change
+tick=3 row=13 write no-op precondition=no-change
+tick=3 row=14 write no-op precondition=no-change
+tick=3 row=15 write no-op precondition=no-change
+tick=3 pod status-patch name=svc-a-engine-16-default-0 serving=absent→True
+tick=3 row=16 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+2m10s op=nil precondition=ok
+tick=3 event Normal InstanceReady OMENative component=engine instance=16 is Ready (1 pod(s) serving)
+tick=3 pass result=none
+tick=4 note a pass that writes nothing
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 row=5 write no-op precondition=no-change
+tick=4 row=6 write no-op precondition=no-change
+tick=4 row=7 write no-op precondition=no-change
+tick=4 row=8 write no-op precondition=no-change
+tick=4 row=9 write no-op precondition=no-change
+tick=4 row=10 write no-op precondition=no-change
+tick=4 row=11 write no-op precondition=no-change
+tick=4 row=12 write no-op precondition=no-change
+tick=4 row=13 write no-op precondition=no-change
+tick=4 row=14 write no-op precondition=no-change
+tick=4 row=15 write no-op precondition=no-change
+tick=4 row=16 write no-op precondition=no-change
+tick=4 pass result=none
+tick=5 note a quiet pass; 17 Instances serve version 1 and nothing is held
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 row=4 write no-op precondition=no-change
+tick=5 row=5 write no-op precondition=no-change
+tick=5 row=6 write no-op precondition=no-change
+tick=5 row=7 write no-op precondition=no-change
+tick=5 row=8 write no-op precondition=no-change
+tick=5 row=9 write no-op precondition=no-change
+tick=5 row=10 write no-op precondition=no-change
+tick=5 row=11 write no-op precondition=no-change
+tick=5 row=12 write no-op precondition=no-change
+tick=5 row=13 write no-op precondition=no-change
+tick=5 row=14 write no-op precondition=no-change
+tick=5 row=15 write no-op precondition=no-change
+tick=5 row=16 write no-op precondition=no-change
+tick=5 pass result=none

@@ -1,0 +1,49 @@
+scenario: partition-keeps-the-rollback-target-through-readiness-loss
+cells:
+  - run/Closed/coord.staged/before
+intentional: >-
+  Two engines serve different versions after a rollout closes at its partition.
+  Each pod loses readiness for one pass. Traffic follows the serving pod.
+  The recorded versions stay the same through both losses and recoveries.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, partition: 1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: both engines serve version 1
+  - tick: 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    events: [ctrl.resync]
+  - tick: 4
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 5
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 6
+    events:
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 7
+    note: the rollout has closed with one engine on each version
+    events: [ctrl.resync]
+  - tick: 8
+    events:
+      - member.capacityLost[oldRevision]: {component: engine, index: 0}
+  - tick: 9
+    events:
+      - member.readyOnTarget: {component: engine, index: 0, ordinal: 0}
+      - member.recovered: {component: engine, index: 0}
+  - tick: 10
+    events:
+      - member.capacityLost[newRevision]: {component: engine, index: 1}
+  - tick: 11
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.recovered: {component: engine, index: 1}

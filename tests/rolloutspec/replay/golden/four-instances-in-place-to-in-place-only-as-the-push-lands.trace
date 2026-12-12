@@ -1,0 +1,173 @@
+tick=1 note every Instance serves version 1; nothing rolls
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed; the budget admits Instance 0 under InPlaceIfPossible and holds the rest
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+5s
+tick=2 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=InPlace target=svc-a-engine-6f8b1e6c strategy=InPlaceIfPossible started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-6f8b1e6c
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the operator switches the update strategy from InPlaceIfPossible to InPlaceOnly right after the push; the attempt already open on Instance 0 keeps InPlaceIfPossible and every later start runs under InPlaceOnly
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply spec.strategy strategy=InPlaceOnly generation=2 now=t+10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the pod of Instance 0 leaves rotation, so the in-place transition is recorded on it
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+15s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod patch name=svc-a-engine-0-default-0 annotations=[internal.ome.io/in-place-image-transition:nil→{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}]
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the image patch lands on Instance 0 and the revision label moves to version 2
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod patch name=svc-a-engine-0-default-0 images=main=registry.example.com/runtime:v1→main=registry.example.com/runtime:v2 labels=[ome.io/revision-hash:882059bb→6f8b1e6c]
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the kubelet has rolled the container; Instance 0 reports Ready on version 2 and promotes
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+25s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod status-patch name=svc-a-engine-0-default-0 serving=False→True
+tick=6 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+25s op=nil precondition=ok
+tick=6 event Normal InPlaceUpdateCompleted OMENative component=engine instance=0 in-place update to revision svc-a-engine-6f8b1e6c complete
+tick=6 pod patch name=svc-a-engine-0-default-0 annotations=[internal.ome.io/in-place-image-transition:{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}→nil]
+tick=6 hold cleared
+tick=6 pass result=after:3s
+tick=7 note Instance 0 is back in rotation on version 2. The budget admits Instance 1 in this same pass, in place under InPlaceOnly, so its pod leaves the serving gate
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+30s
+tick=7 gate consult strategy=InPlaceOnly surge=0 unavail=0 verdict=allow
+tick=7 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=InPlace target=svc-a-engine-6f8b1e6c strategy=InPlaceOnly started=t+30s lastProgressAt=t+30s deadline=t+30m30s} precondition=ok
+tick=7 event Normal InPlaceUpdateStarted OMENative component=engine instance=1 in-place update to revision svc-a-engine-6f8b1e6c
+tick=7 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note a quiet pass: Instance 1 started its in-place patch in the pass before, and the engine writes nothing while its pod is still in rotation
+tick=8 apply clock.advance by=5s now=t+35s
+tick=8 row=1 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the pod of Instance 1 leaves rotation, so the in-place transition is recorded on it
+tick=9 apply clock.advance by=5s now=t+40s
+tick=9 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+40s
+tick=9 row=1 write no-op precondition=no-change
+tick=9 pod patch name=svc-a-engine-1-default-0 annotations=[internal.ome.io/in-place-image-transition:nil→{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}]
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note the image patch lands on Instance 1 and the revision label moves to version 2
+tick=10 apply clock.advance by=5s now=t+45s
+tick=10 row=1 write no-op precondition=no-change
+tick=10 pod patch name=svc-a-engine-1-default-0 images=main=registry.example.com/runtime:v1→main=registry.example.com/runtime:v2 labels=[ome.io/revision-hash:882059bb→6f8b1e6c]
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note the kubelet has rolled the container; Instance 1 reports Ready on version 2 and promotes
+tick=11 apply clock.advance by=5s now=t+50s
+tick=11 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+50s
+tick=11 row=1 write no-op precondition=no-change
+tick=11 pod status-patch name=svc-a-engine-1-default-0 serving=False→True
+tick=11 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+50s op=nil precondition=ok
+tick=11 event Normal InPlaceUpdateCompleted OMENative component=engine instance=1 in-place update to revision svc-a-engine-6f8b1e6c complete
+tick=11 pod patch name=svc-a-engine-1-default-0 annotations=[internal.ome.io/in-place-image-transition:{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}→nil]
+tick=11 hold cleared
+tick=11 pass result=after:3s
+tick=12 note Instance 1 is back in rotation on version 2. The budget admits Instance 2 in this same pass, in place under InPlaceOnly, so its pod leaves the serving gate
+tick=12 apply clock.advance by=5s now=t+55s
+tick=12 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+55s
+tick=12 gate consult strategy=InPlaceOnly surge=0 unavail=0 verdict=allow
+tick=12 row=2 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#3{type=Update step=InPlace target=svc-a-engine-6f8b1e6c strategy=InPlaceOnly started=t+55s lastProgressAt=t+55s deadline=t+30m55s} precondition=ok
+tick=12 event Normal InPlaceUpdateStarted OMENative component=engine instance=2 in-place update to revision svc-a-engine-6f8b1e6c
+tick=12 pod status-patch name=svc-a-engine-2-default-0 serving=True→False
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note a quiet pass: Instance 2 started its in-place patch in the pass before, and the engine writes nothing while its pod is still in rotation
+tick=13 apply clock.advance by=5s now=t+1m0s
+tick=13 row=2 write no-op precondition=no-change
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note the pod of Instance 2 leaves rotation, so the in-place transition is recorded on it
+tick=14 apply clock.advance by=5s now=t+1m5s
+tick=14 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+1m5s
+tick=14 row=2 write no-op precondition=no-change
+tick=14 pod patch name=svc-a-engine-2-default-0 annotations=[internal.ome.io/in-place-image-transition:nil→{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}]
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 note the image patch lands on Instance 2 and the revision label moves to version 2
+tick=15 apply clock.advance by=5s now=t+1m10s
+tick=15 row=2 write no-op precondition=no-change
+tick=15 pod patch name=svc-a-engine-2-default-0 images=main=registry.example.com/runtime:v1→main=registry.example.com/runtime:v2 labels=[ome.io/revision-hash:882059bb→6f8b1e6c]
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 note the kubelet has rolled the container; Instance 2 reports Ready on version 2 and promotes
+tick=16 apply clock.advance by=5s now=t+1m15s
+tick=16 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+1m15s
+tick=16 row=2 write no-op precondition=no-change
+tick=16 pod status-patch name=svc-a-engine-2-default-0 serving=False→True
+tick=16 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m15s op=nil precondition=ok
+tick=16 event Normal InPlaceUpdateCompleted OMENative component=engine instance=2 in-place update to revision svc-a-engine-6f8b1e6c complete
+tick=16 pod patch name=svc-a-engine-2-default-0 annotations=[internal.ome.io/in-place-image-transition:{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}→nil]
+tick=16 hold cleared
+tick=16 pass result=after:3s
+tick=17 note Instance 2 is back in rotation on version 2. The budget admits Instance 3 in this same pass, in place under InPlaceOnly, so its pod leaves the serving gate
+tick=17 apply clock.advance by=5s now=t+1m20s
+tick=17 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+1m20s
+tick=17 gate consult strategy=InPlaceOnly surge=0 unavail=0 verdict=allow
+tick=17 row=3 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#4{type=Update step=InPlace target=svc-a-engine-6f8b1e6c strategy=InPlaceOnly started=t+1m20s lastProgressAt=t+1m20s deadline=t+31m20s} precondition=ok
+tick=17 event Normal InPlaceUpdateStarted OMENative component=engine instance=3 in-place update to revision svc-a-engine-6f8b1e6c
+tick=17 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note a quiet pass: Instance 3 started its in-place patch in the pass before, and the engine writes nothing while its pod is still in rotation
+tick=18 apply clock.advance by=5s now=t+1m25s
+tick=18 row=3 write no-op precondition=no-change
+tick=18 hold cleared
+tick=18 pass result=after:5s
+tick=19 note the pod of Instance 3 leaves rotation, so the in-place transition is recorded on it
+tick=19 apply clock.advance by=5s now=t+1m30s
+tick=19 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+1m30s
+tick=19 row=3 write no-op precondition=no-change
+tick=19 pod patch name=svc-a-engine-3-default-0 annotations=[internal.ome.io/in-place-image-transition:nil→{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}]
+tick=19 hold cleared
+tick=19 pass result=after:5s
+tick=20 note the image patch lands on Instance 3 and the revision label moves to version 2
+tick=20 apply clock.advance by=5s now=t+1m35s
+tick=20 row=3 write no-op precondition=no-change
+tick=20 pod patch name=svc-a-engine-3-default-0 images=main=registry.example.com/runtime:v1→main=registry.example.com/runtime:v2 labels=[ome.io/revision-hash:882059bb→6f8b1e6c]
+tick=20 hold cleared
+tick=20 pass result=after:5s
+tick=21 note the kubelet has rolled the container; Instance 3 reports Ready on version 2 and promotes
+tick=21 apply clock.advance by=5s now=t+1m40s
+tick=21 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+1m40s
+tick=21 row=3 write no-op precondition=no-change
+tick=21 pod status-patch name=svc-a-engine-3-default-0 serving=False→True
+tick=21 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+1m40s op=nil precondition=ok
+tick=21 event Normal InPlaceUpdateCompleted OMENative component=engine instance=3 in-place update to revision svc-a-engine-6f8b1e6c complete
+tick=21 pod patch name=svc-a-engine-3-default-0 annotations=[internal.ome.io/in-place-image-transition:{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}→nil]
+tick=21 hold cleared
+tick=21 pass result=requeue
+tick=22 note Instance 3 is back in rotation on version 2
+tick=22 apply clock.advance by=5s now=t+1m45s
+tick=22 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+1m45s
+tick=22 hold cleared
+tick=22 row=0 write no-op precondition=no-change
+tick=22 row=1 write no-op precondition=no-change
+tick=22 row=2 write no-op precondition=no-change
+tick=22 row=3 write no-op precondition=no-change
+tick=22 pass result=none
+tick=23 note a quiet pass; every Instance serves version 2 and nothing is held
+tick=23 apply clock.advance by=5s now=t+1m50s
+tick=23 hold cleared
+tick=23 row=0 write no-op precondition=no-change
+tick=23 row=1 write no-op precondition=no-change
+tick=23 row=2 write no-op precondition=no-change
+tick=23 row=3 write no-op precondition=no-change
+tick=23 pass result=none

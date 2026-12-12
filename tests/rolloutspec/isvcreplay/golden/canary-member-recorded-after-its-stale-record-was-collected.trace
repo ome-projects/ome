@@ -1,0 +1,85 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=1 note a settled service; the unit reads Stable with no run
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=disabled
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-engine-rev-f332566b stage=dispatch
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=1 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=engine nil
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=none
+tick=1 pass result=none
+tick=2 note the template edit lands; the projection catches up one pass behind it
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+0s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=2 pass cache=live generation=2
+tick=2 run outcome=none requeueAfter=10s policies=disabled
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 dispatch unit=engine state=Idle phase=Stable record=nil requeue=after:10s
+tick=2 traffic component=engine nil
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=after:10s
+tick=3 note the replica has promoted version 2 before the run layer reads the pair fresh and every version 2 pod has dropped out of readiness; no run opens, no canary starts, and the settled write has no Ready pod to record, so the record keeps naming version 1
+tick=3 apply ir.converged component=engine revision=registry.example.com/runtime:v2 now=t+0s
+tick=3 apply member.capacityLost component=engine revision=registry.example.com/runtime:v2 pods=2 now=t+0s
+tick=3 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=0 serving=0 updated=2 updatedReady=0 rows=[0:Restarting@46e64ada 1:Restarting@46e64ada]
+tick=3 pass cache=live generation=2
+tick=3 run outcome=none policies=disabled
+tick=3 run active=nil
+tick=3 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=3 service create name=svc-a-engine-rev-46e64ada stage=dispatch
+tick=3 service create name=svc-a-engine-rev-46e64ada-headless stage=dispatch
+tick=3 service delete name=svc-a-engine-rev-f332566b stage=dispatch
+tick=3 service delete name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=3 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=3 traffic component=engine nil
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note version 1's ControllerRevision has no live name left and the sweep removes it; the record still names it and the settled write still has no Ready pod
+tick=4 apply clock.advance by=1m0s now=t+1m0s
+tick=4 apply cr.collected component=engine revision=svc-a-engine-f332566b collected now=t+1m0s
+tick=4 pass cache=live generation=2
+tick=4 run outcome=none policies=disabled
+tick=4 run active=nil
+tick=4 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=4 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=4 traffic component=engine nil
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note the pods are Ready again on version 2; with no canary active the settled write records version 2 with the collected version 1 as previous, and the record is level again
+tick=5 apply clock.advance by=1m0s now=t+2m0s
+tick=5 apply member.readyOnTarget component=engine pods=2 now=t+2m0s
+tick=5 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@46e64ada 1:Ready@46e64ada]
+tick=5 pass cache=live generation=2
+tick=5 run outcome=none policies=disabled
+tick=5 run active=nil
+tick=5 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=5 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=5 traffic component=engine nil
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=Stable
+tick=5 flush which=final result=written statusWrites=1 run=same groups=none
+tick=5 pass result=none
+tick=6 note a resync changes nothing
+tick=6 apply ctrl.resync now=t+2m0s
+tick=6 pass cache=live generation=2
+tick=6 run outcome=none policies=disabled
+tick=6 run active=nil
+tick=6 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=6 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=6 traffic component=engine nil
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=Stable
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none

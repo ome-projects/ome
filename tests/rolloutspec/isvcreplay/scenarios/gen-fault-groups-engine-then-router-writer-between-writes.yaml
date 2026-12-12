@@ -1,0 +1,206 @@
+scenario: gen-fault-groups-engine-then-router-writer-between-writes
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  Eight engines and two routers change. The routers wait until all eight engines
+  finish. Another writer patches the service from the push until the rollout
+  settles. The writer patches between saves. The API refuses 0 of 60 status
+  saves from the push onward. The walk marks a new pod serving before it removes
+  the old pod. The times are illustrative.
+initial:
+  service:
+    components:
+      engine:
+        replicas: 8
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+        restartPolicy: None
+      router:
+        replicas: 2
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+      - components: [router]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: Every pod serves version 1.  # 10 of 10 pods
+  - tick: 2
+    note: The operator pushes version 2.
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: router, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: OME opens the run before the first replacement starts.
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 4
+    note: The replacement for engine 0 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: The new pod of engine 0 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 6
+    note: The old pod of engine 0 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 7
+    note: The replacement for engine 1 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 8
+    note: The new pod of engine 1 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 9
+    note: The old pod of engine 1 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 10
+    note: The replacement for engine 2 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 11
+    note: The new pod of engine 2 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 12
+    note: The old pod of engine 2 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 13
+    note: The replacement for engine 3 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 14
+    note: The new pod of engine 3 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 15
+    note: The old pod of engine 3 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 16
+    note: The replacement for engine 4 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 17
+    note: The new pod of engine 4 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 4}
+  - tick: 18
+    note: The old pod of engine 4 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 19
+    note: The replacement for engine 5 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 20
+    note: The new pod of engine 5 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 5}
+  - tick: 21
+    note: The old pod of engine 5 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 22
+    note: The replacement for engine 6 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 23
+    note: The new pod of engine 6 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 6}
+  - tick: 24
+    note: The old pod of engine 6 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 25
+    note: The replacement for engine 7 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 26
+    note: The new pod of engine 7 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 7}
+  - tick: 27
+    note: The old pod of engine 7 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 28
+    note: All 8 engine pods serve version 2 and the replica reports the update complete.
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 29
+    note: The replacement for router 0 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: router, index: 0}
+  - tick: 30
+    note: The new pod of router 0 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: router, index: 0}
+  - tick: 31
+    note: The old pod of router 0 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: router, index: 0}
+  - tick: 32
+    note: The replacement for router 1 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: router, index: 1}
+  - tick: 33
+    note: The new pod of router 1 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: router, index: 1}
+  - tick: 34
+    note: The old pod of router 1 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: router, index: 1}
+  - tick: 35
+    note: All 2 router pods serve version 2 and the replica reports the update complete.
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: router}
+  - tick: 36
+    note: The service is settled. The writer stops.
+    events:
+      - clock.advance: 10s
+      - ctrl.resync

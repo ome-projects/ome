@@ -1,0 +1,145 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+  - reading: "I4/ready-row-dark"
+    means: "a Ready row keeps its phase until the restart policy or the terminating-pod grace moves it off Ready"
+  - reading: "I5/identity-writes"
+    means: "a pass writes first and the apiserver answers in the same pass, or one owner takes two steps in one pass"
+classes:
+  - class: "I1/below-floor[Failed]"
+    means: "an Instance whose promoted pod crashed on a held revision stays Failed until the retry schedule or the operator moves it"
+    scenarios:
+      - four-instances-key-removed-at-rest-and-kept-away-recreate-on-restart
+      - two-gangs-leader-key-removed-at-rest-and-kept-away-recreate-on-restart
+  - class: "I1/below-floor[Ready]"
+    means: "a promoted pod crashed under load and left rotation on its own, and the Instance reads Ready until the restart trigger or the retry schedule acts; or an in-place roll promoted its patched pods on the pass that read them Ready, one tick before the routed rotation lists them again, with the drain budget lowered meanwhile so no open attempt widens the serving minimum"
+    scenarios:
+      - four-instances-fix-push-after-readiness-lost-still-failing
+      - four-instances-fix-push-after-readiness-lost-still-failing-recreate-on-restart
+      - four-instances-fix-push-after-readiness-lost-then-passes
+      - four-instances-fix-push-after-readiness-lost-then-passes-recreate-on-restart
+      - two-gangs-fix-push-after-readiness-lost-still-failing
+      - two-gangs-fix-push-after-readiness-lost-still-failing-recreate-on-restart
+      - two-gangs-fix-push-after-readiness-lost-then-passes
+      - two-gangs-fix-push-after-readiness-lost-then-passes-recreate-on-restart
+  - class: "I1/below-floor[Restart/Drain]"
+    means: "a restart drains a pod that had already crashed out of rotation or could not start again, and the shortfall predates the drain; or under RecreateInstanceOnPodRestart the restart rebuilds an Instance whose restarted runner serves again, and that rebuild itself takes the serving pod out of rotation; or the restart rebuilds an Instance that lost a pod to a deletion from outside the engine, and what is left of a gang, its leader included, leaves rotation with the drain; when the deleted pod is the gang's leader, the gang already serves nothing before the drain; or a restart rebuilds an Instance whose pod the force-delete policy freed on a lost node, which on a gang also takes the members that are left, a serving leader among them, out of rotation until the rebuilt gang serves; or a restart rebuilds a gang that a stopped pass left partly created, and that gang served nothing before the drain"
+    scenarios:
+      - four-instances-fix-push-after-key-removed
+      - four-instances-fix-push-after-key-removed-recreate-on-restart
+      - four-instances-key-removed-at-rest-and-kept-away-recreate-on-restart
+      - four-instances-pull-failure-at-rest-rebuilt-recreate-on-restart
+      - two-gangs-fix-push-after-key-removed
+      - two-gangs-fix-push-after-key-removed-recreate-on-restart
+      - two-gangs-leader-key-removed-at-rest-and-kept-away-recreate-on-restart
+      - two-gangs-leader-pull-failure-at-rest-rebuilt-recreate-on-restart
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/Surge]"
+    means: "a surging gang source whose leader was lost while its replacement gang comes up; the loss, not the surge, took the set below the serving minimum, and the source is replaced whole once the replacement serves"
+    scenarios:
+      - two-gangs-fix-push-after-readiness-lost-still-failing
+      - two-gangs-fix-push-after-readiness-lost-still-failing-recreate-on-restart
+      - two-gangs-fix-push-after-readiness-lost-then-passes
+      - two-gangs-fix-push-after-readiness-lost-then-passes-recreate-on-restart
+      - two-gangs-surge-push-pull-failure-as-the-push-lands
+      - two-gangs-surge-push-pull-failure-as-the-push-lands-cause-kept
+      - two-gangs-surge-push-pull-failure-as-the-push-lands-recreate-on-restart
+      - two-gangs-surge-push-pull-failure-as-the-push-lands-recreate-on-restart-cause-kept
+  - class: "I1/below-floor[Update/Surge]"
+    means: "a crashed Instance re-surges toward the fix; its slot served nothing when the surge opened"
+    scenarios:
+      - four-instances-fix-push-after-readiness-lost-still-failing
+      - four-instances-fix-push-after-readiness-lost-still-failing-recreate-on-restart
+      - four-instances-fix-push-after-readiness-lost-then-passes
+      - four-instances-fix-push-after-readiness-lost-then-passes-recreate-on-restart
+      - four-instances-surge-push-pull-failure-as-the-push-lands
+      - four-instances-surge-push-pull-failure-as-the-push-lands-cause-kept
+      - four-instances-surge-push-pull-failure-as-the-push-lands-recreate-on-restart
+      - four-instances-surge-push-pull-failure-as-the-push-lands-recreate-on-restart-cause-kept
+  - class: "I4/podcount-differs[Restart/Drain]"
+    means: "the restart deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-fix-push-after-key-removed
+      - four-instances-fix-push-after-key-removed-recreate-on-restart
+      - four-instances-key-removed-at-rest-and-kept-away-recreate-on-restart
+      - four-instances-pull-failure-at-rest-rebuilt-recreate-on-restart
+      - two-gangs-fix-push-after-key-removed
+      - two-gangs-fix-push-after-key-removed-recreate-on-restart
+      - two-gangs-leader-key-removed-at-rest-and-kept-away-recreate-on-restart
+      - two-gangs-leader-pull-failure-at-rest-rebuilt-recreate-on-restart
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-recreate-push-waiting-on-a-missing-key-held
+      - four-instances-recreate-push-waiting-on-a-missing-key-kept-away-then-fixed
+      - four-instances-recreate-push-waiting-on-a-missing-key-then-added
+      - two-gangs-recreate-push-waiting-on-a-missing-key-held
+      - two-gangs-recreate-push-waiting-on-a-missing-key-kept-away-then-fixed
+      - two-gangs-recreate-push-waiting-on-a-missing-key-then-added
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - two-gangs-fix-push-after-key-removed
+      - two-gangs-fix-push-after-key-removed-recreate-on-restart
+      - two-gangs-fix-push-after-readiness-lost-still-failing
+      - two-gangs-fix-push-after-readiness-lost-still-failing-recreate-on-restart
+      - two-gangs-fix-push-after-readiness-lost-then-passes
+      - two-gangs-fix-push-after-readiness-lost-then-passes-recreate-on-restart
+      - two-gangs-surge-push-first-pod-image-put-back
+      - two-gangs-surge-push-first-pod-image-put-back-recreate-on-restart
+      - two-gangs-surge-push-first-pod-ready-late
+      - two-gangs-surge-push-first-pod-ready-late-recreate-on-restart
+      - two-gangs-surge-push-pull-failure-as-the-push-lands
+      - two-gangs-surge-push-pull-failure-as-the-push-lands-cause-kept
+      - two-gangs-surge-push-pull-failure-as-the-push-lands-recreate-on-restart
+      - two-gangs-surge-push-pull-failure-as-the-push-lands-recreate-on-restart-cause-kept
+      - two-gangs-surge-push-waiting-on-a-missing-key-held
+      - two-gangs-surge-push-waiting-on-a-missing-key-kept-away-then-fixed
+      - two-gangs-surge-push-waiting-on-a-missing-key-then-added
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-fix-push-after-key-removed
+      - four-instances-fix-push-after-key-removed-recreate-on-restart
+      - four-instances-fix-push-after-readiness-lost-still-failing
+      - four-instances-fix-push-after-readiness-lost-still-failing-recreate-on-restart
+      - four-instances-fix-push-after-readiness-lost-then-passes
+      - four-instances-fix-push-after-readiness-lost-then-passes-recreate-on-restart
+      - four-instances-surge-push-first-pod-image-put-back
+      - four-instances-surge-push-first-pod-image-put-back-recreate-on-restart
+      - four-instances-surge-push-first-pod-ready-late
+      - four-instances-surge-push-first-pod-ready-late-recreate-on-restart
+      - four-instances-surge-push-pull-failure-as-the-push-lands
+      - four-instances-surge-push-pull-failure-as-the-push-lands-cause-kept
+      - four-instances-surge-push-pull-failure-as-the-push-lands-recreate-on-restart
+      - four-instances-surge-push-pull-failure-as-the-push-lands-recreate-on-restart-cause-kept
+      - four-instances-surge-push-waiting-on-a-missing-key-held
+      - four-instances-surge-push-waiting-on-a-missing-key-kept-away-then-fixed
+      - four-instances-surge-push-waiting-on-a-missing-key-then-added
+  - class: "I4/ready-row-dark[pods-not-serving]"
+    means: "a Ready row whose pod lost readiness, went Unknown, came back under a new UID or left rotation; a Ready row leaves Ready only when the restart policy or the terminating-pod grace says so"
+    scenarios:
+      - four-instances-fix-push-after-readiness-lost-still-failing
+      - four-instances-fix-push-after-readiness-lost-still-failing-recreate-on-restart
+      - four-instances-fix-push-after-readiness-lost-then-passes
+      - four-instances-fix-push-after-readiness-lost-then-passes-recreate-on-restart
+  - class: "I5/identity-writes[Failed>Failed>removed]"
+    means: "a replacement row failed beside its source by the attempt's deadline takes the cleanup claim once the roll target moved off its revision and, with its members already gone, is removed in the same pass"
+    scenarios:
+      - two-gangs-surge-push-waiting-on-a-missing-key-held
+      - two-gangs-surge-push-waiting-on-a-missing-key-kept-away-then-fixed

@@ -16,6 +16,8 @@ import (
 // to stop, and every token takes a row reporting a surge's window
 // progress (readinesswindow_test.go). Nothing else may take an
 // incumbent's row, in either direction.
+//
+// Cells: instance/Update/Surge/spec.pauseTrue/before
 func TestTable_OneOrderedPair(t *testing.T) {
 	facts := []string{
 		types.RejectionReasonQuotaExceeded,

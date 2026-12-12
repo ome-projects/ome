@@ -1,0 +1,384 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I1/below-floor[Failed]"
+    scenarios:
+      - four-instances-surge-highest-missing-key-for-good-set-back-at-first-new-pod
+      - four-instances-surge-highest-missing-key-for-good-set-back-at-settling
+      - two-gangs-surge-highest-missing-key-for-good-set-back-at-first-new-pod
+      - two-gangs-surge-highest-missing-key-for-good-set-back-at-settling
+      - two-gangs-surge-highest-missing-key-for-good-set-back-at-settling-annotation-push
+  - class: "I1/below-floor[Ready,Restart/Drain]"
+    scenarios:
+      - two-gangs-in-place-pushed-to-a-crash-after-ready-set-back-while-held
+      - two-gangs-recreate-pushed-to-a-crash-after-ready-set-back-while-held
+  - class: "I1/below-floor[Ready,Update/Drain]"
+    scenarios:
+      - four-instances-in-place-pushed-to-a-crash-after-ready-set-back-while-held
+      - four-instances-recreate-one-at-a-time-a-promoted-pod-loses-readiness-and-holds-the-next-start-until-the-grace-passes
+      - four-instances-recreate-pushed-to-a-crash-after-ready-set-back-while-held
+  - class: "I1/below-floor[Ready,Update/GangSurgeTarget]"
+    scenarios:
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held-annotation-push
+  - class: "I1/below-floor[Ready]"
+    scenarios:
+      - four-instances-surge-highest-not-passing-readiness-for-good-set-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-pushed-to-a-crash-after-ready-once-set-back-while-held
+      - four-instances-surge-pushed-to-a-crash-after-ready-set-back-while-held
+      - two-gangs-surge-highest-not-passing-readiness-for-good-set-back-at-settling
+      - two-gangs-surge-highest-not-passing-readiness-for-good-set-back-at-settling-annotation-push
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-not-passing-readiness-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+  - class: "I1/below-floor[Restart/Drain,Update/Drain]"
+    scenarios:
+      - two-gangs-in-place-pushed-to-a-crash-after-ready-set-back-while-held
+      - two-gangs-recreate-pushed-to-a-crash-after-ready-set-back-while-held
+  - class: "I1/below-floor[Restart/Drain,Update/GangSurgeTargetCleanup]"
+    means: "a gang being rebuilt after its leader's runner restarted, beside a replacement gang the set-back removes: one that never served, or one that served beside its source, which serves on; the restart, not the roll, took the set below the serving minimum"
+    scenarios:
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held-annotation-push
+      - two-gangs-surge-pushed-to-a-crash-after-ready-set-back-before-next-gang-ready
+      - two-gangs-surge-pushed-to-a-crash-after-ready-set-back-while-held
+  - class: "I1/below-floor[Restart/Drain,Update/GangSurgeTarget]"
+    scenarios:
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held-annotation-push
+      - two-gangs-surge-pushed-to-a-crash-after-ready-set-back-before-next-gang-ready
+      - two-gangs-surge-pushed-to-a-crash-after-ready-set-back-while-held
+  - class: "I1/below-floor[Restart/Drain]"
+    scenarios:
+      - four-instances-surge-highest-missing-key-for-good-set-back-at-first-new-pod
+      - four-instances-surge-highest-missing-key-for-good-set-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-surge-highest-missing-key-for-good-set-back-at-first-new-pod
+      - two-gangs-surge-highest-missing-key-for-good-set-back-at-settling
+      - two-gangs-surge-highest-missing-key-for-good-set-back-at-settling-annotation-push
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-after-ready-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-after-ready-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-at-every-start-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-at-every-start-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held-annotation-push
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/SurgeDrain]"
+    scenarios:
+      - two-gangs-surge-pushed-to-a-crash-mid-surge-once-set-back-while-held
+      - two-gangs-surge-pushed-to-a-crash-mid-surge-once-set-back-while-held-annotation-push
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/Surge]"
+    scenarios:
+      - two-gangs-surge-highest-not-passing-readiness-for-good-set-back-at-settling
+      - two-gangs-surge-highest-not-passing-readiness-for-good-set-back-at-settling-annotation-push
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-not-passing-readiness-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+  - class: "I1/below-floor[Update/SurgeDrain]"
+    scenarios:
+      - four-instances-surge-pushed-to-a-crash-mid-surge-once-set-back-while-held
+  - class: "I1/below-floor[Update/Surge]"
+    scenarios:
+      - four-instances-surge-highest-not-passing-readiness-for-good-set-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-pushed-to-a-crash-after-ready-once-set-back-while-held
+      - four-instances-surge-pushed-to-a-crash-after-ready-set-back-while-held
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    scenarios:
+      - four-instances-in-place-pushed-to-a-crash-at-start-set-back-while-held
+      - four-instances-in-place-pushed-to-a-missing-config-key-set-back-while-held
+      - four-instances-in-place-pushed-to-a-unpullable-image-set-back-while-held
+      - four-instances-recreate-pushed-to-a-crash-at-start-set-back-while-held
+      - four-instances-recreate-pushed-to-a-missing-config-key-set-back-while-held
+      - four-instances-recreate-pushed-to-a-unpullable-image-set-back-while-held
+      - two-gangs-in-place-pushed-to-a-crash-at-start-set-back-while-held
+      - two-gangs-in-place-pushed-to-a-missing-config-key-set-back-while-held
+      - two-gangs-in-place-pushed-to-a-unpullable-image-set-back-while-held
+      - two-gangs-recreate-pushed-to-a-crash-at-start-set-back-while-held
+      - two-gangs-recreate-pushed-to-a-missing-config-key-set-back-while-held
+      - two-gangs-recreate-pushed-to-a-unpullable-image-set-back-while-held
+  - class: "I4/podcount-differs[Restart/Drain]"
+    scenarios:
+      - four-instances-in-place-highest-missing-key-for-good-set-back-at-first-new-pod
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-highest-missing-key-for-good-set-back-at-first-new-pod
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-the-first-new-pod
+      - four-instances-surge-highest-missing-key-for-good-set-back-at-first-new-pod
+      - four-instances-surge-highest-missing-key-for-good-set-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-in-place-highest-missing-key-for-good-set-back-at-first-new-pod
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-in-place-pushed-to-a-crash-after-ready-set-back-while-held
+      - two-gangs-recreate-highest-missing-key-for-good-set-back-at-first-new-pod
+      - two-gangs-recreate-highest-missing-key-for-good-set-back-at-first-new-pod-annotation-push
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-after-ready-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-at-every-start-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-pushed-to-a-crash-after-ready-set-back-while-held
+      - two-gangs-surge-highest-missing-key-for-good-set-back-at-first-new-pod
+      - two-gangs-surge-highest-missing-key-for-good-set-back-at-settling
+      - two-gangs-surge-highest-missing-key-for-good-set-back-at-settling-annotation-push
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-after-ready-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-after-ready-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-at-every-start-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-crashing-at-every-start-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-waiting-on-a-missing-config-key-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held-annotation-push
+      - two-gangs-surge-pushed-to-a-crash-after-ready-set-back-before-next-gang-ready
+      - two-gangs-surge-pushed-to-a-crash-after-ready-set-back-while-held
+  - class: "I4/podcount-differs[Update/Drain]"
+    scenarios:
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-unready-past-the-grace-not-passing-readiness-until-the-set-back-rolled-back-at-the-last-instance
+      - four-instances-in-place-pushed-to-a-crash-after-ready-set-back-while-held
+      - four-instances-in-place-pushed-to-a-missing-config-key-set-back-while-held
+      - four-instances-recreate-one-at-a-time-a-promoted-pod-loses-readiness-and-holds-the-next-start-until-the-grace-passes
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-unready-past-the-grace-not-passing-readiness-for-good-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-pushed-to-a-crash-after-ready-set-back-while-held
+      - four-instances-recreate-pushed-to-a-crash-at-start-set-back-while-held
+      - four-instances-recreate-pushed-to-a-missing-config-key-set-back-while-held
+      - four-instances-recreate-pushed-to-a-unpullable-image-set-back-while-held
+      - gen-rollback-four-recreate-readiness-pushed-early-set-back-at-first-new-pod
+      - two-gangs-in-place-one-at-a-time-rolled-back-at-settling
+      - two-gangs-in-place-one-at-a-time-rolled-back-at-settling-annotation-push
+      - two-gangs-in-place-one-at-a-time-rolled-back-at-the-first-new-pod
+      - two-gangs-in-place-one-at-a-time-rolled-back-at-the-first-new-pod-annotation-push
+      - two-gangs-in-place-one-at-a-time-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-in-place-one-at-a-time-rolled-back-at-the-first-old-pod-draining-annotation-push
+      - two-gangs-in-place-one-at-a-time-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-rolled-back-at-the-last-instance-annotation-push
+      - two-gangs-in-place-one-at-a-time-rolled-back-while-held
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-last-instance
+      - two-gangs-in-place-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-last-instance
+      - two-gangs-in-place-pushed-to-a-crash-after-ready-set-back-while-held
+      - two-gangs-in-place-pushed-to-a-crash-at-start-set-back-while-held
+      - two-gangs-in-place-pushed-to-a-missing-config-key-set-back-while-held
+      - two-gangs-in-place-pushed-to-a-unpullable-image-set-back-while-held
+      - two-gangs-recreate-one-at-a-time-rolled-back-at-settling
+      - two-gangs-recreate-one-at-a-time-rolled-back-at-settling-annotation-push
+      - two-gangs-recreate-one-at-a-time-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-rolled-back-at-the-first-new-pod-annotation-push
+      - two-gangs-recreate-one-at-a-time-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-recreate-one-at-a-time-rolled-back-at-the-first-old-pod-draining-annotation-push
+      - two-gangs-recreate-one-at-a-time-rolled-back-at-the-last-instance
+      - two-gangs-recreate-one-at-a-time-rolled-back-at-the-last-instance-annotation-push
+      - two-gangs-recreate-one-at-a-time-rolled-back-while-held
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-not-passing-readiness-for-good-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-first-new-pod
+      - two-gangs-recreate-pushed-to-a-crash-after-ready-set-back-while-held
+      - two-gangs-recreate-pushed-to-a-crash-at-start-set-back-while-held
+      - two-gangs-recreate-pushed-to-a-missing-config-key-set-back-while-held
+      - two-gangs-recreate-pushed-to-a-unpullable-image-set-back-while-held
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    scenarios:
+      - two-gangs-surge-one-at-a-time-rolled-back-at-the-first-new-pod
+      - two-gangs-surge-one-at-a-time-rolled-back-at-the-first-new-pod-annotation-push
+      - two-gangs-surge-one-at-a-time-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-rolled-back-at-the-first-old-pod-draining-annotation-push
+      - two-gangs-surge-one-at-a-time-rolled-back-at-the-last-instance
+      - two-gangs-surge-one-at-a-time-rolled-back-at-the-last-instance-annotation-push
+      - two-gangs-surge-one-at-a-time-rolled-back-while-held
+      - two-gangs-surge-one-at-a-time-rolled-back-while-held-annotation-push
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held
+      - two-gangs-surge-pushed-to-a-crash-after-ready-once-set-back-while-held-annotation-push
+      - two-gangs-surge-pushed-to-a-crash-after-ready-set-back-before-next-gang-ready
+      - two-gangs-surge-pushed-to-a-crash-after-ready-set-back-while-held
+      - two-gangs-surge-pushed-to-a-crash-at-start-once-set-back-while-held
+      - two-gangs-surge-pushed-to-a-crash-at-start-once-set-back-while-held-annotation-push
+      - two-gangs-surge-pushed-to-a-crash-at-start-set-back-after-surge-given-up
+      - two-gangs-surge-pushed-to-a-crash-at-start-set-back-while-held
+      - two-gangs-surge-pushed-to-a-crash-at-start-set-back-while-surge-is-given-up
+      - two-gangs-surge-pushed-to-a-crash-mid-surge-once-set-back-while-held
+      - two-gangs-surge-pushed-to-a-crash-mid-surge-once-set-back-while-held-annotation-push
+      - two-gangs-surge-pushed-to-a-missing-config-key-once-set-back-while-held
+      - two-gangs-surge-pushed-to-a-missing-config-key-set-back-after-surge-given-up
+      - two-gangs-surge-pushed-to-a-missing-config-key-set-back-while-held
+      - two-gangs-surge-pushed-to-a-missing-config-key-set-back-while-surge-is-given-up
+      - two-gangs-surge-pushed-to-a-unpullable-image-once-set-back-while-held
+      - two-gangs-surge-pushed-to-a-unpullable-image-set-back-after-surge-given-up
+      - two-gangs-surge-pushed-to-a-unpullable-image-set-back-while-held
+      - two-gangs-surge-pushed-to-a-unpullable-image-set-back-while-surge-is-given-up
+  - class: "I4/podcount-differs[Update/Surge]"
+    scenarios:
+      - four-instances-surge-highest-not-passing-readiness-for-good-set-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-pushed-to-a-crash-after-ready-once-set-back-while-held
+      - four-instances-surge-pushed-to-a-crash-after-ready-set-back-while-held
+      - four-instances-surge-pushed-to-a-crash-at-start-once-set-back-while-held
+      - four-instances-surge-pushed-to-a-crash-at-start-set-back-while-held
+      - four-instances-surge-pushed-to-a-crash-mid-surge-once-set-back-while-held
+      - four-instances-surge-pushed-to-a-missing-config-key-once-set-back-while-held
+      - four-instances-surge-pushed-to-a-missing-config-key-set-back-while-held
+      - four-instances-surge-pushed-to-a-unpullable-image-once-set-back-while-held
+      - four-instances-surge-pushed-to-a-unpullable-image-set-back-while-held
+      - two-instances-surge-pushed-to-a-crash-at-start-once-set-back-while-held
+      - two-instances-surge-pushed-to-a-crash-at-start-set-back-while-held
+  - class: "I4/ready-row-dark[pods-not-serving]"
+    scenarios:
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-unready-past-the-grace-not-passing-readiness-until-the-set-back-rolled-back-at-the-last-instance
+      - four-instances-in-place-pushed-to-a-crash-after-ready-set-back-while-held
+      - four-instances-recreate-one-at-a-time-a-promoted-pod-loses-readiness-and-holds-the-next-start-until-the-grace-passes
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-one-at-a-time-the-highest-instance-broken-before-the-push-unready-past-the-grace-not-passing-readiness-for-good-rolled-back-at-the-first-new-pod
+      - four-instances-recreate-pushed-to-a-crash-after-ready-set-back-while-held
+      - four-instances-surge-highest-not-passing-readiness-for-good-set-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-settling
+      - four-instances-surge-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-first-old-pod-draining
+      - four-instances-surge-pushed-to-a-crash-after-ready-once-set-back-while-held
+      - four-instances-surge-pushed-to-a-crash-after-ready-set-back-while-held
+      - gen-rollback-four-recreate-readiness-pushed-early-set-back-at-first-new-pod
+  - class: "I5/identity-writes[Update/GangSurgeTarget>Update/GangSurgeTargetCleanup>removed]"
+    scenarios:
+      - two-gangs-surge-highest-not-passing-readiness-for-good-set-back-at-settling
+      - two-gangs-surge-highest-not-passing-readiness-for-good-set-back-at-settling-annotation-push
+      - two-gangs-surge-one-at-a-time-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-rolled-back-at-settling-annotation-push
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-annotation-push-not-passing-readiness-until-the-set-back-rolled-back-at-settling
+      - two-gangs-surge-one-at-a-time-the-highest-gangs-leader-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-settling
+  - class: "I5/identity-writes[Update/InPlace>Update/InPlace>Ready]"
+    means: "the set-back reaches an Instance whose in-place step had so far only taken its pod out of the serving gate; the pass opens the step again toward the revision the pod still runs and, with no image to patch, writes it Ready in the same pass"
+    scenarios:
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-after-ready-until-the-set-back-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-crashing-at-every-start-until-the-set-back-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-for-good-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-not-passing-readiness-until-the-set-back-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-unable-to-pull-its-image-until-the-set-back-rolled-back-at-the-last-instance
+      - four-instances-in-place-one-at-a-time-the-highest-instance-broken-before-the-push-unready-past-the-grace-not-passing-readiness-until-the-set-back-rolled-back-at-the-last-instance

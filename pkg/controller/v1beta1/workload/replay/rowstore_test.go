@@ -3,6 +3,8 @@ package replay_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -436,4 +438,517 @@ func TestRowStorePurgeReportsEveryRemoval(t *testing.T) {
 		t.Fatalf("a second purge removed %d rows and reported %d row and %d block commits in all; want nothing new",
 			len(again), len(sink.rows), len(sink.blocks))
 	}
+}
+
+// orderedSink records row and retry block reports in one stream. Each
+// report also names the stored state at the moment it arrived, so a test
+// can state when a write became visible.
+type orderedSink struct {
+	store  *replay.RowStore
+	events []string
+}
+
+func (sink *orderedSink) RowCommitted(report replay.RowCommit) {
+	sink.events = append(sink.events, fmt.Sprintf(
+		"row index=%d remove=%t outcome=%s before=%s after=%s batch=%d stored %s",
+		report.Index, report.Remove, report.Outcome, rowText(report.Before), rowText(report.After), report.Batch, storedText(sink.store)))
+}
+
+func (sink *orderedSink) RetryBlockCommitted(report replay.RetryBlockCommit) {
+	sink.events = append(sink.events, fmt.Sprintf(
+		"block target=%s result=%s before=%s after=%s batch=%d stored %s",
+		report.TargetRevision, report.Disposition, blockText(report.Before), blockText(report.After), report.Batch, storedText(sink.store)))
+}
+
+func (sink *orderedSink) StatusConflict(report replay.StatusConflict) {
+	sink.events = append(sink.events, fmt.Sprintf("conflict write=%d attempt=%d attempts=%d", report.Write, report.Attempt, report.Attempts))
+}
+
+func rowText(row *types.InstanceStatus) string {
+	if row == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%d:%s", row.Index, row.Phase)
+}
+
+func blockText(block *types.RetryBlock) string {
+	if block == nil {
+		return "none"
+	}
+	return fmt.Sprintf("%s:%s:%d", block.TargetRevision, block.State, block.AttemptsStarted)
+}
+
+func storedText(store *replay.RowStore) string {
+	storedRows := store.Rows()
+	rows := make([]string, 0, len(storedRows))
+	for i := range storedRows {
+		rows = append(rows, rowText(&storedRows[i]))
+	}
+	storedBlocks := store.RetryBlocks()
+	blocks := make([]string, 0, len(storedBlocks))
+	for i := range storedBlocks {
+		blocks = append(blocks, blockText(&storedBlocks[i]))
+	}
+	return fmt.Sprintf("rows=[%s] blocks=[%s]", strings.Join(rows, " "), strings.Join(blocks, " "))
+}
+
+func requireEvents(t *testing.T, got, want []string) {
+	t.Helper()
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("events:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func newOrderedStore(rows []types.InstanceStatus, blocks []types.RetryBlock) (*replay.RowStore, *orderedSink) {
+	sink := &orderedSink{}
+	store := replay.NewRowStore(rows, blocks, sink)
+	sink.store = store
+	store.BeginPass()
+	return store, sink
+}
+
+func recordingBatchCondition(event func(string), store *replay.RowStore, name string, result bool) func(types.InstanceMutationSnapshot) bool {
+	return func(types.InstanceMutationSnapshot) bool {
+		event("batch condition " + name + " stored " + storedText(store))
+		return result
+	}
+}
+
+func recordingCondition(event func(string), name string, result bool) func(*types.InstanceStatus) bool {
+	return func(row *types.InstanceStatus) bool {
+		event("condition " + name + " " + rowText(row))
+		return result
+	}
+}
+
+func recordingChange(event func(string), name string, phase types.InstancePhase, result bool) func(*types.InstanceStatus) bool {
+	return func(row *types.InstanceStatus) bool {
+		event("change " + name + " from " + rowText(row))
+		row.Phase = phase
+		return result
+	}
+}
+
+func recordingCommit(event func(string), store *replay.RowStore, name string) func(*types.InstanceStatus, *types.InstanceStatus) {
+	return func(before, after *types.InstanceStatus) {
+		event("committed " + name + " " + rowText(before) + " to " + rowText(after) + " stored " + storedText(store))
+	}
+}
+
+// TestRowStoreBatchReportsRefusedChangesBeforeCommittedChanges states the
+// full order of one mixed batch. Conditions and changes run first, the
+// retry record is decided next, refused and unchanged rows are reported
+// before committed rows, and commit callbacks run last.
+func TestRowStoreBatchReportsRefusedChangesBeforeCommittedChanges(t *testing.T) {
+	store, sink := newOrderedStore(
+		[]types.InstanceStatus{
+			{Index: 0, Phase: types.InstancePhaseReady},
+			{Index: 1, Phase: types.InstancePhaseCreating},
+			{Index: 2, Phase: types.InstancePhasePending},
+			{Index: 6, Phase: types.InstancePhaseDeleting},
+		},
+		[]types.RetryBlock{{TargetRevision: "rev-a", State: types.RetryBlockBackoff, AttemptsStarted: 1}},
+	)
+	event := func(text string) { sink.events = append(sink.events, text) }
+	mutations := []types.InstanceMutation{
+		{Index: 0, BatchPrecondition: recordingBatchCondition(event, store, "0", true),
+			Mutate: recordingChange(event, "0", types.InstancePhaseUpdating, true), OnCommit: recordingCommit(event, store, "0")},
+		{Index: 1, Precondition: recordingCondition(event, "1", false),
+			Mutate: recordingChange(event, "1", types.InstancePhaseReady, true), OnCommit: recordingCommit(event, store, "1")},
+		{Index: 3, Remove: true, Precondition: recordingCondition(event, "3", true), OnCommit: recordingCommit(event, store, "3")},
+		{Index: 2, Remove: true, Precondition: recordingCondition(event, "2", true), OnCommit: recordingCommit(event, store, "2")},
+		{Index: 4, Mutate: recordingChange(event, "4", types.InstancePhaseFailed, false), OnCommit: recordingCommit(event, store, "4")},
+		{Index: 5, Mutate: recordingChange(event, "5", types.InstancePhaseCreating, true)},
+		{Index: 6, Remove: true, Precondition: recordingCondition(event, "6", false), OnCommit: recordingCommit(event, store, "6")},
+		{Index: 7, Precondition: recordingCondition(event, "7", false),
+			Mutate: recordingChange(event, "7", types.InstancePhaseReady, true), OnCommit: recordingCommit(event, store, "7")},
+	}
+	err := store.ApplyInstanceMutationsWithRetryBlock(context.Background(), mutations, "rev-a",
+		func(block *types.RetryBlock) types.RetryBlockDisposition {
+			event("retry record from " + blockText(block) + " stored " + storedText(store))
+			block.AttemptsStarted = 2
+			return types.RetryBlockPersist
+		})
+	if err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	oldState := "rows=[0:Ready 1:Creating 2:Pending 6:Deleting] blocks=[rev-a:Backoff:1]"
+	rowsWritten := "rows=[0:Updating 1:Creating 6:Deleting 5:Creating] blocks=[rev-a:Backoff:1]"
+	allWritten := "rows=[0:Updating 1:Creating 6:Deleting 5:Creating] blocks=[rev-a:Backoff:2]"
+	requireEvents(t, sink.events, []string{
+		"batch condition 0 stored " + oldState,
+		"change 0 from 0:Ready",
+		"condition 1 1:Creating",
+		"condition 2 2:Pending",
+		"change 4 from 4:",
+		"change 5 from 5:",
+		"condition 6 6:Deleting",
+		"condition 7 7:",
+		"retry record from rev-a:Backoff:1 stored " + oldState,
+		"row index=1 remove=false outcome=rejected before=1:Creating after=none batch=1 stored " + rowsWritten,
+		"row index=3 remove=true outcome=no-change before=none after=none batch=1 stored " + rowsWritten,
+		"row index=4 remove=false outcome=no-change before=none after=none batch=1 stored " + rowsWritten,
+		"row index=6 remove=true outcome=rejected before=6:Deleting after=none batch=1 stored " + rowsWritten,
+		"row index=7 remove=false outcome=rejected before=none after=none batch=1 stored " + rowsWritten,
+		"row index=0 remove=false outcome=ok before=0:Ready after=0:Updating batch=1 stored " + rowsWritten,
+		"row index=2 remove=true outcome=ok before=2:Pending after=none batch=1 stored " + rowsWritten,
+		"row index=5 remove=false outcome=ok before=none after=5:Creating batch=1 stored " + rowsWritten,
+		"block target=rev-a result=persist before=rev-a:Backoff:1 after=rev-a:Backoff:2 batch=1 stored " + allWritten,
+		"committed 0 0:Ready to 0:Updating stored " + allWritten,
+		"committed 2 2:Pending to none stored " + allWritten,
+	})
+	if got := storedText(store); got != allWritten {
+		t.Fatalf("stored state = %s, want %s", got, allWritten)
+	}
+}
+
+func recordingRetry(event func(string), store *replay.RowStore, state types.RetryBlockState, attempts int32,
+	result types.RetryBlockDisposition) func(*types.RetryBlock) types.RetryBlockDisposition {
+	return func(block *types.RetryBlock) types.RetryBlockDisposition {
+		event("retry record from " + blockText(block) + " stored " + storedText(store))
+		block.State = state
+		block.AttemptsStarted = attempts
+		return result
+	}
+}
+
+// TestRowStoreBatchConditionRefusalStopsTheWholeBatch states that the
+// first refused batch condition ends the attempt. Later conditions, row
+// changes, the retry record and commit callbacks do not run.
+func TestRowStoreBatchConditionRefusalStopsTheWholeBatch(t *testing.T) {
+	store, sink := newOrderedStore(
+		[]types.InstanceStatus{{Index: 0, Phase: types.InstancePhaseReady}, {Index: 2, Phase: types.InstancePhaseCreating}},
+		[]types.RetryBlock{{TargetRevision: "rev-a", State: types.RetryBlockBackoff, AttemptsStarted: 1}},
+	)
+	event := func(text string) { sink.events = append(sink.events, text) }
+	mutations := []types.InstanceMutation{
+		{Index: 0, BatchPrecondition: recordingBatchCondition(event, store, "0", true),
+			Mutate: recordingChange(event, "0", types.InstancePhaseUpdating, true), OnCommit: recordingCommit(event, store, "0")},
+		{Index: 9, Remove: true, BatchPrecondition: recordingBatchCondition(event, store, "9", false),
+			OnCommit: recordingCommit(event, store, "9")},
+		{Index: 2, BatchPrecondition: recordingBatchCondition(event, store, "2", true),
+			Mutate: recordingChange(event, "2", types.InstancePhaseReady, true), OnCommit: recordingCommit(event, store, "2")},
+	}
+	err := store.ApplyInstanceMutationsWithRetryBlock(context.Background(), mutations, "rev-a",
+		recordingRetry(event, store, types.RetryBlockHeld, 2, types.RetryBlockPersist))
+	if !errors.Is(err, types.ErrStatusMutationPrecondition) || err.Error() != "status mutation precondition failed" {
+		t.Fatalf("err = %v, want the batch condition error", err)
+	}
+	stored := "rows=[0:Ready 2:Creating] blocks=[rev-a:Backoff:1]"
+	requireEvents(t, sink.events, []string{
+		"batch condition 0 stored " + stored,
+		"batch condition 9 stored " + stored,
+		"row index=0 remove=false outcome=batch-rejected before=0:Ready after=none batch=1 stored " + stored,
+		"row index=9 remove=true outcome=batch-rejected before=none after=none batch=1 stored " + stored,
+		"row index=2 remove=false outcome=batch-rejected before=2:Creating after=none batch=1 stored " + stored,
+	})
+	if got := storedText(store); got != stored {
+		t.Fatalf("stored state = %s, want %s", got, stored)
+	}
+}
+
+// TestRowStoreBatchConditionsShareOneSnapshot states that every batch
+// condition receives the same snapshot map. A condition that writes to
+// that map changes what later conditions see, but not the stored rows.
+func TestRowStoreBatchConditionsShareOneSnapshot(t *testing.T) {
+	store, sink := newOrderedStore(
+		[]types.InstanceStatus{
+			{Index: 0, Phase: types.InstancePhaseReady, NodesOccupied: []string{"node-a"}},
+			{Index: 1, Phase: types.InstancePhaseCreating},
+		}, nil)
+	store.SetOwner("owner-uid", 7)
+	event := func(text string) { sink.events = append(sink.events, text) }
+	mutations := []types.InstanceMutation{
+		{Index: 0, BatchPrecondition: func(snapshot types.InstanceMutationSnapshot) bool {
+			row := snapshot.Instances[0]
+			event(fmt.Sprintf("first condition owner=%s generation=%d rows=%d row=%s",
+				snapshot.OwnerUID, snapshot.OwnerGeneration, len(snapshot.Instances), rowText(&row)))
+			row.NodesOccupied[0] = "node-b"
+			row.Phase = types.InstancePhaseFailed
+			snapshot.Instances[0] = row
+			delete(snapshot.Instances, 1)
+			return true
+		}, Mutate: recordingChange(event, "0", types.InstancePhaseUpdating, true)},
+		{Index: 1, BatchPrecondition: func(snapshot types.InstanceMutationSnapshot) bool {
+			row := snapshot.Instances[0]
+			event(fmt.Sprintf("second condition rows=%d row=%s nodes=%v", len(snapshot.Instances), rowText(&row), row.NodesOccupied))
+			return true
+		}, Mutate: recordingChange(event, "1", types.InstancePhaseReady, true)},
+	}
+	if err := store.ApplyInstanceMutations(context.Background(), mutations); err != nil {
+		t.Fatalf("apply: %v", err)
+	}
+	stored := "rows=[0:Updating 1:Ready] blocks=[]"
+	requireEvents(t, sink.events, []string{
+		"first condition owner=owner-uid generation=7 rows=2 row=0:Ready",
+		"second condition rows=1 row=0:Failed nodes=[node-b]",
+		"change 0 from 0:Ready",
+		"change 1 from 1:Creating",
+		"row index=0 remove=false outcome=ok before=0:Ready after=0:Updating batch=1 stored " + stored,
+		"row index=1 remove=false outcome=ok before=1:Creating after=1:Ready batch=1 stored " + stored,
+	})
+	if nodes := store.Rows()[0].NodesOccupied; !slices.Equal(nodes, []string{"node-a"}) {
+		t.Fatalf("stored nodes = %v after the batch condition changed its copy, want [node-a]", nodes)
+	}
+}
+
+type retryBatchCase struct {
+	name         string
+	rows         string
+	target       string
+	retryState   types.RetryBlockState
+	retryCount   int32
+	retryResult  types.RetryBlockDisposition
+	retryPresent bool
+	wantEvents   []string
+	wantStored   string
+}
+
+func retryBatchCases() []retryBatchCase {
+	old := "rows=[0:Ready] blocks=[rev-a:Backoff:1]"
+	updated := "rows=[0:Updating] blocks=[rev-a:Backoff:1]"
+	rejected := "row index=0 remove=false outcome=rejected before=0:Ready after=none batch=1 stored " + old
+	missing := "row index=3 remove=true outcome=no-change before=none after=none batch=1 stored " + old
+	accepted := "row index=0 remove=false outcome=ok before=0:Ready after=0:Updating batch=1 stored " + updated
+	committed := "committed 0 0:Ready to 0:Updating stored " + updated
+	retry := "retry record from rev-a:Backoff:1 stored " + old
+	return []retryBatchCase{
+		{
+			name: "no row commits and the retry record changes", rows: "refused", target: "rev-a",
+			retryState: types.RetryBlockBackoff, retryCount: 2, retryResult: types.RetryBlockPersist, retryPresent: true,
+			wantEvents: []string{"condition 0 0:Ready", retry, rejected, missing,
+				"block target=rev-a result=persist before=rev-a:Backoff:1 after=rev-a:Backoff:2 batch=1 stored rows=[0:Ready] blocks=[rev-a:Backoff:2]"},
+			wantStored: "rows=[0:Ready] blocks=[rev-a:Backoff:2]",
+		},
+		{
+			name: "no row commits and the retry record is unchanged", rows: "refused", target: "rev-a",
+			retryState: types.RetryBlockHeld, retryCount: 9, retryResult: types.RetryBlockUnchanged, retryPresent: true,
+			wantEvents: []string{"condition 0 0:Ready", retry, rejected, missing}, wantStored: old,
+		},
+		{
+			name: "a row commits and the retry record is unchanged", rows: "accepted", target: "rev-a",
+			retryState: types.RetryBlockHeld, retryCount: 9, retryResult: types.RetryBlockUnchanged, retryPresent: true,
+			wantEvents: []string{"change 0 from 0:Ready", retry, accepted, committed}, wantStored: updated,
+		},
+		{
+			name: "a row commits and a missing retry record is removed", rows: "accepted", target: "rev-b",
+			retryState: types.RetryBlockHeld, retryCount: 9, retryResult: types.RetryBlockRemove, retryPresent: true,
+			wantEvents: []string{"change 0 from 0:Ready", "retry record from rev-b::0 stored " + old, accepted, committed},
+			wantStored: updated,
+		},
+		{
+			name: "a row commits and an empty target skips the retry callback", rows: "accepted", target: "",
+			retryState: types.RetryBlockHeld, retryCount: 9, retryResult: types.RetryBlockPersist, retryPresent: true,
+			wantEvents: []string{"change 0 from 0:Ready", accepted, committed}, wantStored: updated,
+		},
+		{
+			name: "an empty batch discards an unknown retry result", rows: "none", target: "rev-a",
+			retryState: types.RetryBlockHeld, retryCount: 9, retryResult: types.RetryBlockDisposition(99), retryPresent: true,
+			wantEvents: []string{retry}, wantStored: old,
+		},
+		{
+			name: "an empty batch with an empty target skips the retry callback", rows: "none", target: "",
+			retryState: types.RetryBlockHeld, retryCount: 9, retryResult: types.RetryBlockPersist, retryPresent: true,
+			wantStored: old,
+		},
+		{name: "an empty batch with no retry callback writes nothing", rows: "none", wantStored: old},
+	}
+}
+
+func retryBatchMutations(kind string, event func(string), store *replay.RowStore) []types.InstanceMutation {
+	switch kind {
+	case "refused":
+		return []types.InstanceMutation{
+			{Index: 0, Precondition: recordingCondition(event, "0", false),
+				Mutate: recordingChange(event, "0", types.InstancePhaseUpdating, true), OnCommit: recordingCommit(event, store, "0")},
+			{Index: 3, Remove: true, OnCommit: recordingCommit(event, store, "3")},
+		}
+	case "accepted":
+		return []types.InstanceMutation{{Index: 0,
+			Mutate: recordingChange(event, "0", types.InstancePhaseUpdating, true), OnCommit: recordingCommit(event, store, "0")}}
+	default:
+		return nil
+	}
+}
+
+// TestRowStoreBatchRetryRecordOutcomes states each combination of row
+// commits and a retry record that changes, stays, is missing or is skipped.
+func TestRowStoreBatchRetryRecordOutcomes(t *testing.T) {
+	for _, testCase := range retryBatchCases() {
+		t.Run(testCase.name, func(t *testing.T) {
+			store, sink := newOrderedStore(
+				[]types.InstanceStatus{{Index: 0, Phase: types.InstancePhaseReady}},
+				[]types.RetryBlock{{TargetRevision: "rev-a", State: types.RetryBlockBackoff, AttemptsStarted: 1}},
+			)
+			event := func(text string) { sink.events = append(sink.events, text) }
+			var retry func(*types.RetryBlock) types.RetryBlockDisposition
+			if testCase.retryPresent {
+				retry = recordingRetry(event, store, testCase.retryState, testCase.retryCount, testCase.retryResult)
+			}
+			err := store.ApplyInstanceMutationsWithRetryBlock(context.Background(),
+				retryBatchMutations(testCase.rows, event, store), testCase.target, retry)
+			if err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			requireEvents(t, sink.events, testCase.wantEvents)
+			if got := storedText(store); got != testCase.wantStored {
+				t.Fatalf("stored state = %s, want %s", got, testCase.wantStored)
+			}
+		})
+	}
+}
+
+type repeatedIndexCase struct {
+	name       string
+	kind       string
+	wantEvents []string
+	wantStored string
+}
+
+func repeatedIndexCases() []repeatedIndexCase {
+	failed := "rows=[0:Failed 1:Creating] blocks=[]"
+	updated := "rows=[0:Updating 1:Creating] blocks=[]"
+	return []repeatedIndexCase{
+		{
+			name: "the second change sees the first change", kind: "change-change", wantStored: failed,
+			wantEvents: []string{"change first from 0:Ready", "change second from 0:Updating",
+				"row index=0 remove=false outcome=ok before=0:Ready after=0:Updating batch=1 stored " + failed,
+				"row index=0 remove=false outcome=ok before=0:Updating after=0:Failed batch=1 stored " + failed},
+		},
+		{
+			name: "a removal then a creation puts the row at the end", kind: "remove-create",
+			wantStored: "rows=[1:Creating 0:Pending] blocks=[]",
+			wantEvents: []string{"change create from 0:",
+				"row index=0 remove=true outcome=ok before=0:Ready after=none batch=1 stored rows=[1:Creating 0:Pending] blocks=[]",
+				"row index=0 remove=false outcome=ok before=none after=0:Pending batch=1 stored rows=[1:Creating 0:Pending] blocks=[]"},
+		},
+		{
+			name: "a creation then a removal reports both changes", kind: "create-remove",
+			wantStored: "rows=[0:Ready 1:Creating] blocks=[]",
+			wantEvents: []string{"change create from 2:",
+				"row index=2 remove=false outcome=ok before=none after=2:Pending batch=1 stored rows=[0:Ready 1:Creating] blocks=[]",
+				"row index=2 remove=true outcome=ok before=2:Pending after=none batch=1 stored rows=[0:Ready 1:Creating] blocks=[]"},
+		},
+		{
+			name: "the second removal of one row changes nothing", kind: "remove-remove", wantStored: "rows=[1:Creating] blocks=[]",
+			wantEvents: []string{
+				"row index=0 remove=true outcome=no-change before=none after=none batch=1 stored rows=[1:Creating] blocks=[]",
+				"row index=0 remove=true outcome=ok before=0:Ready after=none batch=1 stored rows=[1:Creating] blocks=[]"},
+		},
+		{
+			name: "a refused change leaves the row for the next change", kind: "refused-accepted", wantStored: failed,
+			wantEvents: []string{"condition first 0:Ready", "change second from 0:Ready",
+				"row index=0 remove=false outcome=rejected before=0:Ready after=none batch=1 stored " + failed,
+				"row index=0 remove=false outcome=ok before=0:Ready after=0:Failed batch=1 stored " + failed},
+		},
+		{
+			name: "a later condition sees an accepted change", kind: "accepted-refused", wantStored: updated,
+			wantEvents: []string{"change first from 0:Ready", "condition second 0:Updating",
+				"row index=0 remove=false outcome=rejected before=0:Updating after=none batch=1 stored " + updated,
+				"row index=0 remove=false outcome=ok before=0:Ready after=0:Updating batch=1 stored " + updated},
+		},
+	}
+}
+
+func repeatedIndexMutations(kind string, event func(string)) []types.InstanceMutation {
+	switch kind {
+	case "change-change":
+		return []types.InstanceMutation{
+			{Index: 0, Mutate: recordingChange(event, "first", types.InstancePhaseUpdating, true)},
+			{Index: 0, Mutate: recordingChange(event, "second", types.InstancePhaseFailed, true)},
+		}
+	case "remove-create":
+		return []types.InstanceMutation{{Index: 0, Remove: true},
+			{Index: 0, Mutate: recordingChange(event, "create", types.InstancePhasePending, true)}}
+	case "create-remove":
+		return []types.InstanceMutation{{Index: 2, Mutate: recordingChange(event, "create", types.InstancePhasePending, true)},
+			{Index: 2, Remove: true}}
+	case "remove-remove":
+		return []types.InstanceMutation{{Index: 0, Remove: true}, {Index: 0, Remove: true}}
+	case "refused-accepted":
+		return []types.InstanceMutation{
+			{Index: 0, Precondition: recordingCondition(event, "first", false),
+				Mutate: recordingChange(event, "first", types.InstancePhaseUpdating, true)},
+			{Index: 0, Mutate: recordingChange(event, "second", types.InstancePhaseFailed, true)},
+		}
+	default:
+		return []types.InstanceMutation{
+			{Index: 0, Mutate: recordingChange(event, "first", types.InstancePhaseUpdating, true)},
+			{Index: 0, Precondition: recordingCondition(event, "second", false),
+				Mutate: recordingChange(event, "second", types.InstancePhaseFailed, true)},
+		}
+	}
+}
+
+// TestRowStoreBatchAppliesRepeatedIndexesInOrder states that changes in
+// one batch run against the working rows left by the changes before them.
+func TestRowStoreBatchAppliesRepeatedIndexesInOrder(t *testing.T) {
+	for _, testCase := range repeatedIndexCases() {
+		t.Run(testCase.name, func(t *testing.T) {
+			store, sink := newOrderedStore([]types.InstanceStatus{
+				{Index: 0, Phase: types.InstancePhaseReady}, {Index: 1, Phase: types.InstancePhaseCreating}}, nil)
+			event := func(text string) { sink.events = append(sink.events, text) }
+			if err := store.ApplyInstanceMutations(context.Background(), repeatedIndexMutations(testCase.kind, event)); err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			requireEvents(t, sink.events, testCase.wantEvents)
+			if got := storedText(store); got != testCase.wantStored {
+				t.Fatalf("stored state = %s, want %s", got, testCase.wantStored)
+			}
+		})
+	}
+}
+
+// TestRowStoreBatchWithoutASinkStillCommits states that reporting is
+// optional. A refused batch and a committed batch with a retry record
+// both run, and the commit callback sees the stored state.
+func TestRowStoreBatchWithoutASinkStillCommits(t *testing.T) {
+	store := replay.NewRowStore([]types.InstanceStatus{{Index: 0, Phase: types.InstancePhaseReady}}, nil, nil)
+	store.BeginPass()
+	var events []string
+	event := func(text string) { events = append(events, text) }
+	refused := []types.InstanceMutation{{Index: 0,
+		BatchPrecondition: recordingBatchCondition(event, store, "0", false),
+		Mutate:            recordingChange(event, "0", types.InstancePhaseUpdating, true),
+		OnCommit:          recordingCommit(event, store, "0")}}
+	if err := store.ApplyInstanceMutations(context.Background(), refused); !errors.Is(err, types.ErrStatusMutationPrecondition) {
+		t.Fatalf("refused apply err = %v", err)
+	}
+	accepted := []types.InstanceMutation{{Index: 0,
+		Mutate: recordingChange(event, "0", types.InstancePhaseUpdating, true), OnCommit: recordingCommit(event, store, "0")}}
+	err := store.ApplyInstanceMutationsWithRetryBlock(context.Background(), accepted, "rev-a",
+		recordingRetry(event, store, types.RetryBlockBackoff, 1, types.RetryBlockPersist))
+	if err != nil {
+		t.Fatalf("accepted apply: %v", err)
+	}
+	requireEvents(t, events, []string{
+		"batch condition 0 stored rows=[0:Ready] blocks=[]",
+		"change 0 from 0:Ready",
+		"retry record from rev-a::0 stored rows=[0:Ready] blocks=[]",
+		"committed 0 0:Ready to 0:Updating stored rows=[0:Updating] blocks=[rev-a:Backoff:1]",
+	})
+}
+
+// TestRowStoreEmptyBatchNumbering states which empty calls count as a
+// status write. No changes with no retry callback does not count, but a
+// retry callback counts even when its target is empty and it never runs.
+func TestRowStoreEmptyBatchNumbering(t *testing.T) {
+	store, sink := newOrderedStore([]types.InstanceStatus{{Index: 0, Phase: types.InstancePhaseReady}}, nil)
+	event := func(text string) { sink.events = append(sink.events, text) }
+	callContext := context.Background()
+	if err := store.ApplyInstanceMutationsWithRetryBlock(callContext, nil, "", nil); err != nil {
+		t.Fatalf("empty apply: %v", err)
+	}
+	retry := recordingRetry(event, store, types.RetryBlockBackoff, 1, types.RetryBlockPersist)
+	if err := store.ApplyInstanceMutationsWithRetryBlock(callContext, nil, "", retry); err != nil {
+		t.Fatalf("empty target apply: %v", err)
+	}
+	mutations := []types.InstanceMutation{{Index: 0, Mutate: recordingChange(event, "0", types.InstancePhaseUpdating, true)}}
+	if err := store.ApplyInstanceMutations(callContext, mutations); err != nil {
+		t.Fatalf("accepted apply: %v", err)
+	}
+	requireEvents(t, sink.events, []string{
+		"change 0 from 0:Ready",
+		"row index=0 remove=false outcome=ok before=0:Ready after=0:Updating batch=2 stored rows=[0:Updating] blocks=[]",
+	})
 }

@@ -1,0 +1,105 @@
+# Six single-pod Instances roll to version 2 in place, two at a time
+# (maxUnavailable 2). The manager restarts right after it turned the serving
+# gates of Instances 0 and 1 off, and the manager that replaces it restarts
+# again after its first pass. Neither new manager starts a third Instance:
+# each reads the two open rolls from status, and nothing either one kept in
+# memory was holding the budget.
+scenario: six-instances-in-place-two-at-a-time-the-manager-restarted-twice-as-the-first-two-leave-rotation
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+cells:
+  - instance/Update/InPlace/ctrl.crash/before
+initial:
+  spec:
+    replicas: 6
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "2"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "all six Instances serve version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 changes only the image; the budget of two admits Instances 0 and 1, which leave the serving gate, and holds Instances 2 to 5"
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the manager restarts while the pods of Instances 0 and 1 are leaving the serving gate; the new manager reads both rolls from status and starts nothing"
+    events:
+      - ctrl.crash: {}
+  - tick: 4
+    note: "the new manager restarts in turn; the third manager reads the same two rolls and starts nothing"
+    events:
+      - ctrl.crash: {}
+  - tick: 5
+    note: "the pods of Instances 0 and 1 leave rotation, so each transition record is written"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 6
+    note: "the image patches of Instances 0 and 1 land while their pods are out of rotation"
+  - tick: 7
+    note: "the runtimes of Instances 0 and 1 confirm the new image, so both promote onto version 2"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 8
+    note: "the endpoints follow Instances 0 and 1 back into rotation; the budget of two is free, so Instances 2 and 3 leave the serving gate"
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 9
+    note: "the pods of Instances 2 and 3 leave rotation, so each transition record is written"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 10
+    note: "the image patches of Instances 2 and 3 land while their pods are out of rotation"
+  - tick: 11
+    note: "the runtimes of Instances 2 and 3 confirm the new image, so both promote onto version 2"
+    events:
+      - pod.ready[source]: {pod: {index: 2}}
+      - pod.ready[source]: {pod: {index: 3}}
+  - tick: 12
+    note: "the endpoints follow Instances 2 and 3 back into rotation; Instances 4 and 5 leave the serving gate"
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 13
+    note: "the pods of Instances 4 and 5 leave rotation, so each transition record is written"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 14
+    note: "the image patches of Instances 4 and 5 land while their pods are out of rotation"
+  - tick: 15
+    note: "the runtimes of Instances 4 and 5 confirm the new image, so both promote onto version 2"
+    events:
+      - pod.ready[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+  - tick: 16
+    note: "the endpoints follow Instances 4 and 5 back into rotation; every Instance serves version 2"
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 17
+    note: "a later pass finds nothing to do"

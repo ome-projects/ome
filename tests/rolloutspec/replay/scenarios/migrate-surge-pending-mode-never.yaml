@@ -1,0 +1,62 @@
+# The migration mode is set to Never while a live pair stands at
+# SurgePending. The mode plans no migrate pass, so nothing drives the pair,
+# and the Create pass leaves both rows to the record that owns them: the
+# source keeps serving under its claim and the surge stands claimed. The
+# record's deadline closes the move: the expiry clears the surge claim and
+# restores the source, and the scale-down pipeline tears the surge index
+# down.
+scenario: migrate-surge-pending-mode-never
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migratetarget-expired
+  - T-migrate-deadline-restore
+cells:
+  - instance/Migrate/CreateSurge/spec.policyTuning[migrationPolicy]/before
+  - instance/Migrate/SurgeTarget/spec.policyTuning[migrationPolicy]/before
+intentional: >-
+  a migration pair is the record's for as long as its claims stand, so a mode
+  switch to Never leaves both rows to the record: the Create pass neither
+  promotes the source nor writes the surge's gate, and the record's deadline
+  ends the move
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the surge binds off node-0 and reports ContainersReady, so the drive marks it serving and waits on its rotation and availability gates
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.containersReady[target]: {pod: {index: 1}}
+  - tick: 5
+    note: the migration mode is set to Never, so no migrate pass runs; the pair stays the record's, and the Create pass leaves the source serving under its pin and the surge pinned
+    events:
+      - spec.policyTuning[migrationPolicy]: {value: Never}
+  - tick: 6
+    note: a tick with nothing changed plans the pair as before, so no extra index is minted and nothing is driven on either row
+  - tick: 7
+    note: the record's deadline elapses, so the expiry clears the surge pin, restores the source to Ready on the revision it kept serving, and closes the record
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 8
+    note: the unpinned surge index is beyond the desired set, so the scale-down pipeline commits Phase Deleting on it

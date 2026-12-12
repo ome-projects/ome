@@ -1,0 +1,108 @@
+# Bugfix provenance for the review cells in
+# tests/rolloutspec/machines/instance/cells-failed.yaml.
+# Selectors match the cells file exactly: an empty variants, windows or
+# transition matches all of them. Each entry states, in words, the rule a
+# past change settled for its rows.
+history:
+  - state: Failed
+    event: pod.containersReady
+    variants: [target]
+    windows: []
+    transition: ""
+    decision: "A gang replacement that cannot start fails its Instance, and OME then deletes that replacement so a corrective revision can start a new one. OME keeps an Instance's status row until its pods and its PodGroup are really gone, so a cleanup interrupted midway is always picked up and finished."
+  - state: Failed
+    event: pod.deleted
+    variants: [source]
+    windows: [before]
+    transition: ""
+    decision: "The restart pass, not the create pass, repairs a gang that loses a member before it is Ready. Only a full rebuild puts all members back on one placement. OME restarts the whole gang when it loses a member before it is Ready. To know the gang was built, OME trusts the create record written before the first pod, not the live pod count. A pod in phase Failed or Succeeded never runs again, so OME treats it as absent, deletes it and creates a replacement instead of waiting for the deadline."
+  - state: Failed
+    event: pod.deleted
+    variants: [target]
+    windows: [before]
+    transition: ""
+    decision: "A gang replacement that cannot start fails its Instance, and OME then deletes that replacement so a corrective revision can start a new one. A new revision rolls a Failed Instance the same way it rolls a Ready one, so a corrective edit recovers a failed rollout without a delete and recreate. OME keeps an Instance's status row until its pods and its PodGroup are really gone, so a cleanup interrupted midway is always picked up and finished. Only failures the workload caused count toward holding a revision, so repeated node or deadline failures never hold a good revision."
+  - state: Failed
+    event: pod.deleted
+    variants: [target]
+    windows: [boundary, after]
+    transition: ""
+    decision: "OME keeps an Instance's status row until its pods and its PodGroup are really gone, so a cleanup interrupted midway is always picked up and finished."
+  - state: Failed
+    event: pod.waiting
+    variants: [CreateContainerError]
+    windows: []
+    transition: ""
+    decision: "When a surge replacement cannot create its container and relocation is allowed, OME deletes only that replacement and tries another node, while the old pod keeps serving."
+  - state: Failed
+    event: spec.revision
+    variants: []
+    windows: [before]
+    transition: ""
+    decision: "A new revision rolls a Failed Instance the same way it rolls a Ready one, so a corrective edit recovers a failed rollout without a delete and recreate. A Failed Instance stays Failed while its target revision is unchanged, because reopening the same attempt on every pass would loop without end. A failed recreate update keeps counting against maxUnavailable while it retries, so OME does not take a second healthy Instance down beside it. OME drops the retry record of a revision that nothing targets any more, so an old hold never blocks a revert. An operator can also release a held revision by annotation. Nothing tied to a revision that is no longer the target may block or steer a rollout, so a corrective edit, forward or back, converges without manual help."
+  - state: Failed
+    event: spec.annotationOnly
+    variants: []
+    windows: []
+    transition: ""
+    decision: "Annotations that tools add to the InferenceService object stay out of the revision hash, so an edit that changes only those never rolls the pods. Queue labels that admission writes on the pod template stay out of the revision hash, because a queue assignment comes from cluster state and must not roll every workload. The annotation that selects a workload's queue stays out of the revision hash even when a component declares it, so a queue change never rolls pods. An annotation on the InferenceService object reaches the revision hash only when a component also declares it. Labels have no such filter, so each label that must not roll pods is excluded by name."
+  - state: Failed
+    event: spec.strategy
+    variants: []
+    windows: []
+    transition: ""
+    decision: "When the update strategy is edited in the middle of a surge, the surge rules still finish or drop that surge, because only they account for its second pod."
+  - state: Failed
+    event: spec.pauseTrue
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A plain pause stops creates, updates and migrations but still repairs existing Instances on the revision they run. Only the stricter pause value stops repair as well. While paused, an Instance whose pods are all gone reports Pending, not Ready, so status tells the truth about a service that is held on purpose."
+  - state: Failed
+    event: spec.pauseFreeze
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A plain pause stops creates, updates and migrations but still repairs existing Instances on the revision they run. Only the stricter pause value stops repair as well."
+  - state: Failed
+    event: gate.deny
+    variants: [Held]
+    windows: []
+    transition: ""
+    decision: "OME drops the retry record of a revision that nothing targets any more, so an old hold never blocks a revert. An operator can also release a held revision by annotation. Only failures the workload caused count toward holding a revision, so repeated node or deadline failures never hold a good revision."
+  - state: Failed
+    event: gate.deny
+    variants: [Plan, Pairing, Ratio, Sequential, Budget]
+    windows: []
+    transition: ""
+    decision: "A failed recreate update keeps counting against maxUnavailable while it retries, so OME does not take a second healthy Instance down beside it."
+  - state: Failed
+    event: pod.phaseTerminal
+    variants: [Failed, Succeeded]
+    windows: []
+    transition: ""
+    decision: "A pod in phase Failed or Succeeded never runs again, so OME treats it as absent, deletes it and creates a replacement instead of waiting for the deadline."
+  - state: Failed
+    event: spec.resetInstances
+    variants: []
+    windows: []
+    transition: ""
+    decision: "An operator can reset a Failed Instance by annotation. OME then deletes its pods and clears the kept operation, so one Instance recovers without a roll of the whole service."
+
+  # --- PodGroup status as a decision input --------------------------------
+  - {state: Failed, event: gang.podGroup, variants: [OwnershipConflict], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Failed, event: gang.podGroup, variants: [PhaseFailed], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Failed, event: gang.podGroup, variants: [Terminating], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Failed, event: gang.podGroup, variants: [Unschedulable, ScheduleTimeout], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - state: Failed
+    event: timer.repairRetry
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A repair that ended Failed keeps two ways out. It retries when its retry time comes due, and it returns to Ready when its rebuilt pods come up without help."
+  - state: Failed
+    event: pod.containersReady
+    variants: [source]
+    windows: [before]
+    transition: ""
+    decision: "A repair that ended Failed keeps two ways out. It retries when its retry time comes due, and it returns to Ready when its rebuilt pods come up without help."

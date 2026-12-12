@@ -1,0 +1,48 @@
+# A retired Instance whose graceful delete is issued but whose pod keeps
+# standing: the apiserver accepted the delete and the pod stays Terminating
+# past the time the controller waits to see it land. When that wait runs
+# out the controller stops counting on the delete it issued and reads the
+# live pods afresh; it finds the same pod still Terminating, issues nothing
+# new for it, and the row stays Deleting until the pod is gone, when it
+# leaves the owner's status.
+scenario: delete-drain-expectation-expires
+arrows:
+  - T-ready-scaledown
+  - T-delete-done
+cells:
+  - instance/Delete/Drain/timer.expectationsTTL/before
+initial:
+  spec:
+    replicas: 2
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+timeline:
+  - tick: 1
+    note: the operator halves the replica count, and the retired Instance is admitted into a Delete operation
+    events:
+      - spec.replicasDown: {to: 1}
+  - tick: 2
+    note: the retired pod leaves rotation, so the wave deletes it, and the pod stays Terminating
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 3
+    note: the wave polls while the delete it issued is still unobserved
+  - tick: 4
+    note: the controller stops waiting for the delete to land and reads the live pods afresh, finds the pod still Terminating and issues nothing new for it, and the row stays Deleting
+    events:
+      - timer.expectationsTTL: {slack: 1s}
+  - tick: 5
+    note: the pod is gone and the row leaves the owner's status
+    events:
+      - pod.deleted[source]: {pod: {index: 1}}

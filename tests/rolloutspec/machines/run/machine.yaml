@@ -1,0 +1,24 @@
+machine: run
+scope: the rollout run of one InferenceService, as persisted in status.rollout (activeRun, lastRun), the RolloutPlanReady condition, the repin annotation, and the canary unit record a rejected revision is held on
+frozen: false
+invariants:
+  - id: one.active.run
+    statement: at most one run is pinned at a time; a retarget closes the pinned run before a fresh one opens
+  - id: pin.newer.wins
+    statement: a status write never replaces a pinned run or a closed record with one whose clock (OpenedAt, PinnedAt, ClosedAt) is older
+  - id: first.close.stands
+    statement: "when a pass closes the run the live record already closed with the same outcome, the write keeps the live record, so the first close of a run is its close"
+  - id: plan.executes.only.pinned
+    statement: while a run is open every executor reads the plan through the pin (the group order, each group's progression and budgets, every canary group); spec and policy edits are inert until the next open or an applied repin, except that the coordination gates read a group's ratio rule, a rolling group's budgets and the group's presence from the spec as it is now, the members staying as recorded, so such an edit reaches the next start while the run keeps its revisions and a changed member list waits for the next run
+  - id: park.fails.closed
+    statement: a plan that does not compose opens no run and holds every grouped member's update gate; it never falls back to a default progression
+  - id: rejected.target.is.a.hold
+    statement: a revision a canary unit rolled back does not reopen a run by itself; a different target or a cleared hold does
+  - id: verb.consumed.once
+    statement: a one-shot verb is removed after it is applied, and a copy seen again after the apply changes nothing
+  - id: decision.reads.live.replicas
+    statement: open, retarget and close are judged on the live replica revision pairs, never on a cached copy, and never while a replica's status trails its spec
+  - id: close.reads.the.spec.shape
+    statement: a run closes Completed once every member the run recorded rests at the shape its spec asks for, partition included, whatever policy its group rolls under; a member at that shape is not pending work, so no run opens over it until the spec changes
+  - id: run.id.names.one.run
+    statement: no two runs of one service share an id; the id is made once at the open from the targets the run records, the plan digests, the opening second and the id of the run that closed before it, which the closed record keeps, and is read from status after that, so a close and an open within one second name two runs

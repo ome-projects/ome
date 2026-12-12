@@ -1,0 +1,258 @@
+scenario: gen-scale-moments-instance-canary-8-surge-1-to-4-pause-expired
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+intentional: >-
+  The workload controller updates 8 single-pod engines using SurgeThenDrain with
+  maxSurge 1. The walk supplies the service's canary partition, which limits the
+  engines eligible for an update. The service walk places the request when the
+  second pause expires. The operator scales from 8 to 4 while three engines
+  serve version 2. The workload controller finishes with 4 engines serving
+  version 2. OME removes version 1 engines first.
+initial:
+  spec:
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+    maxSurge: '1'
+    maxUnavailable: '0'
+    replicas: 8
+    strategy: SurgeThenDrain
+  config:
+    requeueGate: 3s
+    requeueOperation: 5s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {initialDelay: 1m, maxAttempts: 3, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, readySince: 0s, runningRevision: current}
+    - {index: 1, phase: Ready, readySince: 0s, runningRevision: current}
+    - {index: 2, phase: Ready, readySince: 0s, runningRevision: current}
+    - {index: 3, phase: Ready, readySince: 0s, runningRevision: current}
+    - {index: 4, phase: Ready, readySince: 0s, runningRevision: current}
+    - {index: 5, phase: Ready, readySince: 0s, runningRevision: current}
+    - {index: 6, phase: Ready, readySince: 0s, runningRevision: current}
+    - {index: 7, phase: Ready, readySince: 0s, runningRevision: current}
+  pods:
+    - {index: 0, node: node-0, ready: true, routed: true, serving: true}
+    - {index: 1, node: node-1, ready: true, routed: true, serving: true}
+    - {index: 2, node: node-2, ready: true, routed: true, serving: true}
+    - {index: 3, node: node-3, ready: true, routed: true, serving: true}
+    - {index: 4, node: node-4, ready: true, routed: true, serving: true}
+    - {index: 5, node: node-5, ready: true, routed: true, serving: true}
+    - {index: 6, node: node-6, ready: true, routed: true, serving: true}
+    - {index: 7, node: node-7, ready: true, routed: true, serving: true}
+timeline:
+  - tick: 1
+    note: 8 engines serve version 1.
+    events:
+      - clock.advance: 2m
+      - spec.partition: {canary: true, to: 7}
+  - tick: 2
+    events:
+      - clock.advance: 5s
+  - tick: 3
+    note: The operator changes the pod template annotation for version 2.
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: v2}}
+  - tick: 4
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {message: node-7, pod: {index: 7, ordinal: 1}}
+  - tick: 5
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 8
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 7, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 9
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 10
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 11
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    events:
+      - clock.advance: 5s
+      - spec.partition: {canary: true, to: 5}
+  - tick: 17
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {message: node-5, pod: {index: 5, ordinal: 1}}
+  - tick: 18
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 5, ordinal: 1}}
+  - tick: 21
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 5, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 5, ordinal: 1}}
+  - tick: 22
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 23
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 24
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {message: node-6, pod: {index: 6, ordinal: 1}}
+  - tick: 26
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 6, ordinal: 1}}
+  - tick: 29
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 6, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 6, ordinal: 1}}
+  - tick: 30
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 31
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 32
+    events:
+      - clock.advance: 5s
+  - tick: 33
+    events:
+      - clock.advance: 5s
+  - tick: 34
+    events:
+      - clock.advance: 5s
+  - tick: 35
+    events:
+      - clock.advance: 5s
+  - tick: 36
+    note: The operator scales the engine from 8 to 4.
+    events:
+      - clock.advance: 5s
+      - spec.replicasDown: {to: 4}
+      - spec.partition: {canary: true, to: 2}
+  - tick: 37
+    events:
+      - clock.advance: 5s
+  - tick: 38
+    events:
+      - clock.advance: 5s
+      - spec.partition: {canary: true, to: 1}
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 2, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 39
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 2, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 40
+    events:
+      - clock.advance: 5s
+  - tick: 41
+    events:
+      - clock.advance: 5s
+  - tick: 42
+    events:
+      - clock.advance: 5s
+  - tick: 43
+    events:
+      - clock.advance: 5s
+  - tick: 44
+    events:
+      - clock.advance: 5s
+  - tick: 45
+    events:
+      - clock.advance: 5s
+  - tick: 46
+    events:
+      - clock.advance: 5s
+      - spec.partition: {canary: true, to: 0}
+  - tick: 47
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {message: node-0, pod: {index: 0, ordinal: 1}}
+  - tick: 48
+    events:
+      - clock.advance: 5s
+  - tick: 49
+    events:
+      - clock.advance: 5s
+  - tick: 50
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 51
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 52
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 53
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 54
+    events:
+      - clock.advance: 5s
+  - tick: 55
+    events:
+      - clock.advance: 5s
+  - tick: 56
+    events:
+      - clock.advance: 5s
+  - tick: 57
+    events:
+      - clock.advance: 5s

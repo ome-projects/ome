@@ -1,0 +1,134 @@
+tick=1 note All 4 pods serve version 1.
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note Both revisions use the same image. The operator changes the annotation.
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision annotations=[perm.test/rev:v2] generation=1 now=t+5s
+tick=2 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-9ecd7a06 readySince=t+0s op=op#1{type=Update step=InPlace target=svc-a-engine-9ecd7a06 strategy=InPlaceIfPossible started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-9ecd7a06
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note The endpoint for Instance 0 leaves its Service.
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod patch name=svc-a-engine-0-default-0 labels=[ome.io/revision-hash:882059bb→9ecd7a06] annotations=[perm.test/rev:nil→v2]
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note OME observes the patch on Instance 0 and restores its serving condition.
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod status-patch name=svc-a-engine-0-default-0 serving=False→True
+tick=4 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-9ecd7a06 readySince=t+15s op=nil precondition=ok
+tick=4 event Normal InPlaceUpdateCompleted OMENative component=engine instance=0 in-place update to revision svc-a-engine-9ecd7a06 complete
+tick=4 hold cleared
+tick=4 pass result=after:3s
+tick=5 note The endpoint for Instance 0 returns to its Service.
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+20s
+tick=5 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+20s
+tick=5 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=5 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=5 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=5 hold gate=Budget target=svc-a-engine-9ecd7a06 reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=5 pass result=after:3s
+tick=6 note OME takes Instance 1 out of rotation.
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=6 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-9ecd7a06 readySince=t+0s op=op#2{type=Update step=InPlace target=svc-a-engine-9ecd7a06 strategy=InPlaceIfPossible started=t+25s lastProgressAt=t+25s deadline=t+30m25s} precondition=ok
+tick=6 event Normal InPlaceUpdateStarted OMENative component=engine instance=1 in-place update to revision svc-a-engine-9ecd7a06
+tick=6 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note The endpoint for Instance 1 leaves its Service.
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+30s
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pod patch name=svc-a-engine-1-default-0 labels=[ome.io/revision-hash:882059bb→9ecd7a06] annotations=[perm.test/rev:nil→v2]
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note OME observes the patch on Instance 1 and restores its serving condition.
+tick=8 apply clock.advance by=5s now=t+35s
+tick=8 row=1 write no-op precondition=no-change
+tick=8 pod status-patch name=svc-a-engine-1-default-0 serving=False→True
+tick=8 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-9ecd7a06 readySince=t+35s op=nil precondition=ok
+tick=8 event Normal InPlaceUpdateCompleted OMENative component=engine instance=1 in-place update to revision svc-a-engine-9ecd7a06 complete
+tick=8 hold cleared
+tick=8 pass result=after:3s
+tick=9 note The endpoint for Instance 1 returns to its Service.
+tick=9 apply clock.advance by=5s now=t+40s
+tick=9 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+40s
+tick=9 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+40s
+tick=9 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=9 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=9 hold gate=Budget target=svc-a-engine-9ecd7a06 reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=9 pass result=after:3s
+tick=10 note OME takes Instance 2 out of rotation.
+tick=10 apply clock.advance by=5s now=t+45s
+tick=10 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=10 row=2 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-9ecd7a06 readySince=t+0s op=op#3{type=Update step=InPlace target=svc-a-engine-9ecd7a06 strategy=InPlaceIfPossible started=t+45s lastProgressAt=t+45s deadline=t+30m45s} precondition=ok
+tick=10 event Normal InPlaceUpdateStarted OMENative component=engine instance=2 in-place update to revision svc-a-engine-9ecd7a06
+tick=10 pod status-patch name=svc-a-engine-2-default-0 serving=True→False
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note The endpoint for Instance 2 leaves its Service.
+tick=11 apply clock.advance by=5s now=t+50s
+tick=11 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+50s
+tick=11 row=2 write no-op precondition=no-change
+tick=11 pod patch name=svc-a-engine-2-default-0 labels=[ome.io/revision-hash:882059bb→9ecd7a06] annotations=[perm.test/rev:nil→v2]
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note OME observes the patch on Instance 2 and restores its serving condition.
+tick=12 apply clock.advance by=5s now=t+55s
+tick=12 row=2 write no-op precondition=no-change
+tick=12 pod status-patch name=svc-a-engine-2-default-0 serving=False→True
+tick=12 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-9ecd7a06 readySince=t+55s op=nil precondition=ok
+tick=12 event Normal InPlaceUpdateCompleted OMENative component=engine instance=2 in-place update to revision svc-a-engine-9ecd7a06 complete
+tick=12 hold cleared
+tick=12 pass result=after:3s
+tick=13 note The endpoint for Instance 2 returns to its Service.
+tick=13 apply clock.advance by=5s now=t+1m0s
+tick=13 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+1m0s
+tick=13 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+1m0s
+tick=13 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=13 hold gate=Budget target=svc-a-engine-9ecd7a06 reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=13 pass result=after:3s
+tick=14 note OME takes Instance 3 out of rotation.
+tick=14 apply clock.advance by=5s now=t+1m5s
+tick=14 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=14 row=3 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-9ecd7a06 readySince=t+0s op=op#4{type=Update step=InPlace target=svc-a-engine-9ecd7a06 strategy=InPlaceIfPossible started=t+1m5s lastProgressAt=t+1m5s deadline=t+31m5s} precondition=ok
+tick=14 event Normal InPlaceUpdateStarted OMENative component=engine instance=3 in-place update to revision svc-a-engine-9ecd7a06
+tick=14 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 note The endpoint for Instance 3 leaves its Service.
+tick=15 apply clock.advance by=5s now=t+1m10s
+tick=15 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+1m10s
+tick=15 row=3 write no-op precondition=no-change
+tick=15 pod patch name=svc-a-engine-3-default-0 labels=[ome.io/revision-hash:882059bb→9ecd7a06] annotations=[perm.test/rev:nil→v2]
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 note OME observes the patch on Instance 3 and restores its serving condition.
+tick=16 apply clock.advance by=5s now=t+1m15s
+tick=16 row=3 write no-op precondition=no-change
+tick=16 pod status-patch name=svc-a-engine-3-default-0 serving=False→True
+tick=16 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-9ecd7a06 readySince=t+1m15s op=nil precondition=ok
+tick=16 event Normal InPlaceUpdateCompleted OMENative component=engine instance=3 in-place update to revision svc-a-engine-9ecd7a06 complete
+tick=16 hold cleared
+tick=16 pass result=requeue
+tick=17 note The endpoint for Instance 3 returns to its Service.
+tick=17 apply clock.advance by=5s now=t+1m20s
+tick=17 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+1m20s
+tick=17 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+1m20s
+tick=17 hold cleared
+tick=17 row=0 write no-op precondition=no-change
+tick=17 row=1 write no-op precondition=no-change
+tick=17 row=2 write no-op precondition=no-change
+tick=17 row=3 write no-op precondition=no-change
+tick=17 pass result=none

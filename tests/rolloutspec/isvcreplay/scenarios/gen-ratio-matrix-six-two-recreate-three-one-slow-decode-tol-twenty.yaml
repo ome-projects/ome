@@ -1,0 +1,157 @@
+scenario: gen-ratio-matrix-six-two-recreate-three-one-slow-decode-tol-twenty
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/ScalingDown/member.readyOnTarget/before
+  - coordination/ScalingDown/member.surgePodCreated/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+intentional: >-
+  One annotation changes both sides of a service with 6 prefill and 2 decode Instances.
+  Both sides replace their pods under drain budgets of 3 and 1 and a ratio tolerance of 20 percent.
+  The group's default limits the engine to two replacements and the decoder to one.
+  The decoder pods take 40 seconds to serve and their partners take 15 seconds.
+  The start times follow the engine's own gate. The clock times are illustrative.
+initial:
+  service:
+    components:
+      engine:
+        replicas: 6
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 3}}
+      decoder:
+        replicas: 2
+        image: registry.example.com/decode:v1
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: "a settled service; 6 prefill pods and 2 decode pods serve version 1"
+  - tick: 2
+    note: "version 2 is pushed on both templates by annotation alone"
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2}, decoder: {perm.test/rev: v2}}}
+  - tick: 3
+    note: "the run opens and records the plan; no replacement starts before the record"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.recreateStarted: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.recreateStarted: {component: decoder, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 8
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 13
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.recreateStarted: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 14
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 17
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.recreateStarted: {component: engine, index: 5}
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.recreateStarted: {component: decoder, index: 1}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 18
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 21
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 26
+    events:
+      - clock.advance: 5s

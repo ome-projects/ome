@@ -1,0 +1,35 @@
+tick=1 note the gang's PodGroup is announced before its first member, and the Create pass materializes both
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-f21a855c started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 2 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=f21a855c incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=f21a855c incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the group's controller reference is rewritten to another owner; the gang verdict ends the attempt, Failed with its Create operation kept
+tick=2 apply gang.podGroup[OwnershipConflict] podGroup=svc-a-engine-0 state=OwnershipConflict now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold cleared
+tick=2 row=0 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-f21a855c started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=2 warn instanceFailed index=0 pod=nil reason=PodGroupOwnershipConflict: PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner
+tick=2 pass result=after:5s
+tick=3 note the template moves to a corrected revision and the first status write of the pass is refused once with a conflict; the roll re-applies it, replacing the kept Create with a recreate at the corrective revision, no surge, and Phase A deletes the ended attempt's members
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=3 apply api.conflict resource=inferencereplicas write=1 count=1 now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 status conflict write=1 attempt=1/5
+tick=3 row=0 write incarnation=2 phase=Updating runningRevision=nil targetRevision=svc-a-engine-4925ac8e readySince=nil op=op#2{type=Update step=Drain target=svc-a-engine-4925ac8e reason=rebuild after a failed create -> svc-a-engine-4925ac8e strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (rebuild after a failed create -> svc-a-engine-4925ac8e, incarnation=2)
+tick=3 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=3 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the template moves again, so the recreate in flight is retargeted at a bumped incarnation; the name still belongs to another controller, so the verdict ends the retargeted attempt with the recreate kept
+tick=4 apply spec.revision image=registry.example.com/runtime:v3 generation=2 now=t+0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=0 write incarnation=3 phase=Updating runningRevision=nil targetRevision=svc-a-engine-032e263c readySince=nil op=op#2{type=Update step=Drain target=svc-a-engine-032e263c reason=rebuild after a failed create -> svc-a-engine-032e263c strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=4 hold cleared
+tick=4 row=0 write incarnation=3 phase=Failed runningRevision=nil targetRevision=svc-a-engine-032e263c readySince=nil op=op#2{type=Update step=Drain target=svc-a-engine-032e263c reason=rebuild after a failed create -> svc-a-engine-032e263c strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=4 warn instanceFailed index=0 pod=nil reason=PodGroupOwnershipConflict: PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner
+tick=4 pass result=after:5s

@@ -1,0 +1,35 @@
+# What the engine does around each finding of the two-sides readings.
+#
+# two_sides_ratio_walks.tsv names every finding with a kind: what the walk does
+# at that moment, read off the tick. This file has one line per reading and
+# kind:
+#   reading  the letter of the reading: N, P or T
+#   kind     the kind, as the walks file writes it
+#   engine   what the engine does there
+#
+# This file is written by hand. A finding of a kind with no line here fails
+# TestTwoSidesKindsFile.
+reading	kind	engine
+N	one-batch-ahead	One side's whole batch serves the new version while the other side's batch is still starting. The side took its old pods down first, and the batch is larger than the drains the serving ratio admits at once, so the side leads by more than the tolerance and that step.
+N	out-of-step	The group names a ratio tolerance, and the engine reads it only under the operator's ratio rule. Without that rule each side steps on its own budget, and one side runs ahead of the other by more than the tolerance and its whole batch.
+N	paused	A pause stops every fresh start at once. One side stands ahead of the other past the tolerance for the whole pause.
+N	protocol-change	The pairing protocol changes with the roll. One side finishes on the new version while the other side has barely started, and no gate holds the first side back.
+N	scale-down	A side is scaled down in the middle of the roll. The engine pairs the two sides by batch number, so one side finishes while the other is many points behind.
+N	scale-up	A side is scaled up in the middle of the roll. The engine pairs the two sides by batch number, so one side finishes while the other is many points behind.
+P	ahead-past-the-tolerance	Inside a batch the whole half of one side starts before the other side moves. Until the other side follows, the new version stands past the group's tolerance.
+P	ahead-within-the-tolerance	Each side steps by its own budget. The new version stands more than one Instance off the ratio and within the group's tolerance. The reading names that only where the operator's ratio rule is off.
+P	canary-step	A canary step starts the pods of one side before the pods of the other. Between the two the new version stands off the ratio.
+P	canary-step-at-rest	A canary step has landed and waits, and no pod is starting or leaving. Each side holds its own share of the step, rounded on that side alone, so a version rests more than one Instance off the ratio and within the group's tolerance.
+P	leaving-version	The engine paces the new version only. The version the roll moves away from keeps more Instances of one side than its other side can pair, for longer than a start window.
+P	leaving-version-canary	After a canary step the old version releases one side before the other. It stands off its ratio for longer than a start window.
+P	paused	A pause stops every fresh start at once. The half of the batch that had started stays, so a version stands off its ratio for the whole pause.
+P	push-back	The operator takes the push back in the middle of the roll, and the engine rolls both sides back. The version the service returns to regains one side before the other, and stands off its ratio for longer than a start window.
+P	scale-down	The service asks for fewer Instances in the middle of the roll. The reading moves to the new counts at once, and the engine retires Instances a few ticks later.
+P	scale-up	The Instances a scale-up adds in the middle of a roll start on the new version at once, outside every batch. The new version's ratio jumps.
+T	first-side-alone	The first side's new pods serve while the other side's replacements have not joined rotation yet, and nothing else on the tick explains the wait.
+T	leaving-version	The engine paces the new version only. The version the roll moves away from keeps Instances of one side in rotation after its last Instance of the other side has gone.
+T	no-start-staged	While a canary step stages, the pod of one side serves on the new version, and the pod of the other side is not Ready yet or never turns Ready. The walk stages no start for that side, so the reading waits the fixture's own start.
+T	partner-not-listed	The new pods of one side turn Ready, and the routed Service lists them some time later. Meanwhile the other side's new pods take traffic alone.
+T	paused	A pause stops every fresh start at once. The first side's half of the batch serves, and the new version has no Instance of the other side for the whole pause.
+T	protocol-change	The pairing protocol changes with the roll. One side's new pods serve while the other side's replacements have not joined rotation yet.
+T	push-back	The operator takes the push back in the middle of the roll. The version the service returns to keeps Instances of one side in rotation, and has none of the other until the other side's first Instance returns.

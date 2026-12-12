@@ -1,0 +1,90 @@
+# Three gangs of a leader and three workers roll under RecreatePod with
+# restart policy None; a canary step projects a partition of 2, so gangs 0
+# and 1 stay on version 1 while gang 2 runs version 2. The kubelet refuses
+# held gang 0's leader. Under None the Create pass replaces the refused pod
+# alone, on version 1 since the step holds the gang there; the new leader is
+# placed but its containers do not come up before the readiness deadline, so
+# the escalation ends the attempt, Failed with no operation, counted as
+# attempt 1 on version 1's retry record. The leader then comes up. Once the
+# record is due the Create pass writes the serving gate on the leader and
+# returns the gang to Ready on version 1 when the kubelet folds the gate into
+# Ready, every member serving.
+scenario: held-gang-leader-refused-refill-past-its-deadline-serves-again
+arrows:
+  - T-create-deadline
+  - T-failed-held-reproved
+cells:
+  - instance/Failed/pod.containersReady[source]/before
+  - instance/Failed/timer.retryAt/before
+  - instance/Failed/pod.ready[source]/boundary@T-failed-held-reproved
+initial:
+  spec:
+    replicas: 3
+    workers: 3
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    canaryPartition: 2
+    restartPolicy: None
+    image: registry.example.com/runtime:v2
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  currentRevision: registry.example.com/runtime:v1
+  rows:
+    - {index: 0, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: registry.example.com/runtime:v2, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ordinal: 0, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, node: node-0-1}
+    - {index: 0, runner: worker, ordinal: 1, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, node: node-0-2}
+    - {index: 0, runner: worker, ordinal: 2, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, node: node-0-3}
+    - {index: 1, runner: leader, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ordinal: 0, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, node: node-1-1}
+    - {index: 1, runner: worker, ordinal: 1, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, node: node-1-2}
+    - {index: 1, runner: worker, ordinal: 2, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, node: node-1-3}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ordinal: 0, ready: true, serving: true, node: node-2-1}
+    - {index: 2, runner: worker, ordinal: 1, ready: true, serving: true, node: node-2-2}
+    - {index: 2, runner: worker, ordinal: 2, ready: true, serving: true, node: node-2-3}
+timeline:
+  - tick: 1
+    note: the step serves with two gangs on version 1 and one on version 2; the partition holds the two and nothing moves
+  - tick: 2
+    note: the kubelet refuses held gang 0's leader; the refused pod is terminal, so the Create pass deletes it to free the name
+    events:
+      - pod.admissionRejected[UnexpectedAdmissionError]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the refused pod is gone; under restart policy None the Create pass opens a refill for the gap, on version 1 because the step holds the gang there
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: the new leader is placed; its containers are still coming up
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+  - tick: 5
+    note: the readiness deadline runs out with the leader still not up; the escalation ends the refill, Failed with no operation, and the failure counts as attempt 1 on version 1's retry record
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 6
+    note: the leader's containers come up; the record's backoff still runs, so the Create pass writes nothing yet
+    events:
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+  - tick: 7
+    note: the record is due; every member of the held gang runs version 1, so the Create pass writes the serving gate on the leader and leaves the row Failed for the kubelet to fold the gate into Ready
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 8
+    note: the leader reports Ready and enters rotation, so the gang returns to Ready on version 1 with every member serving
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 9
+    note: a further pass moves nothing; the step still holds the gang on version 1

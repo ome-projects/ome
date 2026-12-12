@@ -1,0 +1,48 @@
+scenario: new-canary-service-records-each-member-as-it-settles
+cells:
+  - revision/Empty/run.open[stableUnknown]/before
+  - revision/Pinned/NoStable/write.canaryReady/before
+  - revision/Pinned/NoStable/write.canarySettled/before
+  - revision/Pinned/NoStable/replica.currentPromoted[roll]/before
+  - revision/Pinned/NoStable/run.close[completed]/before
+intentional: >-
+  a new service with an engine and a decoder in one canary group, both
+  still coming up: neither replica has a current revision, so the run
+  opens with no stable revision for either and no canary starts, since
+  there is no revision to shift traffic from; the engine settles first and
+  is recorded under the open run, the decoder settles a pass later and the
+  run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+  replicas:
+    engine: {current: none}
+    decoder: {current: none}
+timeline:
+  - tick: 1
+    note: both replicas publish no current revision; the run opens with no stable revision for either member and no canary starts
+  - tick: 2
+    note: the engine's pods are Ready and its replica promotes version 1; with no canary active the engine is recorded on it under the open run, which waits for the decoder
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - replica.currentPromoted: {component: engine}
+  - tick: 3
+    note: the decoder's pod is Ready and its replica promotes version 1; the run closes Completed and the decoder is recorded after the close
+    events:
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - replica.currentPromoted: {component: decoder}
+  - tick: 4
+    note: a resync changes nothing
+    events:
+      - ctrl.resync

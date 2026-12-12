@@ -74,6 +74,8 @@ func TestEscalation_DeadlineElapsedButServing_NoFailedStamp(t *testing.T) {
 // the guard's bound: pods serving but FEWER than desired do not prove
 // health — the deadline expiry still fires (a partially-serving gang
 // that never converged is exactly what InstanceReadyTimeout bounds).
+//
+// Cells: instance/Create/CreatePods/timer.operationDeadline/before
 func TestEscalation_DeadlineElapsedBelowDesiredServing_StillEscalates(t *testing.T) {
 	now := time.Now()
 	insts := []workloadtypes.InstanceStatus{{
@@ -407,6 +409,8 @@ func TestEscalation_CreateStillInFlightPastTheDeadline_EndsTheAttempt(t *testing
 // second node, turn the reading empty and lose the directive. Two shapes
 // reach the deadline without the fast escalator: a replacement bound but
 // never started, and a wedged one with the stuck-pod grace disabled.
+//
+// Cells: instance/Update/Surge/timer.operationDeadline/before
 func TestEscalation_SinglePodSurgeDeadlineRelocatesOffTheTargetNode(t *testing.T) {
 	const oldRev, targetRev = "own-engine-oldhash", "own-engine-targethash"
 	now := time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC)
@@ -827,6 +831,8 @@ func TestEscalation_GangSurgeSource_GatedAttemptPods_DeadlineSkipped(t *testing.
 // the stamp lands Phase=Failed with the Operation PRESERVED (a Restart
 // parked at Failed is a spent attempt the gang trigger may re-arm) and a
 // bare DeadlineExceeded LastFailure when no pod names a better cause.
+//
+// Cells: instance/Restart/Drain/timer.operationDeadline/before
 func TestEscalation_RestartDeadlineElapsed_FailsInstance(t *testing.T) {
 	now := time.Now()
 	insts := []workloadtypes.InstanceStatus{{
@@ -916,6 +922,8 @@ func TestEscalation_RestartDeadlineElapsed_FailedRowCarriesNoDeadline(t *testing
 // the rebuilt set present, or a pod deleting past its own deletion
 // deadline, which no delete in flight explains and which holds the name
 // the rebuild needs — the row parks with the Restart preserved.
+//
+// Cells: instance/Restart/Drain/timer.operationDeadline/before, instance/Restart/Drain/pod.stuckTerminating/before
 func TestEscalation_RestartDeadlineParksOnlyALiveSet(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
@@ -985,6 +993,8 @@ func TestEscalation_RestartDeadlineParksOnlyALiveSet(t *testing.T) {
 // past the stuck-pod grace keeps its step and waits out its own
 // operation deadline. A terminal reason on the same shape does escalate,
 // which is what makes the negative meaningful.
+//
+// Cells: instance/Restart/Drain/pod.waiting[DeadlineExceeded]/before
 func TestEscalation_RestartDeadlineExceededWaiting_NoFastFail(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
@@ -1076,6 +1086,8 @@ func TestEscalation_AdmissionGatedInstance_DeadlineSkipped(t *testing.T) {
 // proves nothing on its own, so it cannot cover the desired count (b),
 // and it cannot vouch for a replacement the set is actually waiting on
 // (c). Only (a) suppresses escalation.
+//
+// Cells: instance/Update/SurgeDrain/pod.terminating[source]/before, instance/Update/SurgeDrain/pod.phaseTerminal[Failed]/before, instance/Update/SurgeDrain/timer.operationDeadline/before
 func TestEscalation_DrainingPodDoesNotMaskStuckReplacement(t *testing.T) {
 	now := time.Now()
 	deleting := func(pod *corev1.Pod) *corev1.Pod {
@@ -1164,6 +1176,8 @@ func TestEscalation_DrainingPodDoesNotMaskStuckReplacement(t *testing.T) {
 // replacement serves (a), covers no desired slot on its own (b), vouches
 // for no terminal replacement (c), and a source some other writer took
 // out is not the surge's drain (d). Only (a) suppresses escalation.
+//
+// Cells: instance/Update/SurgeDrain/timer.operationDeadline/before
 func TestEscalation_SourceTheSurgeDrainedCountsBesideItsServingReplacement(t *testing.T) {
 	now := time.Now()
 	const drainKey = "update-surge-drain-0-1"
@@ -1237,6 +1251,7 @@ func TestEscalation_SourceTheSurgeDrainedCountsBesideItsServingReplacement(t *te
 	}
 }
 
+// Cells: instance/Update/Surge/spec.pauseTrue/before
 func TestEscalation_PausedHoldSkipsStuckPodFastPath(t *testing.T) {
 	now := time.Now()
 	insts := func(waiting string) []workloadtypes.InstanceStatus {
@@ -1311,6 +1326,8 @@ func TestEscalation_PausedHoldSkipsStuckPodFastPath(t *testing.T) {
 // rotation. A surge that has reported its source out of rotation is
 // exactly that case, so the exemption must not apply and the wedged pod
 // must still escalate.
+//
+// Cells: instance/Update/Surge/pod.servingOff[source]/before, instance/Update/Surge/endpoint.rotationOut[source]/before
 func TestEscalation_UnroutedSourceDoesNotExemptAWedgedSurge(t *testing.T) {
 	insts := surgingInstanceWithWaiting(workloadtypes.WaitingReasonSourceUnrouted)
 	input, rec := escalationFixture(insts)
@@ -1332,6 +1349,8 @@ func TestEscalation_UnroutedSourceDoesNotExemptAWedgedSurge(t *testing.T) {
 // TestEscalation_RoutedSourceKeepsTheServingExemption pins the other
 // side: with no report of an unrouted source the guard stands, and a row
 // whose pods read healthy is left alone whatever the evidence says.
+//
+// Cells: instance/Update/Surge/pod.servingOff[source]/before
 func TestEscalation_RoutedSourceKeepsTheServingExemption(t *testing.T) {
 	insts := surgingInstanceWithWaiting("")
 	input, rec := escalationFixture(insts)
@@ -1358,6 +1377,8 @@ func TestEscalation_RoutedSourceKeepsTheServingExemption(t *testing.T) {
 // question, which a source out of rotation answers no, belongs to the
 // failed-while-serving exemption alone: it decides what is exempt from
 // escalating, never who owns the Waiting token.
+//
+// Cells: instance/Update/Surge/pod.servingOff[source]/before
 func TestEscalation_ServingRowKeepsTheHoldArmsOnPodHealth(t *testing.T) {
 	t.Run("gang hold released", func(t *testing.T) {
 		input, rec := escalationFixture(surgingInstanceWithWaiting(workloadtypes.WaitingReasonPodGroupTerminating))
@@ -1415,6 +1436,8 @@ func TestEscalation_ServingRowKeepsTheHoldArmsOnPodHealth(t *testing.T) {
 // comes out of it is Failed. From there the corrective revision is a
 // different subject: the Failed row owns the decision to re-drive, and
 // what it drives is a fresh attempt rather than a continuation.
+//
+// Cells: instance/Update/Surge/spec.revision/boundary@T-surge-deadline, instance/Update/Surge/spec.revision/after@T-surge-deadline, instance/Update/Surge/spec.revision/boundary@T-surge-stuck, instance/Update/Surge/spec.revision/after@T-surge-stuck
 func TestEscalation_CorrectiveRevisionDoesNotRideTheFailingSurge(t *testing.T) {
 	const pinned = "llama-70b-engine-pinnedrv"
 	now := time.Now()
@@ -1575,6 +1598,8 @@ func TestExpireOperations_ExactBoundary(t *testing.T) {
 // only — the blame is the one the attempt would have taken with no evidence
 // at all, because an unsatisfied gate is ambiguous between a gate nobody
 // owns and a second writer deliberately holding one.
+//
+// Cells: instance/Create/CreatePods/timer.operationDeadline/before
 func TestEscalation_DeadlineWithGateNotFoldedPod_NamesTheGate(t *testing.T) {
 	now := time.Now()
 	insts := []workloadtypes.InstanceStatus{{
@@ -1613,6 +1638,8 @@ func TestEscalation_DeadlineWithGateNotFoldedPod_NamesTheGate(t *testing.T) {
 // evidence on the repair path. A restart whose rebuilt pod passes its probes
 // but never returns to its Service fails on the deadline with the gate named,
 // and the attempt keeps the blame it would have had without the evidence.
+//
+// Cells: instance/Restart/Drain/timer.operationDeadline/before
 func TestEscalation_RestartDeadlineWithGateNotFoldedPod_NamesTheGate(t *testing.T) {
 	now := time.Now()
 	insts := []workloadtypes.InstanceStatus{{
@@ -1658,6 +1685,8 @@ func TestEscalation_RestartDeadlineWithGateNotFoldedPod_NamesTheGate(t *testing.
 // but never becomes Ready because a second readiness gate stays
 // unsatisfied. The row is not capacity, so the elapsed deadline fails the
 // repair with that gate named and the attempt keeps its blame.
+//
+// Cells: instance/Restart/Drain/pod.runningNotReady[source]/before, instance/Restart/Drain/timer.operationDeadline/before
 func TestEscalation_RestartDeadlineWithGateWrittenButNeverReady_NamesTheGate(t *testing.T) {
 	now := time.Now()
 	insts := []workloadtypes.InstanceStatus{{
@@ -1700,6 +1729,8 @@ func TestEscalation_RestartDeadlineWithGateWrittenButNeverReady_NamesTheGate(t *
 // the gang form. One rebuilt member is Ready and serving, the other has
 // the serving gate but never becomes Ready, so the set is short of
 // rotation and the deadline fails the repair naming that member's gate.
+//
+// Cells: instance/Restart/Drain/pod.runningNotReady[source]/before, instance/Restart/Drain/timer.operationDeadline/before
 func TestEscalation_RestartDeadlineWithOneGangMemberNeverReady_NamesItsGate(t *testing.T) {
 	now := time.Now()
 	insts := []workloadtypes.InstanceStatus{{
@@ -1754,6 +1785,8 @@ func TestEscalation_RestartDeadlineWithOneGangMemberNeverReady_NamesItsGate(t *t
 // one the attempt would have taken with no evidence at all, because a
 // pod that runs yet never passes its probes is ambiguous between the
 // revision and the node it landed on.
+//
+// Cells: instance/Create/CreatePods/timer.operationDeadline/before, instance/Create/CreatePods/pod.runningNotReady[source]/before
 func TestEscalation_DeadlineWithRunningNotReadyPod_NamesTheProbe(t *testing.T) {
 	now := time.Now()
 	insts := []workloadtypes.InstanceStatus{{
@@ -1795,6 +1828,8 @@ func TestEscalation_DeadlineWithRunningNotReadyPod_NamesTheProbe(t *testing.T) {
 // backing off is ambiguous between a broken binary and broken hardware,
 // so the deadline must not start blaming the revision for it just
 // because the pod is also not ready.
+//
+// Cells: instance/Create/CreatePods/timer.operationDeadline/before
 func TestEscalation_DeadlineWithCrashLoopPod_KeepsAmbiguousBlame(t *testing.T) {
 	now := time.Now()
 	insts := []workloadtypes.InstanceStatus{{
@@ -1829,6 +1864,8 @@ func TestEscalation_DeadlineWithCrashLoopPod_KeepsAmbiguousBlame(t *testing.T) {
 // TestEscalation_RunningNotReadyBeforeDeadline_Untouched: the readiness
 // wait itself changes nothing. Only the deadline ends it, so a live
 // deadline leaves the attempt alone however long the probes have failed.
+//
+// Cells: instance/Create/CreatePods/pod.runningNotReady[source]/before
 func TestEscalation_RunningNotReadyBeforeDeadline_Untouched(t *testing.T) {
 	now := time.Now()
 	insts := []workloadtypes.InstanceStatus{{
@@ -1860,6 +1897,8 @@ func TestEscalation_RunningNotReadyBeforeDeadline_Untouched(t *testing.T) {
 // gang surge keeps its Operation for the abandon path, and the record it
 // leaves behind must still name the readiness failure — that record is
 // what the abandon charges the revision's ladder on.
+//
+// Cells: instance/Update/Surge/timer.operationDeadline/before, instance/Update/Surge/pod.runningNotReady[target]/before
 func TestEscalation_GangDeadlineWithRunningNotReadyPods_NamesTheProbe(t *testing.T) {
 	now := time.Now()
 	surge := int32(1)
@@ -1906,6 +1945,8 @@ func TestEscalation_GangDeadlineWithRunningNotReadyPods_NamesTheProbe(t *testing
 // limbo and the source's probes are flapping too, the EVIDENCE must name
 // the replacement — the pod the attempt is about — rather than a source
 // that belongs to a superseded revision.
+//
+// Cells: instance/Update/Surge/timer.operationDeadline/before, instance/Update/Surge/pod.runningNotReady[target]/before
 func TestEscalation_SurgeDeadlineBlamesTheTargetNotTheSource(t *testing.T) {
 	now := time.Now()
 	const targetRev = "own-engine-newhash"
@@ -1962,6 +2003,8 @@ func TestEscalation_SurgeDeadlineBlamesTheTargetNotTheSource(t *testing.T) {
 // escalation paths skip the Migrate pin, because failing a healthy
 // serving source on a clock the migration does not own would cost
 // capacity for a move the record is still driving.
+//
+// Cells: instance/Migrate/CreateSurge/timer.operationDeadline/before, instance/Migrate/SurgeTarget/timer.operationDeadline/before
 func TestEscalation_MigrationPairIgnoresTheInstanceOperationDeadline(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(migrationPair(now.Add(-time.Hour)))
@@ -2358,6 +2401,8 @@ func TestEscalateStuckPodFailures_GangSurgeIgnoresFailedSource(t *testing.T) {
 // attempt for it would fail every corrective roll on the row and charge
 // the corrective revision's retry ladder for the old revision's crash.
 // A replacement wedged on the attempt's own revision still fails it.
+//
+// Cells: instance/Update/Surge/pod.waiting[CrashLoopBackOff]/before, instance/Update/InPlace/pod.waiting[CrashLoopBackOff]/before
 func TestEscalateStuckPodFailures_UpdateAttemptIgnoresTheWedgedSource(t *testing.T) {
 	grace := 1 * time.Millisecond
 	now := time.Now()
@@ -2466,6 +2511,8 @@ func TestEscalateStuckPodFailures_UpdateAttemptIgnoresTheWedgedSource(t *testing
 // attempt as its own wedge. Without the floor the pass right after the
 // restamp disposes every corrective roll over a crash-looping pod and
 // charges the fix's ladder for the crash it corrects.
+//
+// Cells: instance/Update/InPlace/pod.waiting[CrashLoopBackOff]/before
 func TestEscalateStuckPodFailures_InPlaceAttemptInheritsNoWedge(t *testing.T) {
 	grace := time.Minute
 	now := time.Now()
@@ -2697,6 +2744,8 @@ func TestEscalateStuckPodFailures_CapturesLastFailure(t *testing.T) {
 // announced once per parked attempt, so an operator learns the row will
 // not move again on its own. Attempts still left, or no ladder at all,
 // announce nothing.
+//
+// Cells: instance/Failed/Repair/timer.repairRetry/before
 func TestEscalation_ExhaustedRepairIsAnnouncedOnce(t *testing.T) {
 	now := time.Now()
 	parked := func(retries int32) []workloadtypes.InstanceStatus {
@@ -2754,6 +2803,8 @@ func TestEscalation_ExhaustedRepairIsAnnouncedOnce(t *testing.T) {
 // the row's failure message says so beside the kubelet's own message:
 // ladder or no ladder, attempts left or spent, and never as exhausted. A
 // park on any other cause says nothing here.
+//
+// Cells: instance/Failed/Repair/timer.repairRetry/before
 func TestEscalation_RepairWaitingOnWorkloadIsAnnouncedOnce(t *testing.T) {
 	const note = "waiting for the configuration or image the pod needs; the kubelet retries in place"
 	now := time.Now()
@@ -2829,6 +2880,8 @@ func TestEscalation_RepairWaitingOnWorkloadIsAnnouncedOnce(t *testing.T) {
 // wedge there is the repair's reason and the row keeps its Restart; a
 // wedge on the rebuild, at the row's incarnation, fails the row with the
 // operation preserved and is announced once.
+//
+// Cells: instance/Restart/Drain/pod.waiting[CrashLoopBackOff]/before
 func TestEscalation_RestartingRowIsJudgedOnItsRebuild(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
@@ -2880,6 +2933,8 @@ func TestEscalation_RestartingRowIsJudgedOnItsRebuild(t *testing.T) {
 // keeps it: the stamp is withheld on both status seams and nothing is
 // announced. With no claim the same evidence fails the row and is
 // announced once.
+//
+// Cells: instance/Ready/timer.stuckPodGrace/before, instance/Ready/pod.containerRestart/before
 func TestEscalation_StuckStampYieldsToARepairThatClaimedThePod(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
@@ -2946,6 +3001,8 @@ func TestEscalation_StuckStampYieldsToARepairThatClaimedThePod(t *testing.T) {
 // the row stays the restart pass's to park. Only a set that has held the
 // reason past the grace is stamped, with no operation, which is the shape
 // the unpark reads back the moment the set serves again.
+//
+// Cells: instance/Failed/pod.containersReady[source]/before, instance/Ready/timer.stuckPodGrace/before
 func TestEscalation_UnparkedCrashLoopRowIsNotReStampedWhileItServes(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
@@ -3000,6 +3057,8 @@ func TestEscalation_UnparkedCrashLoopRowIsNotReStampedWhileItServes(t *testing.T
 // judged as any Restart is, on the pods at its incarnation: the set the
 // repair is replacing keeps the Restart in flight whatever the record
 // says, and a wedged rebuild fails the row with the operation preserved.
+//
+// Cells: instance/Restart/Drain/pod.waiting[CrashLoopBackOff]/before
 func TestEscalation_RestartingRowNamingTheLoopIsJudgedOnItsRebuild(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
@@ -3043,6 +3102,8 @@ func TestEscalation_RestartingRowNamingTheLoopIsJudgedOnItsRebuild(t *testing.T)
 // clocks that ended it do not end it again, whichever phase its pods
 // currently give it. A pod wedged past the grace on such a row writes no
 // second disposal, charges no second wave and raises no second warning.
+//
+// Cells: instance/Update/Parked/timer.stuckPodGrace/before, instance/Update/Parked/pod.waiting[CrashLoopBackOff]/before, instance/Failed/timer.stuckPodGrace/before
 func TestEscalation_ParkedAttemptIsLeftToItsLadder(t *testing.T) {
 	for _, phase := range []workloadtypes.InstancePhase{workloadtypes.InstancePhaseUpdating, workloadtypes.InstancePhaseFailed} {
 		t.Run(string(phase), func(t *testing.T) {
@@ -3087,6 +3148,8 @@ func TestEscalation_ParkedAttemptIsLeftToItsLadder(t *testing.T) {
 // route as a first-time one, Failed on the first pass that reads the
 // reason, with the surge kept for the abandon path and the wedged
 // replacement pod on its record, announced once.
+//
+// Cells: instance/Update/Surge/pod.waiting[CreateContainerConfigError]/before, instance/Update/Surge/timer.stuckPodGrace/before
 func TestEscalation_RepairedGangSourceFailsOnAWedgedReplacement(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
@@ -3141,6 +3204,8 @@ func TestEscalation_RepairedGangSourceFailsOnAWedgedReplacement(t *testing.T) {
 // row. A repair that claimed a gang surge's source since the observation
 // reads at a bumped incarnation when the stamp lands and keeps the row:
 // the stamp is withheld and nothing is announced for the source.
+//
+// Cells: instance/Update/Surge/pod.waiting[CreateContainerConfigError]/before
 func TestEscalation_StuckStampYieldsToARepairThatClaimedTheGangSource(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(surgePairAtIncarnation(1, 2, 2, now.Add(30*time.Minute)))
@@ -3173,6 +3238,8 @@ func TestEscalation_StuckStampYieldsToARepairThatClaimedTheGangSource(t *testing
 // The deadline backstop reads no incarnation: a repaired gang source whose
 // replacement never reports a terminal reason is failed when the attempt's
 // deadline elapses, the surge kept for the abandon path.
+//
+// Cells: instance/Update/Surge/timer.operationDeadline/before
 func TestEscalation_RepairedGangSourceDeadlineFailsOnAPendingReplacement(t *testing.T) {
 	now := time.Now()
 	input, rec := escalationFixture(surgePairAtIncarnation(1, 2, 2, now.Add(-time.Minute)))
@@ -3224,6 +3291,8 @@ func TestEscalation_RepairedGangSourceDeadlineFailsOnAPendingReplacement(t *test
 // identity: a source a repair rebuilt once is disposed on a wedged
 // replacement exactly as a first-time one, the revision's block recorded
 // and the attempt ended.
+//
+// Cells: instance/Update/Surge/pod.waiting[CreateContainerConfigError]/before
 func TestEscalation_RepairedSinglePodSourceFailsOnAWedgedReplacement(t *testing.T) {
 	now := time.Now()
 	for _, tc := range []struct {
@@ -3415,6 +3484,8 @@ func requireSourceServing(t *testing.T, c client.Client, source *corev1.Pod) {
 // decides what comes next. An attempt still at the Surge step never took
 // its source out, so a serving source is left as it is, and a source
 // already gone is nothing to write.
+//
+// Cells: instance/Update/SurgeDrain/pod.waiting[CrashLoopBackOff]/before, instance/Update/SurgeDrain/timer.stuckPodGrace/before, instance/Update/SurgeDrain/timer.operationDeadline/before
 func TestEscalation_AnEndedSurgeHandsItsSourceBackBeforeTheRowIsWritten(t *testing.T) {
 	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
 	retry := &workloadtypes.RetryPolicy{MaxAttempts: 3, InitialDelay: time.Minute, MaxDelay: 30 * time.Minute, Multiplier: 2}
@@ -3463,6 +3534,8 @@ func TestEscalation_AnEndedSurgeHandsItsSourceBackBeforeTheRowIsWritten(t *testi
 // surge kept, and the pair's own end, not this pass, hands the source
 // back. A gang source past the drain step whose replacement crashed past
 // the grace leaves this pass still out of rotation.
+//
+// Cells: instance/Update/SurgeDrain/timer.stuckPodGrace/before
 func TestEscalation_AGangSourceKeepsItsDrainHoldUntilThePairEnds(t *testing.T) {
 	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(now)

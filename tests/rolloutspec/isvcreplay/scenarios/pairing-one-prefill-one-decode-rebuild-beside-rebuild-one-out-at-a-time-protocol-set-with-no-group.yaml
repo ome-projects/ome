@@ -1,0 +1,57 @@
+scenario: pairing-one-prefill-one-decode-rebuild-beside-rebuild-one-out-at-a-time-protocol-set-with-no-group
+cells:
+  - revision/Settled/replica.targetBumped[spec]/before
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  One cell of the pairing matrix: 1 prefill Instance that is rebuilt
+  and 1 decode Instance that is rebuilt with no rollout group; the prefill
+  side and the decode side move one Instance at a time (maxUnavailable 1); the
+  pairing protocol pair-v1 is set on both templates, which had none. With no
+  rollout group nothing coordinates the two sides: each rolls under its own
+  budget, and the probe records that the gates admit every start and every
+  drain. Every side keeps its pairable minimum, desired less maxUnavailable,
+  at every tick. The prefill side runs at most 1 pod and the decode side at
+  most 1; a rebuilt Instance's old pod is deleted in the tick its replacement
+  is created, so neither side runs more than its count. The roll ends with
+  every Instance on pair-v1.
+initial:
+  service:
+    components:
+      engine: {replicas: 1, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: a settled service; 1 prefill pod(s) and 1 decode pod(s) serve version 1 on no protocol
+  - tick: 2
+    note: version 2 is pushed on both templates with the pairing protocol pair-v1 set for the first time
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v1}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2, protocol: pair-v1}
+  - tick: 3
+    note: "prefill 0 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts; decoder 0 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 4
+    note: new prefill pod 0 is Ready on pair-v1 and prefill 0 promotes; new decode pod 0 is Ready on pair-v1 and decoder 0 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 5
+    note: both sides converge
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 6
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

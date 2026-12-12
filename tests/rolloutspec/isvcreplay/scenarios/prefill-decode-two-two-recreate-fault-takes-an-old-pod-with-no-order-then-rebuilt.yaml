@@ -1,0 +1,108 @@
+scenario: prefill-decode-two-two-recreate-fault-takes-an-old-pod-with-no-order-then-rebuilt
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 prefill and 2 decode pods roll to version 2 by recreate under a ratio
+  group. A fault takes the old pod of decoder 0 with no recreate ordered;
+  the replacement is rebuilt a tick later and every Instance ends serving
+  version 2. The readings stand aside after the walk's own fault.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: 1, maxSurge: 0}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  replicas:
+    engine: {nodeName: node-a}
+    decoder: {nodeName: node-b}
+  config:
+    requeue: 5s
+timeline:
+  - tick: 1
+    note: "Both sides serve version 1."
+  - tick: 2
+    note: "The operator pushes version 2 to both sides."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - ir.stale: {component: engine, lag: status}
+      - ir.stale: {component: decoder, lag: status}
+  - tick: 3
+    note: "OME records the rollout plan."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "A fault takes the old pod of decoder 0. No recreate was ordered for it."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+  - tick: 5
+    note: "The replacement of decoder 0 is rebuilt."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 6
+    note: "Decoder 0 serves version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 7
+    note: "Engine 0 starts its recreate and its old pod is gone."
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 8
+    note: "The new pod of engine 0 is created."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 9
+    note: "Engine 0 serves version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 10
+    note: "Engine 1 starts its recreate and its old pod is gone."
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+  - tick: 11
+    note: "The new pod of engine 1 is created."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 12
+    note: "Engine 1 serves version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 13
+    note: "Decoder 1 starts its recreate and its old pod is gone."
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: decoder, index: 1}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+  - tick: 14
+    note: "The new pod of decoder 1 is created."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 15
+    note: "Decoder 1 serves version 2."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 16
+    note: "Every Instance serves version 2 and the run is closed."
+    events:
+      - clock.advance: 5s

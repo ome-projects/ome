@@ -1,0 +1,87 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b]
+tick=0 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-f332566b observedGeneration=1 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b]
+tick=0 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@0fe9d3c2 1:Ready@0fe9d3c2]
+tick=1 note A settled service: four engines and four decoders behind two routers serve version 1. No group is declared and no run is open.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 pass cache=live generation=1
+tick=1 event Normal ConsiderCoordinationGroup InferenceService has 3 OMENative Components ([engine decoder router]) but no spec.rollout.coordination block declared; consider adding a coord group to define rollout behavior across them
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2 stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note The operator scales the engine from four to three. The engine retires Instance 3: it takes its pod out of service and deletes it.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.replicas[down] component=engine to=3 generation=2 now=t+2m5s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=3 ready=3 serving=3 updated=3 updatedReady=3 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=2 pass cache=live generation=2
+tick=2 ir patch name=svc-a-engine stage=project replicas=4→3 parentGen=1→2 generation=1→2
+tick=2 ir patch name=svc-a-decoder stage=project parentGen=1→2
+tick=2 ir patch name=svc-a-router stage=project parentGen=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note The scale has retired the Instance it takes, and the engine serves its new count of three. Five seconds later the scheduler preempts the pod of engine Instance 2, the highest Instance the scale keeps, and the pod is gone. From this moment every node is closed to the service's pods.
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply member.capacityLost[oldRevision] component=engine instance=2 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m10s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=2 replicas=3 ready=2 serving=2 updated=3 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Pending@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note The engine rebuilds Instance 2 on its running revision, and the scheduler finds no node for the new pod. Instance 2 waits with reason Unschedulable.
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 waiting=Unschedulable now=t+2m15s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=2 replicas=3 ready=2 serving=2 updated=3 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Updating@f332566b]
+tick=4 pass cache=live generation=2
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note Fifteen seconds on, the nodes are still closed and the wait stands with its reason. Two engines serve and the decoders and the routers hold every pod.
+tick=5 apply clock.advance by=15s now=t+2m30s
+tick=5 apply ctrl.resync now=t+2m30s
+tick=5 pass cache=live generation=2
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none
+tick=6 note Twenty seconds after the wait first showed, the nodes open again. The pod is placed and reports Ready on version 1, and the engine serves its count of three again.
+tick=6 apply clock.advance by=5s now=t+2m35s
+tick=6 apply member.readyOnTarget component=engine pods=1 now=t+2m35s
+tick=6 apply member.oldPodsGone component=engine instance=2 removed=0 now=t+2m35s
+tick=6 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=2 replicas=3 ready=3 serving=3 updated=3 updatedReady=3 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=6 pass cache=live generation=2
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none
+tick=7 note A resync on the settled service changes nothing. The decoders hold their count and the routers still hold the pods they started with.
+tick=7 apply clock.advance by=5s now=t+2m40s
+tick=7 apply ctrl.resync now=t+2m40s
+tick=7 pass cache=live generation=2
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=7 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=7 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none

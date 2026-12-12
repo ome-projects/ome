@@ -1,0 +1,61 @@
+# The retired gang's leader is stuck Terminating on a node that is gone, and
+# the overdue clock frees it under the force-delete policy while the worker
+# stays behind a finalizer another controller owns, so the row stays in its
+# Delete operation; the owner's teardown deadline elapses on the next pass. The
+# force-delete is an in-pass effect and the deadline is re-read at the top of
+# the next pass, so the two never contend: the escalation that fired stands,
+# and the release purges the owner with the draining row and leaves the
+# worker to background GC.
+scenario: delete-force-clock-then-teardown-deadline
+arrows:
+  - T-ready-scaledown
+  - T-delete-force-clock
+cells:
+  - instance/Delete/Drain/timer.teardownDeadline/after@T-delete-force-clock
+  - instance/Ready/timer.teardownDeadline/before
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+    teardownDeadline: 10m
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-3}
+timeline:
+  - tick: 1
+    note: the operator halves the replica count, and the retired gang is admitted into a Delete operation
+    events:
+      - spec.replicasDown: {to: 1}
+  - tick: 2
+    note: the retired leader leaves rotation, so the wave deletes both members
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: the kubelet behind the leader stops acknowledging the deletion, which leaves the object behind with nothing to remove it; the worker waits on its own kubelet
+    events:
+      - pod.stuckTerminating: {pod: {index: 1, runner: leader}}
+  - tick: 4
+    note: the overdue clock lands on a leader whose node is gone, so the sweep force-deletes it ahead of the wave; the worker is held past its own deadline by a finalizer another controller owns, which the sweep never strips, so the row stays in its Delete operation
+    events:
+      - timer.forceDelete[overdueSlack]: {slack: 1s}
+  - tick: 5
+    note: the owner was deleted and its teardown deadline has elapsed; the escalation that already fired stands, and the release purges the owner with the row that still drains and leaves the worker to background GC
+    events:
+      - spec.teardown[deleted]: {}
+      - timer.teardownDeadline: {slack: 1s}
+  - tick: 6
+    note: a late pass finds no owner left to act on

@@ -1,0 +1,78 @@
+scenario: resume-of-a-rejected-revision-takes-the-record-over
+cells:
+  - run/RejectedSticky/ctrl.resync/before
+  - run/RejectedSticky/canary.resumed/before
+intentional: >-
+  four engines under an inline canary; version 2 is rolled out to two of
+  them and rolled back, and the hold settles with its run closed while the
+  engine still targets version 2. The operator writes the resume verb for
+  version 2. The executor clears the rejection and writes the record again
+  at step 0, so the target is pending work again; the next pass finds that
+  record as the roll in flight and takes it over without a reset, reporting
+  Adopted, instead of opening a fresh run
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: two of the four Instances serve version 2; the split serves at 50% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator rolls back; the executor records the rejection and the revert starts draining
+    events:
+      - clock.advance: 1m
+      - verb.rollback
+  - tick: 6
+    note: the rejected pods are gone and the rows stand on version 1; the dispatch still reads the revert draining
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 7
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the run closes RolledBack; the engine still targets version 2, which is now a hold
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: a later pass re-reads the hold and opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: the operator writes the resume verb for version 2; the executor clears the rejection and writes the record again at step 0 after the run layer ran
+    events:
+      - clock.advance: 1m
+      - verb.resume: {component: engine}
+  - tick: 11
+    note: with the hold gone the target is pending work again; the run layer finds the record at step 0 as the roll in flight and takes it over, reporting Adopted
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 12
+    note: two Instances serve version 2 again under the taken-over run; the split serves at 50% under the manual pause
+    events:
+      - clock.advance: 1m
+      - capacity.reached: {component: engine}

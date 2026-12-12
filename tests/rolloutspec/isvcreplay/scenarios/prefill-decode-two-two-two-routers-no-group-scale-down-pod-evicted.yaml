@@ -1,0 +1,32 @@
+scenario: prefill-decode-two-two-two-routers-no-group-scale-down-pod-evicted
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  The operator scales 2 engine Instances down to 1 as Instance 0 loses its pod.
+  OME retires Instance 0 and keeps the other engine pods serving. All pods of
+  the routers and decoders keep serving version 1. Each engine Instance here
+  stands for a gang of one leader and its workers.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: two engines and two decoders behind two routers serve version 1. No group is declared and no run is open."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The engine still reports every group while the service requests fewer groups and pod 0 disappears."
+    events:
+      - clock.advance: 5s
+      - ir.stale: {component: engine, lag: status}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - spec.replicas[down]: {component: engine, to: 1}
+  - tick: 3
+    note: "Every remaining Instance serves version 1 after a resync."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

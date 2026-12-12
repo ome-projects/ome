@@ -4,12 +4,17 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/podreadiness"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/workload/query"
 )
@@ -237,4 +242,211 @@ func TestImageRollRestartsWhileTheServingGateStaysOpen(t *testing.T) {
 		}
 	})
 	require.NoError(t, err)
+}
+
+type imageRollInput struct {
+	event   TimelineEvent
+	member  *member
+	replica *v1beta1.InferenceReplica
+}
+
+// The replica can start an in-place image change once its own template carries the new image.
+func TestImageRollRequiresAProjectedImageChange(t *testing.T) {
+	const strategy = "replay: member.inPlaceImageRoll needs single-pod Instances with an in-place update strategy"
+	const projection = "replay: member.inPlaceImageRoll needs a projected image change on engine"
+	for _, test := range []struct {
+		name      string
+		change    func(*imageRollInput)
+		wantError string
+	}{
+		{"component missing", func(in *imageRollInput) { in.event.Args.Component = "" }, "replay: event member.inPlaceImageRoll needs a component"},
+		{"component undeclared", func(in *imageRollInput) { in.event.Args.Component = "decoder" }, `replay: component "decoder" is not declared by the service`},
+		{"replica read before worker count", func(in *imageRollInput) {
+			in.replica.Name = "other"
+			in.member.workers = 1
+		}, `replay: read replica svc-a-engine: inferencereplicas.ome.io "svc-a-engine" not found`},
+		{"instance has a worker", func(in *imageRollInput) { in.member.workers = 1 }, strategy},
+		{"worker count must equal zero", func(in *imageRollInput) { in.member.workers = -1 }, strategy},
+		{"lifecycle missing", func(in *imageRollInput) { in.replica.Spec.Lifecycle = nil }, strategy},
+		{"strategy missing", func(in *imageRollInput) { in.replica.Spec.Lifecycle.UpdateStrategy = nil }, strategy},
+		{"strategy type missing", func(in *imageRollInput) { in.replica.Spec.Lifecycle.UpdateStrategy.Type = "" }, strategy},
+		{"surge strategy", func(in *imageRollInput) {
+			in.replica.Spec.Lifecycle.UpdateStrategy.Type = v1beta1.UpdateStrategySurgeThenDrain
+		}, strategy},
+		{"strategy checked before target", func(in *imageRollInput) {
+			in.replica.Spec.Lifecycle.UpdateStrategy.Type = v1beta1.UpdateStrategyRecreatePod
+			in.member.target = nil
+		}, strategy},
+		{"target missing", func(in *imageRollInput) { in.member.target = nil }, projection},
+		{"replica still has the current image", func(in *imageRollInput) {
+			in.replica.Spec.Runners[0].Template.Spec.Containers[0].Image = in.member.current.image
+		}, projection},
+		{"replica has different arguments for the target image", func(in *imageRollInput) {
+			in.replica.Spec.Runners[0].Template.Spec.Containers[0].Args = []string{"serve"}
+		}, projection},
+		{"current version missing", func(in *imageRollInput) { in.member.current = nil }, projection},
+		{"another revision uses the same image", func(in *imageRollInput) {
+			in.member.current = &memberVersion{image: in.member.target.image, args: []string{"serve"}}
+		}, projection},
+		{"refusal keeps an active roll", func(in *imageRollInput) { in.member.imageRoll, in.member.current = true, nil }, projection},
+		{"in place if possible", nil, ""},
+		{"in place only", func(in *imageRollInput) {
+			in.replica.Spec.Lifecycle.UpdateStrategy.Type = v1beta1.UpdateStrategyInPlaceOnly
+		}, ""},
+		{"repeat an active roll", func(in *imageRollInput) { in.member.imageRoll = true }, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d := driverAfterWalk(t, threeEngineImageEdit)
+			m := d.members[v1beta1.EngineComponent]
+			replica, err := d.replica(t.Context(), m.component)
+			require.NoError(t, err)
+			in := imageRollInput{TimelineEvent{ID: inPlaceImageRoll, Args: EventArgs{Component: "engine"}}, m, replica}
+			if test.change != nil {
+				test.change(&in)
+			}
+			d.cluster.cli = fake.NewClientBuilder().WithScheme(d.cluster.scheme).WithObjects(replica).Build()
+			wantStarted := m.imageRoll
+			wantDetail := ""
+			if test.wantError == "" {
+				wantStarted = true
+				wantDetail = "component=engine image=example.com/runner:v2"
+			}
+			checkEventResult(t, d, in.event, wantDetail, test.wantError)
+			require.Equal(t, wantStarted, m.imageRoll)
+		})
+	}
+}
+
+type imageRestartInput struct {
+	event  TimelineEvent
+	member *member
+	state  *podState
+	pod    *corev1.Pod
+}
+
+type imageRestartResult struct {
+	image             string
+	podReadyAt        time.Time
+	containersReadyAt time.Time
+	resetProbe        bool
+}
+
+// The kubelet reports a restart only for the selected pod after the replica patches its image.
+func TestImageRestartRequiresALivePatchedPod(t *testing.T) {
+	const patchNeeded = "replay: pod.imageRestarted needs the replica to patch the image on pod " + firstEnginePod + " first"
+	const runningNeeded = "replay: pod.imageRestarted needs a running container on a live, bound pod"
+	const patchedImage = "example.com/runner:v2"
+	past := DefaultOptions().Start
+	now := past.Add(time.Minute)
+	for _, test := range []struct {
+		name      string
+		change    func(*imageRestartInput)
+		wantError string
+		restart   *imageRestartResult
+	}{
+		{"component missing", func(in *imageRestartInput) { in.event.Args.Component = "" }, "replay: event pod.imageRestarted needs a component", nil},
+		{"component undeclared", func(in *imageRestartInput) { in.event.Args.Component = "decoder" }, `replay: component "decoder" is not declared by the service`, nil},
+		{"workers share ordinals", func(in *imageRestartInput) { in.member.workers = 1 }, "replay: pod.imageRestarted: selecting a pod by ordinal requires a single-pod Instance because gang runners share ordinals", nil},
+		{"index missing", func(in *imageRestartInput) { in.event.Args.Index = nil }, "replay: pod.imageRestarted needs an Instance index to select a pod by ordinal", nil},
+		{"ordinal absent", func(in *imageRestartInput) { in.event.Args.Ordinal = ptr.To(int32(2)) }, "replay: pod.imageRestarted: Instance 0 of engine has no pod at ordinal 2", nil},
+		{"pod read before identity", func(in *imageRestartInput) {
+			in.pod.Name = "other"
+			in.event.Args.UID = "other-uid"
+		}, `pods "` + firstEnginePod + `" not found`, nil},
+		{"reported identity before patch", func(in *imageRestartInput) {
+			in.event.Args.UID = "other-uid"
+			in.state.imagePatchUID = ""
+		}, "replay: " + firstEnginePod + " has UID " + firstEnginePod + "-uid, expected other-uid", nil},
+		{"patch identity missing", func(in *imageRestartInput) { in.state.imagePatchUID = "" }, patchNeeded, nil},
+		{"two empty identities do not identify a patch", func(in *imageRestartInput) { in.state.imagePatchUID, in.pod.UID = "", "" }, patchNeeded, nil},
+		{"different pod under the same name", func(in *imageRestartInput) { in.pod.UID = "replacement-uid" }, patchNeeded, nil},
+		{"transition annotation missing", func(in *imageRestartInput) { in.pod.Annotations = nil }, patchNeeded, nil},
+		{"transition annotation empty", func(in *imageRestartInput) {
+			in.pod.Annotations[constants.InferenceServiceInPlaceImageTransitionAnnotationKey] = ""
+		}, patchNeeded, nil},
+		{"only the second container has the target image", func(in *imageRestartInput) {
+			in.pod.Spec.Containers = append([]corev1.Container{{Image: "another-image"}}, in.pod.Spec.Containers...)
+		}, patchNeeded, nil},
+		{"patch checked before node assignment", func(in *imageRestartInput) {
+			in.pod.Spec.Containers[0].Image = "another-image"
+			in.pod.Spec.NodeName = ""
+		}, patchNeeded, nil},
+		{"kubelet stopped", func(in *imageRestartInput) { in.state.kubeletStopped = true }, runningNeeded, nil},
+		{"pod terminating", func(in *imageRestartInput) { in.state.terminating = true }, runningNeeded, nil},
+		{"node missing", func(in *imageRestartInput) { in.pod.Spec.NodeName = "" }, runningNeeded, nil},
+		{"container waiting", func(in *imageRestartInput) {
+			in.state.runner.State = corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{}}
+		}, runningNeeded, nil},
+		{"ready pod restarts on its patched image", nil, "", &imageRestartResult{patchedImage, now, now, true}},
+		{"pod restarts after the service requests another image", func(in *imageRestartInput) {
+			in.member.target = &memberVersion{image: "example.com/runner:v3"}
+		}, "", &imageRestartResult{patchedImage, now, now, true}},
+		{"matching identity reports its own image without a probe", func(in *imageRestartInput) {
+			in.event.Args.UID, in.event.Args.Image = string(in.pod.UID), "reported-image"
+			in.state.probe, in.state.ready = nil, false
+		}, "", &imageRestartResult{"reported-image", past, now, false}},
+		{"already unready probe and container keep their times", func(in *imageRestartInput) {
+			in.state.probe.ready.Status, in.state.runner.Ready = corev1.ConditionFalse, false
+		}, "", &imageRestartResult{patchedImage, now, past, false}},
+		{"unknown probe and missing readiness times", func(in *imageRestartInput) {
+			in.state.probe.ready.Status = corev1.ConditionUnknown
+			in.state.ready, in.state.runner.Ready = false, false
+			in.state.readyAt, in.state.containersReadyAt = time.Time{}, time.Time{}
+		}, "", &imageRestartResult{patchedImage, now, now, true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			d := driverAfterWalk(t, firstImagePatch)
+			in := imageRestartAfterPatch(t, d, past)
+			if test.change != nil {
+				test.change(&in)
+			}
+			d.cluster.cli = fake.NewClientBuilder().WithScheme(d.cluster.scheme).WithObjects(in.pod).Build()
+			d.clock.SetTime(now)
+			checkImageRestart(t, d, in, test.restart, test.wantError)
+		})
+	}
+}
+
+// A pod can have earlier restarts and probe results when the replica changes its image.
+func imageRestartAfterPatch(t *testing.T, d *driver, past time.Time) imageRestartInput {
+	t.Helper()
+	m := d.members[v1beta1.EngineComponent]
+	pod := &corev1.Pod{}
+	require.NoError(t, d.cluster.cli.Get(t.Context(), client.ObjectKey{Namespace: d.opts.Namespace, Name: firstEnginePod}, pod))
+	state := m.podAt(0, 0)
+	state.runner.RestartCount = 3
+	state.runner.LastTerminationState.Terminated = &corev1.ContainerStateTerminated{Reason: "Completed", ExitCode: 1}
+	state.ready, state.runner.Ready, state.probeReady = true, true, true
+	state.readyAt, state.containersReadyAt = past, past
+	state.probe.ready = corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionTrue, Reason: "ProbeReport", LastTransitionTime: metav1.NewTime(past)}
+	event := TimelineEvent{ID: imageRestarted, Args: EventArgs{Component: "engine", Index: ptr.To(int32(0)), Ordinal: ptr.To(int32(0))}}
+	return imageRestartInput{event, m, state, pod}
+}
+
+// A refusal preserves the pod. A restart replaces its running and readiness reports while keeping its other fields.
+func checkImageRestart(t *testing.T, d *driver, in imageRestartInput, restart *imageRestartResult, wantError string) {
+	t.Helper()
+	want := *in.state
+	want.runner = *in.state.runner.DeepCopy()
+	if in.state.probe != nil {
+		probe := *in.state.probe
+		want.probe = &probe
+	}
+	wantDetail := ""
+	if restart != nil {
+		at := metav1.NewTime(d.clock.Now())
+		want.runner.LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+			StartedAt: want.runner.State.Running.StartedAt, FinishedAt: at,
+		}}
+		want.runner.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: at}}
+		want.runner.RestartCount, want.runner.Image, want.imagePatchUID = 4, restart.image, ""
+		want.ready, want.runner.Ready, want.probeReady = false, false, false
+		want.readyAt, want.containersReadyAt = restart.podReadyAt, restart.containersReadyAt
+		if restart.resetProbe {
+			want.probe.ready = corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionFalse, LastTransitionTime: at}
+		}
+		wantDetail = "pod=" + firstEnginePod + " image=" + restart.image + " restarts=4"
+	}
+	checkEventResult(t, d, in.event, wantDetail, wantError)
+	require.Equal(t, want, *in.state)
 }

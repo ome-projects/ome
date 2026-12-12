@@ -1,0 +1,845 @@
+# Cells for Delete/Drain: the only state a Delete operation persists.
+#
+# Two producers drive the same row. Ordinary scale-down admits indices the
+# plan no longer wants; teardown empties the planned set so every observed
+# index becomes an extra. Both commit Phase=Deleting together with the
+# Delete/Drain operation in one status transaction and both complete by
+# removing the row, which is why T-delete-done ends at Empty.
+#
+# Three facts decide most of this file:
+#   1. A delete-owned row takes the whole scale-down pool before any fresh
+#      victim, and while the wave is in progress the pass returns at the
+#      scale-down step, so no Restart, Migrate, Update or Create work runs.
+#      That early return suppresses op work only: the end-of-pass escalation
+#      and the superseded-RetryBlock prune still run, so a retained Instance
+#      whose deadline elapses is failed while the wave drains. Only a
+#      scale-down admission or completion status commit ends the pass before
+#      them, and an errored op pass does not.
+#   2. The escalation pass skips any row whose operation is Delete, and the
+#      stuck-pod check refuses Phase=Deleting outright, so nothing in this
+#      state can reach Failed. The operation deadline the admission stamps is
+#      never consumed; the force-delete policy is the only unwedger.
+#   3. Every pod effect is UID-preconditioned, and NotFound or Conflict on
+#      one is read as proof the observed identity no longer occupies its
+#      name, never as a reason to touch the same-name successor.
+cells:
+  - state: Delete/Drain
+    event: pod.scheduled
+    variants: [source]
+    outcome: ignore
+    note: "the wave never reads pod scheduling; a newly bound pod is drained and deleted like every other member. The node binding matters only later as force-delete evidence, where an overdue Terminating pod with no node name is classified unscheduled and is never force-deleted"
+    invariants: [delete.by.observed.uid]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-pod-observations]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.containersReady
+    variants: [source]
+    outcome: ignore
+    note: "readiness is not an input to the drain. The wave gates on EndpointSlice convergence for the pod's per-revision Service, never on container or pod readiness"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-pod-observations]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.ready
+    variants: [source]
+    outcome: ignore
+    note: "a draining pod that reports Ready is re-marked NotServing by the serving-hold step on the same pass, before any member pod of the wave can be deleted"
+    invariants: [serving.off.before.delete]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDeleteBatchReadinessFailureStopsWholeWaveBeforeDrainOrDelete], kind: [], replay: [delete-drain-retired-pod-observations-and-edits]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.servingOn
+    variants: [source]
+    outcome: ignore
+    note: "the drive loop re-applies the DeleteDrain serving hold to every pod still reporting serving, and a failure to write one hold stops the whole wave before any drain read or delete. The hold is keyed by instance index so gang drain stays atomic across Instance boundaries"
+    invariants: [serving.off.before.delete]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDeleteBatchReadinessFailureStopsWholeWaveBeforeDrainOrDelete], kind: [], replay: [delete-drain-retired-pod-observations-and-edits]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.servingOff
+    variants: [source]
+    outcome: ignore
+    note: "the drain-convergence signal. Once no EndpointSlice of the pod's per-revision Service still routes to it the graceful delete is issued; until then the candidate is skipped and the wave polls. An absent Service list is disambiguated from a missing Service rather than failing open. The per-revision Service itself is swept only on the pass the drained pod finally disappears, so the drain read cannot be short-circuited by an early sweep"
+    guard: "every pod of the index drained, and the index has no outstanding delete expectation"
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDeleteBatchDrainReadFailureStopsBeforeDelete], kind: [], replay: [delete-drain-retired-pod-observations-and-edits]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.deleted
+    variants: [source]
+    windows: [before]
+    outcome: ignore
+    note: "partial pod loss is progress, not completion. The row survives until the index has no pods at all and, when per-Instance resources exist, until finalization reports complete"
+    invariants: [row.removed.only.after.pods.gone]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDeleteBatchIncompleteResourceFinalizationRetainsStatus, TestDeleteBatchResourceFinalizationFailureRetainsStatus], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.deleted
+    variants: [source]
+    windows: [boundary]
+    transition: T-delete-done
+    outcome: transition
+    to: Empty
+    note: "the completion batch removes the row outright rather than clearing the operation, forgets the expectations entry and records the scale-down duration. The batch precondition re-checks every candidate is still Deleting under the same operation id, so a whole stale batch is rejected instead of half-applied"
+    guard: "pod set empty and per-Instance resources finalized"
+    invariants: [row.removed.only.after.pods.gone]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDeleteBatchCompletionFinalizesThenRemovesOnce, TestCompleteDeleteBatchRejectsConcurrentPhaseDrift], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.deleted
+    variants: [source]
+    windows: [after]
+    transition: T-delete-done
+    outcome: ignore
+    note: "the row is gone and its expectations entry was forgotten in the same commit, so a late pod-deletion event for the removed index finds nothing to advance. The commit is a pass boundary and the next reconcile replans from the post-removal status"
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileDeleteOwnedReboundFinishesBeforeRecreate], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.deleted
+    variants: [source]
+    transition: T-delete-force
+    outcome: ignore
+    note: "a force-deleted pod disappearing is counted like any other member loss. The wave always completes through the removal transition, never through the force-delete self-loop"
+    placement: kind
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Delete-Drain-pod.deleted[source]@T-delete-force"], kind: [], replay: [delete-force-then-scale-up]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.waiting
+    outcome: ignore
+    note: "no waiting or terminated container reason can move a draining index. The escalation pass skips every row whose operation is Delete and the stuck-pod check refuses Phase=Deleting, so none of the eight reasons reaches a RetryBlock or Failed; the pod is drained and deleted on its own schedule"
+    invariants: [one.operation.per.instance]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileDeleteOwnedReboundFinishesBeforeRecreate], kind: [], replay: [delete-idle-stuck-grace]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.containerRestart
+    outcome: ignore
+    note: "restart triggers are explicitly blind to Deleting, which the trigger classifies as mid-flight through another pass's own drain. Even under RecreateInstanceOnPodRestart the restart pass is unreachable while a scale-down wave is in progress, because the pass returns at the scale-down step - an early return that withholds op work only, leaving the end-of-pass escalation and prune to run for the retained rows"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-pod-observations]}
+    status: decided
+
+  - {state: Delete/Drain, event: pod.causeRemoved, outcome: ignore, note: "The operator clears the fault outside OME. The replay records that action without changing a pod.", placement: unit, coverage: {cluster: [], unit: [TestApplyCauseRemovedRecordsTheRemovalAndChangesNothing], kind: []}, status: decided}
+  - state: Delete/Drain
+    event: pod.uidRotated
+    outcome: defer
+    note: "a same-name successor is never adopted and never deleted on the stale observation. Seen while writing the serving hold it aborts the whole wave with an immediate requeue for a fresh observation; seen at delete time the UID precondition fails with Conflict, the delete expectation is rolled back and the pass reads it as stale-snapshot success. The successor is deleted only after it is observed under its own UID"
+    invariants: [delete.by.observed.uid]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDeleteBatchGracefulDeleteUIDConflictPreservesReplacement, TestDeleteBatchDrainUIDChangePreservesReplacement], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.stuckTerminating
+    windows: [before]
+    outcome: transition
+    to: Delete/Drain
+    guard: "a force-delete policy is configured, the pod is past its own deletion deadline plus the overdue slack, carries no finalizer of another controller, and its node is gone or has been unreachable or NotReady past the threshold (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period)"
+    note: "the two clocks are one read, taken at the top of the wave's pass: once both have landed (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period) the pod is deleted with grace zero under its observed UID, with an event and a record of the action, and the row stays Delete/Drain to complete through the ordinary removal - in the same pass when the Component-wide sweep ahead of the wave freed the pod, since the wave's own live read then finds it absent. Short of the second clock the pass acts on nothing and requeues at the exact boundary of whichever clock is outstanding instead of inventing a cadence; no configured policy means the escalation does not exist and no node is ever read, a node still posting Ready vetoes a stale unreachable taint, and a pod held by finalizers of another controller gets one Warning per pod UID and is never force-deleted"
+    invariants: [delete.by.observed.uid]
+    placement: kind
+    coverage: {cluster: [], unit: [TestForceDelete_NilPolicy_NoNodeReadsNoAction, TestForceDelete_WithinOwnGrace_NodeGone_Untouched, TestForceDelete_Overdue_NodeReady_Untouched, TestForceDelete_Overdue_EvidenceYoungerThanThreshold_Untouched, TestForceDelete_ForeignFinalizer_ReportOnceNoSpam, TestForceDeleteRequeueTracksExactPolicyBoundaries, TestForceDelete_Overdue_OldUnreachableTaint_DeletedWithOptions, TestForceDelete_Overdue_NodeGone_Deleted, TestForceDelete_StaleTaintOnRecoveredNode_ReadyTrueVetoes, TestForceDelete_PreconditionConflictAndNotFound_Success, TestUnreachableInsideGrace, TestForceDelete_InsideGrace_UnreachableNodeSkipsTheGracePeriod, TestForceDelete_InsideGrace_CacheScreensAndTheLiveNodeDecides], kind: [], replay: [delete-force-clock-gang-worker-while-the-leader-drains, delete-force-gang-worker-overdue-when-its-kubelet-vanishes]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.stuckTerminating
+    transition: T-delete-force
+    outcome: ignore
+    note: "the force delete is the pass's answer to the observation in the row's own window, and the sweep writes nothing to the row: the observation re-read while this arrow commits finds the pod already gone or its node unchanged, and the action recorded once per pod UID keeps a replay from recording twice"
+    invariants: [delete.by.observed.uid]
+    placement: kind
+    coverage: {cluster: [], unit: [TestForceDelete_ActionRecordsOnce_NoDoubleEntryOnReplay], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.stuckTerminating
+    windows: [boundary]
+    transition: T-delete-done
+    outcome: ignore
+    note: "the Component-wide sweep ahead of the wave force-deletes the overdue pod in this pass, and the wave's own live read of the index then finds no pod and removes the row through this arrow in the same pass (a single-pod Instance; a gang whose other member is still held stays for the ordinary completion). The observation changes nothing about the removal, which is the wave's completion and not the owner's teardown release"
+    invariants: [delete.by.observed.uid]
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-force]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.stuckTerminating
+    windows: [after]
+    transition: T-delete-done
+    outcome: n/a
+    reason: "the removal transition fires only for an index whose pod set is empty, so no pod of the index can be Terminating after its boundary"
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.nodeLost
+    outcome: ignore
+    note: "node death is not consumed as an event of its own. It becomes actionable only through the Terminating pod that sits on the node, whose evidence is aged from the taint's own TimeAdded or the condition's own LastTransitionTime and read through the live reader, so nothing has to be remembered across restarts. A pod that is not Terminating on a lost node is left to the ordinary drain. A pod on a Node that no longer exists is removed ahead of the pass with no policy, Terminating or not"
+    placement: kind
+    coverage: {cluster: [], unit: [TestDeleteBatch_NodeDeathActsOnlyThroughATerminatingPod], kind: [], replay: [delete-drain-retired-pod-observations-and-edits]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.schedulingGated
+    outcome: ignore
+    note: "a gated pod is trivially drained, since nothing routes to it, and is deleted like any other member. The deadline parking that protects gated pods elsewhere is moot here because no deadline is consumed for a Delete-owned row"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-gated-pod-drained]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.evicted
+    outcome: ignore
+    note: "an eviction removes the pod through the same delete path the wave would have taken. The wave counts the disappearance as progress and a redundant UID-preconditioned delete is tolerated as NotFound"
+    invariants: [delete.by.observed.uid]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-retired-pod-evicted]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.revision
+    outcome: ignore
+    note: "an index on its way out is never updated. Scale-down is the first action the decision layer selects, and while a delete-owned wave is in progress the pass returns before the update selection is ever reached"
+    invariants: [one.operation.per.instance]
+    placement: unit
+    coverage: {cluster: [], unit: [TestPlan_ScaleDownPrecedesRestart, TestReconcileDeleteOwnedReboundFinishesBeforeRecreate], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.annotationOnly
+    outcome: ignore
+    note: "an excluded annotation or label edit does not change the rendered hash and cannot put the index back into the desired set, so it is invisible to a draining row"
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-gated-pod-drained]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.strategy
+    outcome: ignore
+    note: "the update strategy has no bearing on a Delete operation. The wave drains, deletes and removes the row identically under every strategy and pod shape"
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-spec-edits]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.replicasUp
+    windows: [before]
+    outcome: defer
+    note: "the drain rebound. A delete-owned row takes the whole scale-down pool whether or not its index is back in the plan, and the pass returns at the scale-down step, so the Create that would re-materialize the index cannot run. The drain is never cancelled, and the retained rows the wave excludes keep being escalated on their own evidence meanwhile"
+    invariants: [owned.wave.before.fresh]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileDeleteOwnedReboundFinishesBeforeRecreate], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.replicasUp
+    windows: [boundary]
+    transition: T-delete-done
+    outcome: defer
+    note: "the completion commit is a pass boundary that returns an immediate requeue, so the stale plan cannot recreate the index in the same pass that removed its row"
+    invariants: [owned.wave.before.fresh]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileDeleteOwnedReboundFinishesBeforeRecreate], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.replicasUp
+    windows: [after]
+    transition: T-delete-done
+    outcome: ignore
+    note: "with the row gone the index is created fresh from Empty at the target revision. The drained Instance is never resurrected, so the rebound costs a full create rather than a cancelled drain"
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileDeleteOwnedReboundFinishesBeforeRecreate], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.replicasUp
+    transition: T-delete-force
+    outcome: defer
+    note: "force-deleting a wedged pod neither admits nor blocks the scale-up; the index is recreated only once the row is removed"
+    invariants: [owned.wave.before.fresh]
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Delete-Drain-spec.replicasUp@T-delete-force"], kind: [], replay: [delete-force-then-scale-up]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.replicasDown
+    outcome: ignore
+    note: "a further reduction does not disturb an admitted wave. Selection takes the delete-owned pool whole and in operation-start order, and every fresh victim is counted as deferred until the owned wave clears, so the pod budget is never exceeded by stacking waves"
+    invariants: [owned.wave.before.fresh]
+    placement: unit
+    coverage: {cluster: [], unit: [TestSelectDeleteBatchDeleteOwnedOrderingAndFreshClosure, TestDeleteBatchDeferredMembersDoNotBlockEligiblePeer], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.pauseTrue
+    outcome: ignore
+    note: "pause is an operator circuit breaker for lifecycle operations, not for capacity. Scale-down is selected before the pause checks, so an admitted drain keeps running and a deliberate replica reduction still releases capacity while paused; a Delete attempt therefore never takes the Paused token, because its clock must keep running with the work it bounds"
+    placement: unit
+    coverage: {cluster: [], unit: [TestPlan_Paused_RepairRunsFleetChangesDoNot, TestReconcile_PausedStillScalesDown], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.pauseFreeze
+    outcome: ignore
+    note: "freeze truncates the plan after the truth pass, and scale-down is selected before it, so a frozen pause does not hold an in-flight drain either. The pods of a draining index already have serving off, so letting the drain finish is the lower-risk end state and is what the code does"
+    placement: unit
+    coverage: {cluster: [], unit: [TestPlan_Paused_RepairRunsFleetChangesDoNot], kind: [], replay: [delete-drain-retired-pod-observations-and-edits]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.unpause
+    outcome: ignore
+    note: "unpause restores the rest of the pipeline but changes nothing for this row, which was never suspended. The passes below scale-down stay unreachable until the wave clears"
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-spec-edits]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.teardown
+    outcome: ignore
+    note: "teardown empties the planned index set so every observed index becomes an extra, and a delete-owned row simply resumes as an owned candidate of the same wave. What changes is the surroundings, not the row, since teardown skips the pause gate, every other pass and the escalation pass, while the force-delete escalation keeps running as the designed unwedger; the finalizer lifts only once owned pods and PodGroups are gone"
+    invariants: [row.removed.only.after.pods.gone]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcile_Teardown_DeletesEveryObservedInstance, TestReconcile_Teardown_PodlessInstances_RemovedAndDone, TestReconcile_Teardown_IgnoresPaused], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.migrateRequest
+    windows: [before]
+    outcome: defer
+    note: "acceptance does not inspect the Instance phase, so the request becomes an Accepted record. Driving it does not happen; the migration pass is unreachable while the wave is in progress, and a fresh record refuses to stamp a source that is not a steady Ready with no operation, so it defers without taking ownership and retries each pass"
+    invariants: [one.operation.per.instance]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-migrate-request]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.migrateRequest
+    windows: [boundary]
+    transition: T-delete-done
+    outcome: defer
+    note: "the removal commit ends the pass, so the record is still only deferred at the boundary"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-migrate-request]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.migrateRequest
+    windows: [after]
+    transition: T-delete-done
+    outcome: escalate
+    note: "once the row is removed the migration pass runs and finds no source InstanceStatus, which fails the record terminally with that reason rather than leaving it Accepted forever. A migrate request aimed at an index being scaled down therefore always ends as a Failed record"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-migrate-request]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.migrateRequest
+    transition: T-delete-force
+    outcome: defer
+    note: "force-deleting a wedged pod does not change the record's fate; it stays deferred while the row exists"
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Delete-Drain-spec.migrateRequest@T-delete-force"], kind: [], replay: [delete-force-migrate-request]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.partition
+    outcome: ignore
+    note: "a partition bound narrows which indices the update selection may roll and has no effect on a Delete operation, which is selected before that pass and is not revision-scoped"
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-gated-pod-drained]}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.operationDeadline
+    outcome: ignore
+    note: "the deadline is consumed for visibility only. An overdue drain raises one DrainOverdue Warning per delete episode - the announcement is persisted on the row, so a new delete operation is a new episode - and carries a DrainOverdue condition on the InferenceReplica, re-derived from the rows each pass and clearing itself once no drain is overdue. Nothing else moves: the row stays Deleting, the delete batch keeps ownership of the index, no phase flip and no RetryBlock follow, the condition is excluded from RolloutStalled, and force-deleting the wedged pod stays gated on a configured policy plus node-death evidence"
+    invariants: [one.operation.per.instance]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcileDeleteOwnedReboundFinishesBeforeRecreate, TestExecuteActiveScaleDownExcludesDeferredExtrasFromEscalation], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.expectationsTTL
+    outcome: ignore
+    note: "an expired delete expectation reads as satisfied, so the wave resumes from the live pod snapshot and re-issues the UID-preconditioned deletes. The lost bookkeeping costs one redundant delete attempt, which NotFound and Conflict both absorb"
+    invariants: [delete.by.observed.uid]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDeleteBatchUnconfirmedCompletionKeepsExpectations], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: ctrl.crash
+    outcome: ignore
+    note: "Phase=Deleting plus the Delete operation is the durable anchor. The next pass re-selects the row through the owned-pool predicate, re-runs the identity preflight before any effect, and rebuilds the pod set from the live read; the emptied expectations cache reads as satisfied so the wave simply resumes"
+    invariants: [owned.wave.before.fresh]
+    placement: kind
+    coverage: {cluster: [], unit: [TestDeleteBatchPreflightConfirmsPriorRemovalBeforeEffects, TestDeleteBatchResumedWaveRequiresAtomicStatusAdapter], kind: [], replay: [delete-resumed-from-status, manager-restart-scale-down-wave-between-the-drain-and-the-delete]}
+    status: decided
+
+  - state: Delete/Drain
+    event: ctrl.staleRead
+    outcome: ignore
+    note: "the scale-down pass reads through the live API reader for the pod set, the EndpointSlices behind the drain check and the Node behind the force-delete evidence, precisely because a lagging cache could otherwise declare a drain done or hold a recovered node dead"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-drain-observations]}
+    status: decided
+
+  - state: Delete/Drain
+    event: api.conflict
+    outcome: defer
+    note: "three conflict sites, all non-destructive. A status batch whose precondition lost returns an immediate requeue with no external effect; the UID-preconditioned pod delete reads Conflict as proof a same-name successor exists and rolls the expectation back untouched; the serving-hold condition patch retries on conflict against a freshly read base"
+    invariants: [delete.by.observed.uid]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestDeleteBatchGracefulDeleteUIDConflictPreservesReplacement, TestCompleteDeleteBatchRejectsConcurrentPhaseDrift, TestDeleteBatchAdmissionOwnerGoneReplansBeforeExternalEffects], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: api.alreadyExists
+    outcome: defer
+    note: "the drain creates nothing except the force-delete audit ledger ConfigMap, whose concurrent creation surfaces as a conflict on persist. The ledger write comes strictly after the force-delete landed and its Warning fired, so the refusal costs the audit row alone: it returns as the pass's error while the wave's remove of the status row lands in the same pass, so nothing is deleted twice; only the audit row is deferred, and nothing writes it again"
+    placement: unit
+    coverage: {cluster: [], unit: [TestForceDelete_RecordCreateRefused_PodGoneAndRowLost], kind: [], replay: [delete-force-audit-row-already-exists]}
+    status: decided
+
+  - state: Delete/Drain
+    event: api.notFound
+    outcome: ignore
+    note: "absence is the goal, so every NotFound is success. A missing pod means the wedge is already collected, a missing Node is the strongest force-delete evidence there is, and a missing per-revision Service makes the drain read trivially complete, which is safe only because the orphan sweep is timed to the pass on which the draining pod finally disappears. A missing owner surfaces as owner-gone and replans"
+    placement: cluster
+    coverage: {cluster: [], unit: [TestForceDelete_PreconditionConflictAndNotFound_Success, TestDeleteBatchAdmissionOwnerGoneReplansBeforeExternalEffects], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: api.quotaDenied
+    outcome: defer
+    note: "deletions are never quota-governed and the pass issues no pod create, so the only reachable refusal is on the force-delete audit ledger ConfigMap, written after the pod effect it records has landed. The refusal is logged under a poll cadence or returned as the pass error without one, while the wave's remove of the status row lands in the same pass; only the audit row is deferred, and nothing writes it again"
+    placement: unit
+    coverage: {cluster: [], unit: [TestDeleteBatchWithoutPollReturnsForceDeleteEvidenceReadError, TestForceDelete_RecordCreateRefused_PodGoneAndRowLost], kind: [], replay: [delete-force-audit-row-quota-denied]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.unschedulable
+    variants: [source]
+    outcome: ignore
+    note: "a Delete-owned row never takes the scheduler hold - DeleteBatch owns a teardown's progress, its stuck-Terminating escalation and its completion, and may pace a removal longer than any grace, so recording a hold there (still less failing the row once the grace elapsed) would contradict that ownership, and a pod on its way out has nowhere it needs to be placed. The pod is trivially drained and deleted like any other member, and force_delete.go classifies it evidenceUnscheduled so it is never force-deleted for want of a node whose death could be proven"
+    placement: cluster
+    coverage: {cluster: [], unit: [TestEscalation_UnschedulableDeleteRowIsLeftToDeleteBatch], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.containersNotReady
+    variants: [source]
+    outcome: ignore
+    note: "a readiness regression is not an input to the drain; delete_batch.go gates on EndpointSlice convergence for the pod's per-revision Service, never on ContainersReady, and a regression only makes the endpoint rotate out sooner"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-drain-observations]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.terminating
+    variants: [source]
+    outcome: ignore
+    note: "the drain's real gate: driveDeleteBatch in delete_batch.go skips an already-Terminating pod in the graceful-delete loop yet still counts it in the pod set and still reads it for drain convergence, so it holds the row open and is handed to the force-delete escalation instead"
+    invariants: [row.removed.only.after.pods.gone]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-terminating-held]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.phaseTerminal
+    outcome: ignore
+    note: "the pod phase is never read on this path and the escalation pass skips every Delete-owned row (escalation.go), so Failed, Succeeded and Unknown alike leave a live pod object that must still be drained, deleted and observed absent before the row can go"
+    invariants: [row.removed.only.after.pods.gone]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-pod-observations]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.admitted
+    outcome: ignore
+    note: "gate exit writes nothing for a draining index: ReconcileGatedDeadlines in escalation/deadline.go parks and restarts the clock only for transient phases, and Deleting is not one, so the admitted pod is simply drained and deleted"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-gated-pod-drained]}
+    status: decided
+
+  - state: Delete/Drain
+    event: gang.podGroup
+    variants: [Terminating]
+    outcome: defer
+    note: "a Delete-owned row never takes the gang waiting token - DeleteBatch owns a teardown's progress and paces its own removal past any wait, and a gang on its way out has nothing left to announce. The wait here is the finalization poll instead: FinalizeObservedPodGroup in podgroup.go reports incomplete while the owned PodGroup still carries a deletionTimestamp, and delete_batch.go retains the row on an incomplete finalization until the object is authoritatively gone"
+    invariants: [row.removed.only.after.pods.gone]
+    placement: kind
+    coverage: {cluster: [], unit: [TestEscalation_GangHoldKeepsOffTeardowns], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: gang.podGroup
+    variants: [OwnershipConflict, Deleted, Unschedulable, ScheduleTimeout, PhaseFailed]
+    outcome: ignore
+    note: "none of these blocks a teardown, and none produces a verdict on a Delete-owned row: the ownership conflict raises no Failed stamp because the row's outcome belongs to DeleteBatch, the failed group is never reset for the same reason - deleting it would pull the gang contract out from under pods the batch is still draining - and FinalizeOwnedName in gang/inventory.go reports complete for an absent PodGroup and for one controlled by another UID, which OME never touches. Unschedulable and ScheduleTimeout are not readings the vendored gang scheduler writes at all, and a pod on its way out has nowhere it needs to be placed"
+    placement: kind
+    coverage: {cluster: [], unit: [TestEscalation_GangTerminalKeepsOffRowsOwnedElsewhere], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: endpoint.rotationOut
+    variants: [source]
+    outcome: ignore
+    note: "the drain-convergence signal itself: once IsPodDrained in drain/drain.go sees no Ready endpoint targeting the pod across the per-revision Service's slices the graceful delete is issued, and the row still completes only on the resulting absence"
+    guard: "every pod of the index rotated out, and the index has no outstanding delete expectation"
+    invariants: [serving.off.before.delete]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-pod-observations]}
+    status: decided
+
+  - state: Delete/Drain
+    event: endpoint.rotationIn
+    variants: [source]
+    outcome: defer
+    note: "a draining pod back in rotation un-drains the index: IsPodDrained in drain/drain.go reports false, the candidate is skipped for this pass and the wave polls, while the drive loop re-applies the DeleteDrain serving hold so the rotation is transient"
+    invariants: [serving.off.before.delete]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-rotation-flap]}
+    status: decided
+
+  - {state: Delete/Drain, event: spec.gangWidth, variants: [grow, shrink], outcome: ignore, note: "an index on its way out is never resized: the wave takes the delete-owned pool whole and costs it from the live pod snapshot, and the new revision the width mints reaches no deleting index (pkg/controller/v1beta1/workload/ops/delete_batch.go)", invariants: [one.operation.per.instance], placement: unit, coverage: {cluster: [], unit: [TestGangWidth_EditCutsANewRevision], kind: [], replay: [delete-idle-gang-width]}, status: decided}
+  - {state: Delete/Drain, event: spec.gangWidth, variants: [runnerSetChanged], outcome: n/a, reason: "adding or removing a Runner rewrites the hashed worker template, so the edit reaches this state as spec.revision", status: decided}
+
+  - state: Delete/Drain
+    event: spec.rollbackTarget
+    outcome: ignore
+    note: "the roll target is an Update input and a Delete-owned row is selected before the update pass ever runs, so setting or clearing the stored-revision override cannot put a draining index back into the desired set"
+    invariants: [one.operation.per.instance]
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-spec-edits]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.policyTuning
+    outcome: ignore
+    note: "no lifecycle knob reaches a draining row: restartPolicy, migrationPolicy, minReadySeconds and markNotReady all gate passes that are unreachable while the wave runs, and instanceReadyTimeout is consumed only once, when admitDeleteBatch in delete_batch.go stamps the operation deadline nothing later consumes"
+    invariants: [one.operation.per.instance]
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-spec-edits]}
+    status: decided
+
+  - state: Delete/Drain
+    event: config.changed
+    variants: [forceDelete, teardownDeadline]
+    outcome: ignore
+    note: "both are re-resolved through the TTL config cache on every pass (resolveForceDeletePolicy and resolveTeardownDeadline in inferencereplica/reconciler.go), so the edit itself moves nothing but arms or disarms the two escalations that can: the force-delete unwedger and the finalizer release"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-drain-observations]}
+    status: decided
+
+  - state: Delete/Drain
+    event: config.changed
+    variants: [updateRetry, stuckPodGrace, autoMigrateBudget]
+    outcome: ignore
+    note: "inert here. The update and migrate passes are unreachable while a delete-owned wave is in progress, and the stuck-pod grace feeds an escalation pass that skips every row whose operation is Delete (escalation.go)"
+    invariants: [one.operation.per.instance]
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-drain-observations]}
+    status: decided
+
+  # A scaleDownInterval edit does not reach a wave in flight: the wave keeps
+  # the cadence the process started with.
+  - state: Delete/Drain
+    event: config.changed
+    variants: [scaleDownInterval]
+    outcome: ignore
+    note: "the cadence paces only how soon a wave with work left wakes again and changes nothing the drain decides; the adapter wires it once at manager start (cmd/manager/main.go, ScaleDownRequeueInterval on the reconciler), so an in-flight wave keeps the old interval until the manager restarts"
+    placement: unit
+    coverage: {cluster: [], unit: [TestDeleteBatch_OperatorConfigChangesDoNotChangeWhatTheDrainDecides], kind: [], replay: [delete-drain-retired-pod-observations-and-edits]}
+    status: decided
+
+  - state: Delete/Drain
+    event: config.changed
+    variants: [requeue]
+    outcome: ignore
+    note: "the operation cadence is re-read per pass and only paces how soon a drain with work left wakes again; with none configured the wave rides the controller's rate-limited backoff instead. Neither spelling changes what the drain decides, and an explicit wait the pass already holds - a force-delete boundary, a node-death deadline - still wins over the cadence"
+    placement: sim
+    coverage: {cluster: [], unit: [TestDeleteBatch_OperatorConfigChangesDoNotChangeWhatTheDrainDecides], kind: [], replay: [delete-drain-retired-pod-observations-and-edits]}
+    status: decided
+
+  - state: Delete/Drain
+    event: config.changed
+    variants: [gangScheduleTimeout, audit, retryBlockHistoryLimit]
+    outcome: ignore
+    note: "inert here. The gang schedule clamp is applied when a PodGroup is built rather than when one is torn down, the migration capacity caps bound new requests the delete wave makes none of, and the RetryBlock history cap shapes a prune that never reads a Deleting row"
+    placement: sim
+    coverage: {cluster: [], unit: [TestDeleteBatch_OperatorConfigChangesDoNotChangeWhatTheDrainDecides], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: ctrl.resync
+    outcome: ignore
+    note: "the wave's engine rather than a disturbance: every pass re-reads the live pod set, re-applies the serving holds, re-checks drain convergence and re-issues the UID-preconditioned deletes, so an otherwise empty reconcile is what carries a drain whose only remaining progress is a pod disappearing"
+    invariants: [owned.wave.before.fresh]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-pod-observations]}
+    status: decided
+
+  - state: Delete/Drain
+    event: api.invalid
+    outcome: escalate
+    to: Failed
+    guard: "the rejected write is the wave's drain patch or pod delete for this row; the status batch and the force-delete audit ledger are Component-wide writes the rule does not attribute to a row, so a 422 on them stays an opaque error"
+    note: "a 422 is permanent, so the wave's drain patch and pod delete reach the rejection classifier as a pod create does and the victim gets the ending a rejected create gets: the Delete operation is released and the row reads Failed with InvalidPodSpec plus the apiserver's explanation on LastFailure, which also names the refused pod, a RetryBlock is recorded against the revision in force and one Warning names the pod. The next wave leaves alone a victim whose refused pod still stands while that revision's ladder denies a fresh start - so the write is not issued again and the pass is not held open behind it - and takes the row again once a corrected revision re-arms the ladder or that pod is gone; a row the create path failed names no standing pod and is taken as any extra. The escalation pass that would fail the row on a deadline still skips Delete-owned rows. A 422 on the status batch or the audit ledger write returns as an opaque error into controller-runtime backoff and the next pass issues the same write again (ops/delete_batch.go, ops/create_rejection.go)"
+    placement: unit
+    coverage: {cluster: [], unit: [TestDeleteBatchRejectedWriteDisposesVictimOnce, TestDeleteBatchTakesACreateRefusedOrphan], kind: [], replay: [delete-refused-writes-retry, delete-drain-invalid-patch, delete-delete-invalid]}
+    status: decided
+
+  - state: Delete/Drain
+    event: api.throttled
+    outcome: defer
+    note: "shedding is absorbed as a plain error: the pod delete rolls its expectation back before returning (delete_batch.go), so the next pass re-reads and re-issues. The pass pacing that honors a server Retry-After is fed by the create path only, and the drain issues no create, so controller-runtime backoff sets the pace instead"
+    invariants: [delete.by.observed.uid]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-delete-shed]}
+    status: decided
+
+  - state: Delete/Drain
+    event: api.namespaceTerminating
+    outcome: defer
+    note: "the pass creates exactly one object, the force-delete audit ledger ConfigMap, written after the force-delete landed, so a terminating namespace costs the audit row and nothing else: pod deletes still succeed and the wave completes in the same pass, its remove of the status row landing beside the refusal, which is logged under a poll cadence or returned as the pass error without one; only the audit row is deferred, and nothing writes it again"
+    placement: unit
+    coverage: {cluster: [], unit: [TestForceDelete_RecordCreateRefused_PodGoneAndRowLost], kind: [], replay: [delete-force-audit-row-namespace-terminating]}
+    status: decided
+  - {state: Delete/Drain, event: api.admissionUnavailable, outcome: ignore, note: "deletions are not taken to a pod admission webhook and the pass issues no pod create; the one create a teardown can make, the force-delete audit record ConfigMap, is no pod either, so the outage is met by nobody and the drain goes on", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Delete-Drain-api.admissionUnavailable], kind: [], replay: []}, status: decided}
+  - {state: Delete/Drain, event: api.admissionRestored, outcome: ignore, note: "no wait stands on this row, so the restore changes nothing; the next create any pass issues goes through admission", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Delete-Drain-api.admissionRestored], kind: [], replay: []}, status: decided}
+
+  - state: Delete/Drain
+    event: timer.stuckPodGrace
+    outcome: ignore
+    note: "the fast escalator never arms for this row: ShouldCheckForStuckPods in escalation/escalation.go refuses Phase=Deleting outright and escalateFromEvidence in escalation.go skips every Delete-owned operation, so the grace elapsing produces neither a RetryBlock nor a Failed row"
+    invariants: [one.operation.per.instance]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-idle-stuck-grace]}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.forceDelete
+    windows: [before]
+    outcome: transition
+    to: Delete/Drain
+    guard: "a force-delete policy is configured and the clock that lands is the last of the two: the pod is past its deletion deadline plus the overdue slack, its node has been gone or unreachable for at least the threshold, and no finalizer of another controller holds the pod (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period)"
+    note: "without skipGracePeriodOnUnreachableNode one clock alone never acts: evidence.StuckTerminating requires the pod past its own deletion deadline plus the overdue slack and node-death evidence older than the threshold, and returns the exact boundary of whichever is outstanding so the pass schedules a wake there instead of inventing a cadence; when the last clock lands, force_delete.go deletes the pod with grace zero under its observed UID, records the action with an event, and leaves the row in Delete/Drain to complete through the ordinary removal on the resulting absence"
+    invariants: [delete.by.observed.uid]
+    placement: kind
+    coverage: {cluster: [], unit: [TestForceDeleteRequeueTracksExactPolicyBoundaries, TestForceDelete_Overdue_EvidenceYoungerThanThreshold_Untouched, TestForceDelete_Overdue_OldUnreachableTaint_DeletedWithOptions, TestForceDelete_Overdue_NodeGone_Deleted, TestUnreachableInsideGrace, TestForceDelete_InsideGrace_UnreachableNodeSkipsTheGracePeriod, TestForceDelete_InsideGrace_CacheScreensAndTheLiveNodeDecides], kind: [], replay: [delete-force-clock-gang-worker-while-the-leader-drains]}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.forceDelete
+    transition: T-delete-force-clock
+    outcome: ignore
+    note: "the force delete is the pass's answer to the clock in the row's own window, and the sweep writes nothing to the row: a clock re-evaluated while this arrow commits finds the pod already gone or its node unchanged, and the action recorded once per pod UID keeps a replay from recording twice"
+    invariants: [delete.by.observed.uid]
+    placement: kind
+    coverage: {cluster: [], unit: [TestForceDelete_ActionRecordsOnce_NoDoubleEntryOnReplay], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.forceDelete
+    transition: T-delete-force
+    outcome: ignore
+    note: "the clock boundary and the stuck-pod observation are one read: escalateStuckTerminatingWithDeadline in force_delete.go classifies each Terminating pod once per pass, so the two arrows cannot both fire an effect and the second event finds the object already gone"
+    invariants: [delete.by.observed.uid]
+    placement: kind
+    coverage: {cluster: [], unit: [TestForceDelete_ActionRecordsOnce_NoDoubleEntryOnReplay], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.forceDelete
+    windows: [boundary]
+    transition: T-delete-done
+    outcome: ignore
+    note: "the clock lands at the top of the pass, the Component-wide sweep ahead of the wave force-deletes the overdue pod, and the wave's own live read of the index then finds no pod and removes the row through this arrow in the same pass (a single-pod Instance; a gang whose other member is still held stays for the ordinary completion). The clock changes nothing about the removal, which is the wave's completion and not the owner's teardown release"
+    invariants: [delete.by.observed.uid]
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-force-clock]}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.forceDelete
+    windows: [after]
+    transition: T-delete-done
+    outcome: n/a
+    reason: "the removal transition fires only for an index whose pod set is empty, so no pod of the index can be overdue-Terminating after its boundary"
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.forceDelete
+    transition: T-delete-teardown-deadline
+    outcome: ignore
+    note: "the deadline branch in inferencereplica/teardown.go runs before the workload dispatch, so once it fires no force-delete evaluation happens at all: the finalizer lifts and the wedged pod is left to background GC with its owner reference"
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-stuck-pod-at-teardown-deadline]}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.teardownDeadline
+    windows: [before]
+    outcome: ignore
+    note: "the clock exists only for a Terminating owner that still holds the teardown finalizer; reconcileTeardown in inferencereplica/teardown.go returns immediately when the finalizer is absent, and with no owner deletionTimestamp no deadline is ever computed"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTeardown_NoFinalizer_LeavesPodsToGC], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.teardownDeadline
+    transition: T-delete-teardown-deadline
+    outcome: transition
+    to: Empty
+    note: "inferencereplica/teardown.go warns TeardownDeadlineExceeded, closes dangling ledger entries and releases the finalizer, so the owner and every InstanceStatus row it carried are purged in one delete and surviving pods fall to background GC through their owner references"
+    guard: "owner Terminating, the configured deadline elapsed since its deletionTimestamp, and the teardown finalizer still held"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-teardown-deadline-at-completion]}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.teardownDeadline
+    transition: T-delete-done
+    outcome: ignore
+    note: "the deadline is evaluated at the top of reconcileTeardown, ahead of the scale-down pass, so it cannot race the completion commit within a pass; by the next one the row is already removed and the release purges an owner that no longer carries it"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-teardown-deadline-at-completion, delete-completes-then-teardown-deadline]}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.teardownDeadline
+    transition: T-delete-force
+    outcome: ignore
+    note: "a force-delete is an in-pass effect and the deadline is re-read at the top of the next pass, so the ordering is fixed: the escalation that already fired stands, and the release then hands the remaining pods to background GC"
+    placement: kind
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Delete-Drain-timer.teardownDeadline@T-delete-force"], kind: [], replay: [delete-force-then-teardown-deadline]}
+    status: decided
+
+  - state: Delete/Drain
+    event: timer.teardownDeadline
+    transition: T-delete-force-clock
+    outcome: ignore
+    note: "same ordering as the evidence-driven force-delete: inferencereplica/teardown.go checks the deadline before dispatching the workload pass, so the clock-driven escalation and the finalizer release never contend inside one pass"
+    placement: kind
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Delete-Drain-timer.teardownDeadline@T-delete-force-clock"], kind: [], replay: [delete-force-clock-then-teardown-deadline]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.deleted
+    variants: [source]
+    transition: T-delete-force-clock
+    outcome: ignore
+    note: "a clock-driven force-delete disappearing is counted like any other member loss; the wave still completes through the removal transition, never through the force-delete self-loop"
+    placement: kind
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Delete-Drain-pod.deleted[source]@T-delete-force-clock"], kind: [], replay: [delete-force-clock-then-scale-up]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.deleted
+    variants: [source]
+    transition: T-delete-teardown-deadline
+    outcome: ignore
+    note: "at the deadline release the row is purged with the owner rather than removed by the completion batch, so a pod disappearing then advances nothing: inferencereplica/teardown.go has already stopped tracking this index"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-teardown-deadline-at-completion, teardown-deadline-observed-again-move-and-delete-shapes]}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.stuckTerminating
+    transition: T-delete-force-clock
+    outcome: ignore
+    note: "the stuck observation and the clock boundary are the same evidence read in force_delete.go, evaluated once per pod per pass, so the escalation fires once and the ledger row keyed by pod UID keeps a replay from recording twice"
+    invariants: [delete.by.observed.uid]
+    placement: kind
+    coverage: {cluster: [], unit: [TestForceDelete_ActionRecordsOnce_NoDoubleEntryOnReplay], kind: []}
+    status: decided
+
+  - state: Delete/Drain
+    event: pod.stuckTerminating
+    transition: T-delete-teardown-deadline
+    outcome: ignore
+    note: "the finalizer release gives up on the wedge: inferencereplica/teardown.go lifts the finalizer before the workload dispatch, so the designed unwedger stops running and the pod stays Terminating for background GC to collect whenever its node returns"
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-stuck-pod-at-teardown-deadline]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.replicasUp
+    transition: T-delete-force-clock
+    outcome: defer
+    note: "force-deleting a wedged pod on the clock neither admits nor blocks the scale-up; the index is recreated only once the row is removed"
+    invariants: [owned.wave.before.fresh]
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Delete-Drain-spec.replicasUp@T-delete-force-clock"], kind: [], replay: [delete-force-clock-then-scale-up]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.replicasUp
+    transition: T-delete-teardown-deadline
+    outcome: ignore
+    note: "the deadline release only happens for a Terminating owner, whose planned index set is empty by definition, so a replica increase written against it can never be acted on and dies with the object"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-teardown-deadline-at-completion]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.migrateRequest
+    transition: T-delete-force-clock
+    outcome: defer
+    note: "force-deleting a wedged pod on the clock does not change the record's fate; it stays deferred while the row exists"
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Delete-Drain-spec.migrateRequest@T-delete-force-clock"], kind: [], replay: [delete-force-clock-migrate-request]}
+    status: decided
+
+  - state: Delete/Drain
+    event: spec.migrateRequest
+    transition: T-delete-teardown-deadline
+    outcome: ignore
+    note: "the record dies with the owner: closeDanglingLedgerEntries in inferencereplica/teardown.go marks every in-flight ledger row owner-torn-down before the finalizer lifts, and an Accepted record carried in the owner status is purged with it rather than failing terminally"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-teardown-deadline-at-completion]}
+    status: decided
+
+  # --- kubelet admission and slow readiness ---------------------------------
+  - state: Delete/Drain
+    event: pod.admissionRejected
+    outcome: ignore
+    note: the terminal recycle that frees a refused pod's name belongs to the paths that place a replacement, and a teardown places none, so a refused pod is simply one more object that must be deleted and observed absent before the row can go; escalation skips every Delete-owned row either way (pkg/controller/v1beta1/workload/escalation/escalation.go)
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [delete-retired-pod-refused]}
+    status: decided
+  - state: Delete/Drain
+    event: pod.runningNotReady
+    variants: [source]
+    outcome: ignore
+    note: readiness is not an input to the drain; delete_batch.go gates on EndpointSlice convergence for the pod's per-revision Service, and a pod failing its probes only rotates out sooner
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Delete-Drain-pod.runningNotReady[source]"], kind: [], replay: [delete-idle-running-not-ready, delete-drain-retired-pod-observations-and-edits]}
+    status: decided
+
+  # --- a clock that belongs to another attempt, another record or no
+  # operation lands on these rows and moves nothing ---
+  - {state: Delete/Drain, event: timer.migrationDeadline, outcome: ignore, note: "no record links a Delete-owned index to a move it still drives, and under a teardown the record's deadline is never read, since the teardown branch runs the scale-down pipeline alone; the delete wave carries on and the row is left as it is", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-teardown-outruns-deadline]}, status: decided}
+
+  # --- clocks of another Instance landing on this row: a repair's retry that came due
+  # beside a roll, a repair or a retirement, and a move's deadline that came due beside
+  # a roll or a repair; the pass answers the clock on the row it belongs to ---
+  - {state: Delete/Drain, event: timer.repairRetry, outcome: ignore, note: "the retry that comes due is the clock of another Instance whose repair stopped; the pass that deletes this retiring row's pod does nothing else, so that repair starts again a pass later, and this row is left as it is", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [repair-retry-due-beside-a-retirement]}, status: decided}

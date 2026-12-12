@@ -1,0 +1,184 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I4/podcount-differs[Update/Drain]"
+    scenarios:
+      - three-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - three-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part
+      - three-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - three-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole
+      - three-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - three-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first
+      - three-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - three-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - three-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part
+      - three-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - three-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole
+      - three-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - three-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first
+      - three-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - three-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - three-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part-annotation-push
+      - three-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part
+      - three-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - three-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole
+      - three-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - three-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first
+      - three-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first-annotation-push
+      - three-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - three-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part-annotation-push
+      - three-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - three-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part-annotation-push
+      - three-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part
+      - three-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - three-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole
+      - three-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - three-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first
+      - three-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first-annotation-push
+      - three-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - three-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part-annotation-push
+      - two-gangs-of-eight-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-eight-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-eight-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-eight-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-eight-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-eight-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-eight-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-to-the-end-default-scheduler
+      - two-gangs-of-eight-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-to-the-end-gang-scheduler
+      - two-gangs-of-eight-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-eight-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-eight-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-eight-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-eight-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-eight-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-eight-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-eight-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-eight-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-eight-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-eight-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-eight-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-eight-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-eight-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-eight-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-eight-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-eight-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-eight-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-eight-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-eight-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-eight-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-eight-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-to-the-end-default-scheduler
+      - two-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-to-the-end-gang-scheduler
+      - two-gangs-of-four-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-four-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-four-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-four-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-four-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-four-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-four-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-four-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-four-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-four-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-four-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-four-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-four-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-four-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-four-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-four-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part-annotation-push
+      - two-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first-annotation-push
+      - two-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-two-in-place-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part-annotation-push
+      - two-gangs-of-two-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-two-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-two-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-two-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-two-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-two-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-two-in-place-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part-annotation-push
+      - two-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-then-worker-placed-first-annotation-push
+      - two-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-two-recreate-competitor-takes-the-first-freed-room-first-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part-annotation-push
+      - two-gangs-of-two-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-two-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part
+      - two-gangs-of-two-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-in-part-annotation-push
+      - two-gangs-of-two-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole
+      - two-gangs-of-two-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-placed-whole-annotation-push
+      - two-gangs-of-two-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-then-worker-placed-first
+      - two-gangs-of-two-recreate-competitor-takes-the-second-freed-room-second-rebuilt-gang-waits-worker-told-no-node-first-then-placed-in-part
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    scenarios:
+      - three-gangs-of-four-surge-competitor-holds-the-spare-room-first-new-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - three-gangs-of-four-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-placed-in-part
+      - three-gangs-of-four-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-placed-whole
+      - three-gangs-of-four-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-worker-placed-first
+      - three-gangs-of-four-surge-competitor-takes-the-spare-room-as-the-push-lands-first-new-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - three-gangs-of-two-surge-competitor-holds-the-spare-room-first-new-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - three-gangs-of-two-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-placed-in-part
+      - three-gangs-of-two-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-placed-whole
+      - three-gangs-of-two-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-worker-placed-first
+      - three-gangs-of-two-surge-competitor-takes-the-spare-room-as-the-push-lands-first-new-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-eight-surge-competitor-holds-the-spare-room-first-new-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-eight-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-placed-in-part
+      - two-gangs-of-eight-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-placed-whole
+      - two-gangs-of-eight-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-worker-placed-first
+      - two-gangs-of-eight-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-eight-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-then-placed-in-part
+      - two-gangs-of-eight-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-then-placed-whole
+      - two-gangs-of-eight-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-then-worker-placed-first
+      - two-gangs-of-eight-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-eight-surge-competitor-takes-the-spare-room-as-the-push-lands-first-new-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-four-surge-competitor-holds-the-spare-room-first-new-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-four-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-placed-in-part
+      - two-gangs-of-four-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-placed-whole
+      - two-gangs-of-four-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-worker-placed-first
+      - two-gangs-of-four-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-four-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-then-placed-in-part
+      - two-gangs-of-four-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-then-placed-whole
+      - two-gangs-of-four-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-then-worker-placed-first
+      - two-gangs-of-four-surge-competitor-takes-the-first-freed-room-second-new-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-four-surge-competitor-takes-the-spare-room-as-the-push-lands-first-new-gang-waits-worker-told-no-node-first-then-placed-in-part
+      - two-gangs-of-two-surge-competitor-holds-the-spare-room-first-new-gang-waits-old-gang-ends-pod-by-pod-then-placed-in-part
+      - two-gangs-of-two-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-placed-in-part
+      - two-gangs-of-two-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-placed-whole
+      - two-gangs-of-two-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-worker-placed-first
+      - two-gangs-of-two-surge-competitor-takes-the-spare-room-as-the-push-lands-first-new-gang-waits-worker-told-no-node-first-then-placed-in-part

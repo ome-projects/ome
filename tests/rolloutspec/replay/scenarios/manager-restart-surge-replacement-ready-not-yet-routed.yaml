@@ -1,0 +1,66 @@
+# Three Instances serve version 1 under SurgeThenDrain with a surge budget
+# of one; version 2 is pushed. The first Instance's replacement becomes
+# Ready, which takes the source out of the serving gate, but the
+# replacement's endpoint has not yet entered the routed Service when the
+# manager restarts and waits 60s for the leader Lease. The new manager's
+# first pass reads the surge back from the row and the two pods: it
+# creates no second replacement and writes no gate again; the roll then
+# goes on as it would have.
+scenario: manager-restart-surge-replacement-ready-not-yet-routed
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Update/SurgeDrain/ctrl.crash/before
+intentional: >-
+  the source leaves the serving gate on the pass that reads the replacement
+  Ready, before the replacement's endpoint is routed; the drain step then
+  waits for the endpoints, and the restart inside that wait changes neither
+  gate and issues no write
+initial:
+  spec:
+    replicas: 3
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "version 2 is pushed; Instance 0 surges a replacement and Instances 1 and 2 wait on the surge budget of one"
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 2
+    note: "the replacement of Instance 0 becomes Ready, so the source leaves the serving gate; the replacement's endpoint is not yet in the routed Service"
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 3
+    note: "the manager restarts and waits 60s for the leader Lease; the new manager's first pass reads the surge back at its drain step, creates no second replacement and writes no gate again"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 4
+    note: "the replacement enters rotation; the drain still waits for the source to leave it"
+    events:
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: "the source leaves rotation, so it is deleted"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 6
+    note: "the source is gone, so Instance 0 promotes onto version 2 and the surge budget frees for Instance 1"
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 7
+    note: "a later pass carries the roll on"

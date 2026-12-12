@@ -1,0 +1,87 @@
+scenario: sequential-wait-measured-after-a-staged-engine
+cells:
+  - coordination/Surging/member.staged/before
+  - coordination/SeqAwaiting/ctrl.resync/before
+  - coordination/SeqAwaiting/timer.soak/boundary@T-await-soak
+intentional: >-
+  a Sequential chain whose first member rests at its staged shape: 12
+  engines of which the partition keeps 2 on version 1, then 8 decoders,
+  with a ten-minute wait after the engine. The ten movable engines serve
+  version 2 and the engine rests Ready with its current revision still
+  version 1, which is the staged shape by design. The group reads the
+  wait from the end of the engine's turn the same as after a converged
+  member, and the replica-side gate measures the ten minutes from the engine's
+  Ready transition: the decoder's first start is held until they pass,
+  with or without the partition
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1, partition: 2}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        soak: 10m
+      - components: [decoder]
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service of 12 engines, 2 of them kept on the old version by a partition, and 8 decoders; the two single-Component groups collapse into one Sequential group with a ten-minute wait after the engine
+  - tick: 2
+    note: both templates are edited at once
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens; the engine rolls first and the decoder's edit is deferred
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the ten movable engines start, Instances 2 to 11; Instances 0 and 1 are the two the partition holds on version 1
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.surgePodCreated: {component: engine, index: 8}
+      - member.surgePodCreated: {component: engine, index: 9}
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 5
+    note: the ten new engine pods are Ready and their old pods are gone; the engine rests at its staged shape with its current revision still version 1, and the decoder's turn waits out the ten minutes after the engine turned Ready
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 6
+    note: a minute into the wait a resync changes nothing; the group stays Awaiting and the gate still holds the decoder
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the ten minutes after the engine's readiness pass; the decoder is released on both sides
+    events:
+      - timer.soak: {slack: 1s}
+  - tick: 8
+    note: the decoders start
+    events:
+      - member.surgePodCreated: {component: decoder}
+  - tick: 9
+    note: the decoders are Ready on version 2, their old pods are gone and the decoder promotes; the chain is complete with 2 engines on version 1
+    events:
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.converged: {component: decoder}
+  - tick: 10
+    note: a resync finds the chain complete and the run closes
+    events:
+      - ctrl.resync

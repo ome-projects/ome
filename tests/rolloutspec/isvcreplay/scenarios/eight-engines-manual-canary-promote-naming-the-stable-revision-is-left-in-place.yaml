@@ -1,0 +1,85 @@
+scenario: eight-engines-manual-canary-promote-naming-the-stable-revision-is-left-in-place
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[stale]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/canary.completed/before
+  - canary/Serving/Manual/verb.promote[match]/before
+intentional: >-
+  eight engines under a two-step manual canary: the operator promotes with
+  version 1's hash while version 2 serves its first split; only the canary
+  revision's hash is a promote of this unit, so the value opens nothing and
+  is left in place and the step holds; a promote with version 2's hash then
+  advances it and the canary completes
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds four engine Instances on the stable revision and stages four
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready; the split serves at 50 percent under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes with version 1's hash; the value names no canary of this unit, so it opens nothing and is left in place
+    events:
+      - clock.advance: 1m
+      - verb.promote[stale]: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 6
+    note: a minute later the step still holds under its manual pause
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator promotes; the record advances to the final step, which keeps one Instance of each member on the stable revision
+    events:
+      - verb.promote: {component: engine}
+  - tick: 8
+    note: "the next pass projects the step's partition: one engine Instance on the stable revision and stages seven"
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the final step's capacity stands on every member; 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 10
+    note: the done mark is set; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 12
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 14
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

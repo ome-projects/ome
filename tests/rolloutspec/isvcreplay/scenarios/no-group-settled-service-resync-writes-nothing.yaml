@@ -1,0 +1,33 @@
+scenario: no-group-settled-service-resync-writes-nothing
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  four engines, four decoders and two routers with no rollout group,
+  settled. Passes provoked by nothing of the engine's, as a metadata change
+  on the service provokes them, find the status as it stands and write
+  nothing, so a competing writer that only changes the service's metadata
+  meets no status write of this controller on a settled service
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/runtime:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service with no rollout group records no run; the first pass writes the per-revision Services and the status once
+  - tick: 2
+    note: a pass with nothing new writes nothing
+    events:
+      - ctrl.resync
+  - tick: 3
+    note: a minute later another such pass writes nothing again
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 4
+    note: a third pass, ten seconds on, is the same
+    events:
+      - clock.advance: 10s
+      - ctrl.resync

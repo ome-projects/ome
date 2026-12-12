@@ -20,8 +20,10 @@
 package fakeclient
 
 import (
+	"slices"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -69,6 +71,9 @@ func New(t testing.TB, opts ...Option) client.WithWatch {
 	}
 	addTypes(t, s, cfg.types...)
 	b := fake.NewClientBuilder().WithScheme(s).WithObjects(cfg.objects...)
+	if cfg.reads != nil && !slices.ContainsFunc(cfg.objects, seedMayContainUnstructured) {
+		b.WithObjectTracker(NewManagedFieldsTracker(s))
+	}
 	if len(cfg.status) > 0 {
 		b = b.WithStatusSubresource(cfg.status...)
 	}
@@ -80,6 +85,13 @@ func New(t testing.TB, opts ...Option) client.WithWatch {
 		store = cfg.reads.privateClient(store)
 	}
 	return cfg.layer(store)
+}
+
+// The builder validates field owners on the original unstructured object before conversion.
+// A list can contain unstructured items.
+func seedMayContainUnstructured(obj client.Object) bool {
+	_, unstructured := obj.(runtime.Unstructured)
+	return unstructured || meta.IsListType(obj)
 }
 
 // Wrap layers behaviours and raw hooks over a client that exists already,

@@ -1,0 +1,83 @@
+tick=1 note cold start opens the attempt on the Component's current revision
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the source becomes Ready and enters rotation
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=2 pass result=none
+tick=3 note version 2 is pushed, so the rollout surges a replacement beside the source
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=3 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=3 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the replacement is still booting two minutes on, which is longer than the grace but proves nothing on its own
+tick=4 apply clock.advance by=2m0s now=t+2m0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the pull fails on a replacement already older than the grace, so the surge ends on the pass that reads the reason and version 2 is held after its one allowed attempt
+tick=5 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-default-1 reason=ImagePullBackOff now=t+2m0s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 retryblock target=svc-a-engine-6f8b1e6c persist nil→{state=Held attempts=1 reason=ImagePullBackOff}
+tick=5 warn retryHeld target=svc-a-engine-6f8b1e6c attempts=1 reason=ImagePullBackOff
+tick=5 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=5 warn instanceFailed index=0 pod=svc-a-engine-0-default-1 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-6f8b1e6c held for retry — fix the image/config and publish a corrected revision
+tick=5 pass result=after:5s
+tick=6 note the manager restarts on the hold and waits 60s for the leader Lease; the new manager's first pass reads the hold back, starts no new attempt and leaves the serving source alone
+tick=6 apply ctrl.crash expectations=dropped leaseWait=1m0s now=t+3m0s
+tick=6 hold gate=Held target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c held after 1 failed attempt(s): ImagePullBackOff
+tick=6 pass result=after:5s
+tick=7 note ten minutes later nothing has moved: the hold still waits for the operator
+tick=7 apply clock.advance by=10m0s now=t+13m0s
+tick=7 hold gate=Held target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c held after 1 failed attempt(s): ImagePullBackOff
+tick=7 pass result=after:5s
+tick=8 note the operator corrects the image to version 3; the held Instance starts again toward the corrected revision and the replacement that could not pull is deleted
+tick=8 apply spec.revision image=registry.example.com/runtime:v3 generation=2 now=t+13m0s
+tick=8 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=8 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-2dd013c9 readySince=t+0s op=op#3{type=Update step=Surge target=svc-a-engine-2dd013c9 strategy=SurgeThenDrain started=t+13m0s lastProgressAt=t+13m0s deadline=t+43m0s} lastFailure={pod=svc-a-engine-0-default-1 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=8 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-2dd013c9 (newOrdinal=1)
+tick=8 pod delete name=svc-a-engine-0-default-1 grace=default
+tick=8 hold cleared
+tick=8 retryblock target=svc-a-engine-6f8b1e6c remove {state=Held attempts=1 reason=ImagePullBackOff}→nil
+tick=8 pass result=after:5s
+tick=9 note the old replacement is gone, so the surge creates the replacement of version 3
+tick=9 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+13m0s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 pod create name=svc-a-engine-0-default-1 revision=2dd013c9 incarnation=1 ordinal=1
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note the replacement becomes Ready and enters rotation, so the source leaves the serving gate
+tick=10 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+13m0s
+tick=10 apply endpoint.rotationIn[target] pod=svc-a-engine-0-default-1 now=t+13m0s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 pod status-patch name=svc-a-engine-0-default-1 serving=absent→True
+tick=10 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-2dd013c9 readySince=t+0s op=op#3{type=Update step=SurgeDrain target=svc-a-engine-2dd013c9 strategy=SurgeThenDrain started=t+13m0s lastProgressAt=t+13m0s deadline=t+43m0s} lastFailure={pod=svc-a-engine-0-default-1 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=10 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note the source leaves rotation, so it is deleted
+tick=11 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+13m0s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 row=0 write no-op precondition=no-change
+tick=11 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note the source is gone, so the Instance promotes onto version 3
+tick=12 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+13m0s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-2dd013c9 activeOrdinal=1 readySince=t+13m0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=12 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 surge to revision svc-a-engine-2dd013c9 complete (activeOrdinal=1)
+tick=12 hold cleared
+tick=12 pass result=requeue

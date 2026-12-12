@@ -1,0 +1,80 @@
+# A gang Instance under RecreateInstanceOnPodRestart that loses its worker
+# after it served. While the repair rebuilds the gang, the requeue cadences
+# are re-tuned, the PodGroup is deleted behind a finalizer, gone, and written
+# Failed by the scheduler, and the rebuilt leader reports a run that exceeded
+# its deadline; the repair waits through each and ends only when the
+# PodGroup's controller reference is rewritten to another owner.
+scenario: restart-gang-rebuild-podgroup-signals-and-waits
+arrows:
+  - T-ready-restart
+cells:
+  - instance/Restart/Drain/config.changed[requeue]/before
+  - instance/Restart/Drain/gang.podGroup[Terminating]/before
+  - instance/Restart/Drain/gang.podGroup[PhaseFailed]/before
+  - instance/Restart/Drain/pod.waiting[DeadlineExceeded]/before
+  - instance/Restart/Drain/gang.podGroup[OwnershipConflict]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    restartPolicy: RecreateInstanceOnPodRestart
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is written before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the worker is lost while the gang runs the target, so the repair opens a Restart and takes the surviving leader out of service
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 4
+    note: the requeue cadences are re-tuned; the next pass is asked for on the new cadence and nothing is written
+    events:
+      - config.changed[requeue]: {config: {requeueOperation: 7s, requeueGate: 4s}}
+  - tick: 5
+    note: the leader's endpoint goes not-ready, which is the guard the drain waits on, so the leader is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: the old gang is gone, so the repair rebuilds both members at a new incarnation
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 7
+    note: the gang's PodGroup is deleted outright; the PodGroup pass writes it again for the planned gang and the repair goes on
+    events:
+      - gang.podGroup[Deleted]: {instance: 0}
+  - tick: 8
+    note: the scheduler writes the PodGroup Failed; the PodGroup pass deletes it so the gang can be admitted again and says so once, and the repair is not ended for it
+    events:
+      - gang.podGroup[PhaseFailed]: {instance: 0}
+  - tick: 9
+    note: the next pass writes the group again
+  - tick: 10
+    note: the rebuilt leader reports a run that exceeded its own deadline, which is not a kubelet waiting reason the escalation acts on, so the repair waits on
+    events:
+      - pod.waiting[DeadlineExceeded]: {pod: {index: 0, runner: leader}, message: "Pod was active on the node longer than the specified deadline"}
+  - tick: 11
+    note: the gang's PodGroup is deleted behind a finalizer, so the repair waits for the name to be released with its deadline held
+    events:
+      - gang.podGroup[Terminating]: {instance: 0}
+  - tick: 12
+    note: the PodGroup's controller reference is rewritten to another owner; the gang ownership check ends the repair at once with its operation kept
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 13
+    note: the pass after the write reads the ended repair

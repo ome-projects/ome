@@ -1,0 +1,152 @@
+# Three of four Instances serve version 2. Instance 1 spends both attempts pulling its image.
+# Scaling down retires Instance 1 and clears the held record after the readiness window.
+# Scaling back to four Instances builds the new pod on version 2.
+scenario: four-instances-push-one-held-then-retired-the-record-is-removed
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+  - T-drain-stuckgrace
+  - T-failedparked-retry
+  - T-failedparked-scaledown
+  - T-delete-done
+  - T-empty-create
+cells:
+  - instance/Failed/Parked/pod.deleted[source]/after@T-failedparked-retry
+  - instance/Failed/Parked/spec.replicasDown/before
+  - instance/Ready/spec.replicasUp/before
+  - instance/Empty/spec.replicasUp/boundary@T-empty-create
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "2"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    scaleDownRequeueInterval: 30s
+    updateRetry: {maxAttempts: 2, initialDelay: 1m, maxDelay: 10m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all four Instances serve version 1. Nothing rolls
+  - tick: 2
+    note: version 2 is pushed. The budget of 2 unavailable takes Instances 0 and 1 out of the serving gate and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the old pods of Instances 0 and 1 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 4
+    note: the old pods of Instances 0 and 1 are gone and the replacements are created on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 5
+    note: Instance 0's replacement serves and promotes. Instance 1's node cannot pull the image, so its replacement waits
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 1}, message: "Back-off pulling image on node-b"}
+  - tick: 6
+    note: one slot of the budget is free again, so Instance 2 leaves the serving gate, and its old pod, already out of the routed Service, is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 7
+    note: Instance 2's old pod is gone and its replacement is created on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 8
+    note: Instance 2 serves and promotes
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 9
+    note: Instance 3 leaves the serving gate and its old pod, already out of the routed Service, is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 10
+    note: Instance 3's old pod is gone and its replacement is created on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 11
+    note: Instance 3 serves and promotes. Three Instances run version 2 and Instance 1's replacement is still pulling
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 12
+    note: the grace for a pod that never starts runs out on Instance 1's replacement. The attempt ends, version 2's record counts one failed attempt and waits a minute, and the row stays Failed with its waiting pod
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 13
+    note: the record comes due. The roll opens Instance 1's second attempt as a recreate and deletes the waiting pod
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 14
+    note: the waiting pod is gone and the second attempt's pod is created on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 15
+    note: the second attempt's pod waits on the same node for the same reason
+    events:
+      - clock.advance: 5s
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 1}, message: "Back-off pulling image on node-b"}
+  - tick: 16
+    note: the grace runs out again. The second attempt ends, both attempts are spent and version 2's record reads Held. Instance 1 stays Failed with its set kept and the hold names the record
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 17
+    note: the autoscaler lowers the count to 3. The scale-down retires Instance 1, the row on the failing revision, ahead of the three serving ones, and deletes its waiting pod
+    events:
+      - clock.advance: 5s
+      - spec.replicasDown: {to: 3}
+  - tick: 18
+    note: the retired pod is gone and Instance 1's row is removed. Instances 0, 2 and 3 have stood Ready on version 2 past the window, and nothing is left to retry version 2 on
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 19
+    note: the pass reports Held, then removes the retry record because all remaining Instances serve version 2
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: a quiet pass a minute later finds three Instances serving version 2 with no record and no hold
+    events:
+      - clock.advance: 1m
+  - tick: 21
+    note: the autoscaler raises the count back to 4. With no record standing against version 2 the new Instance is created on it at once
+    events:
+      - clock.advance: 5s
+      - spec.replicasUp: {to: 4}
+  - tick: 22
+    note: the new Instance's pod serves and promotes. All four Instances run version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}

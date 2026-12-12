@@ -1,0 +1,127 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I2/traffic-to-dark-revision[latest,no-pods]"
+    scenarios:
+      - prefill-decode-canary-decoder-replica-projected-again-in-the-drain-window
+      - prefill-decode-canary-decoder-replica-projected-again-under-the-first-step
+      - prefill-decode-canary-decoder-replica-projected-again-while-the-final-step-stages
+      - prefill-decode-two-two-two-routers-no-group-scale-down-pod-evicted-twice
+      - prefill-decode-two-two-two-routers-no-group-scale-down-pod-preempted-reopen
+  - class: "I2/traffic-to-dark-revision[latest,pods-not-serving]"
+    scenarios:
+      - prefill-decode-two-two-two-routers-no-group-scale-down-pod-evicted-twice
+      - prefill-decode-two-two-two-routers-no-group-scale-down-pod-preempted-reopen
+  - class: "I2/traffic-to-dark-revision[previous,no-pods]"
+    scenarios:
+      - prefill-decode-canary-decoder-replica-projected-again-under-the-first-step
+      - prefill-decode-canary-decoder-replica-projected-again-while-the-final-step-stages
+      - prefill-decode-one-one-no-group-engine-pushed-by-in-place-beside-one-router
+      - prefill-decode-one-one-no-group-engine-pushed-by-recreate-beside-one-router
+      - prefill-decode-two-two-staged-loss-rebuild-never-comes
+      - prefill-decode-two-two-staged-loss-roll-breaks-ratio-past-the-loss
+  - class: "N/lead-past-tolerance[decoder,started]"
+    scenarios:
+      - prefill-decode-two-two-staged-loss-roll-breaks-ratio-past-the-loss
+  - class: "N/lead-past-tolerance[engine,finished]"
+    scenarios:
+      - prefill-decode-recreate-group-budget-lowered-mid-roll
+      - prefill-decode-surge-fifteen-fifteen-resized-to-thirty-ten-while-rotating
+  - class: "N/lead-past-tolerance[engine,started]"
+    scenarios:
+      - prefill-decode-surge-fifteen-fifteen-resized-to-thirty-ten-while-rotating
+  - class: "P/version-off-the-line[new,decoder]"
+    scenarios:
+      - prefill-decode-bluegreen-decode-surges-four-while-prefill-surges-one
+      - prefill-decode-bluegreen-decode-surges-two-while-prefill-surges-one
+      - prefill-decode-bluegreen-eight-four-surge-one-at-a-time
+      - prefill-decode-bluegreen-eight-two-surge-one-at-a-time
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-one-to-twenty-five-percent-at-the-first-new-pod
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-one-to-twenty-five-percent-at-the-last-batch
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-two-to-one-as-the-push-lands
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-two-to-one-at-the-first-new-pod
+      - prefill-decode-in-place-twelve-four-ten-percent-tolerance-twenty-slow-decode-push
+      - prefill-decode-recreate-ratio-scaled-to-seven-three-at-the-first-new-pod
+      - prefill-decode-recreate-twelve-eight-resized-both-sides-to-eighteen-twelve-at-idle
+      - prefill-decode-recreate-twelve-eight-resized-both-sides-to-eighteen-twelve-at-rotating
+      - prefill-decode-recreate-twelve-eight-rolling-group-max-unavailable-twenty-five-percent-to-one-at-the-first-drain
+      - prefill-decode-recreate-twelve-eight-ten-percent-tolerance-ten-slow-decode-group-max-unavailable-to-five-percent-at-the-last-batch
+      - prefill-decode-recreate-twelve-eight-ten-percent-tolerance-ten-slow-decode-group-max-unavailable-to-one-at-the-first-new-pod
+      - prefill-decode-recreate-twelve-four-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-twenty-five-percent-as-the-push-lands
+      - prefill-decode-recreate-twelve-four-ten-percent-tolerance-twenty-slow-decode-push
+      - prefill-decode-recreate-twenty-ten-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-one-as-the-push-lands
+      - prefill-decode-rolling-decoder-changed-while-the-engine-rolls
+      - prefill-decode-surge-thirty-ten-ten-percent-tolerance-twenty-slow-decode-group-max-surge-to-one-at-the-first-new-pod
+      - prefill-decode-surge-twelve-eight-rolling-group-max-surge-two-to-one-at-the-last-batch
+      - prefill-decode-surge-twelve-four-ten-percent-tolerance-twenty
+      - prefill-decode-surge-twelve-four-ten-percent-tolerance-twenty-slow-decode-push
+      - prefill-decode-two-two-staged-loss-roll-breaks-ratio-past-the-loss
+  - class: "P/version-off-the-line[new,engine]"
+    scenarios:
+      - prefill-decode-eight-eight-rolling-group-beside-two-routers-both-sides-pushed-drain-first-two-at-a-time-the-highest-prefill-instance-crashing-as-the-push-lands
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-ten-percent-to-thirty-four-percent-at-the-last-batch
+      - prefill-decode-recreate-ratio-group-removed-mid-roll
+      - prefill-decode-recreate-twelve-eight-keep-ratio-prefill-scaled-to-eight
+      - prefill-decode-rolling-prefill-surges-half-while-decode-surges-one
+      - prefill-decode-surge-fifteen-fifteen-resized-to-thirty-ten-while-rotating
+  - class: "P/version-off-the-line[old,decoder]"
+    scenarios:
+      - prefill-decode-eight-eight-rolling-group-beside-two-routers-both-sides-pushed-drain-first-two-at-a-time-the-highest-prefill-instance-crashing-as-the-push-lands
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-ten-percent-to-thirty-four-percent-at-the-last-batch
+      - prefill-decode-in-place-twelve-eight-ten-percent-tolerance-ten-slow-decode-push
+      - prefill-decode-recreate-ratio-group-removed-mid-roll
+      - prefill-decode-recreate-twelve-eight-ten-percent-tolerance-ten-group-max-unavailable-to-three-as-the-push-lands
+      - prefill-decode-recreate-twelve-eight-ten-percent-tolerance-ten-push
+      - prefill-decode-recreate-twelve-eight-ten-percent-tolerance-ten-slow-decode-group-max-unavailable-to-five-percent-at-the-last-batch
+      - prefill-decode-recreate-twelve-eight-ten-percent-tolerance-ten-slow-decode-push
+      - prefill-decode-rolling-prefill-surges-half-while-decode-surges-one
+      - prefill-decode-surge-fifteen-fifteen-resized-to-thirty-ten-while-rotating
+  - class: "P/version-off-the-line[old,engine]"
+    scenarios:
+      - prefill-decode-bluegreen-decode-surges-four-while-prefill-surges-one
+      - prefill-decode-bluegreen-decode-surges-two-while-prefill-surges-one
+      - prefill-decode-bluegreen-eight-four-surge-one-at-a-time
+      - prefill-decode-bluegreen-eight-two-surge-one-at-a-time
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-one-to-twenty-five-percent-as-the-push-lands
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-one-to-twenty-five-percent-at-the-first-new-pod
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-one-to-twenty-five-percent-at-the-last-batch
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-ten-percent-to-thirty-four-percent-at-the-last-batch
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-two-to-one-as-the-push-lands
+      - prefill-decode-in-place-twelve-eight-rolling-group-max-unavailable-two-to-one-at-the-first-new-pod
+      - prefill-decode-in-place-twelve-eight-ten-percent-tolerance-five-push
+      - prefill-decode-in-place-twelve-eight-ten-percent-tolerance-five-slow-decode-push
+      - prefill-decode-in-place-twelve-four-ten-percent-tolerance-twenty-slow-decode-push
+      - prefill-decode-recreate-twelve-eight-resized-both-sides-to-eighteen-twelve-at-idle
+      - prefill-decode-recreate-twelve-eight-rolling-group-max-unavailable-twenty-five-percent-to-one-at-the-first-drain
+      - prefill-decode-recreate-twelve-eight-rolling-group-max-unavailable-twenty-five-percent-to-one-at-the-last-batch
+      - prefill-decode-recreate-twelve-eight-ten-percent-tolerance-five-group-max-unavailable-to-twenty-five-percent-at-the-last-batch
+      - prefill-decode-recreate-twelve-eight-ten-percent-tolerance-five-push
+      - prefill-decode-recreate-twelve-eight-ten-percent-tolerance-five-slow-decode-push
+      - prefill-decode-recreate-twelve-four-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-twenty-five-percent-as-the-push-lands
+      - prefill-decode-recreate-twelve-four-ten-percent-tolerance-twenty-slow-decode-push
+      - prefill-decode-recreate-twenty-four-eight-resized-both-sides-to-eighteen-six-at-idle
+      - prefill-decode-recreate-twenty-four-eight-resized-both-sides-to-eighteen-six-at-rotating
+      - prefill-decode-recreate-twenty-ten-ten-percent-tolerance-twenty-slow-decode-group-max-unavailable-to-one-as-the-push-lands
+      - prefill-decode-rolling-decoder-changed-while-the-engine-rolls
+      - prefill-decode-surge-six-two-no-tolerance-old-prefill-roll-at-their-budget
+      - prefill-decode-surge-twelve-eight-rolling-group-max-surge-one-to-twenty-five-percent-at-the-first-drain
+      - prefill-decode-surge-twelve-eight-rolling-group-max-surge-ten-percent-to-thirty-four-percent-at-the-first-drain
+      - prefill-decode-surge-twelve-eight-rolling-group-max-surge-two-to-one-at-the-last-batch
+      - prefill-decode-twelve-eight-rolling-group-push

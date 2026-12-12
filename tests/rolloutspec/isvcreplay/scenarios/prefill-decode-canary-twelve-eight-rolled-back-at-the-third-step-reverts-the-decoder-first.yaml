@@ -1,0 +1,145 @@
+scenario: prefill-decode-canary-twelve-eight-rolled-back-at-the-third-step-reverts-the-decoder-first
+cells:
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Serving/Timed/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+intentional: >-
+  the reference shape of 12 prefill beside 8 decode, both sides RecreatePod at
+  maxUnavailable 10 percent, in one canary group of six timed steps (5, 10, 25,
+  50, 75 and 100 percent, 20 seconds each), with the ratio rule on and the
+  decoder named as the side that moves first. Each step's Instances come up in
+  the batch step's turns, the decoder's first: the 5 percent step stages decode
+  Instance 7, then prefill Instance 11; the 10 percent step adds prefill
+  Instance 10 alone, the decoder having nothing more to stage; the 25 percent
+  step stages decode Instance 6, then prefill Instance 9. The operator rolls
+  back as the 25 percent step starts its 20 second pause, with 3 prefill and 2
+  decode on version 2. The gate record beside this trace shows the revert paced
+  the same way as a step, the decoder's first revert admitted and the engines'
+  held until it is back, so on a cluster version 2 stands at 3 prefill beside 1
+  decode for one decode start, 1.5 prefill past the fleet's 3:2 line. The
+  stand-in has no event that brings one rejected Instance back at a time, so the
+  trace stages the whole revert at once and that picture lives in the gate
+  record alone
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "5%", traffic: 5, pause: {duration: 20s}}
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "25%", traffic: 25, pause: {duration: 20s}}
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "75%", traffic: 75, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; twelve prefill pods and eight decode pods serve version 1 and the unit reads Stable with no run
+  - tick: 2
+    note: version 2 is pushed on both templates
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the unit's record starts at the 5 percent step and its partitions, 11 engines and 7 decoders held, are projected; the gate admits the decoder's start and holds the engine's until the decoder's new Instance serves
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "the decoder's turn: old decode pod 7 stops serving and its replacement is created; the engine still waits"
+    events:
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 5
+    note: new decode pod 7 is Ready and the old one gone; decode Instance 7 serves version 2 and the gate admits the engine's start
+    events:
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 6
+    note: "the engine's turn: old prefill pod 11 stops serving and its replacement is created"
+    events:
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 7
+    note: new prefill pod 11 is Ready and the old one gone; the 5 percent step's capacity stands at 1 engine beside 1 decoder, the split serves and the step's 20 second pause starts
+    events:
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 8
+    note: the pause elapsed; the record advances to the 10 percent step, which stages 2 engines and 1 decoder
+    events:
+      - clock.advance: 25s
+      - ctrl.resync
+  - tick: 9
+    note: the pass projects the step's partition, 10 engines held; the decoder has nothing more to stage at this step, so the gate admits the engine's one start on its own
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: old prefill pod 10 stops serving and its replacement is created
+    events:
+      - member.surgePodCreated: {component: engine, index: 10}
+  - tick: 11
+    note: new prefill pod 10 is Ready and the old one gone; the 10 percent step's capacity stands at 2 engines beside 1 decoder, the split serves and the pause starts
+    events:
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+  - tick: 12
+    note: the pause elapsed; the record advances to the 25 percent step, which stages 3 engines and 2 decoders
+    events:
+      - clock.advance: 25s
+      - ctrl.resync
+  - tick: 13
+    note: the pass projects the step's partitions, 9 engines and 6 decoders held; the gate admits the decoder's start and holds the engine's until the second decoder serves
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: both statuses record the step's partitions; the reading stands, the decoder's start admitted and the engine's held
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: "the decoder's turn: old decode pod 6 stops serving and its replacement is created; the engine still waits"
+    events:
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 16
+    note: new decode pod 6 is Ready and the old one gone; decode Instance 6 serves version 2 and the gate admits the engine's start
+    events:
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 17
+    note: "the engine's turn: old prefill pod 9 stops serving and its replacement is created"
+    events:
+      - member.surgePodCreated: {component: engine, index: 9}
+  - tick: 18
+    note: new prefill pod 9 is Ready and the old one gone; the 25 percent step's capacity stands at 3 engines beside 2 decoders, the split serves at 25 percent and the pause starts
+    events:
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 9}
+  - tick: 19
+    note: the operator rolls back as the pause starts; the rollback is recorded and both replicas are pointed at their version 1 revision, the step's partition still on them for this pass
+    events:
+      - verb.rollback[stableServes]
+  - tick: 20
+    note: the pass projects partition 0 onto both replicas; with every Instance movable the gate paces the revert the way it paces a step, the decoder's first revert admitted and the engines' two held until that decoder is back on version 1; this is the pass on which a cluster shows version 2 at 3 prefill beside 1 decode
+    events:
+      - ctrl.resync
+  - tick: 21
+    note: both statuses record the revert's partition; the reading stands, the decoder's revert first and the engines' held
+    events:
+      - ctrl.resync
+  - tick: 22
+    note: the version 2 pods of both members are gone and every Instance is back on version 1
+    events:
+      - pod.rejectedGone: {component: engine}
+      - pod.rejectedGone: {component: decoder}
+  - tick: 23
+    note: both replicas' status is fresh again; the revert is recorded complete and the unit reads RolledBack
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 24
+    note: the run layer reads the settled revert and closes the run RolledBack
+    events:
+      - ctrl.resync

@@ -1,0 +1,53 @@
+tick=1 note four Instances have served version 1 for two minutes; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator asks Instance 0 off node-0; the migrate pass records the request, claims index 4 for the replacement and creates it beside the serving pod
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.migrateRequest uuid=uid#5 instance=0 fromNode=node-0 now=t+2m5s
+tick=2 condition type=MigrationPolicyUnconfigured status=False reason=MigrationCapacityConfigured message=Migration capacity policy is configured
+tick=2 migration uuid=uid#5 write phase=Accepted→SurgePending surge=nil→4 message=nil→surge allocated; waiting for surge pods allocatedAt=nil→t+2m5s
+tick=2 row=0 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Migrate step=CreateSurge surgeIndex=4 started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Migrate step=CreateSurge surgeIndex=0 started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal MigrationRequestAccepted OMENative component=engine instance=0 migration accepted (uuid=uid#5, source-node=node-0, surge-index=4)
+tick=2 pod create name=svc-a-engine-4-default-0 revision=8aa14b8b incarnation=1 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note the replacement binds off node-0, on node-4; nothing reports Ready yet
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.scheduled[target] pod=svc-a-engine-4-default-0 node=node-4 now=t+2m10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=4 write no-op precondition=no-change
+tick=3 migration uuid=uid#5 write message=surge allocated; waiting for surge pods→0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready
+tick=3 pass result=after:5s
+tick=4 note the replacement pod of Instance 4 runs with its readiness switch set as it appears: the pod never passes readiness and the grace a pod gets to come up elapses on it
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.runningNotReady[target] pod=svc-a-engine-4-default-0 unreadySince=t+2m5s to=t+3m6s now=t+3m6s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note a minute on, the replacement still runs without readiness; the source keeps serving and the record waits
+tick=5 apply clock.advance by=1m0s now=t+4m6s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=4 write no-op precondition=no-change
+tick=5 pass result=after:5s
+tick=6 note the record's deadline comes due on a replacement that never served: the record ends Failed, the source row returns to Ready and the replacement's index is released
+tick=6 apply timer.migrationDeadline to=t+32m6s now=t+32m6s
+tick=6 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=nil precondition=ok
+tick=6 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=nil precondition=ok
+tick=6 migration uuid=uid#5 write phase=SurgePending→Failed message=0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready→deadline exceeded in phase SurgePending: 0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready completedAt=nil→t+32m6s
+tick=6 event Warning MigrationExpired OMENative migration uuid=uid#5 expired: deadline exceeded in phase SurgePending: 0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready. OME will remove replacement instance 4. Check its pod events before requesting another move.
+tick=6 pass result=requeue
+tick=7 note the released replacement's set is deleted and gone, so its row is drained
+tick=7 apply clock.advance by=5s now=t+32m11s
+tick=7 apply pod.deleted[source] pod=svc-a-engine-4-default-0 now=t+32m11s
+tick=7 row=4 write incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#3{type=Delete step=Drain started=t+32m11s lastProgressAt=t+32m11s deadline=t+1h2m11s} precondition=ok
+tick=7 pass result=requeue
+tick=8 note the drained row is removed; a further pass changes nothing
+tick=8 apply clock.advance by=1m0s now=t+33m11s
+tick=8 row=4 write no-op precondition=no-change
+tick=8 row=4 remove incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#3{type=Delete step=Drain started=t+32m11s lastProgressAt=t+32m11s deadline=t+1h2m11s} precondition=ok
+tick=8 pass result=requeue

@@ -1,0 +1,53 @@
+# An in-place roll whose patched container stops for the new image and
+# whose pull then runs for two minutes before it fails. The readiness grace
+# runs from the moment the container stopped, so the back-off lands on a
+# container that has been down longer than the grace and the escalation
+# ends the attempt on the pass that first reads the reason.
+scenario: inplace-patched-container-down-past-grace-when-the-pull-fails
+arrows:
+  - T-ready-inplace
+  - T-inplace-stuck
+cells:
+  - instance/Update/InPlace/pod.waiting[ImagePullBackOff]/before
+  - instance/Update/InPlace/pod.containersNotReady[source]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: InPlaceIfPossible
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the pod becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: only the image changed, so the update is eligible to run in place
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the pod leaves rotation, so the transition annotation is written
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the next pass issues the image patch and rewrites the revision label
+  - tick: 6
+    note: the patched container stops for the new image, so the pod's readiness grace starts here while the attempt waits for the container to come back
+    events:
+      - pod.containersNotReady[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the pull runs for two minutes, longer than the grace, which proves nothing on its own
+    events:
+      - clock.advance: 2m
+  - tick: 8
+    note: the pull fails on a container that has been down longer than the grace, so the escalation charges the target revision and ends the attempt on the pass that first reads the reason
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0}, message: "manifest unknown"}

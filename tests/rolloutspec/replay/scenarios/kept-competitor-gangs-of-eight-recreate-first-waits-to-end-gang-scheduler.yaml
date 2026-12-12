@@ -1,0 +1,149 @@
+# The clock of this walk is the walk's own choice, not a cluster's.
+# A pod with room is bound 1 s after its creation, and its containers are ready 14 s after it is bound.
+# OME then opens the pod's serving gate, and the pod reports Ready 1 s later and its leader enters the endpoints.
+# A deleted pod leaves the endpoints 1 s after the delete and is gone 2 s after it.
+# The lane runs no scheduler, so the competing gang is no object of the walk.
+# The walk states by hand what the scheduler tells each pod, and room/kept-competitor-gangs-of-eight-recreate-first-waits-to-end-gang-scheduler.yaml declares the room and the competing gang's share of it on each tick.
+# A pod with no room is told so 1 s after its creation.
+# The competitor stays through the 90 s wait and the following 20 s pod check.
+# The scheduler of this walk places a gang whole or not at all.
+# A deleted leader is gone 2 s after the delete and each worker 1 s after the last, so the pods of a drained gang end 1 s apart.
+
+scenario: kept-competitor-gangs-of-eight-recreate-first-waits-to-end-gang-scheduler
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/pod.unschedulable[source]/before
+intentional: >-
+  Two gangs of a leader and seven workers serve version 1 under
+  RecreatePod with maxSurge 0 and maxUnavailable 1. The cluster has room
+  for 16 pods, the two gangs and no more. The operator pushes version 2
+  by pod annotation while a competing gang of 8 pods waits in the scheduler's queue. The competitor is created as the push lands, and the engine sees
+  it waiting when the first gang drains. The competitor takes the room gang 0 leaves, so the scheduler finds no node for any new pod of gang 0. The
+  row of the waiting gang names the wait with reason Unschedulable, and the engine stops the ready deadline of the try. Gang 1 serves version 1
+  meanwhile, and the engine deletes nothing to make room. The service names the gang scheduler, so the engine writes a PodGroup for each gang. The
+  competing gang stays to the end of the walk. The walk calls the engine 30, 60 and 90 s after the wait showed, and each time the engine writes
+  nothing. At the end the wait is still named, no pod was deleted or created during it, and the other gang serves. The live pods never exceed 2 gangs'
+  worth, and at least 1 gang serves at every tick.
+initial:
+  runtime: {schedulerName: gang-scheduler}
+  spec:
+    replicas: 2
+    workers: 7
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-0-2}
+    - {index: 0, runner: worker, ordinal: 2, ready: true, serving: true, node: node-0-3}
+    - {index: 0, runner: worker, ordinal: 3, ready: true, serving: true, node: node-0-4}
+    - {index: 0, runner: worker, ordinal: 4, ready: true, serving: true, node: node-0-5}
+    - {index: 0, runner: worker, ordinal: 5, ready: true, serving: true, node: node-0-6}
+    - {index: 0, runner: worker, ordinal: 6, ready: true, serving: true, node: node-0-7}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 1, runner: worker, ordinal: 1, ready: true, serving: true, node: node-1-2}
+    - {index: 1, runner: worker, ordinal: 2, ready: true, serving: true, node: node-1-3}
+    - {index: 1, runner: worker, ordinal: 3, ready: true, serving: true, node: node-1-4}
+    - {index: 1, runner: worker, ordinal: 4, ready: true, serving: true, node: node-1-5}
+    - {index: 1, runner: worker, ordinal: 5, ready: true, serving: true, node: node-1-6}
+    - {index: 1, runner: worker, ordinal: 6, ready: true, serving: true, node: node-1-7}
+timeline:
+  - tick: 1
+    note: "Two gangs of a leader and seven workers have served version 1 for 15 s. The cluster has room for 16 pods, and the two gangs hold them all. Nothing rolls. The engine creates a PodGroup for each gang: that is how it tells the gang scheduler which pods form a gang."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "5 s later the operator pushes version 2 by pod annotation. A competing gang of 8 pods waits in the scheduler's queue, because no place is free. It is created as the push lands. The engine starts gang 0 toward version 2 and takes its 8 pods out of rotation."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: v2}}
+  - tick: 3
+    note: "1 s later the version 1 leader of gang 0 leaves the endpoints. The engine deletes the 8 version 1 pods of gang 0."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "2 s later the version 1 leader of gang 0 is gone. The engine writes nothing."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: "1 s later the version 1 worker of gang 0 is gone. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 6
+    note: "1 s later the version 1 worker of gang 0 is gone. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+  - tick: 7
+    note: "1 s later the version 1 worker of gang 0 is gone. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+  - tick: 8
+    note: "1 s later the version 1 worker of gang 0 is gone. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 3}}
+  - tick: 9
+    note: "1 s later the version 1 worker of gang 0 is gone. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 4}}
+  - tick: 10
+    note: "1 s later the version 1 worker of gang 0 is gone. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 5}}
+  - tick: 11
+    note: "1 s later the version 1 worker of gang 0 is gone. The competing gang of 8 pods was waiting in the scheduler's queue, and it takes the room they leave. The engine creates the 8 version 2 pods of gang 0."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+  - tick: 12
+    note: "1 s later the scheduler finds no node for the 8 version 2 pods of gang 0. The competing gang holds the room they need. The engine writes the wait on the row of gang 0: reason Unschedulable, and the leader is the pod it names. It stops the ready deadline of the try while the gang waits. Gang 1 serves version 1, and the engine deletes nothing to make room."
+    events:
+      - clock.advance: 1s
+      - pod.unschedulable[source]: {pod: {index: 0, runner: leader}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker, ordinal: 3}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker, ordinal: 4}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker, ordinal: 5}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+  - tick: 13
+    note: "30 s later the engine passes again with nothing new from the cluster. The wait has shown for 30 s. The engine writes nothing. Gang 0 still waits, and no pod is deleted or created. Gang 1 serves version 1."
+    events:
+      - clock.advance: 30s
+  - tick: 14
+    note: "30 s later the engine passes again with nothing new from the cluster. The wait has shown for 60 s. The engine writes nothing. Gang 0 still waits, and no pod is deleted or created. Gang 1 serves version 1."
+    events:
+      - clock.advance: 30s
+  - tick: 15
+    note: "30 s later the engine passes again with nothing new from the cluster. The wait has shown for 90 s. The engine writes nothing. Gang 0 still waits, and no pod is deleted or created. Gang 1 serves version 1."
+    events:
+      - clock.advance: 30s
+  - tick: 16
+    note: "Twenty seconds after the hold ends, the same pods still wait or serve."
+    events:
+      - clock.advance: 20s

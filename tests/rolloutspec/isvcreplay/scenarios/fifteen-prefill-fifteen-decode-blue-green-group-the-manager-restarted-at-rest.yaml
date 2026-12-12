@@ -1,0 +1,34 @@
+scenario: fifteen-prefill-fifteen-decode-blue-green-group-the-manager-restarted-at-rest
+cells:
+  - run/NoRun/ctrl.crash/before
+intentional: >-
+  15 prefill and 15 decode single-pod Instances serving version 1; the group
+  the prefill and decode sides roll in one blueGreen group, each side's
+  batches paced on the other's; on the settled service, with nothing rolling
+  the manager pod is deleted and a fresh manager takes the Lease after 60
+  seconds; the new manager reads every record back, opens nothing and the rows
+  still read Ready; nothing rolls, and no run opens
+initial:
+  service:
+    components:
+      engine: {replicas: 15, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: "10%"}}}
+      decoder: {replicas: 15, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxUnavailable: "10%"}}}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    engine: {nodeName: node-b}
+    decoder: {nodeName: node-b}
+timeline:
+  - tick: 1
+    note: a settled service; 15 prefill, 15 decode pods serve version 1 and the group is first observed Idle; the group reads Idle
+  - tick: 2
+    note: the manager pod is deleted; the new manager waits 60s for the leader Lease, reads every record back from status and resumes; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 3
+    note: a quiet pass on the settled service; the group reads Idle
+    events:
+      - clock.advance: 5s

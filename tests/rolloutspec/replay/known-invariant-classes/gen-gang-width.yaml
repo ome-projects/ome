@@ -1,0 +1,144 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I1/below-floor[Create/CreatePods]"
+    scenarios:
+      - one-gang-of-eight-leader-deleted-at-rest-policy-none
+      - one-gang-of-eight-leader-deleted-at-rest-seen-stopped-policy-none
+      - one-gang-of-sixteen-leader-deleted-at-rest-policy-none
+      - one-gang-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-none
+      - two-gangs-of-eight-leader-deleted-at-rest-policy-none
+      - two-gangs-of-eight-leader-deleted-at-rest-seen-stopped-policy-none
+      - two-gangs-of-eight-scaled-up-to-three-under-surge
+      - two-gangs-of-sixteen-leader-deleted-at-rest-policy-none
+      - two-gangs-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-none
+      - two-gangs-of-sixteen-scaled-up-to-three-under-surge
+  - class: "I1/below-floor[Ready]"
+    scenarios:
+      - one-gang-of-eight-leader-deleted-at-rest-seen-stopped-policy-none
+      - one-gang-of-eight-leader-deleted-at-rest-seen-stopped-policy-recreate
+      - one-gang-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-none
+      - one-gang-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-recreate
+      - two-gangs-of-eight-leader-deleted-at-rest-seen-stopped-policy-none
+      - two-gangs-of-eight-leader-deleted-at-rest-seen-stopped-policy-recreate
+      - two-gangs-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-none
+      - two-gangs-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-recreate
+  - class: "I1/below-floor[Restart/Drain]"
+    scenarios:
+      - one-gang-of-eight-leader-deleted-at-rest-policy-recreate
+      - one-gang-of-eight-leader-deleted-at-rest-seen-stopped-policy-recreate
+      - one-gang-of-eight-worker-deleted-at-rest-policy-recreate
+      - one-gang-of-eight-worker-deleted-at-rest-seen-stopped-policy-recreate
+      - one-gang-of-sixteen-leader-deleted-at-rest-policy-recreate
+      - one-gang-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-recreate
+      - one-gang-of-sixteen-worker-deleted-at-rest-policy-recreate
+      - one-gang-of-sixteen-worker-deleted-at-rest-seen-stopped-policy-recreate
+      - two-gangs-of-eight-leader-deleted-at-rest-policy-recreate
+      - two-gangs-of-eight-leader-deleted-at-rest-seen-stopped-policy-recreate
+      - two-gangs-of-eight-worker-deleted-at-rest-policy-recreate
+      - two-gangs-of-eight-worker-deleted-at-rest-seen-stopped-policy-recreate
+      - two-gangs-of-sixteen-leader-deleted-at-rest-policy-recreate
+      - two-gangs-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-recreate
+      - two-gangs-of-sixteen-worker-deleted-at-rest-policy-recreate
+      - two-gangs-of-sixteen-worker-deleted-at-rest-seen-stopped-policy-recreate
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    scenarios:
+      - one-gang-of-eight-leader-deleted-at-rest-policy-none
+      - one-gang-of-eight-leader-deleted-at-rest-seen-stopped-policy-none
+      - one-gang-of-eight-worker-deleted-at-rest-policy-none
+      - one-gang-of-eight-worker-deleted-at-rest-seen-stopped-policy-none
+      - one-gang-of-sixteen-leader-deleted-at-rest-policy-none
+      - one-gang-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-none
+      - one-gang-of-sixteen-worker-deleted-at-rest-policy-none
+      - one-gang-of-sixteen-worker-deleted-at-rest-seen-stopped-policy-none
+      - two-gangs-of-eight-leader-deleted-at-rest-policy-none
+      - two-gangs-of-eight-leader-deleted-at-rest-seen-stopped-policy-none
+      - two-gangs-of-eight-scaled-up-to-three-under-recreate
+      - two-gangs-of-eight-scaled-up-to-three-under-surge
+      - two-gangs-of-eight-worker-deleted-at-rest-policy-none
+      - two-gangs-of-eight-worker-deleted-at-rest-seen-stopped-policy-none
+      - two-gangs-of-sixteen-leader-deleted-at-rest-policy-none
+      - two-gangs-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-none
+      - two-gangs-of-sixteen-scaled-up-to-three-under-recreate
+      - two-gangs-of-sixteen-scaled-up-to-three-under-surge
+      - two-gangs-of-sixteen-worker-deleted-at-rest-policy-none
+      - two-gangs-of-sixteen-worker-deleted-at-rest-seen-stopped-policy-none
+  - class: "I4/podcount-differs[Restart/Drain]"
+    scenarios:
+      - one-gang-of-eight-leader-deleted-at-rest-policy-recreate
+      - one-gang-of-eight-leader-deleted-at-rest-seen-stopped-policy-recreate
+      - one-gang-of-eight-worker-deleted-at-rest-policy-recreate
+      - one-gang-of-eight-worker-deleted-at-rest-seen-stopped-policy-recreate
+      - one-gang-of-sixteen-leader-deleted-at-rest-policy-recreate
+      - one-gang-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-recreate
+      - one-gang-of-sixteen-worker-deleted-at-rest-policy-recreate
+      - one-gang-of-sixteen-worker-deleted-at-rest-seen-stopped-policy-recreate
+      - two-gangs-of-eight-leader-deleted-at-rest-policy-recreate
+      - two-gangs-of-eight-leader-deleted-at-rest-seen-stopped-policy-recreate
+      - two-gangs-of-eight-worker-deleted-at-rest-policy-recreate
+      - two-gangs-of-eight-worker-deleted-at-rest-seen-stopped-policy-recreate
+      - two-gangs-of-sixteen-leader-deleted-at-rest-policy-recreate
+      - two-gangs-of-sixteen-leader-deleted-at-rest-seen-stopped-policy-recreate
+      - two-gangs-of-sixteen-worker-deleted-at-rest-policy-recreate
+      - two-gangs-of-sixteen-worker-deleted-at-rest-seen-stopped-policy-recreate
+  - class: "I4/podcount-differs[Update/Drain]"
+    scenarios:
+      - gen-gang-width-three-gangs-of-eight-recreate-leader-lost-at-first-new-pod-policy-none
+      - gen-gang-width-three-gangs-of-eight-recreate-leader-lost-at-first-new-pod-policy-recreate
+      - gen-gang-width-three-gangs-of-eight-recreate-leader-lost-at-first-new-pod-seen-stopped-policy-none
+      - gen-gang-width-three-gangs-of-eight-recreate-leader-lost-at-first-new-pod-seen-stopped-policy-recreate
+      - gen-gang-width-three-gangs-of-eight-recreate-worker-lost-at-first-new-pod-policy-none
+      - gen-gang-width-three-gangs-of-eight-recreate-worker-lost-at-first-new-pod-policy-recreate
+      - gen-gang-width-three-gangs-of-eight-recreate-worker-lost-at-first-new-pod-seen-stopped-policy-none
+      - gen-gang-width-three-gangs-of-eight-recreate-worker-lost-at-first-new-pod-seen-stopped-policy-recreate
+      - gen-gang-width-three-gangs-of-sixteen-recreate-leader-lost-at-first-new-pod-policy-none
+      - gen-gang-width-three-gangs-of-sixteen-recreate-leader-lost-at-first-new-pod-policy-recreate
+      - gen-gang-width-three-gangs-of-sixteen-recreate-leader-lost-at-first-new-pod-seen-stopped-policy-none
+      - gen-gang-width-three-gangs-of-sixteen-recreate-leader-lost-at-first-new-pod-seen-stopped-policy-recreate
+      - gen-gang-width-three-gangs-of-sixteen-recreate-worker-lost-at-first-new-pod-policy-none
+      - gen-gang-width-three-gangs-of-sixteen-recreate-worker-lost-at-first-new-pod-policy-recreate
+      - gen-gang-width-three-gangs-of-sixteen-recreate-worker-lost-at-first-new-pod-seen-stopped-policy-none
+      - gen-gang-width-three-gangs-of-sixteen-recreate-worker-lost-at-first-new-pod-seen-stopped-policy-recreate
+      - gen-gang-width-two-gangs-of-eight-recreate-two-step-timed-canary-completes
+      - one-gang-of-eight-in-place-push-one-gang-at-a-time
+      - one-gang-of-eight-recreate-push-one-gang-at-a-time
+      - one-gang-of-eight-recreate-push-set-back-at-the-first-new-pod
+      - one-gang-of-sixteen-in-place-push-one-gang-at-a-time
+      - one-gang-of-sixteen-recreate-push-one-gang-at-a-time
+      - one-gang-of-sixteen-recreate-push-set-back-at-the-first-new-pod
+      - three-gangs-of-eight-in-place-push-one-gang-at-a-time
+      - three-gangs-of-eight-recreate-push-one-gang-at-a-time
+      - three-gangs-of-sixteen-in-place-push-one-gang-at-a-time
+      - three-gangs-of-sixteen-recreate-push-one-gang-at-a-time
+      - two-gangs-of-eight-in-place-push-one-gang-at-a-time
+      - two-gangs-of-eight-recreate-push-one-gang-at-a-time
+      - two-gangs-of-eight-recreate-push-set-back-at-the-first-new-pod
+      - two-gangs-of-sixteen-in-place-push-one-gang-at-a-time
+      - two-gangs-of-sixteen-recreate-push-one-gang-at-a-time
+      - two-gangs-of-sixteen-recreate-push-set-back-at-the-first-new-pod
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    scenarios:
+      - three-gangs-of-eight-surge-push-one-gang-at-a-time
+      - three-gangs-of-sixteen-surge-push-one-gang-at-a-time
+      - two-gangs-of-eight-surge-push-one-gang-at-a-time
+      - two-gangs-of-eight-surge-push-set-back-at-the-first-new-pod
+      - two-gangs-of-sixteen-surge-push-one-gang-at-a-time
+      - two-gangs-of-sixteen-surge-push-set-back-at-the-first-new-pod
+  - class: "ceiling/live-pods-over[maxSurge][Delete/Drain]"
+    scenarios:
+      - three-gangs-of-eight-scaled-down-to-two-under-recreate
+      - three-gangs-of-sixteen-scaled-down-to-two-under-recreate

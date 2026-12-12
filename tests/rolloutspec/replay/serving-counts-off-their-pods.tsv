@@ -1,0 +1,14 @@
+# The walks of the Instance replay lane whose recording shows a published serving count off the pods
+# of its Instance, one line per finding.
+# TestNoWalkPublishesAServingCountOffItsPods reads this file. It keeps a listed walk only
+# while its recording shows the findings written here, word for word, and
+# no other.
+#
+# A line has five columns, with a tab between them. The first is the walk.
+# The second is the kind of step behind the finding, a key of
+# servingCountKinds in serving_count_test.go. The third is the finding as the
+# test words it. The fourth is the reason the lane keeps the recording.
+# The fifth says what stands behind the finding. It reads "undecided" when
+# the finding shows what the engine does and no rule of the lock says what
+# it should do, and "none" on every other line.
+walk	kind	finding	reason	decision

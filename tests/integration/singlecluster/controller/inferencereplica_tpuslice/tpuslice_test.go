@@ -219,8 +219,8 @@ func exposeSliceHosts(name string) {
 	}
 }
 
-// labelHost labels node as a ready host of slice, or of no slice when slice
-// is empty, as the provider does as it activates and deactivates slices.
+// labelHost marks the node Ready before changing its slice label.
+// The move test needs a healthy host when the label makes it visible to the controller.
 func labelHost(node, slice string) {
 	Eventually(func(g Gomega) {
 		n := &corev1.Node{}
@@ -234,14 +234,14 @@ func labelHost(node, slice string) {
 		} else {
 			g.Expect(err).NotTo(HaveOccurred())
 		}
+		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+		g.Expect(k8sClient.Status().Update(suiteCtx, n)).To(Succeed())
 		if slice == "" {
 			delete(n.Labels, sliceConfig.NodeLabels.Slice)
 		} else {
 			n.Labels[sliceConfig.NodeLabels.Slice] = slice
 		}
 		g.Expect(k8sClient.Update(suiteCtx, n)).To(Succeed())
-		n.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
-		g.Expect(k8sClient.Status().Update(suiteCtx, n)).To(Succeed())
 	}).WithTimeout(waitTimeout).WithPolling(pollInterval).Should(Succeed())
 }
 

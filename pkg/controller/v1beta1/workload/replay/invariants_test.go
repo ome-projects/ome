@@ -133,6 +133,18 @@ func TestCheckBoundedWaits(t *testing.T) {
 	}
 }
 
+func TestCheckStatusTruthAcceptsTwoServingPods(t *testing.T) {
+	row := readyRow(0)
+	row.PodCount = 2
+	view := TickView{
+		Rows: []types.InstanceStatus{row},
+		Pods: map[int32][]*corev1.Pod{row.Index: {servingPod("first"), servingPod("second")}},
+	}
+	if got := CheckStatusTruth(view); got != nil {
+		t.Fatalf("two serving pods on a Ready row produced findings %+v", got)
+	}
+}
+
 // TestCheckStatusTruth holds I4: Ready means a serving pod, Failed means
 // none unless the failure names a replacement, and PodCount is the pod
 // count.
@@ -177,6 +189,27 @@ func TestCheckStatusTruth(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			expectClasses(t, CheckStatusTruth(tc.view), tc.want)
+		})
+	}
+}
+
+func TestCheckSingleOwnerIgnoresUncommittedWrites(t *testing.T) {
+	ready := phaseRow(types.InstancePhaseReady)
+	updating := operationRow(types.InstancePhaseUpdating, "update-1", types.InstanceOperationUpdate, types.UpdateStepInPlace)
+	cases := []struct{ name, outcome string }{
+		{"batch rejected", PreconditionBatchRejected},
+		{"no change", PreconditionNoChange},
+		{"empty outcome", ""},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			commits := []RowCommit{
+				{Index: ready.Index, Before: ready, Outcome: testCase.outcome},
+				{Index: ready.Index, Before: ready, After: updating, Outcome: PreconditionOK},
+			}
+			if got := CheckSingleOwner(TickView{Commits: commits}); got != nil {
+				t.Fatalf("one committed change produced findings %+v", got)
+			}
 		})
 	}
 }
@@ -683,6 +716,38 @@ func TestOwnershipReportsAllThreeOperations(t *testing.T) {
 	}
 }
 
+func TestPodTemplateDisagreementAfterMatchingKey(t *testing.T) {
+	actual := map[string]string{"alpha": "one", "tier": "silver"}
+	specified := map[string]string{"alpha": "one", "tier": "gold"}
+	cases := []struct {
+		name     string
+		metadata metav1.ObjectMeta
+		template RevisionTemplate
+		want     string
+	}{
+		{
+			name:     "label",
+			metadata: metav1.ObjectMeta{Labels: actual},
+			template: RevisionTemplate{Labels: specified},
+			want:     "carries label tier=silver where that revision's template has gold",
+		},
+		{
+			name:     "annotation",
+			metadata: metav1.ObjectMeta{Annotations: actual},
+			template: RevisionTemplate{Annotations: specified},
+			want:     "carries annotation tier=silver where that revision's template has gold",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			pod := &corev1.Pod{ObjectMeta: testCase.metadata}
+			if got := PodTemplateDisagreement(pod, testCase.template); got != testCase.want {
+				t.Fatalf("disagreement %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
 // TestCheckLabelTruth holds I6 to its rule: a pod write that leaves label and
 // template apart is a finding, one that moves them together is not, and a
 // label naming no stored revision is not judged.
@@ -733,4 +798,248 @@ func TestCheckOwnershipAppendsFindingsOneAtATime(t *testing.T) {
 	if len(got) != len(individual) || cap(got) != cap(individual) {
 		t.Fatalf("returned %d findings with capacity %d, want 3 findings with capacity %d", len(got), cap(got), cap(individual))
 	}
+}
+
+func TestPodTemplateDisagreementRules(t *testing.T) {
+	pod := func(labels, annotations map[string]string, containers ...corev1.Container) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "p-0", Labels: labels, Annotations: annotations},
+			Spec:       corev1.PodSpec{Containers: containers},
+		}
+	}
+	container := func(name, image string) corev1.Container { return corev1.Container{Name: name, Image: image} }
+	worker := map[string]string{query.LabelRunner: RunnerWorker}
+	leader := map[string]string{query.LabelRunner: RunnerLeader}
+	cases := []struct {
+		name     string
+		pod      *corev1.Pod
+		template RevisionTemplate
+		want     string
+	}{
+		{name: "empty pod metadata and empty template agree", pod: pod(nil, nil)},
+		{name: "matching pairing label and every other group agree", pod: pod(map[string]string{query.LabelPairingProtocol: "pair-v1", "tier": "gold"}, map[string]string{"release": "one"}, container("main", "image:v1")), template: RevisionTemplate{PairingProtocol: "pair-v1", Images: map[string]string{"main": "image:v1"}, Labels: map[string]string{"tier": "gold"}, Annotations: map[string]string{"release": "one"}}},
+		{name: "pairing value differs", pod: pod(map[string]string{query.LabelPairingProtocol: "pair-v2"}, nil), template: RevisionTemplate{PairingProtocol: "pair-v1"}, want: `carries pairing label "pair-v2" (present=true) where its revision specifies "pair-v1"`},
+		{name: "pairing label is absent where the revision specifies one", pod: pod(nil, nil), template: RevisionTemplate{PairingProtocol: "pair-v1"}, want: `carries pairing label "" (present=false) where its revision specifies "pair-v1"`},
+		{name: "pairing label is present with an empty value where the revision specifies one", pod: pod(map[string]string{query.LabelPairingProtocol: ""}, nil), template: RevisionTemplate{PairingProtocol: "pair-v1"}, want: `carries pairing label "" (present=true) where its revision specifies "pair-v1"`},
+		{name: "pairing label is present where the revision specifies none", pod: pod(map[string]string{query.LabelPairingProtocol: "pair-v1"}, nil), want: `carries pairing label "pair-v1" (present=true) where its revision specifies ""`},
+		{name: "pairing label is present and empty where the revision specifies none", pod: pod(map[string]string{query.LabelPairingProtocol: ""}, nil), want: `carries pairing label "" (present=true) where its revision specifies ""`},
+		{name: "pairing difference is reported before image label and annotation differences", pod: pod(map[string]string{query.LabelPairingProtocol: "pair-v2", "tier": "silver"}, map[string]string{"release": "two"}, container("main", "image:v2")), template: RevisionTemplate{PairingProtocol: "pair-v1", Images: map[string]string{"main": "image:v1"}, Labels: map[string]string{"tier": "gold"}, Annotations: map[string]string{"release": "one"}}, want: `carries pairing label "pair-v2" (present=true) where its revision specifies "pair-v1"`},
+		{name: "container image differs", pod: pod(nil, nil, container("main", "image:v2")), template: RevisionTemplate{Images: map[string]string{"main": "image:v1"}}, want: "runs container main at image:v2 where that revision's template has image:v1"},
+		{name: "template container is missing from the pod", pod: pod(nil, nil, container("sidecar", "image:v1")), template: RevisionTemplate{Images: map[string]string{"main": "image:v1"}}, want: "runs container main at nil where that revision's template has image:v1"},
+		{name: "container image is empty", pod: pod(nil, nil, container("main", "")), template: RevisionTemplate{Images: map[string]string{"main": "image:v1"}}, want: "runs container main at nil where that revision's template has image:v1"},
+		{name: "extra container is ignored", pod: pod(nil, nil, container("main", "image:v1"), container("extra", "image:v9")), template: RevisionTemplate{Images: map[string]string{"main": "image:v1"}}},
+		{name: "first container name in sorted order is reported", pod: pod(nil, nil, container("zulu", "image:v9"), container("alpha", "image:v8")), template: RevisionTemplate{Images: map[string]string{"zulu": "image:v2", "alpha": "image:v1"}}, want: "runs container alpha at image:v8 where that revision's template has image:v1"},
+		{name: "matching first container lets a later difference show", pod: pod(nil, nil, container("alpha", "image:v1"), container("zulu", "image:v9")), template: RevisionTemplate{Images: map[string]string{"alpha": "image:v1", "zulu": "image:v2"}}, want: "runs container zulu at image:v9 where that revision's template has image:v2"},
+		{name: "last container with a repeated name decides", pod: pod(nil, nil, container("main", "image:v9"), container("main", "image:v1")), template: RevisionTemplate{Images: map[string]string{"main": "image:v1"}}},
+		{name: "last repeated container can introduce the difference", pod: pod(nil, nil, container("main", "image:v1"), container("main", "image:v9")), template: RevisionTemplate{Images: map[string]string{"main": "image:v1"}}, want: "runs container main at image:v9 where that revision's template has image:v1"},
+		{name: "empty template image agrees with a missing container", pod: pod(nil, nil), template: RevisionTemplate{Images: map[string]string{"main": ""}}},
+		{name: "empty template image differs from a running image", pod: pod(nil, nil, container("main", "image:v1")), template: RevisionTemplate{Images: map[string]string{"main": ""}}, want: "runs container main at image:v1 where that revision's template has "},
+		{name: "worker uses worker images and ignores leader images", pod: pod(worker, nil, container("main", "worker:v1")), template: RevisionTemplate{Images: map[string]string{"main": "leader:v1"}, WorkerImages: map[string]string{"main": "worker:v1"}}},
+		{name: "worker difference is read from worker images", pod: pod(worker, nil, container("main", "leader:v1")), template: RevisionTemplate{Images: map[string]string{"main": "leader:v1"}, WorkerImages: map[string]string{"main": "worker:v1"}}, want: "runs container main at leader:v1 where that revision's template has worker:v1"},
+		{name: "worker with no worker image set uses leader images", pod: pod(worker, nil, container("main", "image:v2")), template: RevisionTemplate{Images: map[string]string{"main": "image:v1"}}, want: "runs container main at image:v2 where that revision's template has image:v1"},
+		{name: "worker with an empty worker image set checks no image", pod: pod(worker, nil, container("main", "image:v2")), template: RevisionTemplate{Images: map[string]string{"main": "image:v1"}, WorkerImages: map[string]string{}}},
+		{name: "leader uses leader images when worker images exist", pod: pod(leader, nil, container("main", "worker:v1")), template: RevisionTemplate{Images: map[string]string{"main": "leader:v1"}, WorkerImages: map[string]string{"main": "worker:v1"}}, want: "runs container main at worker:v1 where that revision's template has leader:v1"},
+		{name: "pod with no runner label uses leader images", pod: pod(nil, nil, container("main", "worker:v1")), template: RevisionTemplate{Images: map[string]string{"main": "leader:v1"}, WorkerImages: map[string]string{"main": "worker:v1"}}, want: "runs container main at worker:v1 where that revision's template has leader:v1"},
+		{name: "image difference is reported before label and annotation differences", pod: pod(map[string]string{"tier": "silver"}, map[string]string{"release": "two"}, container("main", "image:v2")), template: RevisionTemplate{Images: map[string]string{"main": "image:v1"}, Labels: map[string]string{"tier": "gold"}, Annotations: map[string]string{"release": "one"}}, want: "runs container main at image:v2 where that revision's template has image:v1"},
+		{name: "label differs", pod: pod(map[string]string{"tier": "silver"}, nil), template: RevisionTemplate{Labels: map[string]string{"tier": "gold"}}, want: "carries label tier=silver where that revision's template has gold"},
+		{name: "template label is missing from the pod", pod: pod(nil, nil), template: RevisionTemplate{Labels: map[string]string{"tier": "gold"}}, want: "carries label tier=nil where that revision's template has gold"},
+		{name: "label value is empty", pod: pod(map[string]string{"tier": ""}, nil), template: RevisionTemplate{Labels: map[string]string{"tier": "gold"}}, want: "carries label tier=nil where that revision's template has gold"},
+		{name: "extra pod label is ignored", pod: pod(map[string]string{"tier": "gold", "extra": "x"}, nil), template: RevisionTemplate{Labels: map[string]string{"tier": "gold"}}},
+		{name: "workload label in the template is ignored", pod: pod(map[string]string{query.LabelRevisionHash: "rev-b"}, nil), template: RevisionTemplate{Labels: map[string]string{query.LabelRevisionHash: "rev-a"}}},
+		{name: "first label key in sorted order is reported", pod: pod(map[string]string{"alpha": "wrong-a", "zulu": "wrong-z"}, nil), template: RevisionTemplate{Labels: map[string]string{"zulu": "z", "alpha": "a"}}, want: "carries label alpha=wrong-a where that revision's template has a"},
+		{name: "ignored first label lets a later difference show", pod: pod(map[string]string{query.LabelManagedBy: "other", "tier": "silver"}, nil), template: RevisionTemplate{Labels: map[string]string{query.LabelManagedBy: "expected", "tier": "gold"}}, want: "carries label tier=silver where that revision's template has gold"},
+		{name: "empty template label agrees with a missing label", pod: pod(nil, nil), template: RevisionTemplate{Labels: map[string]string{"tier": ""}}},
+		{name: "label difference is reported before an annotation difference", pod: pod(map[string]string{"tier": "silver"}, map[string]string{"release": "two"}), template: RevisionTemplate{Labels: map[string]string{"tier": "gold"}, Annotations: map[string]string{"release": "one"}}, want: "carries label tier=silver where that revision's template has gold"},
+		{name: "annotation differs", pod: pod(nil, map[string]string{"release": "two"}), template: RevisionTemplate{Annotations: map[string]string{"release": "one"}}, want: "carries annotation release=two where that revision's template has one"},
+		{name: "template annotation is missing from the pod", pod: pod(nil, nil), template: RevisionTemplate{Annotations: map[string]string{"release": "one"}}, want: "carries annotation release=nil where that revision's template has one"},
+		{name: "annotation value is empty", pod: pod(nil, map[string]string{"release": ""}), template: RevisionTemplate{Annotations: map[string]string{"release": "one"}}, want: "carries annotation release=nil where that revision's template has one"},
+		{name: "extra pod annotation is ignored", pod: pod(nil, map[string]string{"release": "one", "extra": "x"}), template: RevisionTemplate{Annotations: map[string]string{"release": "one"}}},
+		{name: "workload annotation in the template is ignored", pod: pod(nil, map[string]string{query.AnnotationGangPlacementKey: "zone-b"}), template: RevisionTemplate{Annotations: map[string]string{query.AnnotationGangPlacementKey: "zone-a"}}},
+		{name: "first annotation key in sorted order is reported", pod: pod(nil, map[string]string{"alpha": "wrong-a", "zulu": "wrong-z"}), template: RevisionTemplate{Annotations: map[string]string{"zulu": "z", "alpha": "a"}}, want: "carries annotation alpha=wrong-a where that revision's template has a"},
+		{name: "ignored first annotation lets a later difference show", pod: pod(nil, map[string]string{query.AnnotationGangPlacementKey: "zone-b", "release": "two"}), template: RevisionTemplate{Annotations: map[string]string{query.AnnotationGangPlacementKey: "zone-a", "release": "one"}}, want: "carries annotation release=two where that revision's template has one"},
+		{name: "empty template annotation agrees with a missing annotation", pod: pod(nil, nil), template: RevisionTemplate{Annotations: map[string]string{"release": ""}}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := PodTemplateDisagreement(testCase.pod, testCase.template); got != testCase.want {
+				t.Fatalf("disagreement %q, want %q", got, testCase.want)
+			}
+		})
+	}
+	t.Run("init container image is ignored", func(t *testing.T) {
+		podWithInit := pod(nil, nil, container("main", "image:v1"))
+		podWithInit.Spec.InitContainers = []corev1.Container{container("main", "image:v9")}
+		if got := PodTemplateDisagreement(podWithInit, RevisionTemplate{Images: map[string]string{"main": "image:v1"}}); got != "" {
+			t.Fatalf("disagreement %q, want empty", got)
+		}
+	})
+}
+
+func TestCheckStatusTruthExactFindings(t *testing.T) {
+	podAt := func(name string, containersReady, podReady, serving corev1.ConditionStatus, phase corev1.PodPhase) *corev1.Pod {
+		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: name}, Status: corev1.PodStatus{Phase: phase}}
+		if containersReady != "" {
+			setPodCondition(pod, corev1.ContainersReady, containersReady, traceStart)
+		}
+		if podReady != "" {
+			setPodCondition(pod, corev1.PodReady, podReady, traceStart)
+		}
+		if serving != "" {
+			setPodCondition(pod, query.ServingConditionType, serving, traceStart)
+		}
+		return pod
+	}
+	yes, no := corev1.ConditionTrue, corev1.ConditionFalse
+	serves := func(name string) *corev1.Pod { return podAt(name, yes, yes, yes, corev1.PodRunning) }
+	plain := func(name string) *corev1.Pod { return podAt(name, "", "", "", corev1.PodRunning) }
+	row := func(index int32, phase types.InstancePhase, podCount int32) types.InstanceStatus {
+		return types.InstanceStatus{Index: index, Phase: phase, RunningRevision: "rev-a", PodCount: podCount}
+	}
+	failed := func(index int32, podCount int32, lastFailure *types.InstanceTermination, operation *types.InstanceOperation) types.InstanceStatus {
+		failedRow := row(index, types.InstancePhaseFailed, podCount)
+		failedRow.LastFailure, failedRow.Operation = lastFailure, operation
+		return failedRow
+	}
+	finding := func(index int32, class, detail string) Finding {
+		return Finding{Invariant: InvariantStatusTruth, Index: index, Class: class, Detail: detail}
+	}
+	ready := types.InstancePhaseReady
+	cases := []struct {
+		name string
+		view TickView
+		want []Finding
+	}{
+		{name: "no rows", view: TickView{Pods: map[int32][]*corev1.Pod{0: {serves("p-0")}}}},
+		{name: "Ready row with a serving pod and the right count", view: TickView{Rows: []types.InstanceStatus{row(3, ready, 1)}, Pods: map[int32][]*corev1.Pod{3: {serves("p-3")}}}},
+		{name: "Ready row with no pods reports phase then count", view: TickView{Rows: []types.InstanceStatus{row(3, ready, 1)}}, want: []Finding{finding(3, "I4/ready-row-dark[no-pods]", "index 3 is Ready with 0 pod(s) and none Ready and serving"), finding(3, "I4/podcount-differs[Ready]", "index 3 publishes podCount=1 but the apiserver lists 0 pod(s)")}},
+		{name: "Ready row with an empty pod list and the right count", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 0)}, Pods: map[int32][]*corev1.Pod{0: {}}}, want: []Finding{finding(0, "I4/ready-row-dark[no-pods]", "index 0 is Ready with 0 pod(s) and none Ready and serving")}},
+		{name: "Ready row whose pod has no readiness conditions", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 1)}, Pods: map[int32][]*corev1.Pod{0: {plain("p-0")}}}, want: []Finding{finding(0, "I4/ready-row-dark[pods-not-serving]", "index 0 is Ready with 1 pod(s) and none Ready and serving")}},
+		{name: "Ready row whose serving gate is false", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 1)}, Pods: map[int32][]*corev1.Pod{0: {podAt("p-0", yes, yes, no, corev1.PodRunning)}}}, want: []Finding{finding(0, "I4/ready-row-dark[pods-not-serving]", "index 0 is Ready with 1 pod(s) and none Ready and serving")}},
+		{name: "Ready row whose serving gate is missing", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 1)}, Pods: map[int32][]*corev1.Pod{0: {podAt("p-0", yes, yes, "", corev1.PodRunning)}}}, want: []Finding{finding(0, "I4/ready-row-dark[pods-not-serving]", "index 0 is Ready with 1 pod(s) and none Ready and serving")}},
+		{name: "Ready row waiting for PodReady to follow containers and gate", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 1)}, Pods: map[int32][]*corev1.Pod{0: {podAt("p-0", yes, no, yes, corev1.PodRunning)}}}, want: []Finding{finding(0, "I4/ready-row-dark[pod-ready-pending]", "index 0 is Ready with 1 pod(s) and none Ready and serving")}},
+		{name: "Ready row with serving gate but containers not ready", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 1)}, Pods: map[int32][]*corev1.Pod{0: {podAt("p-0", no, no, yes, corev1.PodRunning)}}}, want: []Finding{finding(0, "I4/ready-row-dark[pods-not-serving]", "index 0 is Ready with 1 pod(s) and none Ready and serving")}},
+		{name: "one pending pod among plain pods names the reason", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 2)}, Pods: map[int32][]*corev1.Pod{0: {plain("p-0"), podAt("p-0-b", yes, no, yes, corev1.PodRunning)}}}, want: []Finding{finding(0, "I4/ready-row-dark[pod-ready-pending]", "index 0 is Ready with 2 pod(s) and none Ready and serving")}},
+		{name: "failed terminal pod does not serve for a Ready row", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 1)}, Pods: map[int32][]*corev1.Pod{0: {podAt("p-0", yes, yes, yes, corev1.PodFailed)}}}, want: []Finding{finding(0, "I4/ready-row-dark[pod-ready-pending]", "index 0 is Ready with 1 pod(s) and none Ready and serving")}},
+		{name: "succeeded terminal pod does not serve for a Ready row", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 1)}, Pods: map[int32][]*corev1.Pod{0: {podAt("p-0", yes, yes, yes, corev1.PodSucceeded)}}}, want: []Finding{finding(0, "I4/ready-row-dark[pod-ready-pending]", "index 0 is Ready with 1 pod(s) and none Ready and serving")}},
+		{name: "one serving pod among plain pods satisfies a Ready row", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 2)}, Pods: map[int32][]*corev1.Pod{0: {plain("p-0"), serves("p-0-b")}}}},
+		{name: "Failed row with no serving pod", view: TickView{Rows: []types.InstanceStatus{failed(0, 1, nil, nil)}, Pods: map[int32][]*corev1.Pod{0: {plain("p-0")}}}},
+		{name: "Failed row with a serving pod and no failure record", view: TickView{Rows: []types.InstanceStatus{failed(2, 1, nil, nil)}, Pods: map[int32][]*corev1.Pod{2: {serves("p-2")}}}, want: []Finding{finding(2, "I4/failed-row-serving[no-operation]", `index 2 is Failed while p-2 serve(s); lastFailure names ""`)}},
+		{name: "Failed row with a serving pod and an empty failure name", view: TickView{Rows: []types.InstanceStatus{failed(0, 1, &types.InstanceTermination{Reason: "Error"}, nil)}, Pods: map[int32][]*corev1.Pod{0: {serves("p-0")}}}, want: []Finding{finding(0, "I4/failed-row-serving[no-operation]", `index 0 is Failed while p-0 serve(s); lastFailure names ""`)}},
+		{name: "Failed row whose failure names the serving pod", view: TickView{Rows: []types.InstanceStatus{failed(0, 1, &types.InstanceTermination{PodName: "p-0"}, nil)}, Pods: map[int32][]*corev1.Pod{0: {serves("p-0")}}}, want: []Finding{finding(0, "I4/failed-row-serving[no-operation]", `index 0 is Failed while p-0 serve(s); lastFailure names "p-0"`)}},
+		{name: "Failed row whose failure names another pod", view: TickView{Rows: []types.InstanceStatus{failed(0, 1, &types.InstanceTermination{PodName: "p-0-other"}, nil)}, Pods: map[int32][]*corev1.Pod{0: {serves("p-0")}}}},
+		{name: "Failed row lists serving pods in listed order", view: TickView{Rows: []types.InstanceStatus{failed(0, 3, nil, nil)}, Pods: map[int32][]*corev1.Pod{0: {serves("p-b"), plain("p-x"), serves("p-a")}}}, want: []Finding{finding(0, "I4/failed-row-serving[no-operation]", `index 0 is Failed while p-b,p-a serve(s); lastFailure names ""`)}},
+		{name: "failure naming any one serving pod still reports", view: TickView{Rows: []types.InstanceStatus{failed(0, 2, &types.InstanceTermination{PodName: "p-a"}, nil)}, Pods: map[int32][]*corev1.Pod{0: {serves("p-b"), serves("p-a")}}}, want: []Finding{finding(0, "I4/failed-row-serving[no-operation]", `index 0 is Failed while p-b,p-a serve(s); lastFailure names "p-a"`)}},
+		{name: "failure naming a pod outside two serving pods reports nothing", view: TickView{Rows: []types.InstanceStatus{failed(0, 2, &types.InstanceTermination{PodName: "p-other"}, nil)}, Pods: map[int32][]*corev1.Pod{0: {serves("p-b"), serves("p-a")}}}},
+		{name: "Failed row class names its operation type and step", view: TickView{Rows: []types.InstanceStatus{failed(0, 1, nil, &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepDrain})}, Pods: map[int32][]*corev1.Pod{0: {serves("p-0")}}}, want: []Finding{finding(0, "I4/failed-row-serving[Update/Drain]", `index 0 is Failed while p-0 serve(s); lastFailure names ""`)}},
+		{name: "Failed row class keeps an empty operation type and step", view: TickView{Rows: []types.InstanceStatus{failed(0, 1, nil, &types.InstanceOperation{})}, Pods: map[int32][]*corev1.Pod{0: {serves("p-0")}}}, want: []Finding{finding(0, "I4/failed-row-serving[/]", `index 0 is Failed while p-0 serve(s); lastFailure names ""`)}},
+		{name: "terminal serving conditions do not report for a Failed row", view: TickView{Rows: []types.InstanceStatus{failed(0, 1, nil, nil)}, Pods: map[int32][]*corev1.Pod{0: {podAt("p-0", yes, yes, yes, corev1.PodFailed)}}}},
+		{name: "updating row with a serving pod has no phase finding", view: TickView{Rows: []types.InstanceStatus{row(0, types.InstancePhaseUpdating, 1)}, Pods: map[int32][]*corev1.Pod{0: {serves("p-0")}}}},
+		{name: "updating row with no serving pod has no phase finding", view: TickView{Rows: []types.InstanceStatus{row(0, types.InstancePhaseUpdating, 1)}, Pods: map[int32][]*corev1.Pod{0: {plain("p-0")}}}},
+		{name: "empty phase row has no phase finding", view: TickView{Rows: []types.InstanceStatus{row(0, types.InstancePhaseEmpty, 0)}}},
+		{name: "published count above the listed pods", view: TickView{Rows: []types.InstanceStatus{row(4, types.InstancePhaseUpdating, 3)}, Pods: map[int32][]*corev1.Pod{4: {plain("p-4")}}}, want: []Finding{finding(4, "I4/podcount-differs[Unknown]", "index 4 publishes podCount=3 but the apiserver lists 1 pod(s)")}},
+		{name: "published count below the listed pods", view: TickView{Rows: []types.InstanceStatus{row(4, ready, 1)}, Pods: map[int32][]*corev1.Pod{4: {serves("p-4"), plain("p-4-b")}}}, want: []Finding{finding(4, "I4/podcount-differs[Ready]", "index 4 publishes podCount=1 but the apiserver lists 2 pod(s)")}},
+		{name: "negative published count differs from no pods", view: TickView{Rows: []types.InstanceStatus{row(4, types.InstancePhasePending, -1)}}, want: []Finding{finding(4, "I4/podcount-differs[Pending]", "index 4 publishes podCount=-1 but the apiserver lists 0 pod(s)")}},
+		{name: "count class names an operation state", view: TickView{Rows: []types.InstanceStatus{{Index: 1, Phase: types.InstancePhaseUpdating, PodCount: 0, Operation: &types.InstanceOperation{Type: types.InstanceOperationUpdate, Step: types.UpdateStepDrain}}}, Pods: map[int32][]*corev1.Pod{1: {plain("p-1")}}}, want: []Finding{finding(1, "I4/podcount-differs[Update/Drain]", "index 1 publishes podCount=0 but the apiserver lists 1 pod(s)")}},
+		{name: "pods of another index are ignored", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 0)}, Pods: map[int32][]*corev1.Pod{1: {serves("p-1")}}}, want: []Finding{finding(0, "I4/ready-row-dark[no-pods]", "index 0 is Ready with 0 pod(s) and none Ready and serving")}},
+		{name: "rows are reported in row order with phase before count for each", view: TickView{Rows: []types.InstanceStatus{failed(2, 0, nil, nil), row(1, ready, 2)}, Pods: map[int32][]*corev1.Pod{2: {serves("p-2")}, 1: {plain("p-1")}}}, want: []Finding{finding(2, "I4/failed-row-serving[no-operation]", `index 2 is Failed while p-2 serve(s); lastFailure names ""`), finding(2, "I4/podcount-differs[Failed]", "index 2 publishes podCount=0 but the apiserver lists 1 pod(s)"), finding(1, "I4/ready-row-dark[pods-not-serving]", "index 1 is Ready with 1 pod(s) and none Ready and serving"), finding(1, "I4/podcount-differs[Ready]", "index 1 publishes podCount=2 but the apiserver lists 1 pod(s)")}},
+		{name: "two rows with one index are each checked", view: TickView{Rows: []types.InstanceStatus{row(0, ready, 1), failed(0, 1, nil, nil)}, Pods: map[int32][]*corev1.Pod{0: {serves("p-0")}}}, want: []Finding{finding(0, "I4/failed-row-serving[no-operation]", `index 0 is Failed while p-0 serve(s); lastFailure names ""`)}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := CheckStatusTruth(testCase.view); !reflect.DeepEqual(got, testCase.want) {
+				t.Fatalf("findings %+v, want %+v", got, testCase.want)
+			}
+		})
+	}
+}
+
+func TestCheckSingleOwnerExactFindings(t *testing.T) {
+	ready, pending := phaseRow(types.InstancePhaseReady), phaseRow(types.InstancePhasePending)
+	failed, unknown := phaseRow(types.InstancePhaseFailed), phaseRow(types.InstancePhaseUpdating)
+	updateInPlace := operationRow(types.InstancePhaseUpdating, "update-1", types.InstanceOperationUpdate, types.UpdateStepInPlace)
+	updateInPlaceOtherIdentifier := operationRow(types.InstancePhaseUpdating, "update-2", types.InstanceOperationUpdate, types.UpdateStepInPlace)
+	updateDrain := operationRow(types.InstancePhaseUpdating, "update-1", types.InstanceOperationUpdate, types.UpdateStepDrain)
+	updateDrainOtherIdentifier := operationRow(types.InstancePhaseUpdating, "update-2", types.InstanceOperationUpdate, types.UpdateStepDrain)
+	restart, create := operationRow(types.InstancePhaseRestarting, "restart-1", types.InstanceOperationRestart, "Drain"), operationRow(types.InstancePhaseCreating, "create-1", types.InstanceOperationCreate, "CreatePods")
+	readyWithUpdate := operationRow(types.InstancePhaseReady, "update-1", types.InstanceOperationUpdate, types.UpdateStepInPlace)
+	failedWithUpdate := operationRow(types.InstancePhaseFailed, "update-1", types.InstanceOperationUpdate, types.UpdateStepInPlace)
+	emptyType := operationRow(types.InstancePhaseUpdating, "other-1", "", "Step")
+	refreshed := CloneRow(*updateInPlace)
+	refreshed.Operation.LastProgressAt, refreshed.PodCount = metav1.NewTime(traceStart.Add(time.Second)), 7
+	commit := func(index int32, before, after *types.InstanceStatus) RowCommit {
+		return RowCommit{Index: index, Outcome: PreconditionOK, Before: before, After: after}
+	}
+	outcome := func(index int32, value string, before, after *types.InstanceStatus) RowCommit {
+		write := commit(index, before, after)
+		write.Outcome = value
+		return write
+	}
+	removed := func(index int32, before, after *types.InstanceStatus) RowCommit {
+		write := commit(index, before, after)
+		write.Remove = true
+		return write
+	}
+	finding := func(index int32, class, detail string) Finding {
+		return Finding{Invariant: InvariantSingleOwner, Index: index, Class: class, Detail: detail}
+	}
+	twoUpdates := func(index int32) []RowCommit {
+		return []RowCommit{commit(index, ready, updateInPlace), commit(index, updateInPlace, updateDrain)}
+	}
+	batched := twoUpdates(0)
+	batched[0].Batch, batched[1].Batch = 4, 9
+	cases := []struct {
+		name    string
+		commits []RowCommit
+		want    []Finding
+	}{
+		{name: "no commits"},
+		{name: "one identity change", commits: []RowCommit{commit(0, ready, updateInPlace)}},
+		{name: "writes that did not commit are ignored", commits: []RowCommit{outcome(0, PreconditionRejected, ready, updateInPlace), outcome(0, PreconditionBatchRejected, updateInPlace, updateDrain), outcome(0, PreconditionNoChange, updateDrain, restart), outcome(0, "", restart, create)}},
+		{name: "repeated writes with the same phase and operation identity", commits: []RowCommit{commit(0, updateInPlace, &refreshed), commit(0, &refreshed, updateInPlace), commit(0, ready, ready)}},
+		{name: "two changes under one operation type", commits: twoUpdates(0), want: []Finding{finding(0, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain")}},
+		{name: "three changes count and list every step", commits: []RowCommit{commit(0, pending, ready), commit(0, ready, updateInPlace), commit(0, updateInPlace, updateDrain)}, want: []Finding{finding(0, "I5/identity-writes[Pending>Ready>Update/InPlace>Update/Drain]", "index 0 took 3 committed writes changing its phase or operation in one tick: Pending > Ready > Update/InPlace > Update/Drain")}},
+		{name: "two operation types follow the identity finding", commits: []RowCommit{commit(0, updateInPlace, ready), commit(0, ready, restart)}, want: []Finding{finding(0, "I5/identity-writes[Update/InPlace>Ready>Restart/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Update/InPlace > Ready > Restart/Drain"), finding(0, "I5/two-operation-types[Restart,Update]", "index 0 was written under operation types Restart,Update in one tick")}},
+		{name: "three operation types are sorted", commits: []RowCommit{commit(0, ready, updateInPlace), commit(0, updateInPlace, restart), commit(0, restart, create)}, want: []Finding{finding(0, "I5/identity-writes[Ready>Update/InPlace>Restart/Drain>Create/CreatePods]", "index 0 took 3 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Restart/Drain > Create/CreatePods"), finding(0, "I5/two-operation-types[Create,Restart,Update]", "index 0 was written under operation types Create,Restart,Update in one tick")}},
+		{name: "phase changes with no operation belong to no type", commits: []RowCommit{commit(0, pending, ready), commit(0, ready, failed)}, want: []Finding{finding(0, "I5/identity-writes[Pending>Ready>Failed]", "index 0 took 2 committed writes changing its phase or operation in one tick: Pending > Ready > Failed")}},
+		{name: "the operation left on the row names the write before the cleared one", commits: []RowCommit{commit(0, updateInPlace, restart), commit(0, restart, ready)}, want: []Finding{finding(0, "I5/identity-writes[Update/InPlace>Restart/Drain>Ready]", "index 0 took 2 committed writes changing its phase or operation in one tick: Update/InPlace > Restart/Drain > Ready")}},
+		{name: "an operation identifier change counts", commits: []RowCommit{commit(0, updateInPlace, updateInPlaceOtherIdentifier), commit(0, updateInPlaceOtherIdentifier, updateDrainOtherIdentifier)}, want: []Finding{finding(0, "I5/identity-writes[Update/InPlace>Update/InPlace>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Update/InPlace > Update/InPlace > Update/Drain")}},
+		{name: "an operation type change counts with the same identifier and step", commits: []RowCommit{commit(0, updateDrain, operationRow(types.InstancePhaseUpdating, "update-1", types.InstanceOperationRestart, "Drain")), commit(0, restart, ready)}, want: []Finding{finding(0, "I5/identity-writes[Update/Drain>Restart/Drain>Ready]", "index 0 took 2 committed writes changing its phase or operation in one tick: Update/Drain > Restart/Drain > Ready")}},
+		{name: "an operation appearing at the same phase counts", commits: []RowCommit{commit(0, ready, readyWithUpdate), commit(0, readyWithUpdate, updateDrain)}, want: []Finding{finding(0, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain")}},
+		{name: "an operation clearing at the same phase counts", commits: []RowCommit{commit(0, readyWithUpdate, ready), commit(0, ready, pending)}, want: []Finding{finding(0, "I5/identity-writes[Update/InPlace>Ready>Pending]", "index 0 took 2 committed writes changing its phase or operation in one tick: Update/InPlace > Ready > Pending")}},
+		{name: "a phase change with the same operation counts", commits: []RowCommit{commit(0, updateInPlace, failedWithUpdate), commit(0, failedWithUpdate, ready)}, want: []Finding{finding(0, "I5/identity-writes[Update/InPlace>Failed>Ready]", "index 0 took 2 committed writes changing its phase or operation in one tick: Update/InPlace > Failed > Ready")}},
+		{name: "a row appearing counts and starts at Empty", commits: []RowCommit{commit(0, nil, create), commit(0, create, ready)}, want: []Finding{finding(0, "I5/identity-writes[Empty>Create/CreatePods>Ready]", "index 0 took 2 committed writes changing its phase or operation in one tick: Empty > Create/CreatePods > Ready")}},
+		{name: "a row leaving counts and reads removed", commits: []RowCommit{commit(0, updateInPlace, nil), commit(0, nil, ready)}, want: []Finding{finding(0, "I5/identity-writes[Update/InPlace>removed>Ready]", "index 0 took 2 committed writes changing its phase or operation in one tick: Update/InPlace > removed > Ready")}},
+		{name: "no row on either side is not a change but starts the path", commits: []RowCommit{commit(0, nil, nil), commit(0, ready, updateInPlace), commit(0, updateInPlace, updateDrain)}, want: []Finding{finding(0, "I5/identity-writes[Empty>Update/InPlace>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Empty > Update/InPlace > Update/Drain")}},
+		{name: "a first write with no identity change starts the path", commits: []RowCommit{commit(0, pending, pending), commit(0, ready, updateInPlace), commit(0, updateInPlace, updateDrain)}, want: []Finding{finding(0, "I5/identity-writes[Pending>Update/InPlace>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Pending > Update/InPlace > Update/Drain")}},
+		{name: "a rejected first write does not start the path", commits: []RowCommit{outcome(0, PreconditionRejected, pending, ready), commit(0, ready, updateInPlace), commit(0, updateInPlace, updateDrain)}, want: []Finding{finding(0, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain")}},
+		{name: "a removal with a row after it reads removed", commits: []RowCommit{removed(0, ready, updateInPlace), commit(0, updateInPlace, updateDrain)}, want: []Finding{finding(0, "I5/identity-writes[Ready>removed>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Ready > removed > Update/Drain")}},
+		{name: "a removal with no identity change adds no step", commits: []RowCommit{removed(0, ready, ready), commit(0, ready, updateInPlace), commit(0, updateInPlace, updateDrain)}, want: []Finding{finding(0, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain")}},
+		{name: "an empty operation type is not a type", commits: []RowCommit{commit(0, ready, emptyType), commit(0, emptyType, updateInPlace)}, want: []Finding{finding(0, "I5/identity-writes[Ready>Unknown>Update/InPlace]", "index 0 took 2 committed writes changing its phase or operation in one tick: Ready > Unknown > Update/InPlace")}},
+		{name: "an unknown row state is named Unknown", commits: []RowCommit{commit(0, unknown, pending), commit(0, pending, ready)}, want: []Finding{finding(0, "I5/identity-writes[Unknown>Pending>Ready]", "index 0 took 2 committed writes changing its phase or operation in one tick: Unknown > Pending > Ready")}},
+		{name: "the commit index decides not the row index", commits: twoUpdates(4), want: []Finding{finding(4, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 4 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain")}},
+		{name: "indexes keep first committed order and findings stay grouped", commits: []RowCommit{commit(2, updateInPlace, ready), commit(1, ready, updateInPlace), commit(2, ready, restart), commit(1, updateInPlace, updateDrain)}, want: []Finding{finding(2, "I5/identity-writes[Update/InPlace>Ready>Restart/Drain]", "index 2 took 2 committed writes changing its phase or operation in one tick: Update/InPlace > Ready > Restart/Drain"), finding(2, "I5/two-operation-types[Restart,Update]", "index 2 was written under operation types Restart,Update in one tick"), finding(1, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 1 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain")}},
+		{name: "a write with no identity change sets its index order", commits: []RowCommit{commit(1, ready, ready), commit(0, ready, updateInPlace), commit(0, updateInPlace, updateDrain), commit(1, ready, updateInPlace), commit(1, updateInPlace, updateDrain)}, want: []Finding{finding(1, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 1 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain"), finding(0, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain")}},
+		{name: "a rejected write does not set its index order", commits: []RowCommit{outcome(1, PreconditionRejected, ready, updateInPlace), commit(0, ready, updateInPlace), commit(0, updateInPlace, updateDrain), commit(1, ready, updateInPlace), commit(1, updateInPlace, updateDrain)}, want: []Finding{finding(0, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain"), finding(1, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 1 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain")}},
+		{name: "one quiet index does not hide another", commits: []RowCommit{commit(3, ready, updateInPlace), commit(0, ready, updateInPlace), commit(0, updateInPlace, updateDrain)}, want: []Finding{finding(0, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain")}},
+		{name: "batch numbers do not separate writes", commits: batched, want: []Finding{finding(0, "I5/identity-writes[Ready>Update/InPlace>Update/Drain]", "index 0 took 2 committed writes changing its phase or operation in one tick: Ready > Update/InPlace > Update/Drain")}},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := CheckSingleOwner(TickView{Commits: testCase.commits}); !reflect.DeepEqual(got, testCase.want) {
+				t.Fatalf("findings %+v, want %+v", got, testCase.want)
+			}
+		})
+	}
+}
+
+// phaseRow builds a row with no operation. Its index differs from the
+// commit indexes in the single-owner table on purpose.
+func phaseRow(phase types.InstancePhase) *types.InstanceStatus {
+	return &types.InstanceStatus{Index: 9, Phase: phase, RunningRevision: "rev-a", PodCount: 1}
+}
+
+func operationRow(phase types.InstancePhase, identifier string, operationType types.InstanceOperationType, step string) *types.InstanceStatus {
+	row := phaseRow(phase)
+	row.Operation = &types.InstanceOperation{ID: identifier, Type: operationType, Step: step}
+	return row
 }

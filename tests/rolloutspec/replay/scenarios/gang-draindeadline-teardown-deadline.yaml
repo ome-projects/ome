@@ -1,0 +1,64 @@
+# The owner of a gang source that failed on its deadline at the drain step
+# was deleted long enough ago that its teardown deadline has already elapsed
+# when the controller first observes the deletion. The release is
+# phase-blind: the finalizer goes and both rows of the pair are purged with
+# the owner, and a later tick finds nothing to reconcile.
+scenario: gang-draindeadline-teardown-deadline
+arrows:
+  - T-empty-gang-surge-target
+  - T-surgedrain-deadline
+cells:
+  - instance/Failed/GangSurgeDrain/timer.teardownDeadline/before
+  - instance/Failed/GangSurgeDrain/timer.teardownDeadline/after@T-failedgangsurgedrain-teardown-deadline
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    teardownDeadline: 1m
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is announced before its first member, and both members are created
+  - tick: 5
+    note: both replacement members report Ready and the leader enters rotation, so the source advances to the drain and leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: the replacement worker's readiness regresses while the source is still published, so the pair is no longer fully serving
+    events:
+      - pod.containersNotReady[target]: {pod: {index: 1, runner: worker}}
+  - tick: 7
+    note: the deadline elapses with the replacement short, so the source is stamped Failed at its drain step and the marker Failed too, both operations kept
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 8
+    note: the owner's deletion is observed with its teardown deadline already behind the clock; the finalizer is released and both rows of the pair are purged with the owner, their pods left to background GC
+    events:
+      - spec.teardown[deleted]: {}
+      - timer.teardownDeadline: {slack: 1s}
+  - tick: 9
+    note: the deadline is observed again on an owner that is gone; the finalizer was removed once and nothing reconciles
+    events:
+      - timer.teardownDeadline: {slack: 1s}

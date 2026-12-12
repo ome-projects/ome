@@ -1,0 +1,74 @@
+# A gang's recreate was ended by the PodGroup ownership check: its PodGroup is
+# controlled by another owner, so the row rests at Failed with its Drain
+# kept. The foreign group is deleted as a corrective revision lands, so the
+# continuation is re-run: a fresh recreate at the new revision is written
+# over the kept one and the group is announced again under this owner. A
+# second edit the tick after is the recreate's own: it retargets the attempt
+# in flight, and nothing is read back on the Failed row it left.
+scenario: recreate-gang-conflict-failed-corrective-then-a-second-edit
+arrows:
+  - T-ready-recreate
+  - T-faileddrain-corrective
+  - T-drain-retarget
+cells:
+  - instance/Failed/Drain/spec.revision/after@T-faileddrain-corrective
+intentional: >-
+  a recreate the PodGroup ownership check ended stays Failed with its operation kept:
+  nothing this controller does frees a name another controller holds, so no
+  pass re-runs it at the revision it was pointed at; it resumes through a revision
+  other than the attempt's own or the reset annotation
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members are bound to node-0 and report Ready, and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the pod template changes and the strategy rebuilds the gang in place of surging, so Phase A takes the serving gates down
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the leader leaves rotation, so Phase A deletes both members
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: both members are gone, so Phase B rebuilds the gang at the bumped incarnation behind its existing PodGroup
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 6
+    note: the group's controller reference is rewritten to another owner, which is a name this controller may not write, so the PodGroup ownership check writes the Instance Failed with the recreate kept
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 7
+    note: the foreign group is deleted as the template moves to a third revision, which is not the one the ended attempt recorded, so the continuation is re-driven; a fresh recreate at the new target is rewritten over the kept one with the Incarnation bumped, Phase A deletes the ended attempt's members, and the group is announced again under this owner
+    events:
+      - gang.podGroup[Deleted]: {instance: 0}
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 8
+    note: the template moves once more; the edit lands on the recreate in flight, which is retargeted at a bumped incarnation, and the Failed row it replaced reads nothing
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v4}
+  - tick: 9
+    note: the ended attempt's members are gone, so Phase B rebuilds the gang at the newest revision behind the re-announced group
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}

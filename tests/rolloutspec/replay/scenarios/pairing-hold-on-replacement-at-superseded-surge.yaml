@@ -1,0 +1,78 @@
+# One side of a prefill/decode pair whose pairing protocol changes twice.
+# The other side is not modelled in this lane; its state arrives as the
+# pairing drain gate's answers. The first change surges a replacement that
+# becomes Ready and enters rotation while the gate holds the source,
+# because the other side serves no pod of the new protocol yet. Then the
+# other side's new pod serves and its old pod leaves rotation on the
+# strength of this replacement, and the protocol changes again: the roll
+# target moves on while the surge is still aimed at the first new
+# revision. The replacement is now the other side's only partner, and the
+# gate says so. The pass asks before clearing it, keeps it in rotation,
+# and finishes the version change onto the target revision instead: the source
+# leaves, the replacement is promoted, and the newest revision rolls from
+# there, with a pair serving throughout.
+scenario: pairing-hold-on-replacement-at-superseded-surge
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Update/Surge/gate.allow/before
+  - instance/Update/Surge/spec.revision/before
+  - instance/Update/Surge/gate.deny[Pairing]/before
+intentional: >-
+  a replacement in rotation that the pairing drain gate holds, because
+  the other side's serving pods pair with it and with nothing else, is
+  kept when the roll target moves past the replacement's own revision; the surge
+  finishes its version change onto that revision and the Instance rolls toward
+  the newest target from there, so no pod of either side loses its
+  partner
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+    minReadySeconds: 30
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the source becomes Ready, enters rotation and holds Ready for the availability window
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+      - clock.advance: 30s
+  - tick: 3
+    note: the first protocol change moves the pod template, so the rollout surges a replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement serves beside the source; the other side serves no pod of the new protocol yet, so the pairing gate holds the source in rotation
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+      - gate.deny[Pairing]: {pod: {index: 0, ordinal: 0}, message: the other side serves no pod of the new protocol yet}
+  - tick: 5
+    note: the availability window elapses; the pass asks the gate about the source and is held, so both pods keep serving
+    events:
+      - clock.advance: 30s
+  - tick: 6
+    note: the other side's new pod serves and its old pod has left rotation on the strength of this replacement, so the source may leave and the replacement may not; the second protocol change moves the roll target past the pinned revision, and the pass asks the gate before withdrawing the replacement, keeps it, and takes the source out of rotation instead
+    events:
+      - gate.allow: {pod: {index: 0, ordinal: 0}}
+      - gate.deny[Pairing]: {pod: {index: 0, ordinal: 1}, message: the replacement is the only partner of the serving pods on the other side}
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 7
+    note: the source has drained out of the routed Service and is deleted; the replacement keeps serving its partner on the other side
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 8
+    note: the source is gone, so the replacement is promoted on the pinned revision at its own slot
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 9
+    note: the next pass surges toward the newest revision from the promoted one; the pair on the first new protocol serves until the newest serves on both sides

@@ -1,0 +1,91 @@
+# One Instance runs version 1. A recreate to version 2 fails on its deadline,
+# so the retry schedule counts the attempt and keeps it on the row; the
+# pod comes up and serves. The operator then sets a partition that holds the
+# Instance on version 1, the set goes down, and the pod is lost while the
+# block of version 2 is not due. The Instance is rebuilt at once on version
+# 1, the revision the partition holds it on: the block of version 2 paces
+# attempts at version 2, not the restoration of the revision the Instance
+# serves. The rebuilt pod promotes the row Ready on version 1, the block
+# coming due moves nothing while the partition stands, and clearing the
+# partition opens the fresh recreate to version 2 under that block.
+scenario: held-attempt-under-a-partition-loses-its-pod-rebuilt-on-its-revision
+arrows:
+  - T-ready-recreate
+  - T-drain-deadline
+  - T-failedparked-serves
+  - T-parked-down
+  - T-failedparked-held-create
+  - T-create-ready
+cells:
+  - instance/Update/Parked/spec.partition/before
+  - instance/Failed/Parked/pod.deleted[source]/boundary@T-failedparked-held-create
+intentional: >-
+  a held attempt claims nothing and is a partition candidate like the
+  Failed row it stands for, so a partition that holds its Instance keeps
+  the roll off it; with no pod left the Create pass rebuilds the Instance
+  on the revision it runs, and only the running revision's block could deny
+  that rebuild
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+timeline:
+  - tick: 1
+    note: the Ready row is steady on its one serving pod
+  - tick: 2
+    note: the pod template changes, so the roll drains the pod for a recreate
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the pod leaves rotation, so it is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: the old pod is gone, so the rebuild lands at the new revision
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the deadline elapses on a rebuilt pod that never came up; the retry schedule counts the attempt, which stays on the row with the row Failed, and the block of version 2 waits an hour
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 6
+    note: the pod is bound, comes up and is gated serving, so the held attempt's set serves in full and the row reads as the roll in progress with the attempt kept
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-1}
+      - pod.containersReady[source]: {pod: {index: 0}}
+      - pod.servingOn[source]: {pod: {index: 0}}
+  - tick: 7
+    note: a partition is set over the Instance; a held attempt claims nothing and the roll may not take a held Instance, so nothing is written
+    events:
+      - spec.partition: {to: 1}
+  - tick: 8
+    note: the pod runs without readiness past the grace, so the set serves nothing and the row returns to Failed with the attempt kept
+    events:
+      - pod.runningNotReady[source]: {pod: {index: 0}, slack: 1s}
+  - tick: 9
+    note: the held attempt's pod is lost while the block of version 2 is not due; the partition holds the Instance on version 1, so the Create pass rebuilds it there at once under a fresh Create attempt and the block of version 2 is left as it is
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 10
+    note: the rebuilt pod reports Ready, so the Create attempt promotes the row Ready on version 1, where the partition keeps it
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 11
+    note: the block of version 2 comes due; the partition still holds the Instance, so the roll opens nothing and the row keeps Ready on version 1
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 12
+    note: the partition is cleared, so the roll opens the fresh recreate to version 2 and the block of version 2 counts the attempt
+    events:
+      - spec.partition: {to: 0}

@@ -1,0 +1,76 @@
+# Two gangs of a leader and two workers under restart policy RecreateInstanceOnPodRestart roll by surge two gangs at a time; the leader of gang 0, the first surge's source, is deleted by hand as the push lands.
+# The controller replaces what the deletion took and every gang ends on version 2.
+scenario: two-gangs-of-three-pods-surge-two-at-a-time-first-source-leader-lost-as-the-push-lands-under-restart-policy-recreate-instance
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+initial:
+  spec:
+    replicas: 2
+    workers: 2
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "2"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ordinal: 0, ready: true, serving: true, node: node-0-1}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-0-2}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ordinal: 0, ready: true, serving: true, node: node-1-1}
+    - {index: 1, runner: worker, ordinal: 1, ready: true, serving: true, node: node-1-2}
+timeline:
+  - tick: 1
+    note: "both gangs serve version 1; nothing rolls"
+    events:
+      - clock.advance: 5s
+  - tick: 2
+    note: "version 2 is pushed; the budget admits two surges, so gang 0 claims index 2 and gang 1 claims index 3 as its replacement"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the replacement's PodGroup and members are created; the leader of gang 0 is deleted by hand in the same window, so gang 0 serves nothing while its replacement comes up"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "the replacement gangs report Ready and their leaders enter rotation, so the sources advance to the drain; gang 0's leader is already gone, so its worker is deleted at once"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker, ordinal: 0}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 3, runner: leader}}
+      - pod.ready[target]: {pod: {index: 3, runner: worker, ordinal: 0}}
+      - pod.ready[target]: {pod: {index: 3, runner: worker, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, runner: leader}}
+  - tick: 5
+    note: "gang 0's workers are gone, so gang 0 promotes onto version 2 at its replacement index; the source leader of gang 1 leaves rotation, so the whole source gang is deleted"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: "the source pods of gang 1 are gone, so it promotes onto version 2 at the replacement index"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+  - tick: 7
+    note: "a quiet pass; every gang serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

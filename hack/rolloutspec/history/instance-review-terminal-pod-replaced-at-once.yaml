@@ -1,0 +1,21 @@
+# Rule for the instance-machine cells below, on a pod of an in-flight update
+# attempt that ends in a terminal phase or is refused by its node: the
+# attempt replaces that pod at once, as the Create and Restart passes do,
+# and does not wait for the operation deadline. The per-pod surge at both
+# steps, the recreate's rebuild, the gang surge and the in-place patch all
+# run the shared terminal recycle.
+#
+# Selectors match the cells files exactly: an empty variants, windows or
+# transition matches all of them.
+history:
+  # --- cells-update-inplace-recreate.yaml ---
+  - {state: Update/InPlace, event: pod.phaseTerminal, variants: [Failed, Succeeded], windows: [], transition: "", decision: "An update replaces at once a pod of its own that ends in a terminal phase or that its node refuses, as create and restart do. It does not wait for the deadline."}
+  - {state: Update/InPlace, event: pod.admissionRejected, variants: [], windows: [], transition: "", decision: "An update replaces at once a pod of its own that ends in a terminal phase or that its node refuses, as create and restart do. It does not wait for the deadline."}
+  - {state: Update/Drain, event: pod.phaseTerminal, variants: [Failed, Succeeded], windows: [], transition: "", decision: "An update replaces at once a pod of its own that ends in a terminal phase or that its node refuses, as create and restart do. It does not wait for the deadline."}
+
+  # --- cells-update-surge.yaml ---
+  - {state: Update/Surge, event: pod.phaseTerminal, variants: [Failed, Succeeded], windows: [], transition: "", decision: "An update replaces at once a pod of its own that ends in a terminal phase or that its node refuses, as create and restart do. It does not wait for the deadline."}
+  - {state: Update/SurgeDrain, event: pod.phaseTerminal, variants: [Failed, Succeeded], windows: [], transition: "", decision: "An update replaces at once a pod of its own that ends in a terminal phase or that its node refuses, as create and restart do. It does not wait for the deadline."}
+
+  # --- cells-update-gang.yaml ---
+  - {state: Update/GangSurgeTarget, event: pod.phaseTerminal, variants: [Failed, Succeeded], windows: [], transition: "", decision: "An update replaces at once a pod of its own that ends in a terminal phase or that its node refuses, as create and restart do. It does not wait for the deadline."}

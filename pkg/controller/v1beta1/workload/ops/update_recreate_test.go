@@ -272,6 +272,8 @@ func TestRecreateProtocolChangeNeedsALiveReadOnlyWhenTheTargetMoves(t *testing.T
 // for kubelet to fold the serving gate into PodReady. Promotion releases the
 // Instance's unavailability budget slot, so promoting before the pod is
 // routable would let the next Instance drain first.
+//
+// Cells: instance/Update/Drain/pod.containersReady[source]/before, instance/Update/Drain/pod.ready[source]/boundary@T-drain-ready, instance/Update/Drain/pod.servingOn[source]/before
 func TestRecreateUpdate_WaitsForPodReadyAfterEnablingServing(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -335,6 +337,8 @@ func TestRecreateUpdate_WaitsForPodReadyAfterEnablingServing(t *testing.T) {
 // gone and the recreated pod serving and PodReady, promotion (which clears
 // the Operation and releases the unavailability budget slot) waits until
 // the pod has been Ready for the window.
+//
+// Cells: instance/Update/Drain/timer.minReady/before, instance/Update/Drain/pod.ready[source]/boundary@T-drain-ready
 func TestRecreateUpdate_PromotionWaitsForMinReadySeconds(t *testing.T) {
 	fixture.ResetExpectations(t)
 	isvc, ir := fixture.ServiceWithReadyInstance("llama-70b", "prod", 1)
@@ -404,6 +408,8 @@ func TestRecreateUpdate_PromotionWaitsForMinReadySeconds(t *testing.T) {
 // still owns a pod of the superseded Incarnation. That pod being PodReady
 // and serving is what makes it worth draining, not evidence the roll is
 // done — so the pass drains and deletes it and promotes nothing.
+//
+// Cells: instance/Update/Drain/pod.ready[source]/before
 func TestRecreateDrain_ReadyOldIncarnationPodIsNotThePromoteSignal(t *testing.T) {
 	f := recreateDrainInFlightFixture(t)
 	old := fixture.PodAtRecreation(f.isvc, 0, 1, true /* ready */, true /* serving */)
@@ -433,6 +439,8 @@ func TestRecreateDrain_ReadyOldIncarnationPodIsNotThePromoteSignal(t *testing.T)
 // past its availability window — and re-derives it every wake-up. A pod
 // wedged Terminating and one whose node is gone both fail that bar in the
 // same way: the roll waits, and only its operation deadline ends it.
+//
+// Cells: instance/Update/Drain/pod.stuckTerminating/before, instance/Update/Drain/pod.nodeLost[NodeGone]/before
 func TestRecreateDrain_PodObservationsThatDecideNothing(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -491,6 +499,8 @@ func TestRecreateDrain_PodObservationsThatDecideNothing(t *testing.T) {
 // claim as the in-place half — the recreate consults none of these knobs
 // while it converges, so the row, the pod set and the pass's answer come
 // out identical to the unedited pass.
+//
+// Cells: instance/Update/Drain/config.changed[updateRetry]/before, instance/Update/Drain/config.changed[forceDelete]/before, instance/Update/Drain/config.changed[scaleDownInterval]/before, instance/Update/Drain/config.changed[requeue]/before, instance/Update/Drain/config.changed[gangScheduleTimeout]/before, instance/Update/Drain/config.changed[retryBlockHistoryLimit]/before, instance/Update/Drain/config.changed[audit]/before
 func TestRecreateDrain_OperatorConfigChangesDoNotChangeWhatItDecides(t *testing.T) {
 	// A Phase C row: the rebuilt pod is ContainersReady but not yet
 	// PodReady, so the pass has real work (the serving flip) and a real
@@ -526,6 +536,8 @@ func TestRecreateDrain_OperatorConfigChangesDoNotChangeWhatItDecides(t *testing.
 // from, so a concurrent writer on the same pod rejects the patch. The
 // row is not a casualty of that: it keeps its phase, its operation and
 // its Incarnation, and the pass simply has to run again.
+//
+// Cells: instance/Update/Drain/api.conflict/before
 func TestRecreateDrain_ConflictOnTheServingFlipRetriesFromAFreshRead(t *testing.T) {
 	f := recreateDrainInFlightFixture(t)
 	pod := fixture.PodAtRecreation(f.isvc, 0, 2, true /* ContainersReady */, false /* not serving */)
@@ -622,6 +634,8 @@ func runWithExpectations(f *nonSurgeFixture, exp *workload.Expectations, pods []
 // deleting the old-incarnation pod it still finds. A Failed row that
 // kept its recreate is restamped as a continuation first and then waits
 // on, or is released by, the same expectation.
+//
+// Cells: instance/Update/Drain/timer.expectationsTTL/before, instance/Failed/Drain/timer.expectationsTTL/before
 func TestRecreateUpdate_ExpiredExpectationsReleaseTheDrain(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -688,6 +702,8 @@ func TestRecreateUpdate_ExpiredExpectationsReleaseTheDrain(t *testing.T) {
 // shed request - ends the pass through the generic error path with the
 // refusal wrapped: the row keeps its Failed phase and its kept operation,
 // no pod of the ended attempt is touched, and the next pass tries again.
+//
+// Cells: instance/Failed/Drain/api.invalid/before, instance/Failed/Drain/api.throttled[TooManyRequests]/before
 func TestRecreateUpdate_RefusedStatusRestampLeavesTheRowAlone(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -735,6 +751,8 @@ func TestRecreateUpdate_RefusedStatusRestampLeavesTheRowAlone(t *testing.T) {
 // and the event then say in words what the rebuild follows: a failed
 // create when the Instance never served, a set that never served when the
 // Instance served once before. Neither reads an empty source revision.
+//
+// Cells: instance/Failed/timer.retryAt/before
 func TestRecreateUpdate_RowWithNoRunningRevisionNamesWhatItRebuilds(t *testing.T) {
 	servedOnce := metav1.NewTime(fixture.Epoch.Add(-time.Hour))
 	tests := []struct {
@@ -801,6 +819,8 @@ func TestRecreateUpdate_RowWithNoRunningRevisionNamesWhatItRebuilds(t *testing.T
 // delete of the Instance before it creates the new pod. A pass that finds
 // the old pod gone while its delete is uncounted creates nothing. The first
 // pass after the count creates the pod.
+//
+// Cells: instance/Update/Drain/pod.deleted[source]/before
 func TestRecreateUpdate_TheRebuildWaitsForTheCountOfTheOldPodsEnd(t *testing.T) {
 	f := recreateDrainInFlightFixture(t)
 	exp, _ := outstandingDelete(f)

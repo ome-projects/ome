@@ -1,0 +1,9 @@
+package gangpack
+
+import "testing"
+
+func TestRecordSchedulerOrders(t *testing.T) {
+	RecordSchedulerOrders(func(pairs int, seed uint64) bool {
+		return runRebuiltGangOrder(t, pairs, seed, nil)
+	})
+}

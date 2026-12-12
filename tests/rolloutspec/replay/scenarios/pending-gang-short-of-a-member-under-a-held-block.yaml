@@ -1,0 +1,52 @@
+# A gang Instance whose row reads Pending with both members present and not
+# yet Ready, under RecreateInstanceOnPodRestart, while the revision it
+# records is Held after three failed attempts. The worker is lost. A Held
+# block stops every rebuild of its revision: the repair does not open and
+# the Create pass does not fill the missing member, so the gang stands
+# short of a member with the hold named on every pass until an operator
+# releases the block; the surviving leader reporting Ready alone promotes
+# nothing.
+scenario: pending-gang-short-of-a-member-under-a-held-block
+cells:
+  - instance/Pending/gate.deny[Held]/before
+  - instance/Pending/pod.ready[source]/before
+  - instance/Pending/endpoint.rotationIn[source]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    restartPolicy: RecreateInstanceOnPodRestart
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+  retryBlocks:
+    - {revision: current, state: Held, attemptsStarted: 3, reason: ImagePullBackOff}
+  rows:
+    - {index: 0, phase: Pending, runningRevision: current}
+  pods:
+    - {index: 0, runner: leader, node: node-0}
+    - {index: 0, runner: worker, node: node-0}
+timeline:
+  - tick: 1
+    note: the Pending gang sits with both members present and not yet Ready; the pass names the Held block on the revision the row records and creates nothing
+  - tick: 2
+    note: the worker is lost; a Held block stops the whole-gang rebuild and the Create pass's fill of the missing member alike, so nothing is drained or created and the hold stands
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 3
+    note: a pass later nothing has changed; the gang stays short of a member until an operator releases the block
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the surviving leader reports Ready and enters rotation; a gang short of a member clears no promote bar, so the row stays Pending under the hold
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}

@@ -1519,6 +1519,8 @@ func TestSelectDeleteBatchDeleteOwnedOrderingAndFreshClosure(t *testing.T) {
 // A fresh wave admits the extras with a pod on a cordoned node first,
 // highest index first among them, then the rest by highest index, so a
 // budget that splits the reduction empties the cordoned nodes first.
+//
+// Cells: instance/Ready/spec.replicasDown/before
 func TestSelectDeleteBatchAdmitsCordonedExtrasFirst(t *testing.T) {
 	statuses := make([]workload.InstanceStatus, 0, 5)
 	pods := make(map[int32][]*corev1.Pod, 5)
@@ -2110,6 +2112,8 @@ func TestOverdueDrainReturnsTheWriteError(t *testing.T) {
 
 // OME warns once and keeps the deleting Instance and its pod.
 // The next pass reads the saved record and stays silent.
+//
+// Cells: instance/Delete/Drain/timer.operationDeadline/before
 func TestDeleteBatchOverdueDrainAnnouncesOncePerEpisode(t *testing.T) {
 	t0 := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	deadline := t0.Add(time.Minute)
@@ -2169,6 +2173,8 @@ func TestDeleteBatchOverdueDrainAnnouncesOncePerEpisode(t *testing.T) {
 }
 
 // A drain inside its deadline says nothing.
+//
+// Cells: instance/Delete/Drain/timer.operationDeadline/before
 func TestDeleteBatchDrainWithinDeadlineStaysSilent(t *testing.T) {
 	t0 := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	deadline := t0.Add(time.Hour)
@@ -2197,6 +2203,8 @@ func TestDeleteBatchDrainWithinDeadlineStaysSilent(t *testing.T) {
 // A fresh delete operation is a fresh episode: a row readmitted under a
 // new operation announces again rather than reading the previous
 // episode's marker as "already told".
+//
+// Cells: instance/Delete/Drain/timer.operationDeadline/before
 func TestOverdueDrainReannouncesOnANewEpisode(t *testing.T) {
 	t0 := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	second := metav1.NewTime(t0.Add(time.Hour))
@@ -2217,6 +2225,8 @@ func TestOverdueDrainReannouncesOnANewEpisode(t *testing.T) {
 
 // The pass ignores rows it does not own: a row with no pods left is
 // completing, and a non-Delete operation is another pass's business.
+//
+// Cells: instance/Delete/Drain/timer.operationDeadline/before
 func TestOverdueDrainIgnoresRowsItDoesNotOwn(t *testing.T) {
 	t0 := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	now := t0.Add(time.Hour)
@@ -2241,6 +2251,8 @@ func TestOverdueDrainIgnoresRowsItDoesNotOwn(t *testing.T) {
 // The pod budget bounds how much deleting runs at once, not what the
 // operator is told: a delete-owned row deferred out of this pass's wave
 // is announced past its deadline like any other.
+//
+// Cells: instance/Delete/Drain/timer.operationDeadline/before
 func TestDeleteBatchOverdueDrainAnnouncesDeferredRows(t *testing.T) {
 	t0 := time.Date(2026, 2, 3, 4, 5, 6, 0, time.UTC)
 	deadline := t0.Add(time.Minute)
@@ -2498,6 +2510,8 @@ func TestRetiredAttemptFailure_RecordsOnlyAnAttemptFailingOnItsOwn(t *testing.T)
 // LastFailure, the Delete operation released, the revision in force held,
 // one Warning. The next wave leaves the victim alone while the ladder
 // denies that revision, and the pass is not held open behind it.
+//
+// Cells: instance/Delete/Drain/api.invalid/before
 func TestDeleteBatchRejectedWriteDisposesVictimOnce(t *testing.T) {
 	owner := deleteBatchOwner()
 	const revision = "llama-engine-rev1"
@@ -2598,6 +2612,8 @@ func TestDeleteBatchRejectedWriteDisposesVictimOnce(t *testing.T) {
 // names no pod that stands - the refused create never made one - so the
 // wave takes it as any extra, its surviving pods included, while the
 // ladder still denies the revision in force.
+//
+// Cells: instance/Delete/Drain/api.invalid/before
 func TestDeleteBatchTakesACreateRefusedOrphan(t *testing.T) {
 	owner := deleteBatchOwner()
 	const revision = "llama-engine-rev1"
@@ -2687,6 +2703,8 @@ func rowWriterOver(store *deleteMutationStore) func(context.Context, int32, func
 // is taken at once, a rebuild toward a held revision holds nobody, a kept
 // Instance broken outside the roll is the repair's and holds nobody, and
 // a row the delete verb already owns is taken, not held.
+//
+// Cells: instance/Ready/spec.replicasDown/before, instance/Update/Drain/spec.replicasDown/before
 func TestDeleteBatchServingExtraWaitsForTheRebuildTheScaleKeeps(t *testing.T) {
 	const v1, v2 = "engine-v1aaaaaa", "engine-v2bbbbbb"
 	rebuilding := workload.InstanceStatus{

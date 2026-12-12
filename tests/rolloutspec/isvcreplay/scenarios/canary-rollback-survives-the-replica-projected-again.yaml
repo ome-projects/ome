@@ -1,0 +1,76 @@
+scenario: canary-rollback-survives-the-replica-projected-again
+cells:
+  - revision/Settled/replica.reprojected/before
+  - revision/Settled/read.rollbackStable[lastRunRolledBack]/before
+  - revision/Settled/read.stableCR[retained]/before
+  - canary/RolledBack/pass.resync/before
+  - canary/RolledBack/replica.reprojected[primary]/before
+intentional: >-
+  4 engines roll to version 2 under a canary and the operator rolls the canary
+  back; the unit settles on version 1 and the run closes RolledBack. The
+  engine's replica is then deleted and projected again. The revisions the
+  deleted replica minted are the service's, so the stable revision is still
+  there; the projection creates the new replica pointed at it, its 4
+  Instances come up on version 1 and the unit keeps reading RolledBack. No
+  Instance runs the rejected version 2 and the unit does not stop Failed.
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of 4 engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with the engine recorded at version 2; the canary starts at step 0 and stages 1 of 4 Instances
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves 10 percent on version 2 under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator rolls back; the rejection is recorded and the replica is pointed at its version 1 revision
+    events:
+      - verb.rollback
+  - tick: 6
+    note: the version 2 pod is gone; the pass projects partition 0 and the revert's completion waits for the replica's status to catch up with that write
+    events:
+      - pod.rejectedGone: {component: engine}
+  - tick: 7
+    note: the replica's status is fresh again; the revert is recorded complete and the unit reads RolledBack
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the run layer reads the settled revert and closes the run RolledBack; the rejected revision is held out
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the engine's replica is deleted and its pods leave; the two revisions stay with the service; the pass projects a new replica pointed at the version 1 revision with partition 0, and the dispatch waits for its status
+    events:
+      - clock.advance: 1m
+      - replica.reprojected: {component: engine}
+  - tick: 10
+    note: the new replica publishes 4 Pending Instances on version 1; the hold stands and the replica stays pointed at version 1
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the 4 Instances are Ready on version 1; the unit reads RolledBack with the record level, and no run opens
+    events:
+      - ir.converged: {component: engine}
+  - tick: 12
+    note: nothing moves on a later pass
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

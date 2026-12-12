@@ -1,0 +1,53 @@
+scenario: two-engines-canary-stopped-at-the-ready-timeout-run-lost-is-taken-over-and-the-stop-stands
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+  - canary/Failed/run.adopted/before
+  - run/NoRun/ctrl.runLost/before
+intentional: >-
+  two engines under a timed canary stop Failed because the pushed image
+  cannot be pulled; the recorded run is lost: the same pass finds the
+  stopped record with no run and takes it over in place under a new run id,
+  the target id is attached and the stop stands
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands; the engine image cannot be pulled
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds one engine Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: a minute in, the wait holds with its clock
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: the wait outlives the ready timeout; the unit stops Failed with the reason CapacityTimeout and the stable revision keeps serving
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 6
+    note: the recorded run is lost; the same pass takes the stopped record over in place under a new run id and the stop stands
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 7
+    note: a minute later the stop stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

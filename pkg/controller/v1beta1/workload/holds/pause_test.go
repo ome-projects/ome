@@ -12,6 +12,8 @@ import (
 // lifted. Which owners it holds is the whole rule: scale-down runs while
 // paused, a committed create finishes the set it started, and repair
 // runs under a standard pause but not a frozen one.
+//
+// Cells: instance/Update/InPlace/spec.pauseTrue/before, instance/Update/InPlace/spec.unpause/before, instance/Delete/Drain/spec.pauseTrue/before, instance/Create/CreatePods/spec.pauseTrue/before, instance/Restart/Drain/spec.pauseTrue/before, instance/Restart/Drain/spec.pauseFreeze/before
 func TestPause_RecordsAndReleasesTheHold(t *testing.T) {
 	build := func(rows ...types.InstanceStatus) (*rowStore, types.ReconcileInput) {
 		return newStore(append(rows,

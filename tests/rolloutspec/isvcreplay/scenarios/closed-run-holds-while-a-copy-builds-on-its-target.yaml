@@ -1,0 +1,72 @@
+scenario: closed-run-holds-while-a-copy-builds-on-its-target
+cells:
+  - run/Open/ir.converged/before
+  - run/Closed/ctrl.resync/before
+  - run/Closed/ir.straggling/before
+intentional: >-
+  Two prefills and two decoders finish version 2. One prefill moves to a
+  new node. Its copy serves version 2 before the source leaves. The
+  completed rollout stays closed.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service records no run and an idle group
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.templateAnnotations: {annotations: {engine: {release: "v2"}, decoder: {release: "v2"}}}
+  - tick: 3
+    note: the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: every Instance stands Ready on version 2 and the old pods are gone
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.surgePodCreated: {component: decoder}
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: engine}
+      - member.oldPodsGone: {component: decoder}
+  - tick: 5
+    note: both replicas publish their current version and the rollout completes
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 6
+    note: a resync after the close changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: a copy of Instance 0 starts on the target revision at a free index, without another version edit
+    events:
+      - clock.advance: 1m
+      - member.moveCopyCreated: {component: engine, index: 0, replacement: 2, uid: 00000000-0000-4000-8000-000000000001}
+  - tick: 8
+    note: a resync while the copy builds leaves the run closed
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the replacement pod becomes available and its Service lists it
+    events:
+      - clock.advance: 1m
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 10
+    note: the source leaves after the copy can receive requests
+    events:
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 11
+    note: a resync after the promotion changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

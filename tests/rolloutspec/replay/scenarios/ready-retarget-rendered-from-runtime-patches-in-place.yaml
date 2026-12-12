@@ -1,0 +1,55 @@
+# A single-pod Instance under InPlaceIfPossible renders from the runtime
+# its replica names. The runtime's image changes and nothing else: the
+# replica renders the new template at its unchanged generation, the diff
+# is image-only, so the running pod is patched rather than replaced, and
+# the Instance promotes once the runtime reports the new image.
+scenario: ready-retarget-rendered-from-runtime-patches-in-place
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+  - instance/Update/InPlace/pod.ready[source]/boundary@T-inplace-ready
+intentional: >-
+  a runtime image edit reaches the Instance as an image-only diff, so the
+  in-place path takes it exactly as it takes a write of the spec's image:
+  the pod leaves its routed Service, is patched, and returns on the new
+  revision
+initial:
+  spec:
+    replicas: 1
+    strategy: InPlaceIfPossible
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the pod becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the runtime's image changes; the replica renders the new template at its unchanged generation, and the image-only diff is eligible to run in place
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 4
+    note: the source leaves rotation and reports Ready, so the transition record is written
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the image patch lands while the source is out of rotation
+  - tick: 6
+    note: the kubelet has rolled the container, so the runtime confirms the new image; the pod returns to rotation on the target revision, the Instance promotes and the record is cleared
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the endpoint follows the pod back into rotation on the runtime's new revision; nothing is left to do
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 8
+    note: nothing is left in flight

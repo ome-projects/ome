@@ -1,0 +1,43 @@
+# A single-pod Instance whose row reads Pending with a leftover pod present
+# that never became Ready, under RecreateInstanceOnPodRestart and no pause,
+# while its revision's retry block is in backoff. The leftover pod is lost.
+# The row records the revision it ran, so the restart pass rebuilds the
+# Instance at that revision on the pass of the loss: the pod count is below
+# the desired count, a Restart opens and the pod is created again as a
+# fresh set; the block does not pace a rebuild at a revision the Instance
+# already served, and the rebuilt pod serving leaves it to come due alone.
+scenario: pending-leftover-pod-lost-rebuilt-at-its-revision
+arrows:
+  - T-restart-ready
+cells:
+  - instance/Pending/pod.deleted[source]/before
+  - instance/Pending/gate.deny[RetryBlock]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+  retryBlocks:
+    - {revision: current, state: Backoff, attemptsStarted: 1, nextRetryAt: 2m, reason: ImagePullBackOff}
+  rows:
+    - {index: 0, phase: Pending, runningRevision: current}
+  pods:
+    - {index: 0, ordinal: 0, node: node-0}
+timeline:
+  - tick: 1
+    note: the Pending row waits for its leftover pod to come up while its revision's block runs; nothing is created
+  - tick: 2
+    note: the leftover pod is lost; the row records the revision it ran, so the restart pass opens a Restart on the loss and, with nothing left to drain, creates the pod again as a fresh set under the running block
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: the rebuilt pod reports Ready and enters rotation, so the repair promotes the row; the push's block, which paced nothing here, stands until it comes due
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}

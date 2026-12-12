@@ -1,0 +1,71 @@
+scenario: gen-gang-scheduler-pressure-2-gangs-of-8-push
+cells:
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  2 engine gangs serve version 1 with no rollout group. The operator marks the
+  engine template and a push rolls the gangs one at a time. No run opens. Every
+  worker of each gang is modeled.
+initial:
+  replicas:
+    engine: {nodeName: node-a}
+  service:
+    runtime: {image: registry.example.com/runtime:v1, autoSync: true}
+    containerName: ome-container
+    components:
+      engine: {replicas: 2, workers: 7, annotations: {ome.io/deploymentMode: OMENative}, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: 'A settled service: 2 engine gangs serve version 1 with no rollout group, and nothing rolls.'
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: The operator marks the engine template. The pass carries the new template to the engine replica.
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2}}}
+  - tick: 3
+    note: The replica reads the marked template.
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: Gang 0 leaves service, is deleted and is built again on version 2.
+    events:
+      - clock.advance: 2s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: The containers of the new gang start.
+    events:
+      - clock.advance: 14s
+  - tick: 6
+    note: Gang 0 serves version 2.
+    events:
+      - clock.advance: 1s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 7
+    note: Gang 1 leaves service, is deleted and is built again on version 2.
+    events:
+      - clock.advance: 2s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 8
+    note: The containers of the new gang start.
+    events:
+      - clock.advance: 14s
+  - tick: 9
+    note: Gang 1 serves version 2.
+    events:
+      - clock.advance: 1s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 10
+    note: The engine replica has every gang on version 2 and promotes it.
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 11
+    note: A quiet pass changes nothing.
+    events:
+      - clock.advance: 5s

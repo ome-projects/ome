@@ -1,0 +1,18 @@
+scenario: two-gangs-of-two-surge-every-node-cordoned-first-new-gang-waits-a-gang-ends-pod-by-pod-then-placed-in-part-default-scheduler
+room:
+  # The cluster has room for 6 pods: three gangs of two. Every node is
+  # cordoned, so the room that is free is closed to new pods. The free room is
+  # the room a surge would use, and it is closed as the walk starts. The nodes
+  # are uncordoned one tick apart. The first is uncordoned on tick 6, where
+  # the walk places the leader. The others follow on tick 7, where the walk
+  # places the worker.
+  places: 6
+  others:
+    - who: the cordon on the node that is uncordoned first, which has room for 1 pod
+      takes: 1
+      from: 0
+      until: 6
+    - who: the cordon on the nodes that are uncordoned next, which have room for the other pod
+      takes: 1
+      from: 0
+      until: 7

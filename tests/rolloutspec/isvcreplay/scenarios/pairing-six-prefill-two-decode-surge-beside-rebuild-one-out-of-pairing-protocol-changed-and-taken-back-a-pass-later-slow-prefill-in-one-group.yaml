@@ -1,0 +1,118 @@
+scenario: pairing-six-prefill-two-decode-surge-beside-rebuild-one-out-of-pairing-protocol-changed-and-taken-back-a-pass-later-slow-prefill-in-one-group
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/Shifting/member.readyOnTarget/before
+  - coordination/Shifting/member.surgePodCreated/before
+  - coordination/Surging/member.converged/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - coordination/Waiting/member.oldPodsGone/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/Waiting/ratio.batchWait[previousBatch]/before
+  - revision/Settled/replica.targetBumped[spec]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/spec.revision[new]/before
+  - run/Open/spec.revision[revert]/before
+intentional: >-
+  One cell of the pairing matrix: 6 prefill Instances that surge and
+  2 decode Instances that are rebuilt in one blueGreen group; the prefill side
+  surges up to 3 replacements at a time and may have one of its Instances
+  without a partner (maxUnavailable 1); the decode side moves one Instance at
+  a time (maxUnavailable 1); the pairing protocol changes from pair-v1 to
+  pair-v2 on both templates and is set back to pair-v1 one tick after the
+  first pair-v2 pod is Ready, after the drains and starts the gates admitted
+  on the tick before. Under the chart's rules, the ratio rule at a tolerance
+  of 5 with no side named first, both sides may start a batch together. The
+  stand-in stages what the engine's own gates admit, consulted the way one pass
+  consults them. The prefill pods take 40 seconds to become Ready. The decode
+  pods take 5 seconds. With the prefill side late, the
+  walk with no word for the moment stages the second change one tick earlier.
+  The walk shows: the Pairing gate holds a decode start that would leave no
+  prefill pod and decode pod able to pair (1 answer); under the ratio rule the
+  decode and prefill sides wait for the other side's starts to serve before
+  the next of their own. Every side keeps its pairable minimum, desired less
+  maxUnavailable, at every tick. The prefill side runs at most 8 pods and the
+  decode side at most 2; a rebuilt Instance's old pod is deleted in the tick
+  its replacement is created, so the decode side never runs more than its
+  count. The roll ends with every Instance on pair-v1 and the group Idle. The
+  matrix also runs this cell with the prefill side, the decode side or both
+  slow to start. This walk stages the prefill side slow.
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 3, maxUnavailable: 1}}}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+    pairingProtocol: pair-v1
+    revisionProtocols:
+      "registry.example.com/runtime:v1": pair-v1
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: a settled service; 6 prefill pod(s) and 2 decode pod(s) serve version 1 on pair-v1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates with the pairing protocol changed to pair-v2
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2, protocol: pair-v2}
+  - tick: 3
+    note: nothing moves while the pods created on the last tick start
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Prefill 0 and 1 start their replacements. OME deletes the old pod for decoder 0 and starts its replacement."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 5
+    note: "nothing moves while the pods created on the last tick start"
+  - tick: 6
+    note: "new decode pod 0 is Ready on pair-v2 and decoder 0 promotes; the prefill side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 7
+    note: "the operator sets the protocol back to pair-v1 on both templates one tick after the first replacement is Ready, after the controller made the starts its checks admitted on the tick before; the prefill side's next start waits for a batch to serve; the decode side's next start is held (Pairing)"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v1, protocol: pair-v1}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v1, protocol: pair-v1}
+  - tick: 8
+    note: "the replacement of prefill 0 on pair-v2, not Ready yet, is removed since the roll target moved on; the replacement of prefill 1 on pair-v2, not Ready yet, is removed since the roll target moved on; the decode side's next start waits for a batch to serve"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 9
+    note: "decoder 0 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 0, image: registry.example.com/runtime:v2, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0, ordinal: 0}
+  - tick: 10
+    note: new decode pod 0 is Ready on pair-v1 and decoder 0 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 11
+    note: both sides converge and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 12
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

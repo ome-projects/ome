@@ -1,0 +1,196 @@
+# Provenance sidecar for cells-update-gang.yaml (instance machine,
+# Update/GangSurgeTarget and Update/GangSurgeTargetCleanup). Every cell
+# marked status: review has one entry here; the selector fields mirror the
+# cell's selector exactly. Each entry states, in words, the rule a past
+# change settled for its rows.
+history:
+  - state: Update/GangSurgeTarget
+    event: pod.ready
+    variants: [target]
+    windows: []
+    transition: ""
+    decision: "A gang surge takes the old gang out of rotation only after every replacement pod is Ready, because a pod with ready containers may not serve yet. An old gang counts as retiring only when exactly one claim ties it to a promoted replacement, so the planner never drops a healthy sibling in its place."
+  - state: Update/GangSurgeTarget
+    event: pod.deleted
+    variants: [source]
+    windows: [before]
+    transition: ""
+    decision: "A gang surge claims the old gang and its replacement index in one status write, so a stale read can never drain a gang that has no ready replacement. A gang migration reads the gang's pod layout from the replacement once the old gang leaves the plan, so it never creates a stray single pod. A rollout pause stops pod creates and updates, not only the coordination between components. A gang keeps the topology key its live pods already use, so its PodGroup and its members never follow two different keys."
+  - state: Update/GangSurgeTarget
+    event: pod.deleted
+    variants: [source]
+    windows: [boundary, after]
+    transition: T-gangtarget-ready
+    decision: "A gang surge claims the old gang and its replacement index in one status write, so a stale read can never drain a gang that has no ready replacement. A rollout pause stops pod creates and updates, not only the coordination between components. A gang keeps the topology key its live pods already use, so its PodGroup and its members never follow two different keys."
+  - state: Update/GangSurgeTarget
+    event: pod.deleted
+    variants: [target]
+    windows: [before]
+    transition: ""
+    decision: "The restart pass, not the create pass, repairs a gang that loses a member before it is Ready. Only a full rebuild puts all members back on one placement. A gang surge creates the replacement's PodGroup before its pods, because a gang scheduler refuses pods whose PodGroup does not exist yet. OME restarts the whole gang when it loses a member before it is Ready. To know the gang was built, OME trusts the create record written before the first pod, not the live pod count. Each gang that surges in one pass gets its own replacement index, so one ready replacement releases only its own old gang."
+  - state: Update/GangSurgeTarget
+    event: pod.deleted
+    variants: [target]
+    windows: [boundary, after]
+    transition: T-gangtarget-ready
+    decision: "The restart pass, not the create pass, repairs a gang that loses a member before it is Ready. Only a full rebuild puts all members back on one placement."
+  - state: Update/GangSurgeTarget
+    event: pod.waiting
+    variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError]
+    windows: []
+    transition: ""
+    decision: "A gang replacement that cannot start fails its Instance, and OME then deletes that replacement so a corrective revision can start a new one. OME restarts the whole gang when it loses a member before it is Ready. To know the gang was built, OME trusts the create record written before the first pod, not the live pod count. A Failed Instance stays Failed while its target revision is unchanged, because reopening the same attempt on every pass would loop without end. When a surge replacement cannot create its container and relocation is allowed, OME deletes only that replacement and tries another node, while the old pod keeps serving."
+  - state: Update/GangSurgeTarget
+    event: spec.revision
+    variants: []
+    windows: [before]
+    transition: ""
+    decision: "A gang surge reads only the replacement gang for startup failures, because a broken old gang must not cancel the replacement that fixes it. When the target revision changes before a surge's replacement is Ready, the surge drops that replacement and starts again, so a bad replacement cannot block the fix. A gang migration reads the gang's pod layout from the replacement once the old gang leaves the plan, so it never creates a stray single pod."
+  - state: Update/GangSurgeTarget
+    event: spec.revision
+    variants: []
+    windows: [boundary, after]
+    transition: T-gangtarget-cleanup-superseded
+    decision: "A gang surge reads only the replacement gang for startup failures, because a broken old gang must not cancel the replacement that fixes it. A gang migration reads the gang's pod layout from the replacement once the old gang leaves the plan, so it never creates a stray single pod."
+  - state: Update/GangSurgeTarget
+    event: spec.strategy
+    variants: []
+    windows: []
+    transition: ""
+    decision: "When the update strategy is edited in the middle of a surge, the surge rules still finish or drop that surge, because only they account for its second pod."
+  - state: Update/GangSurgeTarget
+    event: spec.replicasDown
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A gang migration reads the gang's pod layout from the replacement once the old gang leaves the plan, so it never creates a stray single pod. An old gang counts as retiring only when exactly one claim ties it to a promoted replacement, so the planner never drops a healthy sibling in its place."
+  - state: Update/GangSurgeTarget
+    event: spec.migrateRequest
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A new migration waits while an update surge has an extra Instance running, so the two never stack extra Instances above the surge limit."
+  - state: Update/GangSurgeTarget
+    event: timer.operationDeadline
+    variants: []
+    windows: [before]
+    transition: ""
+    decision: "A gang replacement that cannot start fails its Instance, and OME then deletes that replacement so a corrective revision can start a new one. A new revision rolls a Failed Instance the same way it rolls a Ready one, so a corrective edit recovers a failed rollout without a delete and recreate. OME restarts the whole gang when it loses a member before it is Ready. To know the gang was built, OME trusts the create record written before the first pod, not the live pod count."
+  - state: Update/GangSurgeTarget
+    event: ctrl.crash
+    variants: []
+    windows: []
+    transition: ""
+    decision: "OME restarts the whole gang when it loses a member before it is Ready. To know the gang was built, OME trusts the create record written before the first pod, not the live pod count. A rollout pause stops pod creates and updates, not only the coordination between components. A gang keeps the topology key its live pods already use, so its PodGroup and its members never follow two different keys. A gang surge claims the old gang and its replacement index in one status write, so a stale read can never drain a gang that has no ready replacement."
+  - state: Update/GangSurgeTarget
+    event: ctrl.staleRead
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A gang surge claims the old gang and its replacement index in one status write, so a stale read can never drain a gang that has no ready replacement. A rollout pause stops pod creates and updates, not only the coordination between components. A gang keeps the topology key its live pods already use, so its PodGroup and its members never follow two different keys."
+  - state: Update/GangSurgeTarget
+    event: api.conflict
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A gang surge claims the old gang and its replacement index in one status write, so a stale read can never drain a gang that has no ready replacement. A rollout pause stops pod creates and updates, not only the coordination between components. A gang keeps the topology key its live pods already use, so its PodGroup and its members never follow two different keys."
+  - state: Update/GangSurgeTargetCleanup
+    event: pod.containersReady
+    variants: [target]
+    windows: []
+    transition: ""
+    decision: "A gang migration reads the gang's pod layout from the replacement once the old gang leaves the plan, so it never creates a stray single pod. A gang replacement that cannot start fails its Instance, and OME then deletes that replacement so a corrective revision can start a new one."
+  - state: Update/GangSurgeTargetCleanup
+    event: pod.deleted
+    variants: [target]
+    windows: [before]
+    transition: ""
+    decision: "A rollout pause stops pod creates and updates, not only the coordination between components. A gang keeps the topology key its live pods already use, so its PodGroup and its members never follow two different keys. A gang surge claims the old gang and its replacement index in one status write, so a stale read can never drain a gang that has no ready replacement. A gang replacement that cannot start fails its Instance, and OME then deletes that replacement so a corrective revision can start a new one. OME restarts the whole gang when it loses a member before it is Ready. To know the gang was built, OME trusts the create record written before the first pod, not the live pod count."
+  - state: Update/GangSurgeTargetCleanup
+    event: pod.deleted
+    variants: [target]
+    windows: [boundary, after]
+    transition: T-gangcleanup-done
+    decision: "A gang surge claims the old gang and its replacement index in one status write, so a stale read can never drain a gang that has no ready replacement. A rollout pause stops pod creates and updates, not only the coordination between components. A gang keeps the topology key its live pods already use, so its PodGroup and its members never follow two different keys."
+  - state: Update/GangSurgeTargetCleanup
+    event: spec.revision
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A gang migration reads the gang's pod layout from the replacement once the old gang leaves the plan, so it never creates a stray single pod. A gang surge reads only the replacement gang for startup failures, because a broken old gang must not cancel the replacement that fixes it."
+  - state: Update/GangSurgeTargetCleanup
+    event: spec.replicasDown
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A gang migration reads the gang's pod layout from the replacement once the old gang leaves the plan, so it never creates a stray single pod. An old gang counts as retiring only when exactly one claim ties it to a promoted replacement, so the planner never drops a healthy sibling in its place."
+  - state: Update/GangSurgeTargetCleanup
+    event: spec.migrateRequest
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A new migration waits while an update surge has an extra Instance running, so the two never stack extra Instances above the surge limit."
+  - state: Update/GangSurgeTargetCleanup
+    event: ctrl.crash
+    variants: []
+    windows: []
+    transition: ""
+    decision: "OME restarts the whole gang when it loses a member before it is Ready. To know the gang was built, OME trusts the create record written before the first pod, not the live pod count. A rollout pause stops pod creates and updates, not only the coordination between components. A gang keeps the topology key its live pods already use, so its PodGroup and its members never follow two different keys."
+  - state: Update/GangSurgeTargetCleanup
+    event: ctrl.staleRead
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A gang surge claims the old gang and its replacement index in one status write, so a stale read can never drain a gang that has no ready replacement. A rollout pause stops pod creates and updates, not only the coordination between components. A gang keeps the topology key its live pods already use, so its PodGroup and its members never follow two different keys."
+  - state: Update/GangSurgeTargetCleanup
+    event: api.conflict
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A gang surge claims the old gang and its replacement index in one status write, so a stale read can never drain a gang that has no ready replacement. A rollout pause stops pod creates and updates, not only the coordination between components. A gang keeps the topology key its live pods already use, so its PodGroup and its members never follow two different keys."
+  - state: Update/GangSurgeTarget
+    event: pod.stuckTerminating
+    variants: []
+    windows: []
+    transition: ""
+    decision: "Every update strategy runs the same force-delete check as scale-down, so a drained pod on a lost node cannot hold an update in its drain step forever."
+  - state: Update/GangSurgeTarget
+    event: pod.phaseTerminal
+    variants: []
+    windows: []
+    transition: ""
+    decision: "A pod in phase Failed or Succeeded never runs again, so OME treats it as absent, deletes it and creates a replacement instead of waiting for the deadline."
+  - state: Update/GangSurgeTarget
+    event: timer.forceDelete
+    variants: []
+    windows: []
+    transition: ""
+    decision: "Every update strategy runs the same force-delete check as scale-down, so a drained pod on a lost node cannot hold an update in its drain step forever."
+  - state: Update/GangSurgeTargetCleanup
+    event: pod.stuckTerminating
+    variants: []
+    windows: []
+    transition: ""
+    decision: "Every update strategy runs the same force-delete check as scale-down, so a drained pod on a lost node cannot hold an update in its drain step forever."
+  - state: Update/GangSurgeTargetCleanup
+    event: timer.forceDelete
+    variants: []
+    windows: []
+    transition: ""
+    decision: "Every update strategy runs the same force-delete check as scale-down, so a drained pod on a lost node cannot hold an update in its drain step forever."
+
+  # --- apiserver-rejection classification and scheduler-hold evidence ------
+  - {state: Update/GangSurgeTarget, event: api.quotaDenied, variants: [], windows: [], transition: "", decision: "OME handles an API server refusal by its cause, so the reason shows on the Instance before any deadline runs out. An invalid pod spec or a terminating namespace fails the Instance, a quota refusal waits with its deadline stopped, and a throttled call retries when the server asks."}
+  - {state: Update/GangSurgeTarget, event: api.invalid, variants: [], windows: [], transition: "", decision: "OME handles an API server refusal by its cause, so the reason shows on the Instance before any deadline runs out. An invalid pod spec or a terminating namespace fails the Instance, a quota refusal waits with its deadline stopped, and a throttled call retries when the server asks."}
+  - {state: Update/GangSurgeTarget, event: api.throttled, variants: [], windows: [], transition: "", decision: "OME handles an API server refusal by its cause, so the reason shows on the Instance before any deadline runs out. An invalid pod spec or a terminating namespace fails the Instance, a quota refusal waits with its deadline stopped, and a throttled call retries when the server asks."}
+  - {state: Update/GangSurgeTarget, event: api.namespaceTerminating, variants: [], windows: [], transition: "", decision: "OME handles an API server refusal by its cause, so the reason shows on the Instance before any deadline runs out. An invalid pod spec or a terminating namespace fails the Instance, a quota refusal waits with its deadline stopped, and a throttled call retries when the server asks."}
+  - {state: Update/GangSurgeTarget, event: pod.unschedulable, variants: [target], windows: [], transition: "", decision: "An Instance whose pod cannot be scheduled reports that reason and stops its deadline, and fails only after the configured grace period, without blaming the revision. A pod that the kubelet refuses at admission is deleted and created again, also without blaming the revision."}
+  - {state: Update/GangSurgeTarget, event: pod.admissionRejected, variants: [], windows: [before], transition: "", decision: "An Instance whose pod cannot be scheduled reports that reason and stops its deadline, and fails only after the configured grace period, without blaming the revision. A pod that the kubelet refuses at admission is deleted and created again, also without blaming the revision."}
+
+  # --- PodGroup status as a decision input --------------------------------
+  - {state: Update/GangSurgeTarget, event: gang.podGroup, variants: [Deleted], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Update/GangSurgeTarget, event: gang.podGroup, variants: [OwnershipConflict], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Update/GangSurgeTarget, event: gang.podGroup, variants: [PhaseFailed], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Update/GangSurgeTarget, event: gang.podGroup, variants: [Terminating], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Update/GangSurgeTarget, event: gang.podGroup, variants: [Unschedulable, ScheduleTimeout], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}
+  - {state: Update/GangSurgeTarget, event: pod.unschedulable, variants: [target], windows: [], transition: "", decision: "OME reads each gang's PodGroup status, so a broken PodGroup does not wait out the deadline. It rebuilds a failed PodGroup, waits for a terminating one, and fails only the Instance whose PodGroup another controller owns."}

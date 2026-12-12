@@ -69,6 +69,8 @@ import (
 // further InstanceFailed is raised. The source returns Ready on version 1
 // and a fresh replacement gang is built while the room is still gone; once
 // the room is back the roll finishes with both gangs on version 2.
+//
+// Cells: instance/Update/Surge/pod.unschedulable[target]/before, instance/Update/GangSurgeTarget/pod.unschedulable[target]/before, instance/Failed/GangSurge/pod.unschedulable[target]/before, instance/Failed/GangSurgeTarget/pod.unschedulable[target]/before
 func TestUnplaceableGangSurge_PastTheGraceTheReplacementIsRetiredAndRebuilt(t *testing.T) {
 	const noRoom = "0/10 nodes are available: no domain has room for the gang."
 	h := newRecoveryHarness(t, true)
@@ -306,6 +308,8 @@ func sameTermination(a, b workloadtypes.InstanceTermination) bool {
 // The old gang cannot return to serving: it left rotation when the
 // replacement took over. The one outcome that keeps the Instance's placed
 // members is to rebuild the one member that has no placement.
+//
+// Cells: instance/Update/SurgeDrain/pod.unschedulable[target]/before, instance/Update/GangSurgeTarget/pod.unschedulable[target]/before, instance/Failed/GangSurgeDrain/pod.unschedulable[target]/before, instance/Failed/GangSurgeTarget/pod.unschedulable[target]/before
 func TestGangSurgePastTakeover_UnplaceableRebuiltMemberIsRetiredAndRebuiltPastTheGrace(t *testing.T) {
 	const noRoom = "0/10 nodes are available: no domain has room for one more member."
 	h, surgeIdx := gangSurgeHandedOver(t)
@@ -513,6 +517,8 @@ func TestGangSurgePastTakeover_UnplaceableRebuiltMemberIsRetiredAndRebuiltPastTh
 // and one fresh replacement is built as the next attempt, which is refused
 // in turn and is not ended before its own grace has passed. Once the room
 // is back the roll finishes on version 2.
+//
+// Cells: instance/Update/Surge/pod.unschedulable[target]/before, instance/Failed/pod.unschedulable[target]/before, instance/Failed/pod.deleted[target]/before
 func TestUnplaceableSurgePod_PastTheGraceTheReplacementIsRetiredAndRebuiltOnce(t *testing.T) {
 	const noRoom = "0/10 nodes are available: no node has room for one more pod."
 	h := newRecoveryHarness(t, false)
@@ -900,6 +906,8 @@ func gangFleetPassCost(t *testing.T, ctx context.Context, n int) allocationReadi
 // holds for a gang under InPlaceIfPossible, which every in-place strategy
 // rebuilds as a recreate: an in-place patch never unbinds a pod, so a
 // refused set of a promoted row comes only from a rebuild.
+//
+// Cells: instance/Failed/pod.unschedulable[source]/before
 func TestReconcile_FailedInstanceOnItsRevisionWithARefusedSet_RollRebuildsItUnderItsOwnBudgetSlot(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -1934,6 +1942,8 @@ func (h *recoveryHarness) podUIDByInstance(replicas int32) map[int32]ktypes.UID 
 // revision. Under maxUnavailable 1 and 25 percent, both restart policies,
 // and whether the node reports the new image under its own name or under
 // the old one, as a node that holds one image under two tags does.
+//
+// Cells: instance/Update/InPlace/pod.containersReady[source]/boundary@T-inplace-ready
 func TestReconcile_InPlaceOnly_ImagePushRollsEveryInstance(t *testing.T) {
 	const replicas = 4
 	budgets := []struct {
@@ -2072,6 +2082,8 @@ func requireRollWithinUnavailableBudget(t *testing.T, h *recoveryHarness, replic
 // revision is left, the three serving Instances keep their pods and stay
 // in rotation, and no repair opens. Standalone and listed in a rollout
 // group with a run open.
+//
+// Cells: instance/Update/Drain/spec.revision/before, instance/Ready/spec.revision/before
 func TestRollback_HeldInPlacePushOnNeverReadyRevisionLandsTheStartingRevision(t *testing.T) {
 	const replicas = 4
 	for _, shape := range rollShapes {
@@ -2158,6 +2170,8 @@ func TestRollback_HeldInPlacePushOnNeverReadyRevisionLandsTheStartingRevision(t 
 // is re-applied. Every Instance comes back to v1 in place: the same pod
 // UIDs throughout, at most one Instance out of rotation at a time, no
 // repair, and no pod of the new revision left.
+//
+// Cells: instance/Update/InPlace/spec.revision/before, instance/Ready/spec.revision/boundary@T-ready-inplace
 func TestRollback_AtTheLastInstanceOfAnInPlaceRollComesBackInPlace(t *testing.T) {
 	const replicas = 4
 	h := inPlaceIfPossibleHarness(t, replicas, 1, true)
@@ -2311,6 +2325,8 @@ func wreckedPushRows(now time.Time) []types.InstanceStatus {
 // evicting it. The first pass creates nothing; the pass after the
 // eviction opens exactly that Instance's surge, and the dark Instance
 // still waits.
+//
+// Cells: instance/Failed/spec.revision/before, instance/Failed/gate.deny[Budget]/before
 func TestReconcile_CorrectedPushKeepsTheCeilingOverALiveExtraPod(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	rebuilt := liveEnginePod("llama-70b", "prod", 0, 0, "crashrev", now)
@@ -2361,6 +2377,8 @@ func TestReconcile_CorrectedPushKeepsTheCeilingOverALiveExtraPod(t *testing.T) {
 // waits behind that start, not behind a slot no start could free. The pass
 // after the eviction opens Instance 0's surge alone, and the Component
 // never lists more pods than stood when the push arrived.
+//
+// Cells: instance/Failed/spec.revision/before, instance/Failed/gate.deny[Budget]/before
 func TestReconcile_CorrectedPushUnderABudgetBelowTheKeptReplacements_StartsOneHolder(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	failure := &types.InstanceTermination{Reason: "DeadlineExceeded", Message: "Update/Surge exceeded InstanceReadyTimeout", Time: metav1.NewTime(now.Add(-time.Minute))}
@@ -2413,6 +2431,8 @@ func TestReconcile_CorrectedPushUnderABudgetBelowTheKeptReplacements_StartsOneHo
 // on its Instance will replace, and the pass asks to come back when the
 // Terminating pod's grace elapses. Once it has, the Instance holding the
 // extra pod starts, taking over the slot its own pod held.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before
 func TestReconcile_SurgeHoldNamesTheLiveExtraPod(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	rows := []types.InstanceStatus{
@@ -2469,6 +2489,8 @@ func TestReconcile_SurgeHoldNamesTheLiveExtraPod(t *testing.T) {
 // and takes no slot. The pass opens the rebuild instead of holding it on
 // the slot the other Instance's pod holds, and Instance 0's own retry
 // opens beside it.
+//
+// Cells: instance/Failed/gate.deny[Budget]/before
 func TestReconcile_RebuildOfANeverPromotedInstanceIsNotHeldByAnotherInstancesExtraPod(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	failure := &types.InstanceTermination{Reason: "ImagePullBackOff", Message: "manifest unknown", Time: metav1.NewTime(now.Add(-time.Minute))}
@@ -2560,6 +2582,8 @@ func correctedPushRows(now time.Time) []types.InstanceStatus {
 // reports the Budget hold naming that pod, and the pass asks to come
 // back when the pod's grace elapses, since nothing in the cluster
 // announces that instant.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before, instance/Failed/gate.deny[Budget]/before, instance/Ready/pod.terminating[source]/before
 func TestReconcile_CorrectedPushWaitsForATerminatingReplacement(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	abandoned := terminatingEnginePod("llama-70b", "prod", 1, 1, "crashrev", now.Add(terminatingSurgeGrace), terminatingSurgeGrace)
@@ -2585,6 +2609,8 @@ func TestReconcile_CorrectedPushWaitsForATerminatingReplacement(t *testing.T) {
 // TestReconcile_CorrectedPushOpensOnceTheReplacementIsGone pins the
 // release: the first pass after the Terminating replacement leaves the
 // API admits the surge the hold withheld, and the hold clears with it.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before, instance/Failed/gate.deny[Budget]/before
 func TestReconcile_CorrectedPushOpensOnceTheReplacementIsGone(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	abandoned := terminatingEnginePod("llama-70b", "prod", 1, 1, "crashrev", now.Add(terminatingSurgeGrace), terminatingSurgeGrace)
@@ -2612,6 +2638,8 @@ func TestReconcile_CorrectedPushOpensOnceTheReplacementIsGone(t *testing.T) {
 // grace, stops counting even though its kubelet has not reaped it, so
 // the surge opens and the hold clears without anything being
 // force-deleted.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before, instance/Failed/gate.deny[Budget]/before
 func TestReconcile_CorrectedPushOpensOnceTheGraceElapsedThoughThePodIsListed(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	abandoned := terminatingEnginePod("llama-70b", "prod", 1, 1, "crashrev", now.Add(terminatingSurgeGrace), terminatingSurgeGrace)
@@ -2641,6 +2669,8 @@ func TestReconcile_CorrectedPushOpensOnceTheGraceElapsedThoughThePodIsListed(t *
 // scale-down leaves while its last pod drains: it holds a surge slot
 // while inside its grace and releases it when the grace elapses, whether
 // or not the object is gone.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before
 func TestReconcile_TerminatingPodOfAnUnownedIndexHoldsTheRollOnlyWithinItsGrace(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	rows := []types.InstanceStatus{
@@ -2676,6 +2706,8 @@ func TestReconcile_TerminatingPodOfAnUnownedIndexHoldsTheRollOnlyWithinItsGrace(
 // migration pair's pods are the pair's own: both of its indices are the
 // plan's, so the source draining beside its promoted replacement is not
 // an extra pod and an unrelated roll opens at once.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before
 func TestReconcile_TerminatingMigrationSourceDoesNotHoldTheRoll(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	surgeIndex := int32(2)
@@ -2729,6 +2761,8 @@ func healedEnginePod(idx int32, rev string, readySince, readyAgain time.Time) *c
 // source keeps serving and the Budget hold names the Instance. Once the
 // pod has held Ready for the window it serves: the gate is consulted with
 // the source, the source leaves rotation and no hold stands.
+//
+// Cells: instance/Update/Surge/gate.deny[Budget]/before
 func TestReconcile_HealedRunnerStopsHoldingTheFloor(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	const window = time.Minute
@@ -2862,6 +2896,8 @@ func crashLoopingSince(pod *corev1.Pod, lastCrash time.Time) {
 // Instance 0, and Instance 1's pod stays in rotation. The same pod with
 // its runner running and failing readiness is dark, and the start on
 // Instance 1 is admitted past it.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before, instance/Ready/gate.deny[Budget]/before
 func TestReconcile_CrashLoopingRolledInstanceHoldsItsSlot(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	const grace = time.Minute
@@ -2947,6 +2983,8 @@ func TestReconcile_CrashLoopingRolledInstanceHoldsItsSlot(t *testing.T) {
 // grace it is dark, and nothing it does lifts the shortfall: the gate is
 // consulted with the source, the source leaves rotation and no hold
 // stands.
+//
+// Cells: instance/Update/Surge/gate.deny[Budget]/before, instance/Ready/pod.runningNotReady[source]/after@T-ready-surge
 func TestReconcile_DarkRolledInstanceHoldsNoFloor(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	const grace = time.Minute
@@ -3104,6 +3142,8 @@ func TestReconcile_UpdateAdmissionConsultsTheGateWithTheRowRevision(t *testing.T
 // recorded for the gang, the roll stays inside its budget, every pod
 // created after the loss runs the new revision, and no serving gang is
 // taken down while the broken one is out of the count.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-recreate, instance/Ready/spec.revision/boundary@T-ready-recreate, instance/Ready/gate.deny[Budget]/before
 func TestReconcile_GangWithLostWorker_RollReplacesItUnderTheGroupBudget(t *testing.T) {
 	const replicas = 2
 	const healthy, broken = int32(0), int32(replicas - 1)
@@ -3191,6 +3231,8 @@ func TestReconcile_GangWithLostWorker_RollReplacesItUnderTheGroupBudget(t *testi
 // landed. No repair is recorded, the roll stays inside its budget, every
 // pod created after the loss runs the new revision, and no serving
 // Instance is taken down while the lost one is out of the count.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-recreate, instance/Ready/spec.revision/boundary@T-ready-recreate, instance/Ready/gate.deny[Budget]/before
 func TestReconcile_InstanceWithNoPodLeft_RollReplacesItUnderTheGroupBudget(t *testing.T) {
 	const replicas = 3
 	const broken = int32(replicas - 1)
@@ -3282,6 +3324,8 @@ func TestReconcile_InstanceWithNoPodLeft_RollReplacesItUnderTheGroupBudget(t *te
 // Instance is taken down meanwhile. Once the kubelet returns and the pod
 // goes, the Instance is rebuilt on the new revision and the roll
 // finishes, no repair recorded and no start charged twice.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-recreate, instance/Ready/gate.deny[Budget]/before
 func TestReconcile_InstanceWhosePodStaysTerminating_RollOpensItsRecreateUnderTheGroupBudget(t *testing.T) {
 	const replicas = 3
 	const broken = int32(replicas - 1)
@@ -3377,6 +3421,8 @@ func TestReconcile_InstanceWhosePodStaysTerminating_RollOpensItsRecreateUnderThe
 // four on version 2. Under RecreateInstanceOnPodRestart the restart pass
 // rebuilds the Instance at once, as it does for any Failed pod of a
 // Ready row, and the roll finishes the same way.
+//
+// Cells: instance/Ready/pod.admissionRejected[OutOfResource]/before, instance/Ready/gate.deny[Budget]/before
 func TestReconcile_RolledInstanceWhosePodTheKubeletRefused_RollRebuildsItUnderItsOwnBudgetSlot(t *testing.T) {
 	const replicas = 4
 	const refused = int32(2)
@@ -3458,6 +3504,8 @@ func TestReconcile_RolledInstanceWhosePodTheKubeletRefused_RollRebuildsItUnderIt
 // the Instance on version 2 under the slot its own outage already holds.
 // The roll finishes with four of four on version 2, the refused pod is
 // gone, and no repair was recorded.
+//
+// Cells: instance/Ready/pod.admissionRejected[OutOfResource]/before, instance/Ready/gate.deny[Budget]/before
 func TestReconcile_InstanceStillOnTheOldRevisionWhosePodTheKubeletRefused_RollRebuildsIt(t *testing.T) {
 	const replicas = 4
 	const refused = int32(3)
@@ -3735,6 +3783,7 @@ func TestReconcile_StoppedRebuildOfAnEngineThatServedKeepsItsOutageSlot(t *testi
 }
 
 // With four engines serving and one allowed down, the first update can start while the fifth engine boots.
+// Cells: instance/Ready/gate.deny[Budget]/before, instance/Creating/spec.revision/before
 func TestReconcile_ScaleUpInstanceStillStartingSpendsNoBudget(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	cases := []struct {
@@ -3775,6 +3824,7 @@ func TestReconcile_ScaleUpInstanceStillStartingSpendsNoBudget(t *testing.T) {
 }
 
 // A partition keeps one engine on version 1. Its outage delays the other engines only if it served.
+// Cells: instance/Ready/gate.deny[Budget]/before
 func TestReconcile_HeldInstanceDown_SpendsTheBudgetOnlyIfItServed(t *testing.T) {
 	brokenAt := metav1.NewTime(time.Date(2025, 12, 31, 23, 59, 0, 0, time.UTC))
 	createdAt := time.Date(2025, 12, 31, 23, 0, 0, 0, time.UTC)
@@ -3828,6 +3878,8 @@ func TestReconcile_HeldInstanceDown_SpendsTheBudgetOnlyIfItServed(t *testing.T) 
 }
 
 // Each of four fresh starts needs the pause gate's approval before it can spend budget.
+//
+// Cells: instance/Ready/spec.pauseTrue/before
 func TestReconcile_PausedRollOpensOnlyTheStartsThatFinishTheOpenBatch(t *testing.T) {
 	cases := []struct {
 		name  string
@@ -3907,6 +3959,8 @@ func assertPausedRollOpensTheFirstInstance(t *testing.T, f *terminatingSurgeFixt
 // canary step then holds 7 Instances and releases engine 7. Engine 0 is
 // one Instance down already, so the split's rebuild of engine 7 waits on
 // the unavailability budget; with engine 0 serving, the split starts.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before, instance/Ready/pod.waiting[CrashLoopBackOff]/before, instance/Ready/pod.waiting[ImagePullBackOff]/before
 func TestReconcile_BrokenStableInstanceHoldsTheCanarySplit(t *testing.T) {
 	waitingPod := func(reason string) func(idx int32) *corev1.Pod {
 		return func(idx int32) *corev1.Pod {
@@ -3961,6 +4015,8 @@ func TestReconcile_BrokenStableInstanceHoldsTheCanarySplit(t *testing.T) {
 // has not held Ready for the window, so it counts as down and the start
 // on engine 3 waits; once engine 0 has held Ready for the window the start
 // is admitted.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before, instance/Ready/pod.containerRestart/before
 func TestReconcile_CrashLoopingStableInstanceHoldsTheRollBetweenItsCrashes(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	readySince := now.Add(-10 * time.Minute)
@@ -4023,6 +4079,8 @@ func TestReconcile_CrashLoopingStableInstanceHoldsTheRollBetweenItsCrashes(t *te
 // drain-first start of a revert while that Instance sits on the revision
 // the revert returns to. Once the pod has held Ready for the window the
 // start is admitted.
+//
+// Cells: instance/Ready/gate.deny[Budget]/before, instance/Ready/spec.partition/before
 func TestReconcile_CrashLoopingInstanceWithNoReadyAnchorHoldsTheRoll(t *testing.T) {
 	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	cases := []struct {
@@ -4118,6 +4176,7 @@ func TestReconcile_RolledHoldWaitsForPodReady(t *testing.T) {
 }
 
 // Six failed replacements occupy surge slots. A new instance still starting leaves one drain available.
+// Cells: instance/Failed/spec.revision/before, instance/Failed/gate.deny[Budget]/before, instance/Ready/gate.deny[Budget]/before
 func TestReconcile_KeptFailedReplacementsBesideAStartingScaleUp(t *testing.T) {
 	const replicas = 25
 	const kept = 6
@@ -4244,6 +4303,8 @@ func TestReconcile_KeptFailedReplacementsBesideAStartingScaleUp(t *testing.T) {
 // and stays Failed on its claim. A corrective push then brings gang 1 up
 // on the fix, and only then is gang 0 recreated; at no pass are both gangs
 // out of serving.
+//
+// Cells: instance/Failed/GangSurge/spec.strategy/before, instance/Failed/GangSurgeTarget/spec.strategy/before
 func TestReconcile_FailedGangSurge_StrategyEditRecreateAnswersToTheBudget(t *testing.T) {
 	const replicas = 2
 	none := types.RestartPolicyNone
@@ -4342,6 +4403,8 @@ func TestReconcile_FailedGangSurge_StrategyEditRecreateAnswersToTheBudget(t *tes
 // admitted protocol, an admission moves it on. The gate is never bypassed
 // by the retarget: a pod moved straight to the third protocol would serve
 // beside no decoder of it.
+//
+// Cells: instance/Update/InPlace/spec.revision/before, instance/Update/InPlace/spec.revision/boundary@T-inplace-ready
 func TestReconcile_InPlaceRetargetAcrossPairingProtocolsGoesThroughTheGate(t *testing.T) {
 	scheme := makeScheme(t)
 	spec := &corev1.PodSpec{Containers: []corev1.Container{{Name: "main", Image: "test:v1"}}}
@@ -4508,6 +4571,8 @@ func TestReconcile_InPlaceRetargetAcrossPairingProtocolsGoesThroughTheGate(t *te
 // for Instance 1, carries no start in flight and is admitted beside
 // Instance 0, so 2 Instances roll under a budget of 2. Instances 2 and 3
 // wait on the Component's budget.
+//
+// Cells: instance/Ready/spec.revision/boundary@T-ready-recreate, instance/Ready/gate.deny[Budget]/before
 func TestReconcile_BudgetTwo_ServingUnprovenStartIsCountedOnce(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
@@ -4561,6 +4626,8 @@ func TestReconcile_BudgetTwo_ServingUnprovenStartIsCountedOnce(t *testing.T) {
 
 // With room for two rebuilds, the third request must wait even when the
 // group sees the rows written by the first two requests.
+//
+// Cells: instance/Ready/spec.revision/boundary@T-ready-recreate, instance/Ready/gate.deny[Budget]/before
 func TestReconcile_GroupBudget_ThePassOpensItsWholeBudgetOnLiveRows(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
@@ -4662,6 +4729,8 @@ func mirrorPassWritesToReplica(c client.Client, in *types.ReconcileInput, store 
 
 // One engine is already down. Its rebuild needs no extra slot. With room
 // for three outages, two healthy engines can update and the last must wait.
+//
+// Cells: instance/Ready/spec.revision/boundary@T-ready-recreate, instance/Ready/gate.deny[Budget]/before
 func TestReconcile_GroupBudget_ACrashLoopingInstanceBesideThePassesStartsSpendsOneSlot(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now()
@@ -5141,6 +5210,8 @@ func requireFailedGangWaitsForPlan(t *testing.T, h *recoveryHarness, failed int3
 // it closed. The gangs the gate holds stay on version 1 and in rotation,
 // no repair is recorded under either restart policy, and the roll finishes
 // once the gate opens.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-recreate, instance/Ready/gate.deny[Ratio]/before
 func TestReconcile_GangShortOfAWorker_RollRebuildsItWhileTheGateHoldsEveryStart(t *testing.T) {
 	const replicas, short = 3, int32(2)
 	for _, policy := range []workloadtypes.RestartPolicy{workloadtypes.RestartPolicyRecreateInstance, workloadtypes.RestartPolicyNone} {
@@ -5214,6 +5285,8 @@ func requireShortGangRebuiltUnasked(t *testing.T, h *recoveryHarness, short int3
 // over, since the budget still paces it. The gangs the gate holds stay on
 // version 1 and in rotation, no repair is recorded under either restart
 // policy, and the roll finishes once the gate opens.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-surge, instance/Ready/gate.deny[Ratio]/before, instance/Ready/gate.deny[Budget]/before
 func TestReconcile_GangShortOfAWorker_RollSurgesItWhileTheGateHoldsEveryStart(t *testing.T) {
 	const replicas, short = 3, int32(2)
 	for _, policy := range []workloadtypes.RestartPolicy{workloadtypes.RestartPolicyRecreateInstance, workloadtypes.RestartPolicyNone} {
@@ -5381,6 +5454,8 @@ type neverRanShape struct {
 // threshold the pass removes the pod, as a repair removes a never-run pod
 // of its own set, and the attempt builds it again on a live node; the
 // roll, or the refill, finishes there.
+//
+// Cells: instance/Update/Surge/pod.nodeLost[NodeNotReady]/before, instance/Create/CreatePods/pod.nodeLost[NodeNotReady]/before
 func TestUpdate_ANewPodThatNeverRanOnANodeThatStoppedReportingIsBuiltAgainElsewhere(t *testing.T) {
 	shapes := []neverRanShape{
 		{"surge", workloadtypes.UpdateStrategySurgeThenDrain, false, false},
@@ -5471,6 +5546,8 @@ func (h *recoveryHarness) podNamed(name string) *corev1.Pod {
 // image for longer than the force-delete threshold plus its slack. A slow
 // pull is not a lost node: the pod is never removed, and once the pull
 // ends the roll finishes on that same pod.
+//
+// Cells: instance/Update/Surge/pod.nodeLost[NodeNotReady]/before
 func TestUpdate_ANeverRunPodOnANodeThatKeepsReportingIsKeptThroughASlowPull(t *testing.T) {
 	h := newRecoveryHarness(t, false)
 	h.replicas = 2
@@ -8074,6 +8151,8 @@ func restartRollShapes(full bool) []restartRollShape {
 // and the roll complete on version 2. It holds whether the new manager's
 // first pass reads the cluster as it is or an older picture of the rows,
 // of the pods, or of both.
+//
+// Cells: instance/Update/InPlace/ctrl.crash/before, instance/Update/InPlace/ctrl.staleRead/before
 func TestRestartMidInPlaceRoll_ARestartAtAnyStepKeepsTheRollWithinItsBudget(t *testing.T) {
 	full := os.Getenv(restartRollFullEnv) == "full"
 	only := os.Getenv(restartRollOnlyEnv)
@@ -8141,6 +8220,8 @@ func requireOut(t *testing.T, w *restartRollWorld, r restartRollReading, want []
 // so the plan lists no Instance down beside the roll and none on the
 // target that does not serve: nothing is counted twice and nothing is
 // missed, whether or not the kubelet has caught up.
+//
+// Cells: instance/Update/InPlace/ctrl.crash/before
 func TestRestartMidInPlaceRoll_ANewManagerCountsEveryInstanceOutByItsRow(t *testing.T) {
 	for _, shape := range []restartRollShape{restartRollStory, {instances: 6, budget: 2, strategy: workloadtypes.UpdateStrategyInPlaceOnly, policy: workloadtypes.RestartPolicyNone}} {
 		t.Run(shape.String(), func(t *testing.T) {
@@ -8198,6 +8279,8 @@ func requireCountedByRows(t *testing.T, w *restartRollWorld, when string) int {
 // stops; the kubelet has not cleared Ready on either pod yet, so both
 // still read Ready. The next manager counts both by their rows and starts
 // no third Instance, on its first pass or its second.
+//
+// Cells: instance/Update/InPlace/ctrl.crash/before
 func TestRestartMidInPlaceRoll_ARestartBeforeTheKubeletClearsReadyStartsNoThird(t *testing.T) {
 	w := newRestartRollWorld(t, restartRollStory)
 	w.pass(nil, nil)
@@ -8229,6 +8312,8 @@ func TestRestartMidInPlaceRoll_ARestartBeforeTheKubeletClearsReadyStartsNoThird(
 // there, no pod is written, and no gate is off. A manager that dies
 // between the two writes therefore always leaves the row behind, and a row
 // is what the next manager counts.
+//
+// Cells: instance/Ready/spec.revision/boundary@T-ready-inplace
 func TestRestartMidInPlaceRoll_AStartWhoseRowWriteIsRefusedTakesNoPodOut(t *testing.T) {
 	w := newRestartRollWorld(t, restartRollStory)
 	versions := map[string]string{}
@@ -8264,6 +8349,8 @@ func TestRestartMidInPlaceRoll_AStartWhoseRowWriteIsRefusedTakesNoPodOut(t *test
 // both read four: a pod counts Available only while its own Ready
 // condition is true. The budget reads neither counter: the two rows hold
 // the two slots from the first write on.
+//
+// Cells: instance/Update/InPlace/ctrl.crash/before
 func TestRestartMidInPlaceRoll_AvailableCountsOnlyThePodsThatServeWhileTwoAreOut(t *testing.T) {
 	w := newRestartRollWorld(t, restartRollStory)
 	w.pass(nil, nil)
@@ -8296,6 +8383,8 @@ func requirePublished(t *testing.T, w *restartRollWorld, wantPods, wantAvailable
 // The old write then reaches the apiserver, which refuses it: the replica
 // has moved since the stopped manager read it. Two Instances are out, never
 // three, and the roll completes.
+//
+// Cells: instance/Update/InPlace/ctrl.crash/before
 func TestRestartMidInPlaceRoll_AWriteInFlightAtTheRestartStartsNothingOverTheBudget(t *testing.T) {
 	w := newRestartRollWorld(t, restartRollStory)
 	var sent func() error
@@ -8508,6 +8597,8 @@ func requireHold(t *testing.T, w *restartRollWorld, want workloadtypes.RolloutHo
 
 // Six pods roll two at a time. Three passes read all six on version 1
 // after pods 0 and 1 have finished. Each waits for the updates on 2 and 3.
+//
+// Cells: instance/Update/InPlace/ctrl.staleRead/before, instance/Ready/ctrl.staleRead/before
 func TestRestartMidInPlaceRoll_AFirstPassOnRowsAndPodsFromThePush(t *testing.T) {
 	for _, shape := range []restartRollShape{restartRollStory, {instances: 6, budget: 2, strategy: workloadtypes.UpdateStrategyInPlaceOnly, policy: workloadtypes.RestartPolicyNone}} {
 		t.Run(shape.String(), func(t *testing.T) {
@@ -8541,6 +8632,8 @@ func TestRestartMidInPlaceRoll_AFirstPassOnRowsAndPodsFromThePush(t *testing.T) 
 // Instance in their place, writes nothing, and reports why as the roll's
 // hold. The next pass reads the cluster as it is and starts Instances 2
 // and 3.
+//
+// Cells: instance/Ready/ctrl.staleRead/before
 func TestRestartMidInPlaceRoll_APassFromThePushWhileNoPodIsOut(t *testing.T) {
 	w := newRestartRollWorld(t, restartRollStory)
 	atThePush := w.observe()
@@ -8565,6 +8658,8 @@ func TestRestartMidInPlaceRoll_APassFromThePushWhileNoPodIsOut(t *testing.T) {
 // finds the live rows finished and stops there: it opens neither Instance
 // again, writes nothing, and reports why as the roll's hold. The roll
 // records one start and one completion per Instance.
+//
+// Cells: instance/Update/InPlace/ctrl.staleRead/before
 func TestRestartMidInPlaceRoll_APassOneWriteBehindAPromote(t *testing.T) {
 	w := newRestartRollWorld(t, restartRollStory)
 	var beforeThePromote restartRollObservation
@@ -8596,6 +8691,8 @@ func TestRestartMidInPlaceRoll_APassOneWriteBehindAPromote(t *testing.T) {
 // finds both live rows rolling and goes on with them. It starts no third
 // Instance and records no second start: the roll's events show one start
 // and one completion per Instance.
+//
+// Cells: instance/Update/InPlace/ctrl.staleRead/before
 func TestRestartMidInPlaceRoll_APassOneWriteBehindAStart(t *testing.T) {
 	w := newRestartRollWorld(t, restartRollStory)
 	beforeTheStart := w.observe()
@@ -8704,6 +8801,8 @@ func TestRestartRoll_AnUnreadyPeerAndAnOpenUpdateUseBothPlaces(t *testing.T) {
 // rotation and deletes. The cleanup reads each pod live first, finds it on
 // version 2, and leaves it: no pod is deleted, pods 2 and 3 stay the only
 // two out, and the roll ends.
+//
+// Cells: instance/Ready/ctrl.staleRead/before
 func TestRestartMidInPlaceRoll_AFirstPassOnAnOlderPodList(t *testing.T) {
 	for _, picture := range []string{"the pods at the push", "the pods mid-roll"} {
 		t.Run(picture, func(t *testing.T) {

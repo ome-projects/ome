@@ -1,0 +1,84 @@
+tick=1 note cold start materializes the four Instances
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=3 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#4{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 event Normal InstanceCreated OMENative component=engine instance=1 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-1-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 event Normal InstanceCreated OMENative component=engine instance=2 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-2-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 event Normal InstanceCreated OMENative component=engine instance=3 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-3-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note every pod is bound, becomes Ready and enters rotation
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-1-default-0 node=node-1 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-2-default-0 node=node-2 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-3-default-0 node=node-3 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-2-default-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-3-default-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=2 event Normal InstanceReady OMENative component=engine instance=1 is Ready (1 pod(s) serving)
+tick=2 event Normal InstanceReady OMENative component=engine instance=2 is Ready (1 pod(s) serving)
+tick=2 event Normal InstanceReady OMENative component=engine instance=3 is Ready (1 pod(s) serving)
+tick=2 pass result=none
+tick=3 note the operator asks the third Instance off node-2, so the move is admitted and its replacement is surged at a free index
+tick=3 apply spec.migrateRequest uuid=uid#5 instance=2 fromNode=node-2 now=t+0s
+tick=3 condition type=MigrationPolicyUnconfigured status=False reason=MigrationCapacityConfigured message=Migration capacity policy is configured
+tick=3 migration uuid=uid#5 write phase=Accepted→SurgePending surge=nil→4 message=nil→surge allocated; waiting for surge pods allocatedAt=nil→t+0s
+tick=3 row=2 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#5{type=Migrate step=CreateSurge surgeIndex=4 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#6{type=Migrate step=CreateSurge surgeIndex=2 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal MigrationRequestAccepted OMENative component=engine instance=2 migration accepted (uuid=uid#5, source-node=node-2, surge-index=4)
+tick=3 pod create name=svc-a-engine-4-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=3 pass result=after:5s
+tick=4 note ten minutes later a new revision is pushed; the pass is the move's while it is in flight, so no Instance starts rolling
+tick=4 apply clock.advance by=10m0s now=t+10m0s
+tick=4 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+10m0s
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 migration uuid=uid#5 write message=surge allocated; waiting for surge pods→0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready
+tick=4 pass result=after:5s
+tick=5 note the move's deadline comes due with its replacement never Ready; the move is closed and its source restored to Ready, its replacement index is released from the move, and the three Ready rows are left as they are
+tick=5 apply timer.migrationDeadline to=t+30m1s now=t+30m1s
+tick=5 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=nil precondition=ok
+tick=5 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=5 migration uuid=uid#5 write phase=SurgePending→Failed message=0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready→deadline exceeded in phase SurgePending: 0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready completedAt=nil→t+30m1s
+tick=5 event Warning MigrationExpired OMENative migration uuid=uid#5 expired: deadline exceeded in phase SurgePending: 0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready. OME will remove replacement instance 4. Check its pod events before requesting another move.
+tick=5 pass result=requeue
+tick=6 note the released from the move replacement index is retired, which is the pass's work
+tick=6 row=4 write incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#7{type=Delete step=Drain started=t+30m1s lastProgressAt=t+30m1s deadline=t+1h0m1s} precondition=ok
+tick=6 pass result=requeue
+tick=7 note the retired pod is gone, so its row leaves the owner's status
+tick=7 apply pod.deleted[source] pod=svc-a-engine-4-default-0 now=t+30m1s
+tick=7 row=4 write no-op precondition=no-change
+tick=7 row=4 remove incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#7{type=Delete step=Drain started=t+30m1s lastProgressAt=t+30m1s deadline=t+1h0m1s} precondition=ok
+tick=7 pass result=requeue
+tick=8 note with nothing else in flight the roll opens, and two Instances surge replacements under a surge budget of two
+tick=8 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=8 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#8{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+30m1s lastProgressAt=t+30m1s deadline=t+1h0m1s} precondition=ok
+tick=8 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=8 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=8 gate consult strategy=SurgeThenDrain surge=1 unavail=0 verdict=allow
+tick=8 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#9{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+30m1s lastProgressAt=t+30m1s deadline=t+1h0m1s} precondition=ok
+tick=8 event Normal RecreateUpdateStarted OMENative component=engine instance=1 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=8 pod create name=svc-a-engine-1-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=8 hold cleared
+tick=8 pass result=after:5s

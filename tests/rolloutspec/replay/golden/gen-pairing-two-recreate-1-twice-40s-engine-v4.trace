@@ -1,0 +1,596 @@
+tick=1 note The starting pods take traffic.
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The new protocol reaches the replica.
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.pairingProtocol protocol="pair-v2" generation=1 now=t+5s
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-1b774d58 targetRevision=svc-a-engine-765f1429 readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-765f1429 reason=revision svc-a-engine-1b774d58 -> svc-a-engine-765f1429 strategy=RecreatePod started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-1b774d58 -> svc-a-engine-765f1429, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note Nothing moves on this pass.
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note Nothing moves on this pass.
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note Nothing moves on this pass.
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note Nothing moves on this pass.
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note Nothing moves on this pass.
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note Nothing moves on this pass.
+tick=8 apply clock.advance by=5s now=t+35s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note Nothing moves on this pass.
+tick=9 apply clock.advance by=5s now=t+40s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note Nothing moves on this pass.
+tick=10 apply clock.advance by=5s now=t+45s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note Nothing moves on this pass.
+tick=11 apply clock.advance by=5s now=t+50s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note Nothing moves on this pass.
+tick=12 apply clock.advance by=5s now=t+55s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note Nothing moves on this pass.
+tick=13 apply clock.advance by=5s now=t+1m0s
+tick=13 row=0 write no-op precondition=no-change
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note Nothing moves on this pass.
+tick=14 apply clock.advance by=5s now=t+1m5s
+tick=14 row=0 write no-op precondition=no-change
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 note Nothing moves on this pass.
+tick=15 apply clock.advance by=5s now=t+1m10s
+tick=15 row=0 write no-op precondition=no-change
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 note The new protocol pair-v3 reaches the replica.
+tick=16 apply clock.advance by=5s now=t+1m15s
+tick=16 apply spec.pairingProtocol protocol="pair-v3" generation=2 now=t+1m15s
+tick=16 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-1b774d58 targetRevision=svc-a-engine-9c03566e readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-9c03566e reason=revision svc-a-engine-1b774d58 -> svc-a-engine-9c03566e strategy=RecreatePod started=t+1m15s lastProgressAt=t+1m15s deadline=t+31m15s} precondition=ok
+tick=16 hold cleared
+tick=16 pass result=after:5s
+tick=17 note Nothing moves on this pass.
+tick=17 apply clock.advance by=5s now=t+1m20s
+tick=17 row=0 write no-op precondition=no-change
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note Nothing moves on this pass.
+tick=18 apply clock.advance by=5s now=t+1m25s
+tick=18 row=0 write no-op precondition=no-change
+tick=18 hold cleared
+tick=18 pass result=after:5s
+tick=19 note Nothing moves on this pass.
+tick=19 apply clock.advance by=5s now=t+1m30s
+tick=19 row=0 write no-op precondition=no-change
+tick=19 hold cleared
+tick=19 pass result=after:5s
+tick=20 note Nothing moves on this pass.
+tick=20 apply clock.advance by=5s now=t+1m35s
+tick=20 row=0 write no-op precondition=no-change
+tick=20 hold cleared
+tick=20 pass result=after:5s
+tick=21 note Nothing moves on this pass.
+tick=21 apply clock.advance by=5s now=t+1m40s
+tick=21 row=0 write no-op precondition=no-change
+tick=21 hold cleared
+tick=21 pass result=after:5s
+tick=22 note Nothing moves on this pass.
+tick=22 apply clock.advance by=5s now=t+1m45s
+tick=22 row=0 write no-op precondition=no-change
+tick=22 hold cleared
+tick=22 pass result=after:5s
+tick=23 note Nothing moves on this pass.
+tick=23 apply clock.advance by=5s now=t+1m50s
+tick=23 row=0 write no-op precondition=no-change
+tick=23 hold cleared
+tick=23 pass result=after:5s
+tick=24 note Nothing moves on this pass.
+tick=24 apply clock.advance by=5s now=t+1m55s
+tick=24 row=0 write no-op precondition=no-change
+tick=24 hold cleared
+tick=24 pass result=after:5s
+tick=25 note Nothing moves on this pass.
+tick=25 apply clock.advance by=5s now=t+2m0s
+tick=25 row=0 write no-op precondition=no-change
+tick=25 hold cleared
+tick=25 pass result=after:5s
+tick=26 note Nothing moves on this pass.
+tick=26 apply clock.advance by=5s now=t+2m5s
+tick=26 row=0 write no-op precondition=no-change
+tick=26 hold cleared
+tick=26 pass result=after:5s
+tick=27 note Nothing moves on this pass.
+tick=27 apply clock.advance by=5s now=t+2m10s
+tick=27 row=0 write no-op precondition=no-change
+tick=27 hold cleared
+tick=27 pass result=after:5s
+tick=28 note Nothing moves on this pass.
+tick=28 apply clock.advance by=5s now=t+2m15s
+tick=28 row=0 write no-op precondition=no-change
+tick=28 hold cleared
+tick=28 pass result=after:5s
+tick=29 note Nothing moves on this pass.
+tick=29 apply clock.advance by=5s now=t+2m20s
+tick=29 row=0 write no-op precondition=no-change
+tick=29 hold cleared
+tick=29 pass result=after:5s
+tick=30 note Nothing moves on this pass.
+tick=30 apply clock.advance by=5s now=t+2m25s
+tick=30 row=0 write no-op precondition=no-change
+tick=30 hold cleared
+tick=30 pass result=after:5s
+tick=31 note Pod 0 leaves rotation.
+tick=31 apply clock.advance by=5s now=t+2m30s
+tick=31 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+2m30s
+tick=31 row=0 write no-op precondition=no-change
+tick=31 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=31 hold cleared
+tick=31 pass result=after:5s
+tick=32 note Nothing moves on this pass.
+tick=32 apply clock.advance by=5s now=t+2m35s
+tick=32 row=0 write no-op precondition=no-change
+tick=32 hold cleared
+tick=32 pass result=after:5s
+tick=33 note Pod 0 is gone.
+tick=33 apply clock.advance by=5s now=t+2m40s
+tick=33 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+2m40s
+tick=33 row=0 write no-op precondition=no-change
+tick=33 pod create name=svc-a-engine-0-default-0 revision=9c03566e incarnation=3 ordinal=0
+tick=33 hold cleared
+tick=33 pass result=after:5s
+tick=34 note The scheduler assigns pod 0 to its node.
+tick=34 apply clock.advance by=5s now=t+2m45s
+tick=34 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+2m45s
+tick=34 row=0 write no-op precondition=no-change
+tick=34 hold cleared
+tick=34 pass result=after:5s
+tick=35 note Nothing moves on this pass.
+tick=35 apply clock.advance by=5s now=t+2m50s
+tick=35 row=0 write no-op precondition=no-change
+tick=35 hold cleared
+tick=35 pass result=after:5s
+tick=36 note Nothing moves on this pass.
+tick=36 apply clock.advance by=5s now=t+2m55s
+tick=36 row=0 write no-op precondition=no-change
+tick=36 hold cleared
+tick=36 pass result=after:5s
+tick=37 note Nothing moves on this pass.
+tick=37 apply clock.advance by=5s now=t+3m0s
+tick=37 row=0 write no-op precondition=no-change
+tick=37 hold cleared
+tick=37 pass result=after:5s
+tick=38 note Nothing moves on this pass.
+tick=38 apply clock.advance by=5s now=t+3m5s
+tick=38 row=0 write no-op precondition=no-change
+tick=38 hold cleared
+tick=38 pass result=after:5s
+tick=39 note Nothing moves on this pass.
+tick=39 apply clock.advance by=5s now=t+3m10s
+tick=39 row=0 write no-op precondition=no-change
+tick=39 hold cleared
+tick=39 pass result=after:5s
+tick=40 note Nothing moves on this pass.
+tick=40 apply clock.advance by=5s now=t+3m15s
+tick=40 row=0 write no-op precondition=no-change
+tick=40 hold cleared
+tick=40 pass result=after:5s
+tick=41 note Nothing moves on this pass.
+tick=41 apply clock.advance by=5s now=t+3m20s
+tick=41 row=0 write no-op precondition=no-change
+tick=41 hold cleared
+tick=41 pass result=after:5s
+tick=42 note The replacement for pod 0 passes its probe.
+tick=42 apply clock.advance by=5s now=t+3m25s
+tick=42 apply pod.containersReady[source] pod=svc-a-engine-0-default-0 now=t+3m25s
+tick=42 row=0 write no-op precondition=no-change
+tick=42 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=42 hold cleared
+tick=42 pass result=after:5s
+tick=43 note The replacement for pod 0 is Ready; the replacement for pod 0 enters rotation.
+tick=43 apply clock.advance by=5s now=t+3m30s
+tick=43 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+3m30s
+tick=43 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+3m30s
+tick=43 row=0 write no-op precondition=no-change
+tick=43 row=0 write incarnation=3 phase=Ready runningRevision=svc-a-engine-9c03566e readySince=t+3m30s op=nil precondition=ok
+tick=43 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-9c03566e complete
+tick=43 hold cleared
+tick=43 pass result=after:3s
+tick=44 note Nothing moves on this pass.
+tick=44 apply clock.advance by=5s now=t+3m35s
+tick=44 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=44 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-1b774d58 targetRevision=svc-a-engine-9c03566e readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-9c03566e reason=revision svc-a-engine-1b774d58 -> svc-a-engine-9c03566e strategy=RecreatePod started=t+3m35s lastProgressAt=t+3m35s deadline=t+33m35s} precondition=ok
+tick=44 event Normal RecreateUpdateStarted OMENative component=engine instance=1 recreate (revision svc-a-engine-1b774d58 -> svc-a-engine-9c03566e, incarnation=2)
+tick=44 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=44 hold cleared
+tick=44 pass result=after:5s
+tick=45 note Nothing moves on this pass.
+tick=45 apply clock.advance by=5s now=t+3m40s
+tick=45 row=1 write no-op precondition=no-change
+tick=45 hold cleared
+tick=45 pass result=after:5s
+tick=46 note Nothing moves on this pass.
+tick=46 apply clock.advance by=5s now=t+3m45s
+tick=46 row=1 write no-op precondition=no-change
+tick=46 hold cleared
+tick=46 pass result=after:5s
+tick=47 note Nothing moves on this pass.
+tick=47 apply clock.advance by=5s now=t+3m50s
+tick=47 row=1 write no-op precondition=no-change
+tick=47 hold cleared
+tick=47 pass result=after:5s
+tick=48 note Nothing moves on this pass.
+tick=48 apply clock.advance by=5s now=t+3m55s
+tick=48 row=1 write no-op precondition=no-change
+tick=48 hold cleared
+tick=48 pass result=after:5s
+tick=49 note Nothing moves on this pass.
+tick=49 apply clock.advance by=5s now=t+4m0s
+tick=49 row=1 write no-op precondition=no-change
+tick=49 hold cleared
+tick=49 pass result=after:5s
+tick=50 note Nothing moves on this pass.
+tick=50 apply clock.advance by=5s now=t+4m5s
+tick=50 row=1 write no-op precondition=no-change
+tick=50 hold cleared
+tick=50 pass result=after:5s
+tick=51 note Nothing moves on this pass.
+tick=51 apply clock.advance by=5s now=t+4m10s
+tick=51 row=1 write no-op precondition=no-change
+tick=51 hold cleared
+tick=51 pass result=after:5s
+tick=52 note Nothing moves on this pass.
+tick=52 apply clock.advance by=5s now=t+4m15s
+tick=52 row=1 write no-op precondition=no-change
+tick=52 hold cleared
+tick=52 pass result=after:5s
+tick=53 note Nothing moves on this pass.
+tick=53 apply clock.advance by=5s now=t+4m20s
+tick=53 row=1 write no-op precondition=no-change
+tick=53 hold cleared
+tick=53 pass result=after:5s
+tick=54 note Nothing moves on this pass.
+tick=54 apply clock.advance by=5s now=t+4m25s
+tick=54 row=1 write no-op precondition=no-change
+tick=54 hold cleared
+tick=54 pass result=after:5s
+tick=55 note Nothing moves on this pass.
+tick=55 apply clock.advance by=5s now=t+4m30s
+tick=55 row=1 write no-op precondition=no-change
+tick=55 hold cleared
+tick=55 pass result=after:5s
+tick=56 note Nothing moves on this pass.
+tick=56 apply clock.advance by=5s now=t+4m35s
+tick=56 row=1 write no-op precondition=no-change
+tick=56 hold cleared
+tick=56 pass result=after:5s
+tick=57 note Nothing moves on this pass.
+tick=57 apply clock.advance by=5s now=t+4m40s
+tick=57 row=1 write no-op precondition=no-change
+tick=57 hold cleared
+tick=57 pass result=after:5s
+tick=58 note Nothing moves on this pass.
+tick=58 apply clock.advance by=5s now=t+4m45s
+tick=58 row=1 write no-op precondition=no-change
+tick=58 hold cleared
+tick=58 pass result=after:5s
+tick=59 note Nothing moves on this pass.
+tick=59 apply clock.advance by=5s now=t+4m50s
+tick=59 row=1 write no-op precondition=no-change
+tick=59 hold cleared
+tick=59 pass result=after:5s
+tick=60 note Nothing moves on this pass.
+tick=60 apply clock.advance by=5s now=t+4m55s
+tick=60 row=1 write no-op precondition=no-change
+tick=60 hold cleared
+tick=60 pass result=after:5s
+tick=61 note Nothing moves on this pass.
+tick=61 apply clock.advance by=5s now=t+5m0s
+tick=61 row=1 write no-op precondition=no-change
+tick=61 hold cleared
+tick=61 pass result=after:5s
+tick=62 note Nothing moves on this pass.
+tick=62 apply clock.advance by=5s now=t+5m5s
+tick=62 row=1 write no-op precondition=no-change
+tick=62 hold cleared
+tick=62 pass result=after:5s
+tick=63 note Nothing moves on this pass.
+tick=63 apply clock.advance by=5s now=t+5m10s
+tick=63 row=1 write no-op precondition=no-change
+tick=63 hold cleared
+tick=63 pass result=after:5s
+tick=64 note Nothing moves on this pass.
+tick=64 apply clock.advance by=5s now=t+5m15s
+tick=64 row=1 write no-op precondition=no-change
+tick=64 hold cleared
+tick=64 pass result=after:5s
+tick=65 note Nothing moves on this pass.
+tick=65 apply clock.advance by=5s now=t+5m20s
+tick=65 row=1 write no-op precondition=no-change
+tick=65 hold cleared
+tick=65 pass result=after:5s
+tick=66 note Nothing moves on this pass.
+tick=66 apply clock.advance by=5s now=t+5m25s
+tick=66 row=1 write no-op precondition=no-change
+tick=66 hold cleared
+tick=66 pass result=after:5s
+tick=67 note Nothing moves on this pass.
+tick=67 apply clock.advance by=5s now=t+5m30s
+tick=67 row=1 write no-op precondition=no-change
+tick=67 hold cleared
+tick=67 pass result=after:5s
+tick=68 note Nothing moves on this pass.
+tick=68 apply clock.advance by=5s now=t+5m35s
+tick=68 row=1 write no-op precondition=no-change
+tick=68 hold cleared
+tick=68 pass result=after:5s
+tick=69 note Nothing moves on this pass.
+tick=69 apply clock.advance by=5s now=t+5m40s
+tick=69 row=1 write no-op precondition=no-change
+tick=69 hold cleared
+tick=69 pass result=after:5s
+tick=70 note Nothing moves on this pass.
+tick=70 apply clock.advance by=5s now=t+5m45s
+tick=70 row=1 write no-op precondition=no-change
+tick=70 hold cleared
+tick=70 pass result=after:5s
+tick=71 note Nothing moves on this pass.
+tick=71 apply clock.advance by=5s now=t+5m50s
+tick=71 row=1 write no-op precondition=no-change
+tick=71 hold cleared
+tick=71 pass result=after:5s
+tick=72 note Nothing moves on this pass.
+tick=72 apply clock.advance by=5s now=t+5m55s
+tick=72 row=1 write no-op precondition=no-change
+tick=72 hold cleared
+tick=72 pass result=after:5s
+tick=73 note Nothing moves on this pass.
+tick=73 apply clock.advance by=5s now=t+6m0s
+tick=73 row=1 write no-op precondition=no-change
+tick=73 hold cleared
+tick=73 pass result=after:5s
+tick=74 note Nothing moves on this pass.
+tick=74 apply clock.advance by=5s now=t+6m5s
+tick=74 row=1 write no-op precondition=no-change
+tick=74 hold cleared
+tick=74 pass result=after:5s
+tick=75 note Nothing moves on this pass.
+tick=75 apply clock.advance by=5s now=t+6m10s
+tick=75 row=1 write no-op precondition=no-change
+tick=75 hold cleared
+tick=75 pass result=after:5s
+tick=76 note Nothing moves on this pass.
+tick=76 apply clock.advance by=5s now=t+6m15s
+tick=76 row=1 write no-op precondition=no-change
+tick=76 hold cleared
+tick=76 pass result=after:5s
+tick=77 note Nothing moves on this pass.
+tick=77 apply clock.advance by=5s now=t+6m20s
+tick=77 row=1 write no-op precondition=no-change
+tick=77 hold cleared
+tick=77 pass result=after:5s
+tick=78 note Nothing moves on this pass.
+tick=78 apply clock.advance by=5s now=t+6m25s
+tick=78 row=1 write no-op precondition=no-change
+tick=78 hold cleared
+tick=78 pass result=after:5s
+tick=79 note Nothing moves on this pass.
+tick=79 apply clock.advance by=5s now=t+6m30s
+tick=79 row=1 write no-op precondition=no-change
+tick=79 hold cleared
+tick=79 pass result=after:5s
+tick=80 note Nothing moves on this pass.
+tick=80 apply clock.advance by=5s now=t+6m35s
+tick=80 row=1 write no-op precondition=no-change
+tick=80 hold cleared
+tick=80 pass result=after:5s
+tick=81 note Nothing moves on this pass.
+tick=81 apply clock.advance by=5s now=t+6m40s
+tick=81 row=1 write no-op precondition=no-change
+tick=81 hold cleared
+tick=81 pass result=after:5s
+tick=82 note Nothing moves on this pass.
+tick=82 apply clock.advance by=5s now=t+6m45s
+tick=82 row=1 write no-op precondition=no-change
+tick=82 hold cleared
+tick=82 pass result=after:5s
+tick=83 note Nothing moves on this pass.
+tick=83 apply clock.advance by=5s now=t+6m50s
+tick=83 row=1 write no-op precondition=no-change
+tick=83 hold cleared
+tick=83 pass result=after:5s
+tick=84 note Nothing moves on this pass.
+tick=84 apply clock.advance by=5s now=t+6m55s
+tick=84 row=1 write no-op precondition=no-change
+tick=84 hold cleared
+tick=84 pass result=after:5s
+tick=85 note Nothing moves on this pass.
+tick=85 apply clock.advance by=5s now=t+7m0s
+tick=85 row=1 write no-op precondition=no-change
+tick=85 hold cleared
+tick=85 pass result=after:5s
+tick=86 note Nothing moves on this pass.
+tick=86 apply clock.advance by=5s now=t+7m5s
+tick=86 row=1 write no-op precondition=no-change
+tick=86 hold cleared
+tick=86 pass result=after:5s
+tick=87 note Nothing moves on this pass.
+tick=87 apply clock.advance by=5s now=t+7m10s
+tick=87 row=1 write no-op precondition=no-change
+tick=87 hold cleared
+tick=87 pass result=after:5s
+tick=88 note Nothing moves on this pass.
+tick=88 apply clock.advance by=5s now=t+7m15s
+tick=88 row=1 write no-op precondition=no-change
+tick=88 hold cleared
+tick=88 pass result=after:5s
+tick=89 note Nothing moves on this pass.
+tick=89 apply clock.advance by=5s now=t+7m20s
+tick=89 row=1 write no-op precondition=no-change
+tick=89 hold cleared
+tick=89 pass result=after:5s
+tick=90 note Nothing moves on this pass.
+tick=90 apply clock.advance by=5s now=t+7m25s
+tick=90 row=1 write no-op precondition=no-change
+tick=90 hold cleared
+tick=90 pass result=after:5s
+tick=91 note Nothing moves on this pass.
+tick=91 apply clock.advance by=5s now=t+7m30s
+tick=91 row=1 write no-op precondition=no-change
+tick=91 hold cleared
+tick=91 pass result=after:5s
+tick=92 note Nothing moves on this pass.
+tick=92 apply clock.advance by=5s now=t+7m35s
+tick=92 row=1 write no-op precondition=no-change
+tick=92 hold cleared
+tick=92 pass result=after:5s
+tick=93 note Nothing moves on this pass.
+tick=93 apply clock.advance by=5s now=t+7m40s
+tick=93 row=1 write no-op precondition=no-change
+tick=93 hold cleared
+tick=93 pass result=after:5s
+tick=94 note Nothing moves on this pass.
+tick=94 apply clock.advance by=5s now=t+7m45s
+tick=94 row=1 write no-op precondition=no-change
+tick=94 hold cleared
+tick=94 pass result=after:5s
+tick=95 note Nothing moves on this pass.
+tick=95 apply clock.advance by=5s now=t+7m50s
+tick=95 row=1 write no-op precondition=no-change
+tick=95 hold cleared
+tick=95 pass result=after:5s
+tick=96 note Nothing moves on this pass.
+tick=96 apply clock.advance by=5s now=t+7m55s
+tick=96 row=1 write no-op precondition=no-change
+tick=96 hold cleared
+tick=96 pass result=after:5s
+tick=97 note Nothing moves on this pass.
+tick=97 apply clock.advance by=5s now=t+8m0s
+tick=97 row=1 write no-op precondition=no-change
+tick=97 hold cleared
+tick=97 pass result=after:5s
+tick=98 note Nothing moves on this pass.
+tick=98 apply clock.advance by=5s now=t+8m5s
+tick=98 row=1 write no-op precondition=no-change
+tick=98 hold cleared
+tick=98 pass result=after:5s
+tick=99 note Nothing moves on this pass.
+tick=99 apply clock.advance by=5s now=t+8m10s
+tick=99 row=1 write no-op precondition=no-change
+tick=99 hold cleared
+tick=99 pass result=after:5s
+tick=100 note Pod 1 leaves rotation.
+tick=100 apply clock.advance by=5s now=t+8m15s
+tick=100 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+8m15s
+tick=100 row=1 write no-op precondition=no-change
+tick=100 pod delete name=svc-a-engine-1-default-0 grace=default
+tick=100 hold cleared
+tick=100 pass result=after:5s
+tick=101 note Nothing moves on this pass.
+tick=101 apply clock.advance by=5s now=t+8m20s
+tick=101 row=1 write no-op precondition=no-change
+tick=101 hold cleared
+tick=101 pass result=after:5s
+tick=102 note Pod 1 is gone.
+tick=102 apply clock.advance by=5s now=t+8m25s
+tick=102 apply pod.deleted[source] pod=svc-a-engine-1-default-0 now=t+8m25s
+tick=102 row=1 write no-op precondition=no-change
+tick=102 pod create name=svc-a-engine-1-default-0 revision=9c03566e incarnation=2 ordinal=0
+tick=102 hold cleared
+tick=102 pass result=after:5s
+tick=103 note The scheduler assigns pod 1 to its node.
+tick=103 apply clock.advance by=5s now=t+8m30s
+tick=103 apply pod.scheduled[source] pod=svc-a-engine-1-default-0 node=node-1 now=t+8m30s
+tick=103 row=1 write no-op precondition=no-change
+tick=103 hold cleared
+tick=103 pass result=after:5s
+tick=104 note Nothing moves on this pass.
+tick=104 apply clock.advance by=5s now=t+8m35s
+tick=104 row=1 write no-op precondition=no-change
+tick=104 hold cleared
+tick=104 pass result=after:5s
+tick=105 note Nothing moves on this pass.
+tick=105 apply clock.advance by=5s now=t+8m40s
+tick=105 row=1 write no-op precondition=no-change
+tick=105 hold cleared
+tick=105 pass result=after:5s
+tick=106 note Nothing moves on this pass.
+tick=106 apply clock.advance by=5s now=t+8m45s
+tick=106 row=1 write no-op precondition=no-change
+tick=106 hold cleared
+tick=106 pass result=after:5s
+tick=107 note Nothing moves on this pass.
+tick=107 apply clock.advance by=5s now=t+8m50s
+tick=107 row=1 write no-op precondition=no-change
+tick=107 hold cleared
+tick=107 pass result=after:5s
+tick=108 note Nothing moves on this pass.
+tick=108 apply clock.advance by=5s now=t+8m55s
+tick=108 row=1 write no-op precondition=no-change
+tick=108 hold cleared
+tick=108 pass result=after:5s
+tick=109 note Nothing moves on this pass.
+tick=109 apply clock.advance by=5s now=t+9m0s
+tick=109 row=1 write no-op precondition=no-change
+tick=109 hold cleared
+tick=109 pass result=after:5s
+tick=110 note Nothing moves on this pass.
+tick=110 apply clock.advance by=5s now=t+9m5s
+tick=110 row=1 write no-op precondition=no-change
+tick=110 hold cleared
+tick=110 pass result=after:5s
+tick=111 note The replacement for pod 1 passes its probe.
+tick=111 apply clock.advance by=5s now=t+9m10s
+tick=111 apply pod.containersReady[source] pod=svc-a-engine-1-default-0 now=t+9m10s
+tick=111 row=1 write no-op precondition=no-change
+tick=111 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=111 hold cleared
+tick=111 pass result=after:5s
+tick=112 note The replacement for pod 1 is Ready; the replacement for pod 1 enters rotation.
+tick=112 apply clock.advance by=5s now=t+9m15s
+tick=112 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+9m15s
+tick=112 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+9m15s
+tick=112 row=1 write no-op precondition=no-change
+tick=112 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-9c03566e readySince=t+9m15s op=nil precondition=ok
+tick=112 event Normal RecreateUpdateCompleted OMENative component=engine instance=1 recreate to revision svc-a-engine-9c03566e complete
+tick=112 hold cleared
+tick=112 pass result=requeue
+tick=113 note The replica stays on the final revision.
+tick=113 apply clock.advance by=5s now=t+9m20s
+tick=113 hold cleared
+tick=113 row=0 write no-op precondition=no-change
+tick=113 row=1 write no-op precondition=no-change
+tick=113 pass result=none

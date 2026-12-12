@@ -1,0 +1,109 @@
+scenario: prefill-decode-canary-forced-past-its-first-step-of-three-while-staging
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Staging/verb.promoteForce[match]/before
+  - canary/Staging/pass.resync/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/pass.resync/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Staging/Final/capacity.reached[secondary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  four engines and four decoders under a three-step manual canary: the
+  first step is still staging, with the decoder's canary Instance up and
+  the engine's still coming up, when the operator forces the promote; the
+  force clears the capacity wait and opens the step's gate on the same
+  verb, the step's split is written on the pods that serve, and the record
+  advances to the second step, which is intermediate, so the unit stages
+  two Instances per member and waits for their capacity before its 50
+  percent split serves under the manual pause; the operator's next promote
+  advances to the final step, which shifts 100 percent once three per
+  member serve, the window elapses, the held Instances roll and the run
+  closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {}}
+            - {capacity: "50%", traffic: 50, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of four engines and four decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds three Instances of each member on version 1 and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instance is Ready on version 2; the engine's is still coming up, so the step waits on its capacity with the wait clocked
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the operator forces the promote while the first step is still staging; the force clears the capacity wait and opens the step's gate on the same verb, the step's split is written on the pods that serve, and the record advances to the second step, which is intermediate, with the annotation handed back for removal
+    events:
+      - clock.advance: 1m
+      - verb.promoteForce: {component: engine}
+  - tick: 6
+    note: the second step's partition is projected and one more Instance of each member starts rolling; the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the engine's two canary Instances are Ready; the decoder's second is still coming up
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the decoder's two canary Instances are Ready; the second step's split serves at 50 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 9
+    note: the operator promotes; the record advances to the final step, which keeps one Instance of each member on version 1
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 10
+    note: the final step's partition is projected on both members; the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the engine's three canary Instances are Ready; the decoder's are still coming up
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 12
+    note: the decoder's three canary Instances are Ready; 100 percent shifts onto version 2 on both members and the held Instances drain through the window
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 13
+    note: the window elapsed with the capacity standing; the held Instances are released and partition 0 projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 14
+    note: the released Instances rolled; every Instance of both members stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 15
+    note: both replicas promote their current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: the run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

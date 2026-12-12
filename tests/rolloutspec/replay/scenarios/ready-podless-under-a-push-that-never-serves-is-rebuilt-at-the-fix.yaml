@@ -1,0 +1,136 @@
+# Twelve single-pod prefill Instances, the engine side of a 12 prefill and
+# 8 decode service, roll under RecreatePod with maxUnavailable 10 percent,
+# two Instances at a time, under restart policy RecreateInstanceOnPodRestart. Version 2 is pushed and
+# its pods never pass readiness, so the roll stands still on its first two
+# Instances. A serving version 1 pod, Instance 10, is deleted by hand. The
+# roll's own start for it is held by the per-Component budget, so the
+# status publication writes the row Pending and the Create pass rebuilds
+# the Instance on the target of that moment, version 2, under a Create
+# attempt. The operator pushes version 3, the fix. The roll replaces the
+# version 2 pods of its two in-flight attempts at once; the Create attempt
+# on Instance 10 renders a revision the push has dropped and its pod has
+# never served, so the Create pass retires it the way it retires a first
+# attempt whose target moved: the attempt is replaced at version 3, the
+# version 2 pod is deleted, and the Instance is rebuilt on version 3.
+scenario: ready-podless-under-a-push-that-never-serves-is-rebuilt-at-the-fix
+arrows:
+  - T-ready-recreate
+  - T-pending-create
+  - T-create-ready
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/pod.deleted[source]/before
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+  - instance/Update/Drain/spec.revision/before
+  - instance/Create/CreatePods/spec.revision/before
+intentional: >-
+  a pod set an attempt built on a roll target the push has since dropped,
+  and that has never served, is replaced at the new target by the pass
+  that built it, under the budget slot the Instance's own outage holds;
+  the Create pass's rebuild of an Instance that lost its only pod is such
+  an attempt, so the fix push lands on it as it lands on the roll's own
+  in-flight attempts
+initial:
+  spec:
+    replicas: 12
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "10%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+    - {index: 8, ready: true, serving: true, routed: true}
+    - {index: 9, ready: true, serving: true, routed: true}
+    - {index: 10, ready: true, serving: true, routed: true}
+    - {index: 11, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: twelve prefill pods serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the budget of two admits Instances 0 and 1, whose pods leave the serving gate, and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the pods of Instances 0 and 1 leave rotation, so they are deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 4
+    note: the old pods are gone, so the version 2 pods of Instances 0 and 1 are created; they will never pass readiness
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 5
+    note: a minute later the roll still stands on its first two Instances when Instance 10's serving pod is deleted by hand; the roll's own start for it is held by the budget the two attempts spend, and the publication writes the row Pending
+    events:
+      - clock.advance: 1m
+      - pod.deleted[source]: {pod: {index: 10}}
+  - tick: 6
+    note: the Create pass rebuilds Instance 10 on the target of the moment, version 2, under a Create attempt outside the roll's admission
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: version 3 is pushed; the roll replaces the version 2 pods of Instances 0 and 1 at once, and the Create pass replaces the attempt on Instance 10 with one at version 3
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 8
+    note: the version 2 pods of Instances 0 and 1 are gone, so their version 3 pods are created; the Create pass deletes Instance 10's version 2 pod, which the attempt at version 3 cannot use
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 9
+    note: Instance 10's version 2 pod is gone, so its version 3 pod is created under the same name
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 10}}
+  - tick: 10
+    note: the version 3 pods of Instances 0, 1 and 10 report Ready and enter rotation, so all three promote on version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 10}}
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+  - tick: 11
+    note: with the published counters caught up, the roll goes on in plan order under its budget of two
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: Instances 2 and 3 leave the serving gate; no pod of version 2 is left and none is created again
+    events:
+      - clock.advance: 5s

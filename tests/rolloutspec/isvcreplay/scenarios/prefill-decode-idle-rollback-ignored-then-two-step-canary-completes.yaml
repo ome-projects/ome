@@ -1,0 +1,82 @@
+scenario: prefill-decode-idle-rollback-ignored-then-two-step-canary-completes
+cells:
+  - canary/Idle/verb.rollback[stableServes]/before
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  two engines and two decoders under a two-step canary (50 percent with a
+  twenty-second pause, then 100 percent) and no run open; the operator
+  writes the rollback request while no canary is in flight, and the pass
+  removes it with a CanaryRollbackIgnored warning so it cannot fire on the
+  next canary's first pass. Both templates are then pushed and the canary
+  walks its two steps on its own: the run opens, the first step serves and
+  its pause elapses, the step advances, every Instance rolls to version 2,
+  the canary completes and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of two engines and two decoders; the unit reads Stable with no run
+  - tick: 2
+    note: the operator writes the rollback request with no canary in flight; the pass removes it with a CanaryRollbackIgnored warning and nothing moves
+    events:
+      - verb.rollback[stableServes]
+  - tick: 3
+    note: a later pass finds the request gone and the service still settled
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 4
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds one Instance of each member on version 1 and stages the other
+    events:
+      - ctrl.resync
+  - tick: 6
+    note: both staged Instances are Ready; the split serves at 50 percent and the twenty-second pause starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 7
+    note: the pause elapsed; the record advances to the final step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 8
+    note: 100 percent shifts onto version 2; the drain runs its single pass with the held Instances behind the gate
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the drain is over; the unit reads Done while the held Instances still roll
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 10
+    note: the released Instances rolled; every Instance of both members stands on version 2 and partition 0 is projected
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 11
+    note: both replicas promote their current revision; every member serves on its target alone, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the run closes Completed on the Stable unit and the converged replicas
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

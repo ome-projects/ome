@@ -1,0 +1,345 @@
+# Cells for RepinPending: a run is pinned and the repin annotation is
+# present. The next pass consumes the verb before it reads replica
+# freshness, retargets or closes, and removes the annotation in every
+# branch; everything else waits one pass (rolloutrun.go handleRepin,
+# clampCanary; conditions.go consumeAnnotation).
+cells:
+  - state: RepinPending
+    event: verb.repin
+    variants: [matching]
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "the fresh render differs from the pinned digests and the annotation names now or that render's digest"
+    note: "the plan is re-rendered from a live policy read and replaces the pin under the same RunID with PinnedAt advanced; every canary unit's step counter is clamped into that unit's new step list against the list the unit ran under, a finished canary stays finished, and the pre-step hold is armed when the clamped step would raise traffic, so a repin can only hold or tighten; a unit with no record takes no step and a unit's list is never read against another unit's"
+    invariants: [verb.consumed.once, plan.executes.only.pinned]
+    placement: unit
+    coverage: {cluster: [], unit: [TestRepinCASAndClamp, TestRepinPinsTheLivePolicyBodyWhenTheCacheLags, TestAPlanReloadClampsEachCanaryUnitAgainstItsOwnList], kind: [rolloutpolicy_run_kind_test.go], replay: [stale-read-misses-repin, plan-reread-clamps-each-of-two-canary-units-into-its-own-list, plan-reread-with-the-router-sitting-out-keeps-the-engine-step]}
+    status: decided
+  - state: RepinPending
+    event: verb.repin
+    variants: [matching]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the annotation is removed with the apply; a copy still visible after the removal patch outran the informer re-renders to exactly the pinned digests and is pure cleanup"
+    invariants: [verb.consumed.once]
+    placement: unit
+    coverage: {cluster: [], unit: [TestRepinCASAndClamp], kind: []}
+    status: decided
+  - state: RepinPending
+    event: verb.repin
+    variants: [mismatched]
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "the annotation names a digest other than the fresh render's"
+    note: "a concurrent edit landed between the operator's render and the pass; the repin is refused with a RolloutRepinRejected event, the recorded run is unchanged, and the annotation is removed so a rejected repin never retries forever"
+    invariants: [verb.consumed.once]
+    placement: unit
+    coverage: {cluster: [], unit: [TestRepinCASAndClamp], kind: [], replay: [plan-reread-with-a-stale-digest-is-refused]}
+    status: decided
+  - state: RepinPending
+    event: verb.repin
+    variants: [mismatched]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the refusal removed the annotation; nothing is left to read"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARefusedRepinIsConsumedWithoutTouchingThePin/mismatched], kind: []}
+    status: decided
+  - state: RepinPending
+    event: verb.repin
+    variants: [unchanged]
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "the fresh render equals the pinned digests"
+    note: "nothing is re-stamped and no state change is claimed; the annotation is removed"
+    invariants: [verb.consumed.once]
+    placement: unit
+    coverage: {cluster: [], unit: [TestAnUnchangedRepinIsPureCleanup], kind: [], replay: [plan-reread-with-nothing-changed-is-cleanup]}
+    status: decided
+  - state: RepinPending
+    event: verb.repin
+    variants: [unchanged]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the cleanup removed the annotation; nothing is left to read"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAnUnchangedRepinIsPureCleanup], kind: [], replay: [second-push-while-the-plan-is-held-waits-for-the-policy, plan-reread-written-as-each-replica-fact-lands, plan-reread-and-promote-written-in-the-same-pass, plan-reread-and-rollback-written-in-the-same-pass, plan-reread-written-with-no-run-open-waits-for-the-next-open]}
+    status: decided
+  - state: RepinPending
+    event: verb.repin
+    variants: [emptyPlan]
+    windows: [before]
+    outcome: transition
+    to: Closed
+    guard: "the fresh render has no groups"
+    note: "a repin with no spec group left closes the run Superseded in the pass that reads it: LastRun records the run, the plan conditions read NoActiveRun and InSync, and the annotation is removed before the boundary flush; the unit is dispatched no more and its Instances roll on their own, with no plan holding them"
+    invariants: [verb.consumed.once, one.active.run]
+    placement: unit
+    coverage: {cluster: [], unit: [TestARepinToTheEmptyPlanClosesTheRun], kind: [], replay: [rollout-block-removed-mid-run-closes-on-a-repin]}
+    status: decided
+  - state: RepinPending
+    event: verb.repin
+    variants: [emptyPlan]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the close removed the annotation; nothing is left to read, and nothing opens since no group is declared"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARepinToTheEmptyPlanClosesTheRun], kind: [], replay: [rollout-block-removed-mid-run-closes-on-a-repin]}
+    status: decided
+  - state: RepinPending
+    event: verb.repin
+    variants: [unrenderable]
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "the current source does not render"
+    note: "the repin is refused with a RolloutRepinRejected event naming the park reason, the pin is unchanged, and the annotation is removed"
+    invariants: [verb.consumed.once]
+    placement: unit
+    coverage: {cluster: [], unit: [TestARefusedRepinIsConsumedWithoutTouchingThePin/unrenderable], kind: [], replay: [plan-reread-while-the-policy-is-gone-is-refused]}
+    status: decided
+  - state: RepinPending
+    event: verb.repin
+    variants: [unrenderable]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the refusal removed the annotation; nothing is left to read"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARefusedRepinIsConsumedWithoutTouchingThePin/unrenderable], kind: []}
+    status: decided
+  - state: RepinPending
+    event: spec.revision
+    outcome: defer
+    note: "the verb is consumed first and the pass returns; a retarget is read on the next pass against the reread plan, where it closes the run as replaced as usual"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/spec.revision], kind: []}
+    status: decided
+  - state: RepinPending
+    event: spec.planEdit
+    outcome: defer
+    note: "the plan reread renders from the edited spec, so the edit is what gets recorded; an edit that leaves no groups closes the run instead (verb.repin[emptyPlan])"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/spec.planEdit], kind: []}
+    status: decided
+  - state: RepinPending
+    event: spec.modeSwitch
+    outcome: defer
+    note: "the verb is consumed first and the pass returns: the plan reread renders from the edited spec, which names the member in no group any more, so the member leaves the recorded groups with the reread; the next pass closes the run as replaced when no recorded member is left in the mode, and decides on the others alone otherwise"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/spec.modeSwitch], kind: []}
+    status: decided
+  - state: RepinPending
+    event: policy.changed
+    outcome: defer
+    note: "the repin composes from a live policy read, so the changed body is what gets pinned when the digest the annotation names matches it"
+    placement: unit
+    coverage: {cluster: [], unit: [TestRepinPinsTheLivePolicyBodyWhenTheCacheLags], kind: []}
+    status: decided
+  - state: RepinPending
+    event: policy.unresolved
+    outcome: defer
+    note: "the repin cannot render, so it is refused and consumed in the pass that reads it; the pin keeps executing under drift"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARefusedRepinIsConsumedWithoutTouchingThePin/policy.unresolved], kind: []}
+    status: decided
+  - state: RepinPending
+    event: policy.resolved
+    outcome: defer
+    note: "the next pass renders the resolved body and applies or refuses the repin against it"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARepinPinsTheBodyThatResolvesAgain], kind: []}
+    status: decided
+  - state: RepinPending
+    event: ir.stale
+    outcome: defer
+    note: "the repin does not read the replicas and is consumed regardless of their freshness; the stale replica is waited on by the pass after"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/ir.stale], kind: [], replay: [plan-reread-written-as-each-replica-fact-lands]}
+    status: decided
+  - state: RepinPending
+    event: ir.missing
+    outcome: defer
+    note: "the verb is consumed first; the missing replica is read on the next pass"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/ir.missing], kind: [], replay: [plan-reread-written-as-each-replica-fact-lands]}
+    status: decided
+  - state: RepinPending
+    event: ir.converged
+    outcome: defer
+    note: "the verb is consumed first; the close is judged on the next pass against the repinned plan"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/ir.converged], kind: [], replay: [plan-reread-written-as-each-replica-fact-lands]}
+    status: decided
+  - state: RepinPending
+    event: ir.straggling
+    outcome: defer
+    note: "the verb is consumed first; the stragglers keep the run pinned afterwards as in Open"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/ir.straggling], kind: [], replay: [plan-reread-written-as-each-replica-fact-lands]}
+    status: decided
+  - state: RepinPending
+    event: canary.progress
+    outcome: defer
+    note: "the verb is consumed first; a step advanced past the end of the new ladder is clamped to its last step, and a finished canary stays finished. A negative step, an external status write, is read as the last step the recorded weight reached under the old ladder before the clamp"
+    placement: unit
+    coverage: {cluster: [], unit: [TestRepinCASAndClamp, TestARepinReadsARewrittenStepBeforeTheClamp], kind: [], replay: [plan-reread-and-promote-written-in-the-same-pass]}
+    status: decided
+  - state: RepinPending
+    event: canary.completed
+    outcome: defer
+    note: "the verb is consumed first; a canary finished under the old ladder is kept finished by the clamp and the close is judged next pass. A negative step on a unit that reads Stable, an external status write, is read as finished too, so the repin cannot restart it"
+    placement: unit
+    coverage: {cluster: [], unit: [TestRepinCASAndClamp, TestARepinReadsARewrittenStepBeforeTheClamp], kind: [], replay: [plan-reread-and-promote-written-in-the-same-pass]}
+    status: decided
+  - state: RepinPending
+    event: canary.rolledBack
+    outcome: defer
+    note: "the verb is consumed first; the revert and its close are read on the next pass"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/canary.rolledBack], kind: [], replay: [plan-reread-and-rollback-written-in-the-same-pass]}
+    status: decided
+  - state: RepinPending
+    event: canary.failed
+    outcome: defer
+    note: "the verb is consumed first; the park keeps the run pinned afterwards as in Open"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/canary.failed], kind: []}
+    status: decided
+  - state: RepinPending
+    event: canary.parked
+    outcome: defer
+    note: "the verb is consumed first; afterwards the park holds the run pinned as in Open"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/canary.parked], kind: []}
+    status: decided
+  - state: RepinPending
+    event: canary.resumed
+    outcome: defer
+    note: "the verb is consumed first; the re-armed unit runs the repinned ladder"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/canary.resumed], kind: []}
+    status: decided
+  - state: RepinPending
+    event: coord.staged
+    outcome: defer
+    note: "the verb is consumed first; the staged close is judged on the next pass"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/coord.staged], kind: []}
+    status: decided
+  - state: RepinPending
+    event: coord.settled
+    outcome: ignore
+    note: "the run layer reads the replica pairs, not the group phase"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/coord.settled], kind: []}
+    status: decided
+  - state: RepinPending
+    event: verb.rollback
+    outcome: defer
+    note: "the rollback verb is the canary executor's and is read later in the same pass; the run layer sees its result as canary.rolledBack on the pass after"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/verb.rollback], kind: []}
+    status: decided
+  - state: RepinPending
+    event: ctrl.staleRead
+    variants: [missesOpen]
+    outcome: transition
+    to: RepinPending
+    note: "a pass whose cached copy lacks the pin never reaches the verb, which is read only under a pinned run: it opens the same roll again under a new RunID, the newer clock wins at the flush and the annotation stays for the pass after, which applies the repin to the re-minted pin; the re-open re-mints the run's identity for the same roll, as in Open"
+    invariants: [pin.newer.wins]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [repin-written-on-a-stale-copy]}
+    status: decided
+  - state: RepinPending
+    event: ctrl.resync
+    outcome: defer
+    note: "the next pass consumes the verb"
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/ctrl.resync], kind: []}
+    status: decided
+  - state: RepinPending
+    event: api.flushFailed
+    variants: [afterRepinConsumed]
+    windows: [before, after]
+    outcome: n/a
+    reason: the verb is removed inside the consuming pass, so the failed flush that follows it is that pass's boundary
+    status: decided
+  - state: RepinPending
+    event: api.flushFailed
+    variants: [afterRepinConsumed]
+    windows: [boundary]
+    transition: T-repin-apply
+    outcome: ignore
+    note: "the annotation is patched away before the status flush, so when that flush fails the verb is gone and the pin still carries the old plan; the next pass reports the drift again and only a re-issued verb applies the repin; the verb is removed although the apply never landed"
+    invariants: [verb.consumed.once]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [repin-consumed-before-failed-flush]}
+    status: decided
+  - state: RepinPending
+    event: api.flushFailed
+    variants: [afterRepinConsumed]
+    windows: [boundary]
+    transition: T-repin-close
+    outcome: n/a
+    reason: the empty-plan close cannot fire, since with no spec group the pass returns before the verb is read, so no flush follows it
+    note: "no close happens, so there is no boundary flush to lose; the consume-before-flush question is the apply edge's"
+    invariants: [verb.consumed.once]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: []}
+    status: decided
+  - state: RepinPending
+    event: api.flushFailed
+    variants: [afterRepinConsumed]
+    windows: [boundary]
+    transition: T-repin-reject
+    outcome: ignore
+    note: "a refused repin claims no state change, so no boundary flush is owed to it; only the refusal event and metric could be lost with a failed final flush"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARefusedRepinIsConsumedWithoutTouchingThePin/mismatched], kind: []}
+    status: decided
+  - state: RepinPending
+    event: api.flushFailed
+    variants: [afterRepinConsumed]
+    windows: [boundary]
+    transition: T-repin-noop
+    outcome: ignore
+    note: "a cleanup repin claims no state change, so no boundary flush is owed to it and nothing is lost"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAnUnchangedRepinIsPureCleanup], kind: []}
+    status: decided
+  - state: RepinPending
+    event: api.flushFailed
+    variants: [afterRepinConsumed]
+    windows: [boundary]
+    transition: T-repin-unrenderable
+    outcome: ignore
+    note: "a refused repin claims no state change, so no boundary flush is owed to it; only the refusal event and metric could be lost with a failed final flush"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARefusedRepinIsConsumedWithoutTouchingThePin/unrenderable], kind: []}
+    status: decided
+  - state: RepinPending
+    event: api.conflict
+    outcome: defer
+    note: "the flush is rebased onto the live object; the repinned plan carries the newest PinnedAt and is kept, together with its pre-step hold"
+    invariants: [pin.newer.wins]
+    placement: unit
+    coverage: {cluster: [], unit: [TestPreserveNewerRunKeepsFresherPin], kind: []}
+    status: decided
+  - state: RepinPending
+    event: ir.staged
+    outcome: defer
+    note: "the verb is consumed first; the rest is read on the next pass against the applied plan, as in Open"
+    invariants: [verb.consumed.once]
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRepinVerbIsConsumedBeforeTheRunIsJudged/ir.straggling], kind: []}
+    status: decided
+  - state: RepinPending
+    event: ctrl.crash
+    outcome: ignore
+    note: "the annotation survives the restart; the new manager's first pass consumes the verb before it reads the run, as any next pass would"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [manager-restart-blue-green-plan-reread-pending]}
+    status: decided

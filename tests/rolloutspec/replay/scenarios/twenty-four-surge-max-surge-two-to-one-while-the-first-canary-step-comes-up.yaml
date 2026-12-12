@@ -1,0 +1,687 @@
+# Twenty-four single-pod Instances roll to version 2 under SurgeThenDrain,
+# 2 replacements up at a time (maxSurge 2, maxUnavailable 0).
+# A canary partition of 18, then 12, then 0 walks the roll in steps of a quarter,
+# a half and the rest.
+# The operator lowers the Component's own maxSurge from 2 to 1 while the first canary step's Instances are still coming up.
+# The engine reads the budget from the spec on every pass: 2 Instance(s) before the
+# edit, 1 after it. The attempts open at the edit finish as they are, no new start
+# opens while the attempts in flight reach the new budget, and once those attempts have
+# landed the roll keeps within the new budget to the end.
+# No Instance starts twice, and the walk ends with every Instance settled on version 2
+# and nothing held.
+scenario: twenty-four-surge-max-surge-two-to-one-while-the-first-canary-step-comes-up
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/pod.containersReady[target]/before
+  - instance/Update/Surge/pod.ready[target]/boundary@T-surge-target-ready
+  - instance/Update/SurgeDrain/pod.deleted[source]/before
+  - instance/Ready/spec.strategy/before
+  - instance/Update/Surge/spec.strategy/before
+  - instance/Ready/spec.partition/before
+intentional: >-
+  the budget is read from the spec on every pass, so the 2 attempt(s) open
+  at the edit finish under the budget they were admitted under while every
+  later start answers to the new one: a raise fills the new budget beside
+  the open attempts in the pass that reads it, a lowering opens nothing
+  until the attempts in flight fit the new budget
+initial:
+  spec:
+    replicas: 24
+    strategy: SurgeThenDrain
+    maxSurge: "2"
+    maxUnavailable: "0"
+    partition: 18
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 16, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 17, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 18, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 19, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 20, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 21, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 22, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 23, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+    - {index: 8, ready: true, serving: true, routed: true}
+    - {index: 9, ready: true, serving: true, routed: true}
+    - {index: 10, ready: true, serving: true, routed: true}
+    - {index: 11, ready: true, serving: true, routed: true}
+    - {index: 12, ready: true, serving: true, routed: true}
+    - {index: 13, ready: true, serving: true, routed: true}
+    - {index: 14, ready: true, serving: true, routed: true}
+    - {index: 15, ready: true, serving: true, routed: true}
+    - {index: 16, ready: true, serving: true, routed: true}
+    - {index: 17, ready: true, serving: true, routed: true}
+    - {index: 18, ready: true, serving: true, routed: true}
+    - {index: 19, ready: true, serving: true, routed: true}
+    - {index: 20, ready: true, serving: true, routed: true}
+    - {index: 21, ready: true, serving: true, routed: true}
+    - {index: 22, ready: true, serving: true, routed: true}
+    - {index: 23, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all 24 Instances serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed under a partition of 18, the first canary step; the surge budget of 2 admits Instances 18 to 19 to surge a replacement and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the operator lowers maxSurge from 2 to 1 while the first canary step's Instances are still coming up; the engine reads 1 Instance(s) where it read 2; the 2 attempt(s) already open finish as they are; nothing new starts this pass
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {maxSurge: "1"}
+  - tick: 4
+    note: the replacements of Instances 18 to 19 report ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 18, ordinal: 1}}
+      - pod.containersReady[target]: {pod: {index: 19, ordinal: 1}}
+  - tick: 5
+    note: the replacements of Instances 18 to 19 report Ready and enter rotation, so their sources leave the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 18, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 18, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 19, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 19, ordinal: 1}}
+  - tick: 6
+    note: the sources of Instances 18 to 19 leave rotation, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 18, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 19, ordinal: 0}}
+  - tick: 7
+    note: the sources of Instances 18 to 19 are gone, so Instances 18 to 19 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 18, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 19, ordinal: 0}}
+  - tick: 8
+    note: the budget admits Instance 20 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the replacement of Instance 20 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 20, ordinal: 1}}
+  - tick: 10
+    note: the replacement of Instance 20 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 20, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 20, ordinal: 1}}
+  - tick: 11
+    note: the source of Instance 20 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 20, ordinal: 0}}
+  - tick: 12
+    note: the source of Instance 20 is gone, so Instance 20 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 20, ordinal: 0}}
+  - tick: 13
+    note: the budget admits Instance 21 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: the replacement of Instance 21 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 21, ordinal: 1}}
+  - tick: 15
+    note: the replacement of Instance 21 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 21, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 21, ordinal: 1}}
+  - tick: 16
+    note: the source of Instance 21 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 21, ordinal: 0}}
+  - tick: 17
+    note: the source of Instance 21 is gone, so Instance 21 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 21, ordinal: 0}}
+  - tick: 18
+    note: the budget admits Instance 22 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: the replacement of Instance 22 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 22, ordinal: 1}}
+  - tick: 20
+    note: the replacement of Instance 22 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 22, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 22, ordinal: 1}}
+  - tick: 21
+    note: the source of Instance 22 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 22, ordinal: 0}}
+  - tick: 22
+    note: the source of Instance 22 is gone, so Instance 22 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 22, ordinal: 0}}
+  - tick: 23
+    note: the budget admits Instance 23 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: the replacement of Instance 23 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 23, ordinal: 1}}
+  - tick: 25
+    note: the replacement of Instance 23 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 23, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 23, ordinal: 1}}
+  - tick: 26
+    note: the source of Instance 23 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 23, ordinal: 0}}
+  - tick: 27
+    note: the source of Instance 23 is gone, so Instance 23 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 23, ordinal: 0}}
+  - tick: 28
+    note: the canary's partition is lowered to 12 (the second step); the budget admits Instance 12 to surge a replacement
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 12}
+  - tick: 29
+    note: the replacement of Instance 12 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 12, ordinal: 1}}
+  - tick: 30
+    note: the replacement of Instance 12 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 12, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 12, ordinal: 1}}
+  - tick: 31
+    note: the source of Instance 12 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 12, ordinal: 0}}
+  - tick: 32
+    note: the source of Instance 12 is gone, so Instance 12 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 12, ordinal: 0}}
+  - tick: 33
+    note: the budget admits Instance 13 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 34
+    note: the replacement of Instance 13 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 13, ordinal: 1}}
+  - tick: 35
+    note: the replacement of Instance 13 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 13, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 13, ordinal: 1}}
+  - tick: 36
+    note: the source of Instance 13 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 13, ordinal: 0}}
+  - tick: 37
+    note: the source of Instance 13 is gone, so Instance 13 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 13, ordinal: 0}}
+  - tick: 38
+    note: the budget admits Instance 14 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 39
+    note: the replacement of Instance 14 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 14, ordinal: 1}}
+  - tick: 40
+    note: the replacement of Instance 14 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 14, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 14, ordinal: 1}}
+  - tick: 41
+    note: the source of Instance 14 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 14, ordinal: 0}}
+  - tick: 42
+    note: the source of Instance 14 is gone, so Instance 14 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 14, ordinal: 0}}
+  - tick: 43
+    note: the budget admits Instance 15 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 44
+    note: the replacement of Instance 15 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 15, ordinal: 1}}
+  - tick: 45
+    note: the replacement of Instance 15 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 15, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 15, ordinal: 1}}
+  - tick: 46
+    note: the source of Instance 15 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 15, ordinal: 0}}
+  - tick: 47
+    note: the source of Instance 15 is gone, so Instance 15 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 15, ordinal: 0}}
+  - tick: 48
+    note: the budget admits Instance 16 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 49
+    note: the replacement of Instance 16 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 16, ordinal: 1}}
+  - tick: 50
+    note: the replacement of Instance 16 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 16, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 16, ordinal: 1}}
+  - tick: 51
+    note: the source of Instance 16 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 16, ordinal: 0}}
+  - tick: 52
+    note: the source of Instance 16 is gone, so Instance 16 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 16, ordinal: 0}}
+  - tick: 53
+    note: the budget admits Instance 17 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 54
+    note: the replacement of Instance 17 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 17, ordinal: 1}}
+  - tick: 55
+    note: the replacement of Instance 17 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 17, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 17, ordinal: 1}}
+  - tick: 56
+    note: the source of Instance 17 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 17, ordinal: 0}}
+  - tick: 57
+    note: the source of Instance 17 is gone, so Instance 17 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 17, ordinal: 0}}
+  - tick: 58
+    note: the canary's partition is lowered to 0 (the final step); the budget admits Instance 0 to surge a replacement
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 0}
+  - tick: 59
+    note: the replacement of Instance 0 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 60
+    note: the replacement of Instance 0 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 61
+    note: the source of Instance 0 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 62
+    note: the source of Instance 0 is gone, so Instance 0 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 63
+    note: the budget admits Instance 1 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 64
+    note: the replacement of Instance 1 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 65
+    note: the replacement of Instance 1 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 66
+    note: the source of Instance 1 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 67
+    note: the source of Instance 1 is gone, so Instance 1 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 68
+    note: the budget admits Instance 2 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 69
+    note: the replacement of Instance 2 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 70
+    note: the replacement of Instance 2 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 71
+    note: the source of Instance 2 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 72
+    note: the source of Instance 2 is gone, so Instance 2 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 73
+    note: the budget admits Instance 3 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 74
+    note: the replacement of Instance 3 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 75
+    note: the replacement of Instance 3 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 76
+    note: the source of Instance 3 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 77
+    note: the source of Instance 3 is gone, so Instance 3 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 78
+    note: the budget admits Instance 4 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 79
+    note: the replacement of Instance 4 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 4, ordinal: 1}}
+  - tick: 80
+    note: the replacement of Instance 4 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 4, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 4, ordinal: 1}}
+  - tick: 81
+    note: the source of Instance 4 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 82
+    note: the source of Instance 4 is gone, so Instance 4 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, ordinal: 0}}
+  - tick: 83
+    note: the budget admits Instance 5 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 84
+    note: the replacement of Instance 5 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 5, ordinal: 1}}
+  - tick: 85
+    note: the replacement of Instance 5 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 5, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 5, ordinal: 1}}
+  - tick: 86
+    note: the source of Instance 5 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 87
+    note: the source of Instance 5 is gone, so Instance 5 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 88
+    note: the budget admits Instance 6 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 89
+    note: the replacement of Instance 6 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 6, ordinal: 1}}
+  - tick: 90
+    note: the replacement of Instance 6 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 6, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 6, ordinal: 1}}
+  - tick: 91
+    note: the source of Instance 6 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 92
+    note: the source of Instance 6 is gone, so Instance 6 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6, ordinal: 0}}
+  - tick: 93
+    note: the budget admits Instance 7 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 94
+    note: the replacement of Instance 7 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 95
+    note: the replacement of Instance 7 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 7, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 96
+    note: the source of Instance 7 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 97
+    note: the source of Instance 7 is gone, so Instance 7 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 98
+    note: the budget admits Instance 8 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 99
+    note: the replacement of Instance 8 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 8, ordinal: 1}}
+  - tick: 100
+    note: the replacement of Instance 8 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 8, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 8, ordinal: 1}}
+  - tick: 101
+    note: the source of Instance 8 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 8, ordinal: 0}}
+  - tick: 102
+    note: the source of Instance 8 is gone, so Instance 8 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 8, ordinal: 0}}
+  - tick: 103
+    note: the budget admits Instance 9 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 104
+    note: the replacement of Instance 9 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 9, ordinal: 1}}
+  - tick: 105
+    note: the replacement of Instance 9 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 9, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 9, ordinal: 1}}
+  - tick: 106
+    note: the source of Instance 9 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 9, ordinal: 0}}
+  - tick: 107
+    note: the source of Instance 9 is gone, so Instance 9 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 9, ordinal: 0}}
+  - tick: 108
+    note: the budget admits Instance 10 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 109
+    note: the replacement of Instance 10 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 10, ordinal: 1}}
+  - tick: 110
+    note: the replacement of Instance 10 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 10, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 10, ordinal: 1}}
+  - tick: 111
+    note: the source of Instance 10 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 10, ordinal: 0}}
+  - tick: 112
+    note: the source of Instance 10 is gone, so Instance 10 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 10, ordinal: 0}}
+  - tick: 113
+    note: the budget admits Instance 11 to surge a replacement
+    events:
+      - clock.advance: 5s
+  - tick: 114
+    note: the replacement of Instance 11 reports ContainersReady but not Ready; the surge waits for Ready
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 11, ordinal: 1}}
+  - tick: 115
+    note: the replacement of Instance 11 reports Ready and enters rotation, so its source leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 11, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 11, ordinal: 1}}
+  - tick: 116
+    note: the source of Instance 11 leaves rotation, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 11, ordinal: 0}}
+  - tick: 117
+    note: the source of Instance 11 is gone, so Instance 11 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 11, ordinal: 0}}
+  - tick: 118
+    note: a quiet pass; every Instance serves version 2 and nothing is held
+    events:
+      - clock.advance: 5s

@@ -2379,6 +2379,7 @@ func ledgerRow(t *testing.T, f *migFixture, uuid string) audit.Entry {
 // A move whose source is Failed on a revision it never started is
 // closed Failed in the pass that picks it, with the revision and its
 // ladder on the record and an event, whatever the ladder's state.
+// Cells: instance/Failed/spec.migrateRequest/before
 func TestMigrate_SourceFailedOnARevisionThatHasNotStarted_RejectedAtOnce(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -2453,6 +2454,7 @@ func TestMigrate_SourceFailedOnARevisionThatHasNotStarted_RejectedAtOnce(t *test
 
 // A source mid-operation is another pass's to finish: the move defers
 // without ownership, writes and emits nothing, and waits Accepted.
+// Cells: instance/Update/InPlace/spec.migrateRequest/before
 func TestMigrate_SourceMidOperationOnAReadyRow_StillWaits(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	f.recorder = record.NewFakeRecorder(16)
@@ -2584,6 +2586,7 @@ func assertMigrationWaitsNaming(t *testing.T, f *migFixture, uuid string, wants 
 // its ladder stand, one event carries the same, and a pass that finds
 // nothing changed writes and emits nothing more. The row coming back
 // Ready lets the same record allocate.
+// Cells: instance/Failed/spec.migrateRequest/before
 func TestMigrate_SourceFailedAtItsRunningRevision_WaitsNamingTheParkedRepair(t *testing.T) {
 	ladder := &workload.RetryPolicy{MaxAttempts: 3, InitialDelay: time.Minute, MaxDelay: time.Hour, Multiplier: 2}
 	nextRetry := metav1.NewTime(time.Now().Add(time.Hour))
@@ -2667,6 +2670,7 @@ func TestMigrate_SourceFailedAtItsRunningRevision_WaitsNamingTheParkedRepair(t *
 // the row in: the held revision, its ladder and the operator action go
 // on the record and a MigrationRequestRejected event, no surge is
 // allocated, and the row and its pods are left as they were.
+// Cells: instance/Ready/spec.migrateRequest/before, instance/Failed/spec.migrateRequest/before
 func TestMigrate_SourceRunsAHeldRevision_RejectedAtOnce(t *testing.T) {
 	ladder := &workload.RetryPolicy{MaxAttempts: 3, InitialDelay: time.Minute, MaxDelay: time.Hour, Multiplier: 2}
 	cases := []struct {
@@ -2755,6 +2759,7 @@ func TestMigrate_SourceRunsAHeldRevision_RejectedAtOnce(t *testing.T) {
 // Backoff or RetryInProgress - is the ladder's to pace, not a reason to
 // reject: the move allocates, stamps the pair and renders the surge as
 // it does for any steady source.
+// Cells: instance/Ready/spec.migrateRequest/before
 func TestMigrate_SourceRunsARevisionTheLadderStillPaces_Proceeds(t *testing.T) {
 	nextRetry := metav1.NewTime(time.Now().Add(time.Hour))
 	cases := []struct {
@@ -2836,6 +2841,7 @@ func TestMigrate_PausedComponent_WaitsNamingThePause(t *testing.T) {
 // operation the parked attempt stands for, whichever phase its pods give
 // the row: the revision has not started, and only a corrected or
 // released revision moves such a row.
+// Cells: instance/Update/Parked/spec.migrateRequest/before, instance/Failed/spec.migrateRequest/before
 func TestMigrate_SourceParkedOnARevisionThatHasNotStarted_RejectedAtOnce(t *testing.T) {
 	for _, phase := range []v1beta1.OMENativeInstancePhase{v1beta1.OMENativeInstanceUpdating, v1beta1.OMENativeInstanceFailed} {
 		t.Run(string(phase), func(t *testing.T) {
@@ -3280,6 +3286,8 @@ func migPassWithRejectedCreates(t *testing.T, f *migFixture, uuid string, reject
 // request's placement overlay and the rejection may indict that instead.
 // A 429 is the apiserver pacing us: nothing is written and the create is
 // still polled to the Deadline like any other blocked create.
+//
+// Cells: instance/Migrate/CreateSurge/api.invalid/before, instance/Migrate/CreateSurge/api.namespaceTerminating/before, instance/Migrate/CreateSurge/api.throttled[TooManyRequests]/before, instance/Migrate/SurgeTarget/api.invalid/before, instance/Migrate/SurgeTarget/api.namespaceTerminating/before, instance/Migrate/SurgeTarget/api.throttled[TooManyRequests]/before
 func TestMigrateSurge_RejectionDispositions(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -3337,6 +3345,8 @@ func TestMigrateSurge_RejectionDispositions(t *testing.T) {
 // DeadlineExceeded, so a surge parked in it is not closed early however
 // long it sits. The pair keeps driving and the record Deadline stays the
 // only bound on the move.
+//
+// Cells: instance/Migrate/CreateSurge/pod.waiting[DeadlineExceeded]/before, instance/Migrate/SurgeTarget/pod.waiting[DeadlineExceeded]/before
 func TestMigrate_DeadlineExceededIsNotEarlyFailureEvidence(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-deadline-exceeded"
@@ -3372,6 +3382,8 @@ func TestMigrate_DeadlineExceededIsNotEarlyFailureEvidence(t *testing.T) {
 // pair, never an independent update target. A migration surge and an
 // update surge therefore never stack on one Instance; the new revision
 // rolls once the record is terminal.
+//
+// Cells: instance/Migrate/CreateSurge/spec.revision/before, instance/Migrate/SurgeTarget/spec.revision/before
 func TestMigrate_RevisionRetargetIsDeclinedWhileTheRecordDrives(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-revision-retarget"
@@ -3431,6 +3443,8 @@ func TestMigrate_RevisionRetargetIsDeclinedWhileTheRecordDrives(t *testing.T) {
 // rows' operations name the target, the record says so, the surge renders the target's
 // stored template under the target's hash, and the promoted surge records
 // the target.
+//
+// Cells: instance/Ready/spec.migrateRequest/before
 func TestMigrate_ReplacementFollowsTheRollTargetWhileARollIsOpen(t *testing.T) {
 	f := newMultiInstanceMigFixture(t, 3)
 	f.recorder = record.NewFakeRecorder(64)
@@ -3487,6 +3501,8 @@ func TestMigrate_ReplacementFollowsTheRollTargetWhileARollIsOpen(t *testing.T) {
 // yet due, builds its replacement on the target instead of waiting out the
 // schedule: both rows' operations name the target and the surge renders
 // its stored template.
+//
+// Cells: instance/Ready/spec.migrateRequest/before
 func TestMigrate_ReplacementFollowsTheRollTargetWhileItsRetryRecordIsInBackoff(t *testing.T) {
 	f := newMultiInstanceMigFixture(t, 3)
 	f.recorder = record.NewFakeRecorder(64)
@@ -3534,6 +3550,8 @@ func TestMigrate_ReplacementFollowsTheRollTargetWhileItsRetryRecordIsInBackoff(t
 // under the source's hash, and the promoted surge records the source
 // revision; the roll takes the moved Instance afterwards like any other
 // row.
+//
+// Cells: instance/Ready/spec.migrateRequest/before
 func TestMigrate_ReplacementKeepsTheSourceRevisionWhenTheRollCannotTakeIt(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -3599,6 +3617,8 @@ func TestMigrate_ReplacementKeepsTheSourceRevisionWhenTheRollCannotTakeIt(t *tes
 
 // A destination that starts within its readiness grace completes the move
 // on the version it was built with, even when a newer version is available.
+//
+// Cells: instance/Migrate/CreateSurge/spec.revision/before, instance/Migrate/SurgeTarget/spec.revision/before
 func TestMigrate_ReplacementKeepsItsRecordedRevisionWhenTheTargetMovesAgain(t *testing.T) {
 	f := newMultiInstanceMigFixture(t, 3)
 	f.stuckPodGrace = time.Minute
@@ -3773,6 +3793,8 @@ func requirePodRendersRevision(t *testing.T, pod *corev1.Pod, rev *appsv1.Contro
 // is in flight sits in status.migrations as a queued Accepted record. It
 // allocates no surge and touches neither row, and a re-delivery of the
 // uuid already in flight is the same record rather than a second one.
+//
+// Cells: instance/Migrate/CreateSurge/spec.migrateRequest/before
 func TestMigrate_SecondRequestQueuesBehindTheInFlightPair(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const inFlight, queued = "mig-in-flight", "mig-queued"
@@ -3816,6 +3838,8 @@ func TestMigrate_SecondRequestQueuesBehindTheInFlightPair(t *testing.T) {
 // the pass retries from a fresh read. The record survives that — it is
 // not closed, the pin is not dropped — and the next pass re-evaluates the
 // pair preconditions and gets where the rejected one was going.
+//
+// Cells: instance/Migrate/CreateSurge/api.conflict/before, instance/Migrate/SurgeTarget/api.conflict/before
 func TestMigrate_StatusConflictCostsAPassAndReDerives(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-status-conflict"
@@ -3883,6 +3907,8 @@ func wedgedSurgePastGrace(t *testing.T, f *migFixture, uuid string) *clocktestin
 // it to be re-derived — the pair is never half-restored. Past the close
 // the source is unpinned and the loss belongs to the ordinary repair, so
 // the migration reads nothing from it either.
+//
+// Cells: instance/Migrate/CreateSurge/pod.deleted[source]/boundary@T-migrate-surge-terminal, instance/Migrate/CreateSurge/pod.deleted[source]/after@T-migrate-surge-terminal, instance/Migrate/SurgeTarget/pod.deleted[source]/boundary@T-migratetarget-terminal, instance/Migrate/SurgeTarget/pod.deleted[source]/after@T-migratetarget-terminal
 func TestMigrate_SourcePodLossAroundTheWedgeClose(t *testing.T) {
 	deleteSourcePods := func(t *testing.T, f *migFixture) {
 		t.Helper()
@@ -3949,6 +3975,8 @@ func TestMigrate_SourcePodLossAroundTheWedgeClose(t *testing.T) {
 // close lands changes nothing — the record is closed Failed either way
 // and carries one terminal write — and elapsing afterwards reopens
 // nothing, because expiry declines a record that is already terminal.
+//
+// Cells: instance/Migrate/CreateSurge/timer.migrationDeadline/boundary@T-migrate-surge-terminal, instance/Migrate/CreateSurge/timer.migrationDeadline/after@T-migrate-surge-terminal, instance/Migrate/SurgeTarget/timer.migrationDeadline/boundary@T-migratetarget-terminal, instance/Migrate/SurgeTarget/timer.migrationDeadline/after@T-migratetarget-terminal
 func TestMigrate_MigrationDeadlineAroundTheWedgeClose(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-deadline-edges"
@@ -4711,6 +4739,8 @@ func assertNoRetryBlocks(t *testing.T, f *migFixture) {
 // restored to Ready on its untouched revision and back in rotation, the
 // surge index is unpinned for the bounded scale-down pipeline, one
 // Warning names the wedge and no revision is blamed.
+//
+// Cells: instance/Migrate/CreateSurge/pod.waiting[ImagePullBackOff]/before, instance/Migrate/SurgeTarget/pod.waiting[ImagePullBackOff]/before
 func TestMigrate_SurgeWedgedInImagePull_FailsThroughRecord(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-wedge-pull"
@@ -4760,6 +4790,8 @@ func TestMigrate_SurgeWedgedInImagePull_FailsThroughRecord(t *testing.T) {
 // for the configured grace: inside it the migration keeps driving, past
 // it the record closes. The grace is the operator's, so an unconfigured
 // one leaves the record's Deadline as the only consumer.
+//
+// Cells: instance/Migrate/CreateSurge/pod.waiting[CrashLoopBackOff]/before, instance/Migrate/SurgeTarget/pod.waiting[CrashLoopBackOff]/before
 func TestMigrate_SurgeCrashLoop_ClosesOnlyPastTheGrace(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-wedge-crash"
@@ -4796,6 +4828,8 @@ func TestMigrate_SurgeCrashLoop_ClosesOnlyPastTheGrace(t *testing.T) {
 // second pass over the same evidence re-reads a terminal record and
 // writes nothing, and a record already terminal for another cause is
 // not reopened by the evidence either.
+//
+// Cells: instance/Migrate/CreateSurge/pod.waiting[ImagePullBackOff]/boundary@T-migrate-surge-terminal, instance/Migrate/SurgeTarget/pod.waiting[ImagePullBackOff]/boundary@T-migratetarget-terminal
 func TestMigrate_SurgeWedgeCloseIsIdempotent(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-wedge-idem"
@@ -4829,6 +4863,8 @@ func TestMigrate_SurgeWedgeCloseIsIdempotent(t *testing.T) {
 // A record already closed by another authority is left alone: the
 // evidence pass reads the terminal phase and returns without touching
 // the message, the pair, or the event stream.
+//
+// Cells: instance/Migrate/CreateSurge/pod.waiting[ImagePullBackOff]/boundary@T-migrate-surge-terminal
 func TestMigrate_SurgeWedgeDoesNotReopenTerminalRecord(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-wedge-terminal"
@@ -4859,6 +4895,8 @@ func TestMigrate_SurgeWedgeDoesNotReopenTerminalRecord(t *testing.T) {
 // mid-migration is the row's own pod, which no escalation pass owns
 // while the Migrate pin is held, so the record keeps driving and its
 // Deadline stays the only bound.
+//
+// Cells: instance/Migrate/CreateSurge/timer.stuckPodGrace/before
 func TestMigrate_WedgedSourcePodLeavesTheMigrationDriving(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-wedge-source"
@@ -4895,6 +4933,8 @@ func TestMigrate_WedgedSourcePodLeavesTheMigrationDriving(t *testing.T) {
 // names the pod and the finalizer that holds it; a pod still inside its
 // own grace parks nothing. The wait is tended, not abandoned: the same
 // drive completes the move as soon as the pod is gone.
+//
+// Cells: instance/Migrate/CreateSurge/pod.terminating[source]/before, instance/Migrate/CreateSurge/pod.stuckTerminating/before
 func TestMigrate_SourceTeardownStalled_ParksThenCompletesOnRemoval(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	clk := f.withFakeClock()
@@ -5009,6 +5049,8 @@ func TestMigrationWarnsOnceForTheSamePodFinalizers(t *testing.T) {
 // One wedged member is enough for a gang surge: the whole replacement
 // can never be admitted, so the record closes on that member's evidence
 // and the gang source goes back to serving intact.
+//
+// Cells: instance/Migrate/SurgeTarget/pod.waiting[ImagePullBackOff]/before
 func TestMigrate_GangSurgeMemberWedged_FailsThroughRecord(t *testing.T) {
 	f := newGangMigFixture(t)
 	const uuid = "mig-wedge-gang"
@@ -5042,6 +5084,8 @@ func TestMigrate_GangSurgeMemberWedged_FailsThroughRecord(t *testing.T) {
 // through the record, and the close is what puts the source back: the
 // drive's drain hold comes off, the pod re-enters rotation, and the
 // unpinned surge index leaves through the ordinary scale-down pipeline.
+//
+// Cells: instance/Migrate/CreateSurge/pod.waiting[CrashLoopBackOff]/before, instance/Migrate/SurgeTarget/pod.waiting[CrashLoopBackOff]/before
 func TestMigrate_SurgeWedgedWhileDraining_RestoresRotation(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-wedge-draining"
@@ -5101,6 +5145,8 @@ func TestMigrate_SurgeWedgedWhileDraining_RestoresRotation(t *testing.T) {
 // and the broken pod set is the repair's to rebuild, as any Instance's
 // is. Inside the stuck-pod grace and past it alike: with nothing left to
 // restore, a wedge is not the move's evidence.
+//
+// Cells: instance/Migrate/CreateSurge/pod.waiting[CrashLoopBackOff]/before, instance/Migrate/SurgeTarget/pod.waiting[CrashLoopBackOff]/before
 func TestMigrate_SurgeBreaksAfterSourceGone_CompletesTheHandover(t *testing.T) {
 	for _, pastGrace := range []bool{false, true} {
 		name := "inside the grace"
@@ -5157,6 +5203,8 @@ func TestMigrate_SurgeBreaksAfterSourceGone_CompletesTheHandover(t *testing.T) {
 // a crash part-way through the unwind resumes: the surge is already
 // unpinned, which makes the pair unconfirmable, and the next pass still
 // finishes the close instead of waiting out the Deadline.
+//
+// Cells: instance/Migrate/CreateSurge/pod.waiting[CrashLoopBackOff]/before, instance/Migrate/CreateSurge/ctrl.crash/before
 func TestMigrate_SurgeWedgeCloseResumesAfterPartialUnwind(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	f.finalizeInstanceResources = func(context.Context, int32) (bool, error) { return true, nil }
@@ -5241,6 +5289,8 @@ func assertMigrationSourceUntouched(t *testing.T, f *migFixture, before *v1beta1
 // configured the sweep frees it on the pass that reads it and the same
 // request rebuilds the surge at its ordinal, while the source keeps
 // serving and the record stays in flight.
+//
+// Cells: instance/Migrate/CreateSurge/pod.phaseTerminal[Unknown]/before, instance/Migrate/SurgeTarget/pod.phaseTerminal[Unknown]/before
 func TestMigrateSurge_UnknownTargetSweptOnProvenNodeDeath(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	f.forceDelete = &workload.ForceDeletePolicy{OverdueSlack: 2 * time.Minute, NodeUnreachableThreshold: 5 * time.Minute}
@@ -5277,6 +5327,8 @@ func TestMigrateSurge_UnknownTargetSweptOnProvenNodeDeath(t *testing.T) {
 // force-delete policy nothing can prove the node dead, so the quiet surge
 // pod keeps its name: it is neither deleted nor created over, the record
 // stays in flight for its Deadline, and the source is untouched.
+//
+// Cells: instance/Migrate/CreateSurge/pod.phaseTerminal[Unknown]/before, instance/Migrate/SurgeTarget/pod.phaseTerminal[Unknown]/before
 func TestMigrateSurge_UnknownTargetHeldWithoutForceDeletePolicy(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-surge-unknown-held"
@@ -5382,6 +5434,8 @@ func TestMigrate_SourcePodRecreatedOnTheRequestedNode_MovesTheSuccessor(t *testi
 // satisfied. The record closes Completed naming both nodes, the history
 // records it the same way, one Normal event says so, no surge is allocated
 // and the source row is left as it was.
+//
+// Cells: instance/Ready/spec.migrateRequest/before
 func TestMigrate_SourceRebuiltOffTheRequestedNode_IsCompleteWithoutAMove(t *testing.T) {
 	ctx := context.Background()
 	f := newSinglePodMigFixture(t)
@@ -5637,6 +5691,8 @@ func TestMigrate_FreshRecordWaitsWhileAHandoffStillPinsItsSource(t *testing.T) {
 // entry's TTL lapses the gate reads satisfied and the missing surge pod is
 // re-created under the same request, with neither pin nor the record phase
 // moving in between.
+//
+// Cells: instance/Migrate/CreateSurge/timer.expectationsTTL/before, instance/Migrate/SurgeTarget/timer.expectationsTTL/before
 func TestMigrate_SurgeCreateWaitsOutTheExpectationsTTL(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	f.finalizeInstanceResources = func(context.Context, int32) (bool, error) { return true, nil }
@@ -5712,6 +5768,8 @@ func migrationWaitingForPlacement(t *testing.T, uuid string) (*migFixture, *core
 
 // While the failed replacement has no node, the move waits without starting or
 // routing pods. Losing the unplaced pod leaves both instances and the request intact.
+//
+// Cells: instance/Failed/MigrateTarget/timer.expectationsTTL/before, instance/Failed/MigrateTarget/api.quotaDenied/before, instance/Failed/MigrateTarget/api.invalid/before, instance/Failed/MigrateTarget/api.alreadyExists/before, instance/Failed/MigrateTarget/api.notFound/before, instance/Failed/MigrateTarget/api.throttled[TooManyRequests]/before, instance/Failed/MigrateTarget/api.namespaceTerminating/before
 func TestMigrate_FailedSurgeRowDrivesNothing(t *testing.T) {
 	const uuid = "mig-failed-surge-row"
 	f, surgePod := migrationWaitingForPlacement(t, uuid)
@@ -5748,6 +5806,8 @@ func TestMigrate_FailedSurgeRowDrivesNothing(t *testing.T) {
 
 // A replacement can get a node after its placement grace period. The same move
 // then waits for readiness, drains the source and completes on the source's revision.
+//
+// Cells: instance/Failed/MigrateTarget/pod.scheduled[target]/before, instance/Failed/MigrateTarget/ctrl.resync/before
 func TestMigrate_FailedSurgeRowResumesOnceItsPodIsPlaced(t *testing.T) {
 	const uuid = "mig-failed-surge-placed"
 	f, surgePod := migrationWaitingForPlacement(t, uuid)

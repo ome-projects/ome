@@ -16,6 +16,8 @@ import (
 // containers have all started yet never report ContainersReady counts.
 // A pod with a container parked in a waiting state is a kubelet wedge
 // the stuck-pod evidence classifies, not this shape.
+//
+// Cells: instance/Create/CreatePods/pod.runningNotReady[source]/before
 func TestPodRunningNotReady_ExcludesWaitingContainers(t *testing.T) {
 	now := time.Now()
 	if !PodRunningNotReady(runningNotReadyPod("engine-0-default-0", now)) {
@@ -40,6 +42,8 @@ func TestPodRunningNotReady_ExcludesWaitingContainers(t *testing.T) {
 // TestPodGateNotFolded_IsDisjointFromRunningNotReady pins the detector and that it is disjoint from the
 // containers-never-ready limbo: this shape requires ContainersReady True and
 // Ready not True, so a pod is evidence for at most one of the two.
+//
+// Cells: instance/Create/CreatePods/timer.operationDeadline/before
 func TestPodGateNotFolded_IsDisjointFromRunningNotReady(t *testing.T) {
 	now := time.Now()
 	pod := gateNotFoldedPod("engine-0-default-0", now)

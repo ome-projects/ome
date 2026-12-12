@@ -1,0 +1,218 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I1/below-floor[Create/CreatePods]"
+    scenarios:
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-never
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-none-mig-auto
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-none-mig-never
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-none-mig-auto
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-none-mig-never
+      - node-notready-two-instances-one-lost-names-freed-default-policies
+      - node-notready-two-instances-two-lost-names-freed-default-policies
+  - class: "I1/below-floor[Ready]"
+    scenarios:
+      - node-notready-four-instances-four-lost-kubelet-back-rp-none-mig-auto
+      - node-notready-four-instances-four-lost-kubelet-back-rp-none-mig-never
+      - node-notready-four-instances-four-lost-kubelet-back-rp-recreate-mig-auto
+      - node-notready-four-instances-four-lost-kubelet-back-rp-recreate-mig-never
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-one-lost-kubelet-back-rp-none-mig-auto
+      - node-notready-four-instances-one-lost-kubelet-back-rp-none-mig-never
+      - node-notready-four-instances-one-lost-kubelet-back-rp-recreate-mig-auto
+      - node-notready-four-instances-one-lost-kubelet-back-rp-recreate-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-three-lost-kubelet-back-rp-none-mig-auto
+      - node-notready-four-instances-three-lost-kubelet-back-rp-none-mig-never
+      - node-notready-four-instances-three-lost-kubelet-back-rp-recreate-mig-auto
+      - node-notready-four-instances-three-lost-kubelet-back-rp-recreate-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-two-lost-kubelet-back-rp-none-mig-auto
+      - node-notready-four-instances-two-lost-kubelet-back-rp-none-mig-never
+      - node-notready-four-instances-two-lost-kubelet-back-rp-recreate-mig-auto
+      - node-notready-four-instances-two-lost-kubelet-back-rp-recreate-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-gangs-both-leaders-lost-kubelet-back-rp-none-mig-auto
+      - node-notready-two-gangs-both-leaders-lost-kubelet-back-rp-none-mig-never
+      - node-notready-two-gangs-both-leaders-lost-kubelet-back-rp-recreate-mig-auto
+      - node-notready-two-gangs-both-leaders-lost-kubelet-back-rp-recreate-mig-never
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-none-mig-auto
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-none-mig-never
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-gangs-leader-worker-lost-kubelet-back-rp-none-mig-auto
+      - node-notready-two-gangs-leader-worker-lost-kubelet-back-rp-none-mig-never
+      - node-notready-two-gangs-leader-worker-lost-kubelet-back-rp-recreate-mig-auto
+      - node-notready-two-gangs-leader-worker-lost-kubelet-back-rp-recreate-mig-never
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-none-mig-auto
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-none-mig-never
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-instances-one-lost-kubelet-back-default-policies
+      - node-notready-two-instances-one-lost-names-freed-default-policies
+      - node-notready-two-instances-two-lost-kubelet-back-default-policies
+      - node-notready-two-instances-two-lost-names-freed-default-policies
+  - class: "I1/below-floor[Restart/Drain]"
+    scenarios:
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-recreate-mig-never
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    scenarios:
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-never
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-none-mig-auto
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-none-mig-never
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-none-mig-auto
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-none-mig-never
+      - node-notready-two-instances-one-lost-names-freed-default-policies
+      - node-notready-two-instances-two-lost-names-freed-default-policies
+  - class: "I4/podcount-differs[Ready]"
+    means: "the create pass force-deleted a Ready row's pod on a lost node this pass; the published count trails by one pass"
+    scenarios:
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-none-mig-auto
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-none-mig-never
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-none-mig-auto
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-none-mig-never
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-instances-one-lost-names-freed-default-policies
+      - node-notready-two-instances-two-lost-names-freed-default-policies
+  - class: "I4/podcount-differs[Restart/Drain]"
+    scenarios:
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-two-gangs-both-leaders-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-two-gangs-leader-worker-lost-names-freed-rp-recreate-mig-never
+  - class: "I4/ready-row-dark[no-pods]"
+    scenarios:
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-instances-one-lost-names-freed-default-policies
+      - node-notready-two-instances-two-lost-names-freed-default-policies
+  - class: "I4/ready-row-dark[pod-ready-pending]"
+    scenarios:
+      - node-notready-four-instances-four-lost-kubelet-back-rp-none-mig-auto
+      - node-notready-four-instances-four-lost-kubelet-back-rp-none-mig-never
+      - node-notready-four-instances-four-lost-kubelet-back-rp-recreate-mig-auto
+      - node-notready-four-instances-four-lost-kubelet-back-rp-recreate-mig-never
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-four-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-one-lost-kubelet-back-rp-none-mig-auto
+      - node-notready-four-instances-one-lost-kubelet-back-rp-none-mig-never
+      - node-notready-four-instances-one-lost-kubelet-back-rp-recreate-mig-auto
+      - node-notready-four-instances-one-lost-kubelet-back-rp-recreate-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-one-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-three-lost-kubelet-back-rp-none-mig-auto
+      - node-notready-four-instances-three-lost-kubelet-back-rp-none-mig-never
+      - node-notready-four-instances-three-lost-kubelet-back-rp-recreate-mig-auto
+      - node-notready-four-instances-three-lost-kubelet-back-rp-recreate-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-three-lost-names-freed-rp-recreate-mig-never
+      - node-notready-four-instances-two-lost-kubelet-back-rp-none-mig-auto
+      - node-notready-four-instances-two-lost-kubelet-back-rp-none-mig-never
+      - node-notready-four-instances-two-lost-kubelet-back-rp-recreate-mig-auto
+      - node-notready-four-instances-two-lost-kubelet-back-rp-recreate-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-none-mig-never
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-auto
+      - node-notready-four-instances-two-lost-names-freed-rp-recreate-mig-never
+      - node-notready-two-instances-one-lost-kubelet-back-default-policies
+      - node-notready-two-instances-one-lost-names-freed-default-policies
+      - node-notready-two-instances-two-lost-kubelet-back-default-policies
+      - node-notready-two-instances-two-lost-names-freed-default-policies

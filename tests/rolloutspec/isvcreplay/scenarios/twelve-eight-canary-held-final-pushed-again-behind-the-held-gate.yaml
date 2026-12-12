@@ -1,0 +1,198 @@
+scenario: twelve-eight-canary-held-final-pushed-again-behind-the-held-gate
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/Held/target.new[runOpen]/before
+  - run/Open/spec.revision[new]/before
+  - canary/Draining/Held/timer.pauseElapsed[elapsed]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  Twelve engines and eight decoders are pushed from version 1 to version 2 in
+  one canary group. The plan has four steps at 10, 30, 60 and 100 percent, with
+  a 20s wait at each step and a 45s wait on the cutover step. A third version is
+  pushed behind the final step's own 45s wait, with 100 percent on version 2.
+  The open run closes as replaced, and a fresh run opens toward version 3. The
+  steps start over at step 0, and the canary completes on version 3. The member
+  stand-in stages capacity by count, so the walk reads the same under
+  SurgeThenDrain and under RecreatePod.
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100, pause: {duration: 45s}}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of twelve engines and eight decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit to version 2; the pass that first sees the new generation projects the replicas and waits
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with the pushed members recorded at version 2; the bind writes the record at step 0, which stages two engines and one decoder and holds the rest on the version they run
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instances are Ready on version 2 (one decoder); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instances are Ready on version 2 (two engines); the step's capacity stands and the split serves at 10 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: the timed wait of 20s elapses since the split first served; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 7
+    note: step 1's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: the decoder's staged Instances are Ready on version 2 (three decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 9
+    note: the engine's staged Instances are Ready on version 2 (four engines); the step's capacity stands and the split serves at 30 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 10
+    note: the timed wait of 20s elapses since the split first served; the record advances to step 2
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 11
+    note: step 2's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the decoder's staged Instances are Ready on version 2 (five decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 13
+    note: the engine's staged Instances are Ready on version 2 (eight engines); the step's capacity stands and the split serves at 60 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 14
+    note: the timed wait of 20s elapses since the split first served; the record advances to the final step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 15
+    note: the final step's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: the decoder's staged Instances are Ready on version 2 (seven decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 17
+    note: the engine's staged Instances are Ready on version 2 (eleven engines); 100 percent shifts onto version 2
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 18
+    note: both templates change again, to version 3, behind the final step's own 45s wait, with 100 percent on version 2; the pass that first sees the new generation projects the replicas and waits
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v3}
+  - tick: 19
+    note: "the run layer reads the new target: the open run closes as replaced, a fresh run opens toward version 3, and the bind sets the record back to step 0 toward it"
+    events:
+      - ctrl.resync
+  - tick: 20
+    note: the decoder's staged Instances are Ready on version 3 (one decoder); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 21
+    note: the engine's staged Instances are Ready on version 3 (two engines); the step's capacity stands and the split serves at 10 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 22
+    note: the timed wait of 20s elapses since the split first served; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 23
+    note: step 1's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 24
+    note: the decoder's staged Instances are Ready on version 3 (three decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 25
+    note: the engine's staged Instances are Ready on version 3 (four engines); the step's capacity stands and the split serves at 30 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 26
+    note: the timed wait of 20s elapses since the split first served; the record advances to step 2
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 27
+    note: step 2's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 28
+    note: the decoder's staged Instances are Ready on version 3 (five decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 29
+    note: the engine's staged Instances are Ready on version 3 (eight engines); the step's capacity stands and the split serves at 60 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 30
+    note: the timed wait of 20s elapses since the split first served; the record advances to the final step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 31
+    note: the final step's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 32
+    note: the decoder's staged Instances are Ready on version 3 (seven decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 33
+    note: the engine's staged Instances are Ready on version 3 (eleven engines); 100 percent shifts onto version 3
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 34
+    note: the final step's wait of 45s elapses since the shift; the gate opens, the drain completes at once with no window, the record moves past its last step and the held Instances are released
+    events:
+      - clock.advance: 46s
+      - ctrl.resync
+  - tick: 35
+    note: the released Instances rolled; every Instance of the pushed members stands on version 3 while the replicas still name an older version as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 36
+    note: every member serves on its target alone; the canary completes, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 37
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 38
+    note: a minute later the service is settled and the unit finished; nothing changes
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

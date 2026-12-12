@@ -1,0 +1,63 @@
+scenario: roll-back-then-scale-up-builds-on-the-revision-rolled-back-to
+cells:
+  - coordination/Shifting/member.rollback[inFlight]/before
+  - coordination/Shifting/spec.replicas[up]/before
+intentional: >-
+  One of two engines serves version 2 when the operator returns to version 1.
+  The group stays Shifting while that engine returns. A third engine starts on
+  version 1 and counts toward it only after becoming Ready.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: Both engines serve version 1.
+  - tick: 2
+    note: The operator requests version 2.
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: OME builds the replacement pod.
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 4
+    note: Instance 1 moves to version 2 while instance 0 stays on version 1.
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 5
+    note: The operator restores version 1 while instance 1 still serves version 2.
+    events:
+      - member.rollback: {component: engine}
+  - tick: 6
+    note: The operator scales to three while instance 1 still serves version 2.
+    events:
+      - spec.replicas[up]: {component: engine, to: 3}
+  - tick: 7
+    note: Instance 2 gets its first pod on version 1.
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 8
+    note: Instance 2 becomes Ready on version 1.
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 9
+    note: OME builds the replacement pod.
+    events:
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 10
+    note: Instance 1 returns to version 1.
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 11
+    note: All three engines serve version 1.
+    events:
+      - ir.converged: {component: engine}

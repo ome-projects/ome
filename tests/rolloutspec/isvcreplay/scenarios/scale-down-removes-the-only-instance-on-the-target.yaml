@@ -1,0 +1,100 @@
+scenario: scale-down-removes-the-only-instance-on-the-target
+cells:
+  - coordination/Shifting/spec.replicas[down]/before
+  - coordination/Waiting/spec.replicas[down]/before
+  - coordination/Waiting/member.staged/before
+  - coordination/Staged/ctrl.resync/before
+  - coordination/Staged/spec.replicas[down]/before
+  - coordination/Staged/spec.replicas[up]/before
+intentional: >-
+  the replica controller chooses the Instances a scale-down removes, and the
+  group phase follows the Instances that are left. The stand-in asks that
+  controller's own planner. On a sound revision the Instances the push has not
+  moved leave first, the highest index first. On a revision the retry record
+  reads as failing, the Instances on that revision leave before every other.
+  Six engines in a blueGreen group roll to a new revision one Instance at a
+  time. A scale-down while the group reads Shifting removes an Instance of the
+  old revision, and the group keeps Shifting. Then the new revision turns out
+  bad. The one Instance on it stops being Ready, the next replacement never
+  starts, and the group reads Waiting. A scale-down there removes both
+  Instances the bad revision touched. One of them was the only one counted on
+  the target, so the group returns to Surging. The operator pushes a corrected
+  revision under a partition of two, and the group rests Staged with two
+  Instances held. A scale-down there removes a held Instance, and the group
+  keeps Staged while another one is held. A scale-up adds an Instance that
+  counts on no revision until its pod is Ready, so the group reads Shifting
+  until it is, and Staged again. The last scale-down removes the last held
+  Instance. Every Instance left runs the target, so the roll is complete and
+  the group reads ScalingDown, then Idle
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service of six Instances; the group is first observed Idle
+  - tick: 2
+    note: the template edit lands; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: Instance 5 is rebuilt and stands Ready on the new revision while the five below it serve the old one; the group reads Shifting
+    events:
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 4
+    note: the operator scales to five; the planner removes Instance 4, the highest of the five the push has not moved, and keeps Instance 5 on the new revision; old pods remain, so the group keeps Shifting
+    events:
+      - spec.replicas[down]: {component: engine, to: 5}
+  - tick: 5
+    note: the new revision turns out bad; the pod of Instance 5 stops being Ready, and the replacement of Instance 3 never starts, so its attempt ends and the retry record counts one failure; Instance 5 still counts on the target, so the group reads Waiting
+    events:
+      - member.capacityLost[newRevision]: {component: engine, index: 5}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgeFailed: {component: engine, index: 3}
+  - tick: 6
+    note: the operator scales to three; the planner removes the Instances on the failing revision first, Instance 3, whose attempt ended, and Instance 5, which serves nothing; Instance 5 was the only one counted on the target, so the group returns to Surging
+    events:
+      - spec.replicas[down]: {component: engine, to: 3}
+  - tick: 7
+    note: the operator pushes a corrected revision under a partition of two, and Instance 2 is rebuilt on it with its pod not Ready; the group reads Waiting
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - spec.partition[set]: {component: engine, to: 2}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 8
+    note: the pod of Instance 2 is Ready; the partition holds Instances 0 and 1 on the old revision, so the group rests Staged
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 9
+    note: a resync keeps the group Staged
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the operator scales to two; the planner removes Instance 1, the higher of the two held Instances, and keeps Instance 2 on the corrected revision; Instance 0 is still held, so the group keeps Staged
+    events:
+      - spec.replicas[down]: {component: engine, to: 2}
+  - tick: 11
+    note: the operator scales to three; the new Instance takes index 1, the lowest free one, and counts on no revision until its pod is Ready, so the staged shape no longer holds and the group reads Shifting, the held old pod still up
+    events:
+      - spec.replicas[up]: {component: engine, to: 3}
+  - tick: 12
+    note: the new Instance 1 stands Ready on the target; the shape at three holds under the partition and the group rests Staged again
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 13
+    note: the operator scales to two; the planner removes Instance 0, the last held Instance, and both Instances left run the target; the roll is complete and the group reads ScalingDown
+    events:
+      - spec.replicas[down]: {component: engine, to: 2}
+  - tick: 14
+    note: the replica promotes the revision both Instances run; the group reads Idle
+    events:
+      - member.converged: {component: engine}

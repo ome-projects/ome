@@ -1,0 +1,41 @@
+tick=1 note Two instances still serve version 1. The operator scales from three to four, and OME creates instance 3 on version 2.
+tick=1 apply spec.replicasUp replicas=4 generation=1 now=t+0s
+tick=1 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=1 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=1 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=1 hold cleared
+tick=1 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=1 row=3 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Create step=CreatePods target=svc-a-engine-6f8b1e6c started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=3 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-3-default-0 revision=6f8b1e6c incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note The scheduler binds the new pod. Its container never starts.
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-3-default-0 node=node-0 now=t+0s
+tick=2 row=0 write no-op precondition=no-change
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note The first attempt times out and exhausts its retry limit.
+tick=3 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 retryblock target=svc-a-engine-6f8b1e6c persist nil→{state=Held attempts=1 reason=DeadlineExceeded}
+tick=3 warn retryHeld target=svc-a-engine-6f8b1e6c attempts=1 reason=DeadlineExceeded
+tick=3 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout} precondition=ok
+tick=3 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=3 row=3 write no-op precondition=no-change
+tick=3 row=3 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod= reason=DeadlineExceeded message=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout} precondition=ok
+tick=3 warn instanceFailed index=3 pod=nil reason=DeadlineExceeded: Create/CreatePods exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=3 pass result=after:5s
+tick=4 note Instance 3 loses its only pod. The Held record for version 2 prevents another attempt.
+tick=4 apply pod.deleted[source] pod=svc-a-engine-3-default-0 now=t+30m1s
+tick=4 hold gate=Held target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c held after 1 failed attempt(s): DeadlineExceeded
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 pass result=none
+tick=5 note The two instances on version 1 keep serving while the rollout waits.
+tick=5 hold gate=Held target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c held after 1 failed attempt(s): DeadlineExceeded
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 pass result=none

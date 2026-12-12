@@ -1,0 +1,113 @@
+# Three single-pod Instances roll by recreate under an unavailability
+# budget of one on both layers: the Component's own maxUnavailable and a
+# rollout group's budget, which the driver stands in for. While the first
+# Instance rebuilds on version 2, the Node under the second is deleted with
+# its serving pod still bound. The pass that observes the deleted Node
+# reads that pod as gone and removes it, so the Component's serving count
+# drops at once. The Instance is off the roll target with no pod left, so
+# no repair takes it: the status publication writes it Pending at the end
+# of that pass, and the Create pass rebuilds it at version 2 in the pass
+# the first Instance promotes in, under the slot its own outage holds and
+# with no consult of the group's gate. The third Instance waits its turn,
+# so the roll never takes a second serving Instance out.
+scenario: ready-node-deleted-under-roll-replaced-at-once
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/pod.nodeLost[NodeGone]/before
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "1"
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+timeline:
+  - tick: 1
+    note: all three Instances serve version 1, each on its own node; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the budget of one admits the first Instance's recreate, whose pod leaves the serving gate, and holds the other two
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the first Instance's pod leaves rotation, so it is deleted; the budget still holds the other two
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: the first Instance's pod is gone, so its version 2 pod is created; the second and third Instances still serve version 1
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the Node under the second Instance is deleted with its serving pod still bound; the pass reads the pod as gone and removes it, the Instance serves nothing, and the status publication writes it Pending at the end of the pass, while the first Instance's rebuild holds the budget and the third keeps serving
+    events:
+      - clock.advance: 5s
+      - pod.nodeLost[NodeGone]: {pod: {index: 1}}
+  - tick: 6
+    note: the first Instance's version 2 pod reports Ready and enters rotation, so it promotes; in the same pass the Create pass rebuilds the second Instance at version 2 under the slot its own outage holds, with no old pod to remove and no consult of the group's gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 7
+    note: the second Instance's version 2 pod is still coming up and fills the Component's budget, so the third Instance's recreate waits
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: a pass with nothing new; the second Instance's version 2 pod is still coming up
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the second Instance's version 2 pod reports Ready and enters rotation, so it is Ready on version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 10
+    note: the group's gate still reads the second Instance as down, since its Ready is published after the pass that made it, so the third Instance's recreate waits one more pass
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: the gate reads two Instances serving version 2 and the third serving version 1, so it admits the third Instance's recreate; its pod leaves the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: the third Instance's pod leaves rotation, so it is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 13
+    note: the third Instance's pod is gone, so its version 2 pod is created
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 14
+    note: the third Instance's version 2 pod reports Ready and enters rotation, so it promotes and the roll is complete
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 15
+    note: a quiet pass; every Instance serves version 2 and nothing is held
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,73 @@
+scenario: node-notready-four-instances-one-lost-names-freed-rp-none-mig-auto
+cells:
+  - instance/Ready/pod.nodeLost[UnreachableTaint]/before
+  - instance/Ready/timer.forceDelete[nodeUnreachable]/before
+intentional: >-
+  Four Instances of one pod each serve version 1 on two nodes under restart
+  policy None and migration mode Auto. The kubelet of one node stops, and the
+  one pod on it, of Instance 3, leaves Ready in one tick. A stopped node takes
+  every pod on it at once. 3 of 4 Instances serve. Once the node has read
+  unreachable for 90 seconds the force-delete policy frees the pod name it
+  holds, and the engine creates the missing pod again at its place on the
+  other node. Every Instance serves version 1 again while the node is still
+  down. The kubelet is then started again and the walk reads on for 90
+  seconds. No pod of the Component is left on that node by then, so the walk
+  waits 90 seconds and nothing changes. Migration mode Auto plays no part.
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    migrationMode: Auto
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    forceDelete: {overdueSlack: 30s, nodeUnreachableThreshold: 90s}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: worker-a}
+    - {index: 1, ready: true, serving: true, routed: true, node: worker-a}
+    - {index: 2, ready: true, serving: true, routed: true, node: worker-a}
+    - {index: 3, ready: true, serving: true, routed: true, node: worker-b}
+timeline:
+  - tick: 1
+    note: Four Instances of one pod each have served version 1 for two minutes under restart policy None and migration mode Auto. Pods 0, 1 and 2 run on worker-a and pod 3 on worker-b. Nothing rolls.
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: The kubelet of worker-b stops and the node reads unreachable. In this one tick the one pod on it, of Instance 3, leaves Ready and the endpoints. 3 of 4 Instances serve. The row of Instance 3 stays Ready. The force-delete policy holds the one pod name until the node has read unreachable for 90 seconds.
+    events:
+      - pod.nodeLost[UnreachableTaint]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 3
+    note: Worker-b has read unreachable for 90 seconds, the threshold of the policy. The engine frees the one pod name the node holds with a delete that waits for no kubelet. Migration mode Auto plays no part, since this is no move.
+    events:
+      - timer.forceDelete[nodeUnreachable]: {slack: 1s}
+  - tick: 4
+    note: The one pod is gone. The engine creates a new pod at its place, and the other Instances are left alone.
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: The new pod lands on worker-a, the only node that reports. It turns Ready and enters the endpoints. All four Instances serve while worker-b is still down.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 3}, message: worker-a}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 6
+    note: A pass that writes nothing. Every Instance serves version 1, Instance 3 on a rebuilt pod on worker-a, and worker-b is still down.
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: The kubelet of worker-b is started again once all four Instances serve and the walk reads on for 90 seconds. The walk has no event for a node that reports again. No pod of the Component is left on worker-b, so the engine reads nothing of the return. Ninety seconds later a pass writes nothing. No pod stands on worker-b, and all four Instances still serve version 1 on the pods they had before the wait.
+    events:
+      - clock.advance: 90s

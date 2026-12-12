@@ -1,0 +1,43 @@
+# A single-pod Instance whose first Create ran out its deadline with the pod
+# bound and never running, leaving a Failed row with no operation while its
+# revision's retry block runs. The operator asks for a second Instance: its
+# Create waits on the same block, and when the block comes due the Failed
+# row's pod is replaced by a recreate and the second Instance is created.
+scenario: failed-create-scale-up-waits-on-the-block
+arrows:
+  - T-empty-create
+  - T-create-deadline
+  - T-failed-retry-recreate
+  - T-empty-create-retry
+cells:
+  - instance/Failed/spec.replicasUp/before
+  - instance/Failed/timer.retryAt/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound and never starts
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+  - tick: 3
+    note: the Create runs out its deadline with nothing to blame on the workload, so the attempt is ended, the row reads Failed with no operation and the revision's block enters backoff
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 4
+    note: a second Instance is asked for; its Create waits on the same block, and the Failed row is not read
+    events:
+      - spec.replicasUp: {to: 2}
+  - tick: 5
+    note: the block comes due; the Failed row's pod still stands, so its fresh attempt opens as a recreate that deletes it first, and the second Instance is created
+    events:
+      - timer.retryAt: {slack: 1s}

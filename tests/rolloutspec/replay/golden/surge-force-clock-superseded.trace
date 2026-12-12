@@ -1,0 +1,53 @@
+tick=1 note cold start
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the source is bound to node-0, becomes Ready and enters rotation
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=2 pass result=none
+tick=3 note the pod template changes, so the rollout surges a replacement
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=3 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=3 pod create name=svc-a-engine-0-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note node-0 goes away under the source and its kubelet never confirms the deletion, so the source is left Terminating with nothing holding it
+tick=4 apply pod.terminating pod=svc-a-engine-0-default-0 now=t+0s
+tick=4 apply pod.stuckTerminating pod=svc-a-engine-0-default-0 deletionDeadline=t+0s now=t+0s
+tick=4 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c waiting=SourceUnrouted strategy=SurgeThenDrain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-default-0 reason=SourceUnrouted message=SourceUnrouted: source pod svc-a-engine-0-default-0 is out of the routed Service while its surge replacement is not serving yet; the surge did not take it out} precondition=ok
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the overdue clock lands as the template moves again; the sweep force-deletes the source and the surge machine then abandons the superseded, not yet runtime-ready replacement
+tick=5 apply timer.forceDelete[overdueSlack] to=t+1m1s now=t+1m1s
+tick=5 apply spec.revision image=registry.example.com/runtime:v3 generation=2 now=t+1m1s
+tick=5 pod delete name=svc-a-engine-0-default-0 grace=0 uidPrecondition=set
+tick=5 event Warning PodForceDeleted OMENative component=engine instance=0: force-deleted stuck-Terminating pod svc-a-engine-0-default-0 on node node-0 (evidence=node-gone, 1m1s past the pod's own deletion deadline)
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-0-default-1 grace=default
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the abandoned replacement is gone; with no pod left to back the row, the status publication writes it Pending
+tick=6 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+1m1s
+tick=6 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-default-0 reason=SourceUnrouted message=SourceUnrouted: source pod svc-a-engine-0-default-0 is out of the routed Service while its surge replacement is not serving yet; the surge did not take it out} precondition=ok
+tick=6 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+1m1s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=SourceUnrouted message=SourceUnrouted: source pod svc-a-engine-0-default-0 is out of the routed Service while its surge replacement is not serving yet; the surge did not take it out} precondition=ok
+tick=6 event Normal SurgeAbandoned OMENative component=engine instance=0 abandoned superseded surge to svc-a-engine-6f8b1e6c; re-surging toward svc-a-engine-2dd013c9
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=6 publication row=0 phase=Pending: no pod left that could back the Ready row
+tick=6 row=0 write incarnation=1 phase=Pending runningRevision=svc-a-engine-882059bb readySince=t+1m1s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=SourceUnrouted message=SourceUnrouted: source pod svc-a-engine-0-default-0 is out of the routed Service while its surge replacement is not serving yet; the surge did not take it out} precondition=ok
+tick=7 note the Create pass rebuilds the Instance at the newest target from the Pending row, the one revision a rebuild with no pod left renders
+tick=7 hold cleared
+tick=7 row=0 write incarnation=1 phase=Creating runningRevision=svc-a-engine-882059bb readySince=t+1m1s op=op#3{type=Create step=CreatePods target=svc-a-engine-2dd013c9 started=t+1m1s lastProgressAt=t+1m1s deadline=t+31m1s} lastFailure={pod=svc-a-engine-0-default-0 reason=SourceUnrouted message=SourceUnrouted: source pod svc-a-engine-0-default-0 is out of the routed Service while its surge replacement is not serving yet; the surge did not take it out} precondition=ok
+tick=7 pod create name=svc-a-engine-0-default-0 revision=2dd013c9 incarnation=1 ordinal=0
+tick=7 pass result=after:5s

@@ -1,0 +1,623 @@
+# The clock of this walk is the walk's own choice, not a cluster's. A new pod
+# is bound 1 s after its creation, and its containers are ready 15 s after it.
+# OME then opens the pod's serving gate, and the pod reports Ready 1 s later
+# and enters the endpoints with it. A deleted pod leaves the endpoints 1 s
+# after the delete and is gone 2 s after it.
+# The pushed runner exits 5 s after its containers are ready. The kubelet
+# starts it again at once the first time, and then after 10, 20, 40, 80 and
+# 160 s. The operator pushes the fix 30 s after the retry record reads Held,
+# while the crashing runner is down.
+# The engine is called 1 s before a new pod set has been Ready for the window,
+# again when it has, and 1 s before the first exit of a crashing runner.
+scenario: three-gangs-of-two-recreate-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/pod.containerRestart/before
+  - instance/Update/Drain/pod.waiting[CrashLoopBackOff]/before
+  - instance/Failed/Parked/spec.revision/before
+intentional: >-
+  Three gangs of a leader and one worker serve version 1 under RecreatePod
+  with maxSurge 0, maxUnavailable 1 and minReadySeconds 90. A new pod counts
+  as available only once it has been Ready for 90 s. The walk calls the engine
+  89 s after a new pod set turned Ready and again at 90 s: the first pass
+  writes nothing. The operator pushes version 2, whose runner exits 5 s after
+  its containers are ready, every time the kubelet starts it. No pod of
+  version 2 ever holds Ready for 90 s, so none counts as available and the
+  roll takes no second gang. The walk also calls the engine 4 s after a
+  crashing runner first came up, 1 s before it exits, and the engine writes
+  nothing. Each try ends at the Instance ready timeout of 180 s, and the
+  engine tries again after 60 s and after 120 s. After the third failed try
+  the retry record of version 2 reads Held, and the status says why at every
+  step. The other two gangs serve version 1 throughout. The operator pushes
+  the fix, version 3, 30 s after the retry record read Held, while the
+  crashing pods are down. The engine drops the retry record and takes every
+  gang to version 3, one at a time, each paced by the same 90 s. Every gang is
+  Ready on version 3 328 s after the fix. The live pods never exceed 3 gangs'
+  worth, and at least 2 gangs serve at every tick.
+initial:
+  spec:
+    replicas: 3
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    minReadySeconds: 90
+    instanceReadyTimeout: 180s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+timeline:
+  - tick: 1
+    note: "The six pods of the three gangs have served version 1 for 105 s, longer than the window of 90 s. Nothing rolls."
+    events:
+      - clock.advance: 105s
+  - tick: 2
+    note: "5 s later the operator pushes version 2. Its runner exits 5 s after its containers are ready, every time the kubelet starts it. The engine starts gang 0 toward version 2 and takes the two version 1 pods of gang 0 out of rotation."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "1 s later the version 1 leader of gang 0 leaves the endpoints. The engine deletes the two version 1 pods of gang 0."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "2 s later the two version 1 pods of gang 0 are gone. The engine creates the two version 2 pods of gang 0."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: "1 s later the scheduler binds the two version 2 pods of gang 0 to their nodes. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-2}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-3}
+  - tick: 6
+    note: "14 s later the containers of the two version 2 pods of gang 0 are ready. The pods do not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gates of the two version 2 pods of gang 0."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 7
+    note: "1 s later the two version 2 pods of gang 0 report Ready, and the leader enters the endpoints. The engine writes nothing: the roll waits until the new pods have been Ready for 90 s."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 8
+    note: "3 s later the engine passes again, 4 s after the containers of the two version 2 pods of gang 0 were ready. The runners are still up, and the pods have been Ready for 3 s. The engine writes nothing: the pods count only after 90 s of Ready."
+    events:
+      - clock.advance: 3s
+  - tick: 9
+    note: "1 s later the runners of the two version 2 pods of gang 0 exit, 5 s after the containers were ready. The kubelet starts them again at once. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 10
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 10 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 12
+    note: "10 s later the kubelet starts the runners of the two version 2 pods of gang 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 10s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+  - tick: 13
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 14
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 20 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 15
+    note: "20 s later the kubelet starts the runners of the two version 2 pods of gang 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+  - tick: 16
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 17
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 40 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 18
+    note: "40 s later the kubelet starts the runners of the two version 2 pods of gang 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 40s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+  - tick: 19
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 20
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 80 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 21
+    note: "8 s later the engine passes again. The try has run for 180 s, the Instance ready timeout, and the rebuilt gang never held Ready for 90 s. The engine ends the try, writes gang 0 Failed and records InstanceFailed. The retry record of version 2 reads Backoff: 1 try failed, and the next may start in 60 s."
+    events:
+      - clock.advance: 8s
+  - tick: 22
+    note: "1 s later the engine passes again, after its own writes. The status says why the roll waits: version 2 is in backoff after 1 failed try."
+    events:
+      - clock.advance: 1s
+  - tick: 23
+    note: "60 s later the engine passes again. The backoff is over. The engine starts the second try of gang 0 toward version 2 and takes the two version 2 pods of gang 0 out of rotation and deletes them."
+    events:
+      - clock.advance: 60s
+  - tick: 24
+    note: "2 s later the two version 2 pods of gang 0 are gone. The engine creates the two version 2 pods of gang 0."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 25
+    note: "1 s later the scheduler binds the two version 2 pods of gang 0 to their nodes. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-2}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-3}
+  - tick: 26
+    note: "14 s later the containers of the two version 2 pods of gang 0 are ready. The pods do not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gates of the two version 2 pods of gang 0."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 27
+    note: "1 s later the two version 2 pods of gang 0 report Ready, and the leader enters the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 28
+    note: "3 s later the engine passes again, 4 s after the containers of the two version 2 pods of gang 0 were ready. The runners are still up, and the pods have been Ready for 3 s. The engine writes nothing: the pods count only after 90 s of Ready."
+    events:
+      - clock.advance: 3s
+  - tick: 29
+    note: "1 s later the runners of the two version 2 pods of gang 0 exit, 5 s after the containers were ready. The kubelet starts them again at once. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 30
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 31
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 10 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 32
+    note: "10 s later the kubelet starts the runners of the two version 2 pods of gang 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 10s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+  - tick: 33
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 34
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 20 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 35
+    note: "20 s later the kubelet starts the runners of the two version 2 pods of gang 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+  - tick: 36
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 37
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 40 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 38
+    note: "40 s later the kubelet starts the runners of the two version 2 pods of gang 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 40s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+  - tick: 39
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 40
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 80 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 41
+    note: "9 s later the engine passes again. The second try ends the same way, 180 s after it started. The engine ends the try, writes gang 0 Failed and records InstanceFailed. The retry record of version 2 reads Backoff: 2 tries failed, and the next may start in 120 s."
+    events:
+      - clock.advance: 9s
+  - tick: 42
+    note: "1 s later the engine passes again, after its own writes. The status says why the roll waits: version 2 is in backoff after 2 failed tries."
+    events:
+      - clock.advance: 1s
+  - tick: 43
+    note: "70 s later the kubelet starts the runners of the two version 2 pods of gang 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 70s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+  - tick: 44
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The row of gang 0 reads Updating while its pods are Ready, and no new try has started."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 45
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 160 s before it starts them again. The gang leaves readiness and the endpoints. The row of gang 0 reads Failed again."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 46
+    note: "30 s later the engine passes again. The backoff is over. The engine starts the third try of gang 0 toward version 2 and takes the two version 2 pods of gang 0 out of rotation and deletes them."
+    events:
+      - clock.advance: 30s
+  - tick: 47
+    note: "2 s later the two version 2 pods of gang 0 are gone. The engine creates the two version 2 pods of gang 0."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 48
+    note: "1 s later the scheduler binds the two version 2 pods of gang 0 to their nodes. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-2}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-3}
+  - tick: 49
+    note: "14 s later the containers of the two version 2 pods of gang 0 are ready. The pods do not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gates of the two version 2 pods of gang 0."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 50
+    note: "1 s later the two version 2 pods of gang 0 report Ready, and the leader enters the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 51
+    note: "3 s later the engine passes again, 4 s after the containers of the two version 2 pods of gang 0 were ready. The runners are still up, and the pods have been Ready for 3 s. The engine writes nothing: the pods count only after 90 s of Ready."
+    events:
+      - clock.advance: 3s
+  - tick: 52
+    note: "1 s later the runners of the two version 2 pods of gang 0 exit, 5 s after the containers were ready. The kubelet starts them again at once. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 53
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 54
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 10 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 55
+    note: "10 s later the kubelet starts the runners of the two version 2 pods of gang 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 10s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+  - tick: 56
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 57
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 20 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 58
+    note: "20 s later the kubelet starts the runners of the two version 2 pods of gang 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+  - tick: 59
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 60
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 40 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 61
+    note: "40 s later the kubelet starts the runners of the two version 2 pods of gang 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 40s
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+      - pod.containerRestart: {pod: {index: 0, runner: worker}, message: Error}
+  - tick: 62
+    note: "15 s later the runners of the two version 2 pods of gang 0 are up again. The pods report Ready, and the leader returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 63
+    note: "5 s later the runners of the two version 2 pods of gang 0 exit again. The kubelet waits 80 s before it starts them again. The gang leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersNotReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, runner: worker}, message: "back-off restarting failed container"}
+  - tick: 64
+    note: "9 s later the engine passes again. The third try ends the same way, 180 s after it started. The engine ends the try, writes gang 0 Failed and records InstanceFailed. The retry record of version 2 reads Held after 3 failed tries, and the engine records RetryHeld."
+    events:
+      - clock.advance: 9s
+  - tick: 65
+    note: "1 s later the engine passes again, after its own writes. The status says version 2 is held after 3 failed tries: nothing more starts toward it until another version is pushed."
+    events:
+      - clock.advance: 1s
+  - tick: 66
+    note: "29 s later the operator pushes the fix, which is version 3. Its runner stays up. The engine drops the retry record of version 2 and starts gang 0 toward version 3. The engine takes the two version 2 pods of gang 0 out of rotation and deletes them."
+    events:
+      - clock.advance: 29s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 67
+    note: "2 s later the two version 2 pods of gang 0 are gone. The engine creates the two version 3 pods of gang 0."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 68
+    note: "1 s later the scheduler binds the two version 3 pods of gang 0 to their nodes. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-2}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-3}
+  - tick: 69
+    note: "14 s later the containers of the two version 3 pods of gang 0 are ready. The pods do not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gates of the two version 3 pods of gang 0."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 70
+    note: "1 s later the two version 3 pods of gang 0 report Ready, and the leader enters the endpoints. The engine writes nothing: the roll waits until the new pods have been Ready for 90 s."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 71
+    note: "89 s later the engine passes again, 89 s after the two version 3 pods of gang 0 reported Ready. The engine writes nothing: the pods are 1 s short of the 90 s they need."
+    events:
+      - clock.advance: 89s
+  - tick: 72
+    note: "1 s later the engine passes again, 90 s after the two version 3 pods of gang 0 reported Ready. The two new pods have been Ready for 90 s, so gang 0 now runs version 3."
+    events:
+      - clock.advance: 1s
+  - tick: 73
+    note: "1 s later the engine passes again, after its own writes. The engine starts gang 1 toward version 3 and takes the two version 1 pods of gang 1 out of rotation."
+    events:
+      - clock.advance: 1s
+  - tick: 74
+    note: "1 s later the version 1 leader of gang 1 leaves the endpoints. The engine deletes the two version 1 pods of gang 1."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 75
+    note: "2 s later the two version 1 pods of gang 1 are gone. The engine creates the two version 3 pods of gang 1."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 76
+    note: "1 s later the scheduler binds the two version 3 pods of gang 1 to their nodes. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-1-2}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-1-3}
+  - tick: 77
+    note: "14 s later the containers of the two version 3 pods of gang 1 are ready. The pods do not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gates of the two version 3 pods of gang 1."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+  - tick: 78
+    note: "1 s later the two version 3 pods of gang 1 report Ready, and the leader enters the endpoints. The engine writes nothing: the roll waits until the new pods have been Ready for 90 s."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 79
+    note: "89 s later the engine passes again, 89 s after the two version 3 pods of gang 1 reported Ready. The engine writes nothing: the pods are 1 s short of the 90 s they need."
+    events:
+      - clock.advance: 89s
+  - tick: 80
+    note: "1 s later the engine passes again, 90 s after the two version 3 pods of gang 1 reported Ready. The two new pods have been Ready for 90 s, so gang 1 now runs version 3."
+    events:
+      - clock.advance: 1s
+  - tick: 81
+    note: "1 s later the engine passes again, after its own writes. The engine starts gang 2 toward version 3 and takes the two version 1 pods of gang 2 out of rotation."
+    events:
+      - clock.advance: 1s
+  - tick: 82
+    note: "1 s later the version 1 leader of gang 2 leaves the endpoints. The engine deletes the two version 1 pods of gang 2."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 83
+    note: "2 s later the two version 1 pods of gang 2 are gone. The engine creates the two version 3 pods of gang 2."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+  - tick: 84
+    note: "1 s later the scheduler binds the two version 3 pods of gang 2 to their nodes. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 2, runner: leader}, message: node-2-2}
+      - pod.scheduled[source]: {pod: {index: 2, runner: worker}, message: node-2-3}
+  - tick: 85
+    note: "14 s later the containers of the two version 3 pods of gang 2 are ready. The pods do not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gates of the two version 3 pods of gang 2."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[source]: {pod: {index: 2, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 2, runner: worker}}
+  - tick: 86
+    note: "1 s later the two version 3 pods of gang 2 report Ready, and the leader enters the endpoints. The engine writes nothing: the roll waits until the new pods have been Ready for 90 s."
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 2, runner: leader}}
+      - pod.ready[source]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, runner: leader}}
+  - tick: 87
+    note: "89 s later the engine passes again, 89 s after the two version 3 pods of gang 2 reported Ready. The engine writes nothing: the pods are 1 s short of the 90 s they need."
+    events:
+      - clock.advance: 89s
+  - tick: 88
+    note: "1 s later the engine passes again, 90 s after the two version 3 pods of gang 2 reported Ready. The two new pods have been Ready for 90 s, so gang 2 now runs version 3."
+    events:
+      - clock.advance: 1s
+  - tick: 89
+    note: "5 s later a last pass changes nothing."
+    events:
+      - clock.advance: 5s

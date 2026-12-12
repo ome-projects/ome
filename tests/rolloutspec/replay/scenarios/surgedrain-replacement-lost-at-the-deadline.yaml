@@ -1,0 +1,41 @@
+# A surge resumed from persisted status at its drain step, the replacement
+# serving and the source out of rotation, loses the replacement on the pass
+# the operation deadline elapses. The set is not serving, so nothing
+# suppresses the escalation: the pass recreates the replacement and the
+# deadline stamp lands over the recreate, disposing the attempt.
+scenario: surgedrain-replacement-lost-at-the-deadline
+arrows:
+  - T-surgedrain-deadline
+cells:
+  - instance/Update/SurgeDrain/pod.deleted[target]/boundary@T-surgedrain-deadline
+  - instance/Update/SurgeDrain/timer.operationDeadline/before
+initial:
+  currentRevision: registry.example.com/runtime:v1
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v2
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - index: 0
+      phase: Updating
+      runningRevision: registry.example.com/runtime:v1
+      targetRevision: current
+      readySince: 0s
+      operation: {type: Update, step: SurgeDrain, strategy: SurgeThenDrain}
+  pods:
+    - {index: 0, ordinal: 0, previousImage: registry.example.com/runtime:v1, ready: true, serving: false, routed: true}
+    - {index: 0, ordinal: 1, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: the resumed pass finds the drain waiting on the source, which is still published, and writes nothing
+  - tick: 2
+    note: the replacement is lost as the deadline elapses; the pass recreates it and the escalation then disposes the attempt
+    events:
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 3
+    note: the next pass finds the Failed row with no operation and its recreated replacement standing at the target, so it opens a fresh surge attempt under a new deadline

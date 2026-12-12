@@ -1,0 +1,44 @@
+# A first create is still pending, its pod not yet bound, when the runtime
+# the replica names changes its image. The attempt's recorded revision is
+# no longer the roll target, so the pending pod is retired and a fresh
+# attempt creates the Instance at the edited runtime's revision; the
+# Instance comes up once, on the new revision.
+scenario: create-pending-retarget-rendered-from-runtime
+arrows:
+  - T-empty-create
+  - T-create-ready
+cells:
+  - instance/Create/CreatePods/spec.revision/before
+intentional: >-
+  a runtime edit that lands before the first pod ever bound does not let
+  the old revision come up and roll: the pending attempt is replaced at the
+  new revision and the Instance is built once
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: cold start; the first pod is created and stays pending
+  - tick: 2
+    note: the runtime's image changes while the pod is pending; the replica renders the new template at its unchanged generation, the attempt's revision is no longer the target, so the pending pod is retired and a fresh attempt is opened at the new revision
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 3
+    note: the next pass cleans the retired attempt's pod up under the new operation
+  - tick: 4
+    note: the retired pod is gone, so the fresh attempt creates its own pod at the new revision at the freed name
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the new pod becomes Ready and enters rotation, so the Instance promotes on the runtime's new revision, built once
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 6
+    note: nothing is left in flight

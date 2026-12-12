@@ -1,0 +1,121 @@
+scenario: eight-prefill-eight-decode-and-two-routers-canary-one-stable-engine-pod-cannot-pull-its-image-at-the-last-manual-gate
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Serving/Manual/pod.stableGone[some]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  eight prefill and eight decode behind two routers, all three in the unit
+  under a four-step canary (10, 30, 60 and 100 percent, manual gates): one
+  stable engine pod (Instance 2) can no longer pull its image while the third
+  step waits at the last manual gate before the cutover, so the pod leaves
+  rotation; a stable Instance that is down holds no step, the canary walks
+  every step to Stable, the split keeps each step's weight on the pods left
+  and the pass says once per step how far the stable side is short; Instance 2
+  is rebuilt on version 2 when the final step releases it; every Instance ends
+  on version 2 serving and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {}}
+            - {capacity: "30%", traffic: 30, pause: {}}
+            - {capacity: "60%", traffic: 60, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight prefill and eight decode behind two routers, all three in the unit; the unit reads Stable with no run
+  - tick: 2
+    note: the templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+      - spec.revision[new]: {component: router, image: registry.example.com/router:v2}
+  - tick: 3
+    note: the run opens with the unit recorded at version 2; the record starts at step 0, which holds 7 Instances of each member on version 1 and stages the rest
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready on version 2; the split serves at 10 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 5
+    note: the operator promotes; the record advances to the second step
+    events:
+      - verb.promote: {component: router}
+  - tick: 6
+    note: the next pass projects the second step's partition, which keeps 5 Instances of each member on version 1; the staged Instances are still coming up
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the second step's Instances are Ready on version 2; the split serves at 30 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 8
+    note: the operator promotes; the record advances to the third step
+    events:
+      - verb.promote: {component: router}
+  - tick: 9
+    note: the next pass projects the third step's partition, which keeps 3 Instances of each member on version 1; the staged Instances are still coming up
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the third step's Instances are Ready on version 2; the split serves at 60 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 11
+    note: the image of one stable engine pod (Instance 2) can no longer be pulled, so the pod leaves rotation and the Instance reads not Ready on version 1; the step waits at its gate and holds it on version 1, the split keeps its weight on the pods left and the pass says once how far the stable side is short
+    events:
+      - pod.stableGone: {component: engine, index: 2}
+  - tick: 12
+    note: thirty seconds after the break the operator promotes; the record advances to the final step
+    events:
+      - clock.advance: 30s
+      - verb.promote: {component: router}
+  - tick: 13
+    note: the next pass projects the final step's partition, which keeps one Instance of each member on version 1 until the cutover; the step no longer holds Instance 2, so the roll rebuilds it on version 2 with the rest it stages; the released Instances are still coming up
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the final step's capacity is Ready; 100 percent shifts onto version 2
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+      - capacity.reached: {component: router}
+  - tick: 15
+    note: with no drain window the next pass sets the done step, which releases the kept Instance; the projection follows on the pass after
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: the released Instances rolled and the pass projects partition 0; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+      - pod.lastStableRolled: {component: router}
+  - tick: 17
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 18
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+      - member.converged: {component: router}

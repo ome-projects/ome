@@ -1,0 +1,98 @@
+# Three Instances roll one surge at a time. The first surges a replacement and promotes onto the new
+# version; its runner then restarts, so the restart policy opens a repair
+# that rebuilds it, and the rebuilt pod does not come up within the five
+# minute timeout the operator has set, so the repair stops and waits for its
+# next retry. The retry comes due while the second Instance's replacement serves beside a source still in rotation and the third waits on the
+# surge budget: the repair starts again on the first Instance and drains
+# the crashed pod, and the other two rows are left as they are.
+scenario: repair-retry-due-beside-a-surge-drain
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+  - T-ready-restart-crash
+  - T-restart-deadline
+cells:
+  - instance/Update/SurgeDrain/timer.repairRetry/before
+  - instance/Ready/timer.repairRetry/before
+  - instance/Failed/Repair/timer.repairRetry/before
+initial:
+  spec:
+    replicas: 3
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 5m, maxDelay: 30m, multiplier: 2.0}
+timeline:
+  - tick: 1
+    note: cold start materializes the three Instances on the starting revision
+  - tick: 2
+    note: the three sources become Ready and enter rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 1, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, ordinal: 0}}
+      - pod.ready[source]: {pod: {index: 2, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 3
+    note: a new revision is pushed, so the first Instance surges a replacement and the other two wait on the surge budget
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the first replacement is serving and in rotation beside its source, so the source leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: the first source leaves rotation, so the drain has converged and the source is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 6
+    note: the first source is gone, so the first Instance promotes onto the new revision
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 7
+    note: the surge budget frees, so the second Instance surges its replacement; the third still waits
+  - tick: 8
+    note: two minutes later the promoted runner of the first Instance restarts and leaves rotation; the operator has shortened the ready timeout to five minutes, so the restart policy opens a repair with that deadline and takes the crashed pod out
+    events:
+      - clock.advance: 2m
+      - spec.policyTuning[instanceReadyTimeout]: {value: 5m}
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 9
+    note: the crashed pod is gone, so the repair rebuilds the set on the revision it ran; the second replacement is serving and in rotation beside its source, so that source leaves the serving gate and the drain waits for it to leave rotation
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 10
+    note: the rebuilt pod has not come up when the repair's deadline elapses, so the repair stops with its operation kept and waits for its next retry
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 11
+    note: the retry comes due while the second Instance's source is still in rotation and the third Instance waits Ready; the repair starts again on the first Instance and drains the crashed pod, and the other two rows are left as they are
+    events:
+      - timer.repairRetry: {slack: 1s}
+  - tick: 12
+    note: the crashed pod is gone, so the repair rebuilds the set once more
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 13
+    note: the rebuilt pod reports Ready and enters rotation, so the repair completes; the second source leaves rotation, so it is deleted
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 14
+    note: the second source is gone, so the second Instance promotes onto the new revision
+    events:
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}

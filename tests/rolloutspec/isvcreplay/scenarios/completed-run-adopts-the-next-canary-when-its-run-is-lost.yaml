@@ -1,0 +1,126 @@
+scenario: completed-run-adopts-the-next-canary-when-its-run-is-lost
+cells:
+  - run/Open/canary.progress/before
+  - run/Open/canary.completed/before
+  - run/Open/ir.converged/before
+  - run/Closed/spec.revision[new]/before
+  - run/Closed/ctrl.runLost/before
+  - run/Adopted/ctrl.resync/before
+  - run/Adopted/canary.progress/before
+  - run/Adopted/canary.completed/before
+  - run/Adopted/ir.converged/before
+  - run/Closed/ctrl.resync/before
+intentional: >-
+  two engines under an inline canary roll from version 1 to version 2 and
+  the run closes Completed. Version 3 is pushed, a second run opens and one
+  engine serves version 3 at the first step when the run's record is lost:
+  the pass finds a closed run on file and a canary mid-way with no run, and
+  takes the canary over in place under a new run id. The operator promotes,
+  the canary finishes and the run closes Completed once the replica
+  promotes its current revision
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the first template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes; the record advances to the final step
+    events:
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: 100% shifts onto version 2; the held stable Instance drains through the window
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the window elapsed; partition 0 is projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 8
+    note: the released Instance rolled
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 9
+    note: the replica promotes its current revision and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the first run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+  - tick: 11
+    note: the second template edit lands on the closed service
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 12
+    note: a second run opens and the unit starts at step 0 toward version 3
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: the staged Instance is Ready on version 3; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 14
+    note: the second run's record is lost; the pass finds the closed first run on file and the canary mid-way, and takes it over in place under a new run id
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 15
+    note: a resync under the taken-over run changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 16
+    note: the operator promotes; the record advances to the final step
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 17
+    note: 100% shifts onto version 3; the held Instance drains through the window
+    events:
+      - ctrl.resync
+  - tick: 18
+    note: the window elapsed; partition 0 is projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 19
+    note: the released Instance rolled
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 20
+    note: the replica promotes its current revision and the unit reads Stable; the run layer closes on the next pass
+    events:
+      - ctrl.resync
+  - tick: 21
+    note: the taken-over run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+  - tick: 22
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

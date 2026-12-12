@@ -1,0 +1,167 @@
+scenario: six-two-recreate-fifty-percent-protocol-change-both-slow
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/budget.unavailableExhausted/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/ScalingDown/member.readyOnTarget/before
+  - coordination/ScalingDown/member.surgePodCreated/before
+  - coordination/ScalingDown/ratio.batchWait[firstSide]/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/ratio.batchWait[firstSide]/before
+intentional: >-
+  a push of version 2 on 6 prefill beside 2 decode, with the pairing protocol
+  changed from pair-v1 to pair-v2 by the push so an old pod pairs only with an
+  old pod and a new one only with a new one: the prefill side rolls under
+  RecreatePod, 3 old pods down at a time (its own maxUnavailable 50 percent of
+  6) and the decode side rolls under RecreatePod, 1 old pod down at a time (its
+  own maxUnavailable 50 percent of 2), in one rollingUpdate group over engine
+  and decoder that names maxUnavailable 50 percent, with the ratio rule on and
+  the decoder named to move first (the ratio rule plans the two sides' batches
+  together and the decoder moves first inside every batch); both sides' pods
+  start late (Ready 3 ticks after their create), so the two sides' replacements
+  are Ready at about the same time; the ratio rule plans the two sides' batches
+  to the default tolerance of 5 from the steps 3 and 1: the started picture 3:1
+  6:2; no side opens its next batch before every side's previous batch serves on
+  the new version; the stand-in stages what the gates admit: a drain-first start
+  deletes the old pod and creates its replacement in one tick; the gate probe
+  asks the engine's own update gate about each side's next start on every tick,
+  and the record shows every staged start admitted on the picture the previous
+  tick left and every side left still held; the lane's ratio watch records
+  version 1 off the line on the prefill side
+  (P/version-off-the-line[old,engine]) inside the batches: the decode side moves
+  first, so version 1 keeps more prefill than its decode share until the prefill
+  batch lands, the decided behaviour of
+  coordination/Surging/ratio.batchWait[firstSide]/before, where the first side's
+  slice of a batch moves before the other side's
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: "50%"}
+    pairingProtocol: pair-v1
+    revisionProtocols:
+      "registry.example.com/runtime:v1": pair-v1
+      "registry.example.com/decode:v1": pair-v1
+  config: {requeue: 10s, parkedRequeue: 1m, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: "a settled service; 6 prefill pods, 2 decode pods serve version 1 on pairing protocol pair-v1 and the group is first observed Idle"
+  - tick: 2
+    note: "version 2 is pushed on both templates with the pairing protocol changed to pair-v2; the steps are 3 prefill and 1 decode a batch; the group reads Surging"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2, protocol: pair-v2}
+  - tick: 3
+    note: "the run opens and records the plan; no replacement starts before the record"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "batch 1: decode Instance 0 is taken down, its replacement starting on version 2; version 2 runs 0 prefill beside 0 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "nothing changes while the replacements start; version 2 runs 0 prefill beside 0 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: "nothing changes while the replacements start; version 2 runs 0 prefill beside 0 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the new pod is Ready on decode Instance 0, now on version 2; version 2 runs 0 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 8
+    note: "batch 2: prefill Instances 0, 1 and 2 are taken down, their replacements starting on version 2; version 2 runs 0 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 9
+    note: "nothing changes while the replacements start; version 2 runs 0 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "nothing changes while the replacements start; version 2 runs 0 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the new pods are Ready on prefill Instances 0, 1 and 2, now on version 2; version 2 runs 3 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 12
+    note: "batch 3: decode Instance 1 is taken down, its replacement starting on version 2; version 2 runs 3 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 13
+    note: "nothing changes while the replacements start; version 2 runs 3 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "nothing changes while the replacements start; version 2 runs 3 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "the new pod is Ready on decode Instance 1, now on version 2; every decode Instance is on version 2; the decode side converges; version 2 runs 3 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.converged: {component: decoder}
+  - tick: 16
+    note: "batch 4: prefill Instances 3, 4 and 5 are taken down, their replacements starting on version 2; version 2 runs 3 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 17
+    note: "nothing changes while the replacements start; version 2 runs 3 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: "nothing changes while the replacements start; version 2 runs 3 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: "the new pods are Ready on prefill Instances 3, 4 and 5, now on version 2; every prefill Instance is on version 2; the prefill side converges; version 2 runs 6 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.converged: {component: engine}
+  - tick: 20
+    note: "a quiet pass on the settled service"
+    events:
+      - clock.advance: 5s

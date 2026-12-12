@@ -1,0 +1,92 @@
+# Two gangs of a leader and a worker serve version 1 under SurgeThenDrain
+# with a surge budget of 1 and an unavailability budget of 1. The operator
+# pushes version 2: gang 0 claims index 2 as its replacement and the
+# scheduler refuses both replacement members. The operator then edits the
+# strategy to RecreatePod: gang 1 is the one Instance the unavailability
+# budget lets down, so it is drained and rebuilt at version 2 at once, and
+# its rebuilt members never come up. Once the placement grace has passed,
+# the ended attempt leaves gang 0 Failed at its Surge step with its claim
+# kept and its own members still serving. The next pass reads the edit over
+# the Failed source as a fresh recreate, which drains a source that still
+# serves, so it answers to the unavailability budget like any drain-first
+# start: with gang 1 down it waits and gang 0 keeps serving, and once gang 1
+# serves again it is admitted.
+scenario: gang-surge-failed-strategy-edit-answers-to-the-budget
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-ready-recreate
+  - T-surge-deadline
+  - T-gangtarget-deadline
+  - T-drain-ready
+cells:
+  - instance/Failed/GangSurge/spec.strategy/before
+  - instance/Failed/GangSurgeTarget/spec.strategy/before
+intentional: >-
+  a recreate that replaces a Failed gang surge's kept continuation after a
+  strategy edit drains a source that still serves, so it is admitted and
+  charged as a fresh start: the unavailability budget holds it while the
+  other Instance is down and admits it once that Instance serves again
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    unschedulableGrace: 2m
+timeline:
+  - tick: 1
+    note: both gangs' PodGroups are created before their members, and the Create pass materializes both
+  - tick: 2
+    note: every member reports Ready and both leaders enter rotation, so both Instances promote
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: the template changes; gang 0 claims index 2 as its replacement and the surge budget of 1 holds gang 1
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is created before its first member, and both members are created
+  - tick: 5
+    note: the scheduler refuses both replacement members and the strategy is edited to a recreate; gang 1 is the one Instance the unavailability budget lets down, so its recreate opens and its serving gates go down, while gang 0's surge keeps the mechanism it opened with
+    events:
+      - pod.unschedulable[target]: {pod: {index: 2, runner: leader}}
+      - pod.unschedulable[target]: {pod: {index: 2, runner: worker}}
+      - spec.strategy: {strategy: RecreatePod}
+  - tick: 6
+    note: gang 1's leader leaves rotation, so the recreate deletes its drained members
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 7
+    note: gang 1's members are gone, so the recreate rebuilds the gang at version 2; the rebuilt members never come up
+    events:
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 8
+    note: the placement grace passes; the ended attempt leaves gang 0 Failed at its Surge step with its claim kept and its members still serving, and version 2 is charged nothing
+    events:
+      - clock.advance: 3m
+  - tick: 9
+    note: the edit is read over the Failed source as a fresh recreate, which answers to the unavailability budget; with gang 1 down the budget holds it and gang 0 keeps serving
+  - tick: 10
+    note: gang 1's rebuilt members report Ready and its leader enters rotation, so gang 1 promotes on version 2
+    events:
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 11
+    note: with the budget free again the recreate of gang 0 is admitted and its serving gates go down

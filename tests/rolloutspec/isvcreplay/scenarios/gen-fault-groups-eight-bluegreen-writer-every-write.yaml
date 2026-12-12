@@ -1,0 +1,196 @@
+scenario: gen-fault-groups-eight-bluegreen-writer-every-write
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/api.conflict/before
+intentional: >-
+  Eight engines roll in one blueGreen group. Another writer patches the service
+  from the push until the rollout settles. From the push onward, the API refuses
+  32 of 32 status saves once. OME retries them. The walk marks a new pod serving
+  before it removes the old pod. The times are illustrative.
+initial:
+  service:
+    components:
+      engine:
+        replicas: 8
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+        restartPolicy: None
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: Every pod serves version 1.  # 8 of 8 pods
+  - tick: 2
+    note: The operator pushes version 2.
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - api.conflict: {write: 1}
+      - api.conflict: {write: 2}
+  - tick: 3
+    note: OME opens the run before the first replacement starts.
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+      - api.conflict: {write: 1}
+      - api.conflict: {write: 2}
+  - tick: 4
+    note: The replacement for engine 0 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: The new pod of engine 0 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - api.conflict: {write: 1}
+  - tick: 6
+    note: The old pod of engine 0 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - api.conflict: {write: 1}
+      - api.conflict: {write: 2}
+  - tick: 7
+    note: The replacement for engine 1 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 8
+    note: The new pod of engine 1 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - api.conflict: {write: 1}
+  - tick: 9
+    note: The old pod of engine 1 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+      - api.conflict: {write: 1}
+      - api.conflict: {write: 2}
+  - tick: 10
+    note: The replacement for engine 2 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 11
+    note: The new pod of engine 2 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - api.conflict: {write: 1}
+  - tick: 12
+    note: The old pod of engine 2 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+      - api.conflict: {write: 1}
+      - api.conflict: {write: 2}
+  - tick: 13
+    note: The replacement for engine 3 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 14
+    note: The new pod of engine 3 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - api.conflict: {write: 1}
+  - tick: 15
+    note: The old pod of engine 3 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 3}
+      - api.conflict: {write: 1}
+      - api.conflict: {write: 2}
+  - tick: 16
+    note: The replacement for engine 4 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 17
+    note: The new pod of engine 4 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - api.conflict: {write: 1}
+  - tick: 18
+    note: The old pod of engine 4 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 4}
+      - api.conflict: {write: 1}
+      - api.conflict: {write: 2}
+  - tick: 19
+    note: The replacement for engine 5 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 20
+    note: The new pod of engine 5 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - api.conflict: {write: 1}
+  - tick: 21
+    note: The old pod of engine 5 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 5}
+      - api.conflict: {write: 1}
+      - api.conflict: {write: 2}
+  - tick: 22
+    note: The replacement for engine 6 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 23
+    note: The new pod of engine 6 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - api.conflict: {write: 1}
+  - tick: 24
+    note: The old pod of engine 6 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 6}
+      - api.conflict: {write: 1}
+      - api.conflict: {write: 2}
+  - tick: 25
+    note: The replacement for engine 7 starts beside its old pod.
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 26
+    note: The new pod of engine 7 serves version 2.
+    events:
+      - clock.advance: 20s
+      - member.readyOnTarget: {component: engine, index: 7}
+      - api.conflict: {write: 1}
+  - tick: 27
+    note: The old pod of engine 7 leaves.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 7}
+      - api.conflict: {write: 1}
+      - api.conflict: {write: 2}
+  - tick: 28
+    note: All 8 engine pods serve version 2 and the replica reports the update complete.
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - api.conflict: {write: 1}
+      - api.conflict: {write: 2}
+      - api.conflict: {write: 3}
+  - tick: 29
+    note: The service is settled. The writer stops.
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+      - api.conflict: {write: 1}

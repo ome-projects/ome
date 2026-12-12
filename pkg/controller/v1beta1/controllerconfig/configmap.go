@@ -1697,16 +1697,22 @@ func (c *ConfigCache) get(clientset kubernetes.Interface) (*v1.ConfigMap, error)
 
 // NewInferenceServicesConfigCached reads the shared configuration through the cache.
 func NewInferenceServicesConfigCached(cache *ConfigCache, clientset kubernetes.Interface) (*InferenceServicesConfig, error) {
+	cfg, _, err := ReadInferenceServicesConfig(cache, clientset)
+	return cfg, err
+}
+
+// ReadInferenceServicesConfig also returns the read-only ConfigMap so callers can read related settings from the same version.
+func ReadInferenceServicesConfig(cache *ConfigCache, clientset kubernetes.Interface) (*InferenceServicesConfig, *v1.ConfigMap, error) {
 	cm, err := cache.get(clientset)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cfg, err := inferenceServicesConfigFromConfigMap(cm)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	notePodOnlyAnnotationPrefixes(cfg.PodOnlyAnnotationPrefixes)
-	return cfg, nil
+	return cfg, cm, nil
 }
 
 // validatePodMonitorConfig refuses a scrape path that is not an HTTP path or
@@ -1909,7 +1915,7 @@ func NewIngressConfig(clientset kubernetes.Interface) (*IngressConfig, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseIngressConfig(configMap)
+	return ParseIngressConfig(configMap)
 }
 
 // NewIngressConfigCached is the ConfigCache-backed variant of NewIngressConfig
@@ -1919,15 +1925,19 @@ func NewIngressConfigCached(cache *ConfigCache, clientset kubernetes.Interface) 
 	if err != nil {
 		return nil, err
 	}
-	return parseIngressConfig(configMap)
+	return ParseIngressConfig(configMap)
 }
 
-func parseIngressConfig(configMap *v1.ConfigMap) (*IngressConfig, error) {
+// ParseIngressConfig reads and validates the ingress settings in the supplied ConfigMap.
+func ParseIngressConfig(configMap *v1.ConfigMap) (*IngressConfig, error) {
 	ingressConfig := &IngressConfig{}
 	if ingress, ok := configMap.Data[IngressConfigKeyName]; ok {
 		err := json.Unmarshal([]byte(ingress), &ingressConfig)
 		if err != nil {
 			return nil, fmt.Errorf("unable to parse ingress config json: %w", err)
+		}
+		if ingressConfig == nil {
+			return nil, fmt.Errorf("ingress config must be a JSON object")
 		}
 
 		if ingressConfig.PathTemplate != "" {

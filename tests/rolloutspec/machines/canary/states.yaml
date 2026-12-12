@@ -1,0 +1,376 @@
+# One state per shape the executor tells apart: the nine values of
+# rollout.StateOf, refined where the executor's own branches or its cell
+# grid distinguish further (the step's gate kind while a split serves, the
+# final step's capacity and gate, the sentinel before and after the last
+# stable instance rolls, the two reasons a park holds a rollback). The phase
+# column is the primary's rolloutPhase the state projects; Serving and
+# Draining/Held read Paused because the Canarying phase is written and
+# overwritten inside one pass and never persists.
+states:
+  - id: Idle
+    phase: Stable
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/holds.go
+    note: no record exists for the unit; the pass arms one only under a pinned run that retargets the unit and names a stable revision to shift traffic from; under a run that records every member at its stable revision the unit reads RollingBack while a pod of it still runs another revision, projects partition 0 then, and a split a member still carries follows the pods onto that revision, so Instances still off it roll back after a push the operator took back; a unit that sits such a run out whole reads Stable and keeps step 0's partition
+    not_applicable:
+      capacity.budgetSpent: the canary has no step waiting for capacity
+      target.new[otherGroupHoldOrTighten]: a unit with no record has no step to read into a new list
+      target.new[otherGroupRaise]: a unit with no record has no step to read into a new list
+      target.new[otherGroupPastDone]: a unit with no record has no step to read into a new list
+      pod.stableGone: no split is held before the unit starts its steps, so a stable pod lost there is the workload's repair alone
+      verb.resume[ownAhead]: no record names a canary revision for the value to match
+      verb.promote[short]: no record exists, so no step's split has served or dipped
+      verb.promoteForce[short]: no record exists, so no step's split has served or dipped
+      target.new[otherGroup]: a unit with no record has no target id to change
+      target.new[reverted]: a unit with no record has no target of its own for the spec to leave
+      target.new[backToStable]: a unit with no record has no roll for the operator to take back
+      analysis.sample: no step is armed, so no gate samples
+      analysis.unavailable: no step is armed, so no gate samples
+      timer.pauseElapsed: no step is armed, so no soak runs
+      timer.drainElapsed: no drain window is open
+      timer.readyTimeout: no capacity wait is clocked without a record
+      capacity.dropped: no canary pod exists before the unit arms
+      pod.canaryRestarted: no canary pod exists before the unit arms
+      pod.canaryDeleted: no canary pod exists before the unit arms
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor exists only while a ladder is in flight
+      pod.lastStableRolled: the held floor exists only while a ladder is in flight
+      stable.crMissing: no revert signal is written outside a rollback
+      record.legacy: there is no record to repair
+      run.adopted: a unit with no record is not mid-flight, so no run adopts it
+      plan.repin: there is no record to clamp
+      pass.staleRecord: a unit with no record on either side has nothing to be stale against
+      verb.rollback[stableEmpty]: no floor is held before the unit arms
+      verb.promote[applied]: no record carries an applied value
+      verb.promoteForce[applied]: no record carries an applied value
+      verb.resume[own]: no record names a canary revision for the value to match
+      verb.resume[untargeted]: no record keeps a stopped canary's revision for the value to match
+  - id: Staging
+    phase: Pending
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: an intermediate step is armed and its staged canary capacity is not Ready yet; the capacity wait is clocked and the held split, if a prior step left one, rests on whichever side serves; on a prefill/decode unit the staged Instances come up in the batch step's turns, the decoder's of each batch first
+    not_applicable:
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.resume[ownAhead]: the fleet's standing against the stopped step is read only when a stopped unit is resumed; a value naming the live canary revision is verb.resume[own]
+      verb.promote[short]: the step's split has not served, so its short capacity is this state itself; a promote or a force under it is the match row
+      verb.promoteForce[short]: the step's split has not served, so its short capacity is this state itself; a promote or a force under it is the match row
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample: the gate is not reached while the capacity gate holds
+      analysis.unavailable: the gate is not reached while the capacity gate holds
+      timer.pauseElapsed: the soak anchor is stamped only once the split serves
+      timer.drainElapsed: no drain window is open before the final step shifts traffic
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor is not released before the done sentinel
+      pod.lastStableRolled: the held floor is not released before the done sentinel
+      stable.crMissing: no revert signal is written outside a rollback
+      verb.resume[untargeted]: no stopped revision is kept while the steps run; a value naming the record's revision is verb.resume[own]
+  - id: Staging/Final
+    phase: Pending
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: the final step is armed, its capacity is short and it has never shifted traffic; no canary pod serves while it waits, so the held split rests on the stable revision
+    not_applicable:
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.resume[ownAhead]: the fleet's standing against the stopped step is read only when a stopped unit is resumed; a value naming the live canary revision is verb.resume[own]
+      verb.promote[short]: the step's split has not served, so its short capacity is this state itself; a promote or a force under it is the match row
+      verb.promoteForce[short]: the step's split has not served, so its short capacity is this state itself; a promote or a force under it is the match row
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample: the gate is not reached while the capacity gate holds
+      analysis.unavailable: the gate is not reached while the capacity gate holds
+      timer.pauseElapsed: the final gate's clock starts when 100% traffic shifts
+      timer.drainElapsed: no drain window is open before the final step shifts traffic
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor is not released before the done sentinel
+      pod.lastStableRolled: the held floor is not released before the done sentinel
+      stable.crMissing: no revert signal is written outside a rollback
+      verb.resume[untargeted]: no stopped revision is kept while the steps run; a value naming the record's revision is verb.resume[own]
+  - id: Serving/Manual
+    phase: Paused
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/promotion.go
+    note: an intermediate step's split serves and its bare Pause holds for an explicit promote
+    not_applicable:
+      capacity.budgetSpent: the step already reached its required capacity
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.resume[ownAhead]: the fleet's standing against the stopped step is read only when a stopped unit is resumed; a value naming the live canary revision is verb.resume[own]
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample: the step's gate is a bare pause, not analysis
+      analysis.unavailable: the step's gate is a bare pause, not analysis
+      timer.pauseElapsed: a bare pause carries no duration
+      timer.drainElapsed: no drain window is open before the final step shifts traffic
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor is not released before the done sentinel
+      pod.lastStableRolled: the held floor is not released before the done sentinel
+      stable.crMissing: no revert signal is written outside a rollback
+      verb.resume[untargeted]: no stopped revision is kept while the steps run; a value naming the record's revision is verb.resume[own]
+  - id: Serving/Timed
+    phase: Paused
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/promotion.go
+    note: an intermediate step's split serves and its timed Pause soaks from the later of the split first serving and the newest canary pod restart
+    not_applicable:
+      capacity.budgetSpent: the step already reached its required capacity
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.resume[ownAhead]: the fleet's standing against the stopped step is read only when a stopped unit is resumed; a value naming the live canary revision is verb.resume[own]
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample: the step's gate is a timed pause, not analysis
+      analysis.unavailable: the step's gate is a timed pause, not analysis
+      timer.drainElapsed: no drain window is open before the final step shifts traffic
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor is not released before the done sentinel
+      pod.lastStableRolled: the held floor is not released before the done sentinel
+      stable.crMissing: no revert signal is written outside a rollback
+      verb.resume[untargeted]: no stopped revision is kept while the steps run; a value naming the record's revision is verb.resume[own]
+  - id: Serving/Analysis
+    phase: Paused
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/promotion.go
+    note: an intermediate step's split serves and its metric gate samples on its interval after the initial delay; the only gate that can retreat without an operator
+    not_applicable:
+      capacity.budgetSpent: the step already reached its required capacity
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.resume[ownAhead]: the fleet's standing against the stopped step is read only when a stopped unit is resumed; a value naming the live canary revision is verb.resume[own]
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      timer.drainElapsed: no drain window is open before the final step shifts traffic
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor is not released before the done sentinel
+      pod.lastStableRolled: the held floor is not released before the done sentinel
+      stable.crMissing: no revert signal is written outside a rollback
+      verb.resume[untargeted]: no stopped revision is kept while the steps run; a value naming the record's revision is verb.resume[own]
+  - id: PreHold
+    phase: Paused
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: a repin clamped the ladder onto a step whose traffic would exceed the programmed weight; capacity converges to the clamped step while the traffic raise waits for a promote naming the canary revision; the phase reads Paused once the clamped step's capacity serves and Pending while it is still short, because the capacity hold writes its phase before the pre-step hold is read
+    not_applicable:
+      capacity.budgetSpent: the step already reached its required capacity
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.resume[ownAhead]: the fleet's standing against the stopped step is read only when a stopped unit is resumed; a value naming the live canary revision is verb.resume[own]
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample: the step's gate is not reached while the pre-step hold stands
+      analysis.unavailable: the step's gate is not reached while the pre-step hold stands
+      timer.pauseElapsed: the step's gate is not reached while the pre-step hold stands
+      timer.drainElapsed: no drain window is open while the pre-step hold stands
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor is not released before the done sentinel
+      pod.lastStableRolled: the held floor is not released before the done sentinel
+      stable.crMissing: no revert signal is written outside a rollback
+      verb.resume[untargeted]: no stopped revision is kept while the steps run; a value naming the record's revision is verb.resume[own]
+  - id: Draining
+    phase: Promoting
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: the final step shifted 100% of the traffic onto Ready canary capacity and the scale-down delay window is open; the last stable instance is held through it
+    not_applicable:
+      capacity.budgetSpent: the step already reached its required capacity
+      target.new[otherGroupRaise]: the recorded weight is 100, which no kept step exceeds
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.resume[ownAhead]: the fleet's standing against the stopped step is read only when a stopped unit is resumed; a value naming the live canary revision is verb.resume[own]
+      verb.promote[short]: the final step's capacity is met by this state's definition; the drain with a canary pod lost is Draining/ShortInWindow
+      verb.promoteForce[short]: the final step's capacity is met by this state's definition; the drain with a canary pod lost is Draining/ShortInWindow
+      plan.repin[raise]: the recorded weight is 100, which no clamped step exceeds
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample[short]: the drain with a canary pod lost is Draining/ShortInWindow, whose rows read the sample
+      timer.pauseElapsed: an ungated final step has no soak; a gated one is Draining/Held until its gate opens
+      timer.readyTimeout: the step's capacity is met, so no wait is clocked
+      capacity.reached: the step's capacity is already met
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor is not released before the done sentinel
+      pod.lastStableRolled: the held floor is not released before the done sentinel
+      stable.crMissing: no revert signal is written outside a rollback
+      verb.resume[untargeted]: no stopped revision is kept while the steps run; a value naming the record's revision is verb.resume[own]
+  - id: Draining/Held
+    phase: Paused
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: the final step shifted 100% of the traffic and its own gate (a bare pause, a timed pause or analysis) still holds; the drain and the release wait behind the gate; a canary pod lost behind the gate is clocked like any capacity wait and parks the unit on the ready timeout
+    not_applicable:
+      capacity.budgetSpent: the step already reached its required capacity
+      target.new[otherGroupRaise]: the recorded weight is 100, which no kept step exceeds
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.resume[ownAhead]: the fleet's standing against the stopped step is read only when a stopped unit is resumed; a value naming the live canary revision is verb.resume[own]
+      plan.repin[raise]: the recorded weight is 100, which no clamped step exceeds
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor is not released before the done sentinel
+      pod.lastStableRolled: the held floor is not released before the done sentinel
+      stable.crMissing: no revert signal is written outside a rollback
+      verb.resume[untargeted]: no stopped revision is kept while the steps run; a value naming the record's revision is verb.resume[own]
+  - id: Draining/ShortInWindow
+    phase: Promoting
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: the final step shifted 100% of the traffic, a canary pod has since been lost, and the scale-down delay window is still open; the split follows the pods that serve and the capacity wait is clocked; a final step forced open while its capacity was short is this shape with no clock, since the force clears the wait
+    not_applicable:
+      capacity.budgetSpent: the step already reached its required capacity
+      target.new[otherGroupRaise]: the recorded weight is 100, which no kept step exceeds
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.resume[ownAhead]: the fleet's standing against the stopped step is read only when a stopped unit is resumed; a value naming the live canary revision is verb.resume[own]
+      verb.promote[short]: the short drain is this state itself; a promote or a force on it is the match row
+      verb.promoteForce[short]: the short drain is this state itself; a promote or a force on it is the match row
+      plan.repin[raise]: the recorded weight is 100, which no clamped step exceeds
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample[short]: the short drain is this state itself; its samples are the plain variants
+      timer.pauseElapsed: the gate is ungated or already open at this point of the drain
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor is not released before the done sentinel
+      pod.lastStableRolled: the held floor is not released before the done sentinel
+      stable.crMissing: no revert signal is written outside a rollback
+      verb.resume[untargeted]: no stopped revision is kept while the steps run; a value naming the record's revision is verb.resume[own]
+  - id: Draining/ShortElapsed
+    phase: Promoting
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: the scale-down delay elapsed but a canary pod is missing when the release would be read; the stable instance stays held and the release waits for the capacity, inside the ready timeout
+    not_applicable:
+      capacity.budgetSpent: the step already reached its required capacity
+      target.new[otherGroupRaise]: the recorded weight is 100, which no kept step exceeds
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.resume[ownAhead]: the fleet's standing against the stopped step is read only when a stopped unit is resumed; a value naming the live canary revision is verb.resume[own]
+      verb.promote[short]: the short drain is this state itself; a promote or a force on it is the match row
+      verb.promoteForce[short]: the short drain is this state itself; a promote or a force on it is the match row
+      plan.repin[raise]: the recorded weight is 100, which no clamped step exceeds
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample[short]: the short drain is this state itself; its samples are the plain variants
+      timer.pauseElapsed: the gate is ungated or already open at this point of the drain
+      timer.drainElapsed: the window has already elapsed
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor is not released before the done sentinel
+      pod.lastStableRolled: the held floor is not released before the done sentinel
+      stable.crMissing: no revert signal is written outside a rollback
+      verb.resume[untargeted]: no stopped revision is kept while the steps run; a value naming the record's revision is verb.resume[own]
+  - id: Done/Rolling
+    phase: Promoting
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: the done sentinel is set and projected as partition 0, so the last stable instance is rolling; the unit stays Promoting at the step cadence until every member serves on its target alone, and until then the stable identity is on record, so the operator's rollback still returns the unit to it; the wait is clocked from the pass that projects the release and bounded by the ready timeout, past which the unit stops Failed naming the Instances that do not serve the new revision
+    not_applicable:
+      capacity.budgetSpent: the step plan has finished
+      target.new[otherGroupRaise]: a finished unit takes only the done-stays-done reading
+      target.new[otherGroupHoldOrTighten]: a finished unit takes only the done-stays-done reading
+      pod.stableGone: past the done mark the one stable Instance left is released and rolling, so its pod leaving is read as pod.lastStableRolled; no other stable pod remains
+      verb.resume[ownAhead]: nothing is stopped after the cutover; a value naming the promoted revision is verb.resume[own]
+      verb.promote[short]: past the done mark no step stages a split; the cutover is read from the pods
+      verb.promoteForce[short]: past the done mark no step stages a split; the cutover is read from the pods
+      plan.repin[raise]: a finished unit takes only the done-stays-done clamp
+      plan.repin[holdOrTighten]: a finished unit takes only the done-stays-done clamp
+      target.new[reverted]: a finished unit's members run the canary revision, so a target that leaves it trails until the roll back lands, under a run that resets the record
+      analysis.sample: a done canary evaluates no gate
+      analysis.unavailable: a done canary evaluates no gate
+      timer.pauseElapsed: a done canary evaluates no gate
+      timer.drainElapsed: the window elapsed before the sentinel was set
+      capacity.reached: with the step index past the last step the staged count is the whole count, and the cutover is read through the stable pods instead, as pod.replacementReady while one still serves and pod.lastStableRolled once none does
+      pod.rejectedGone: no rejected revision is recorded
+      stable.crMissing: no revert signal is written outside a rollback
+      run.adopted: a unit at its sentinel is not mid-flight, so no run adopts it
+      verb.resume[untargeted]: no stopped revision is kept after the cutover; a value naming the promoted revision is verb.resume[own]
+  - id: Done
+    phase: Stable
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: the cutover landed; the promoted revisions are recorded, the pre-canary stable identity is dropped and the unit reads Stable with its sentinel kept until a new target re-arms it
+    not_applicable:
+      capacity.budgetSpent: the step plan has finished
+      target.new[otherGroupRaise]: a finished unit takes only the done-stays-done reading
+      target.new[otherGroupHoldOrTighten]: a finished unit takes only the done-stays-done reading
+      pod.stableGone: the cutover landed and no stable identity is on record
+      verb.resume[ownAhead]: nothing is stopped after the cutover; a value naming the promoted revision is verb.resume[own]
+      verb.promote[short]: past the done mark no step stages a split; the cutover is read from the pods
+      verb.promoteForce[short]: past the done mark no step stages a split; the cutover is read from the pods
+      plan.repin[raise]: a finished unit takes only the done-stays-done clamp
+      plan.repin[holdOrTighten]: a finished unit takes only the done-stays-done clamp
+      target.new[reverted]: a finished unit's members run the canary revision, so a target that leaves it trails until the roll back lands, under a run that resets the record
+      analysis.sample: a done canary evaluates no gate
+      analysis.unavailable: a done canary evaluates no gate
+      timer.pauseElapsed: a done canary evaluates no gate
+      timer.drainElapsed: the window elapsed before the sentinel was set
+      timer.readyTimeout: a done canary clocks no capacity wait
+      capacity.reached: the cutover has landed
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the cutover has landed
+      pod.lastStableRolled: the cutover has landed
+      stable.crMissing: no revert signal is written outside a rollback
+      run.adopted: a done unit is not mid-flight, so no run adopts it
+      verb.rollback[stableEmpty]: no floor is held after the cutover
+      verb.resume[untargeted]: no stopped revision is kept after the cutover; a value naming the promoted revision is verb.resume[own]
+  - id: RollingBack
+    phase: RollingBack
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: a rejected revision is recorded and the unit drains back to its stable revisions; the dispatch points every member's replica at its stable ControllerRevision and the traffic rests on stable capacity that serves; on a prefill/decode unit the Instances come back in the batch step's turns, the decoder's of each batch first
+    not_applicable:
+      capacity.budgetSpent: the replica reports any wait on the return to the stable revision
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      target.new[reverted]: the revert still drains rejected pods, so no member rests on the target the spec has
+      verb.resume[ownAhead]: a revert in flight stops nothing yet and returns the fleet to the stable revision; a value naming the rejected revision is verb.resume[own]
+      verb.promote[short]: no step's split serves during a revert; the traffic rests on the stable revision
+      verb.promoteForce[short]: no step's split serves during a revert; the traffic rests on the stable revision
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample: a rollback evaluates no gate
+      analysis.unavailable: a rollback evaluates no gate
+      timer.pauseElapsed: a rollback evaluates no gate
+      timer.drainElapsed: no drain window is open during a revert
+      timer.readyTimeout: a rollback clocks no capacity wait
+      capacity.reached: no step is staging capacity during a revert
+      capacity.dropped: rejected pods leaving are the revert's progress, read as pod.rejectedGone
+      pod.canaryDeleted: rejected pods leaving are the revert's progress, read as pod.rejectedGone
+      pod.replacementReady: the held floor is not released during a revert
+      pod.lastStableRolled: the held floor is not released during a revert
+      verb.rollback[stableEmpty]: the request already recorded is the only one read
+      verb.resume[untargeted]: a revert in flight keeps no stopped revision yet; a value naming the rejected revision is verb.resume[own]
+  - id: RolledBack
+    phase: RolledBack
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: the revert is complete and the rejected revision is held out until a target the run offers this unit appears or the operator resumes; the run that presented it has closed RolledBack, and the dispatch keeps resolving every member's stable revision and re-asserting the revert signal on each pass
+    not_applicable:
+      capacity.budgetSpent: the replica reports any wait on the return to the stable revision
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.resume[ownAhead]: a completed revert leaves no Instance on the rejected revision, so the fleet cannot stand ahead of the first step
+      verb.promote[short]: no step's split serves after a revert; the traffic rests on the stable revision
+      verb.promoteForce[short]: no step's split serves after a revert; the traffic rests on the stable revision
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample: a settled hold evaluates no gate
+      analysis.unavailable: a settled hold evaluates no gate
+      timer.pauseElapsed: a settled hold evaluates no gate
+      timer.drainElapsed: no drain window is open in a settled hold
+      timer.readyTimeout: a settled hold clocks no capacity wait
+      capacity.reached: no step is staging capacity in a settled hold
+      capacity.dropped: no canary pod remains after a completed revert
+      pod.canaryRestarted: no canary pod remains after a completed revert
+      pod.canaryDeleted: no canary pod remains after a completed revert
+      pod.rejectedGone: the rejected pods are already gone
+      pod.replacementReady: the held floor is not released in a settled hold
+      pod.lastStableRolled: the held floor is not released in a settled hold
+      run.adopted: a settled rolled-back hold is terminal, so no run adopts it
+      verb.rollback[stableEmpty]: the request already recorded is the only one read
+  - id: Failed
+    phase: Failed
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/reconciler.go
+    note: >-
+      CapacityTimeout means the readiness deadline expired. CrashLoop means a canary pod kept dying after serving.
+      AnalysisStalled means analysis stayed inconclusive. PhaseWritten means an external write set the phase to Failed before the last step finished.
+      Each member holds its Instances on the revisions they already run. OME sets each member's partition to its desired count.
+      The component traffic statuses show which revisions receive requests. OME keeps the first stop time.
+      A rollback, a resume, or a new target ends the hold.
+    not_applicable:
+      capacity.budgetSpent: the stopped step keeps its last explanation and requests no new start
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.promote[short]: a stopped unit holds no split and clocks no capacity wait; the step's capacity is read again only after a new target or a resume
+      verb.promoteForce[short]: a stopped unit holds no split and clocks no capacity wait; the step's capacity is read again only after a new target or a resume
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample: a park evaluates no gate
+      analysis.unavailable: a park evaluates no gate
+      timer.pauseElapsed: a park evaluates no gate
+      timer.drainElapsed: a park keeps no drain clock
+      timer.readyTimeout: the wait that parked the unit is not clocked again
+      pod.rejectedGone: no rejected revision is recorded
+      pod.replacementReady: the held floor is not released by a park
+      pod.lastStableRolled: the held floor is not released by a park
+      stable.crMissing: no revert signal is written outside a rollback
+  - id: Failed/StableMissing
+    phase: Failed
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/dispatch.go
+    note: "parked with the marker StableRevisionMissing: a rollback was recorded but the dispatch found no retained ControllerRevision the replica controls for a member's stable revision, or a gate-decided rollback found a member's stable revision running no live Instance under a held floor; the rejected hash stays recorded, nothing drains (every Instance keeps the revision it runs: the partition projected is the member's whole count, not the rejection's 0), and a rollback request is refused rather than re-applied"
+    not_applicable:
+      capacity.budgetSpent: the stopped step keeps its last explanation and requests no new start
+      target.new[otherGroupPastDone]: the done-stays-done reading applies only to a unit that finished under the list it ran under
+      verb.promote[short]: a stopped unit holds no split and clocks no capacity wait; the step's capacity is read again only after a new target or a resume
+      verb.promoteForce[short]: a stopped unit holds no split and clocks no capacity wait; the step's capacity is read again only after a new target or a resume
+      target.new[reverted]: the rejected pods stay where the revert that found no stable revision left them, so the members do not rest on the target the spec has
+      plan.repin[pastDone]: the done-stays-done clamp applies only to a unit that finished under the old ladder
+      analysis.sample: a park evaluates no gate
+      analysis.unavailable: a park evaluates no gate
+      timer.pauseElapsed: a park evaluates no gate
+      timer.drainElapsed: a park keeps no drain clock
+      timer.readyTimeout: a park clocks no capacity wait
+      pod.rejectedGone: nothing drains while the revert cannot be carried out
+      pod.replacementReady: the held floor is not released by a park
+      pod.lastStableRolled: the held floor is not released by a park
+      verb.rollback[stableEmpty]: the request is refused whatever the floor holds

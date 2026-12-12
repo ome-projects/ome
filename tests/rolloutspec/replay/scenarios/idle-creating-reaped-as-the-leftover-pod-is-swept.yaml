@@ -1,0 +1,59 @@
+# A migration surge row is left Creating with no operation beyond the
+# desired set. Its leftover pod is deleted by another hand, its kubelet
+# stops acknowledging the deletion, and the overdue clock lands in the
+# observation that also reaps the unplanned index: the sweep force-deletes
+# the pod ahead of the wave, whose own read then finds the index empty.
+scenario: idle-creating-reaped-as-the-leftover-pod-is-swept
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-deadline-restore
+  - T-migratetarget-expired
+  - T-creating-reap
+cells:
+  - instance/Creating/pod.terminating[source]/before
+  - instance/Creating/pod.stuckTerminating/before
+  - instance/Creating/timer.forceDelete[overdueSlack]/boundary@T-creating-reap
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}
+timeline:
+  - tick: 1
+    note: the index is planned and no row exists, so the Create pass opens the attempt
+  - tick: 2
+    note: the pod is bound, becomes Ready and enters rotation, so the row records a running revision on a known node
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 4
+    note: the surge pod is bound and comes up on its node while the migration waits on its promote
+    events:
+      - pod.scheduled[target]: {pod: {index: 1}, message: node-1}
+      - pod.containersReady[target]: {pod: {index: 1}}
+  - tick: 5
+    note: the record's deadline elapses with the source healthy, so expiry restores the source and unpins the surge, whose row is left Creating with no operation beyond the desired set
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 6
+    note: the leftover pod is deleted by another hand, its kubelet stops acknowledging the deletion and the overdue clock lands, all in the observation that reaps the unplanned index; the sweep force-deletes the pod on a node that is gone, and the wave's own read finds the index empty
+    events:
+      - pod.terminating[source]: {pod: {index: 1}}
+      - pod.stuckTerminating: {pod: {index: 1}}
+      - timer.forceDelete[overdueSlack]: {slack: 1s}
+  - tick: 7
+    note: the Component is at rest with the unplanned index gone

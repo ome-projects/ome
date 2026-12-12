@@ -1,0 +1,86 @@
+scenario: prefill-decode-protocol-change-one-by-one-in-place-prefill-waits-for-the-decoder
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/pairing.drainHeld[noPartner]/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/ScalingDown/member.converged/before
+intentional: >-
+  the whole-service view of a pairing-protocol change, pair-v1 to pair-v2, on 1
+  prefill beside 1 decoder in one blueGreen group with no side named first and
+  no ratio rule; the prefill is patched in place (InPlaceIfPossible,
+  maxUnavailable 1) and the decoder surges with none allowed out of pairing
+  (SurgeThenDrain, maxSurge 1, maxUnavailable 0); on the walk's clock the new
+  decode pod is Ready 17 seconds after its create, the patched prefill pod is
+  back 4 seconds after it goes down; the stand-in does not run the pairing
+  gates, so the scenario stages what they answer and the gate probe records it:
+  both sides' next starts look alike to the gate on the settled pair, but only
+  the decoder's surge keeps its old pod in rotation while the new protocol comes
+  up, so the surge opens and the prefill's patch waits, whichever side's pass
+  runs first; the replacement serves pair-v2 beside the kept pod, the patch runs
+  beside it, and the old decode pod leaves once the prefill serves pair-v2, so
+  at no moment do both sides serve on protocols that do not pair; the stand-in
+  has no event that patches a pod in place, so the patch is staged as a new pod
+  beside the old one and the Instance reads as out of rotation until the new pod
+  is Ready
+initial:
+  service:
+    components:
+      engine: {replicas: 1, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+    pairingProtocol: pair-v1
+    revisionProtocols:
+      "registry.example.com/runtime:v1": pair-v1
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; one prefill pod and one decode pod serve version 1 on pairing protocol pair-v1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates with the pairing protocol changed to pair-v2; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2, protocol: pair-v2}
+  - tick: 3
+    note: the run opens and records the plan; no start before that
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the decoder surges its replacement, the one start that keeps the pair-v1 pair serving; the prefill's patch, which would take its only pod out of rotation beside a decoder still on pair-v1, waits for a decoder that serves pair-v2
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: 17 seconds later the new decode pod is Ready on pair-v2 while no prefill speaks pair-v2; the old pod stays in rotation because the replacement has no partner, and the prefill's patch is admitted beside the kept pod
+    events:
+      - clock.advance: 17s
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 6
+    note: 3 seconds later the prefill pod goes down for its patch; the decoder still serves both pods and the old one stays until a prefill serves pair-v2
+    events:
+      - clock.advance: 3s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 7
+    note: 4 seconds later the patched prefill pod is Ready on pair-v2; the first pair of the new protocol exists and the old decode pod may leave
+    events:
+      - clock.advance: 4s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 8
+    note: the old decode pod and the prefill's old pod record leave and both Instances promote; every pod in rotation runs version 2 on pair-v2
+    events:
+      - clock.advance: 1s
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 9
+    note: both sides converge and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 10
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

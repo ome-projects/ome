@@ -1,0 +1,44 @@
+# A gang is widened by one worker while its first Create is in flight. The
+# width is part of the revision, so the attempt is aimed at a revision the
+# Component no longer converges to: it is retired and replaced by a fresh
+# attempt at the new revision, whose pods are the new width.
+scenario: create-width-grow
+arrows:
+  - T-empty-create
+  - T-create-ready
+cells:
+  - instance/Create/CreatePods/spec.gangWidth[grow]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: the gang is widened by one worker, which mints a new revision; the attempt pinned to the old one is replaced by a fresh attempt at the new revision
+    events:
+      - spec.gangWidth[grow]: {to: 2}
+  - tick: 3
+    note: the retired attempt's members are deleted; the replacement attempt owns their names
+  - tick: 4
+    note: the retired members are gone, so the replacement attempt creates all three members at the new revision
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 5
+    note: every member reports Ready, so the Instance promotes as one on the new revision
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}

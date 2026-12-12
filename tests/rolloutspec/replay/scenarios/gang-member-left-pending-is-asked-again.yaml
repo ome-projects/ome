@@ -1,0 +1,52 @@
+# A gang of a leader and a worker under the gang scheduler. The leader is
+# bound; the worker stays Pending with no node and no scheduling attempt on
+# record, the shape a scheduler queue that lost track of the pod leaves
+# behind. With lifecycle.schedulingRetry set to a two-minute wait and two
+# writes, the escalation pass leaves the worker alone inside the wait,
+# writes it once the wait has passed, writes it again after twice the
+# wait, and then stops at the cap. The row keeps its Create attempt and
+# its deadline throughout: the write touches the pod alone.
+scenario: gang-member-left-pending-is-asked-again
+cells:
+  - instance/Create/CreatePods/pod.scheduled[source]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    schedulingRetry: {after: 2m, maxAttempts: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup and both members are created
+  - tick: 2
+    note: the leader is bound and the worker is left Pending with no node and no scheduling attempt
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: one minute in, the worker is inside the wait and is left alone
+    events:
+      - clock.advance: 1m
+  - tick: 4
+    note: past the two-minute wait the worker is written once so the scheduler looks at it again
+    events:
+      - clock.advance: 1m10s
+  - tick: 5
+    note: the second write waits twice the wait, so nothing is written at three minutes
+    events:
+      - clock.advance: 1m
+  - tick: 6
+    note: past four minutes the worker is written a second time
+    events:
+      - clock.advance: 1m
+  - tick: 7
+    note: the cap of two writes is reached, so a worker still Pending is left to its deadline
+    events:
+      - clock.advance: 5m

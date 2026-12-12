@@ -1,0 +1,79 @@
+scenario: node-fault-ten-instances-recreate-ten-percent-rebuilt-whole-node-deleted-under-a-serving-pod-at-idle
+cells:
+  - instance/Ready/pod.nodeLost[NodeGone]/before
+intentional: >-
+  10 single-pod Instances drain-first at maxUnavailable 10%; restart policy
+  RecreateInstanceOnPodRestart, so a lost or broken pod has its whole Instance
+  rebuilt; the node under a serving pod is deleted from the API with every pod
+  still bound to it on the settled set with nothing rolling; every Instance
+  the loss took is rebuilt on a live node and serves version 1 again; nothing
+  else moves and no row is left held; the set never runs more Instances than
+  its ceiling and the lane's serving minimum nets out the Instances the loss
+  took
+initial:
+  spec:
+    replicas: 10
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "10%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 4, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 5, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 6, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 8, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 9, ready: true, serving: true, routed: true, node: node-4}
+timeline:
+  - tick: 1
+    note: 10 Instances serve version 1; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: the kubelet of node-4, the node under the version 1 pod of Instance 9, is stopped and the Node is deleted from the API with every pod still bound to it, the way a cloud provider removes a failed machine; the node held the pods of Instances 8 and 9; the engine creates pods for Instances 8 and 9
+    events:
+      - clock.advance: 5s
+      - pod.nodeLost[NodeGone]: {pod: {index: 9}}
+  - tick: 3
+    note: the rebuilt pods of Instances 8 and 9 are bound, report Ready and enter rotation; the engine marks Instances 8 and 9 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 8}, message: node-r8}
+      - pod.ready[source]: {pod: {index: 8}}
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+      - pod.scheduled[source]: {pod: {index: 9}, message: node-r9}
+      - pod.ready[source]: {pod: {index: 9}}
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+  - tick: 4
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: a quiet pass; every Instance serves version 1 again, the Instances the loss took whole again on live nodes, and nothing is held
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,134 @@
+scenario: gang-of-four-rebuilt-in-its-domain
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+intentional: >-
+  Two gangs of two and two gangs of four occupy three domains of four nodes.
+  This component supplies the gangs of four. Both components rebuild their second gang on the same ticks.
+  The first two members leave domain a while the other two still run there. All four replacements return together.
+initial:
+  spec:
+    component: decoder
+    replicas: 2
+    workers: 3
+    topologyKey: example.com/domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    partition: 1
+    restartPolicy: None
+    image: example.com/runtime:v1
+    ports: [{name: http, containerPort: 8080, protocol: TCP}]
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    gangDomainFullGrace: 1m
+  nodes:
+    - {name: a-0, labels: {example.com/domain: a}}
+    - {name: a-1, labels: {example.com/domain: a}}
+    - {name: a-2, labels: {example.com/domain: a}}
+    - {name: a-3, labels: {example.com/domain: a}}
+    - {name: b-0, labels: {example.com/domain: b}}
+    - {name: b-1, labels: {example.com/domain: b}}
+    - {name: b-2, labels: {example.com/domain: b}}
+    - {name: b-3, labels: {example.com/domain: b}}
+    - {name: c-0, labels: {example.com/domain: c}}
+    - {name: c-1, labels: {example.com/domain: c}}
+    - {name: c-2, labels: {example.com/domain: c}}
+    - {name: c-3, labels: {example.com/domain: c}}
+timeline:
+  - tick: 1
+    note: OME creates the two gangs on version 1.
+    events:
+      - clock.advance: 5s
+  - tick: 2
+    note: The scheduler places both gangs.
+    events:
+      - clock.advance: 5s
+      - gang.place: {instance: 0, nodes: [b-0, b-1, b-2, b-3]}
+      - gang.place: {instance: 1, nodes: [a-0, a-1, a-2, a-3]}
+  - tick: 3
+    note: Every container starts.
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+  - tick: 4
+    note: The kubelets report the pods ready.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+  - tick: 5
+    note: Both leaders enter their version's endpoints.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: The operator rolls the second gang on each side.
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: example.com/runtime:v2}
+  - tick: 7
+    note: The second leader leaves the endpoints.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 8
+    note: The first two old pods have stopped.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}, afterRequest: true}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}, afterRequest: true}
+  - tick: 9
+    note: The last two old pods stop and the controller restarts before creating the replacements.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 1}, afterRequest: true}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 2}, afterRequest: true}
+      - ctrl.crash: {}
+  - tick: 10
+    note: The replacement waits for a placement.
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: The scheduler places the replacements on their original nodes.
+    events:
+      - clock.advance: 5s
+      - gang.place: {instance: 1, nodes: [a-0, a-1, a-2, a-3]}
+  - tick: 12
+    note: Every replacement container starts.
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+  - tick: 13
+    note: The replacement pods report ready.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+  - tick: 14
+    note: The replacement leader enters the version 2 endpoints.
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}

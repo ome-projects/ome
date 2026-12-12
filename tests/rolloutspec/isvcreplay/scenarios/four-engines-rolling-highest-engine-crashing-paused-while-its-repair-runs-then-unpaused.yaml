@@ -1,0 +1,55 @@
+scenario: four-engines-rolling-highest-engine-crashing-paused-while-its-repair-runs-then-unpaused
+cells:
+  - coordination/Idle/member.failed/before
+  - coordination/Failed/spec.pause/before
+  - coordination/Paused/spec.unpause/before
+intentional: >-
+  4 engines in one rollingUpdate group over engine serve version 1; the
+  engine's Instance 3 crashes at every start and its row reads Failed; the
+  operator pauses the service while the repair of that Instance is in flight;
+  the repair finishes under the pause and Instance 3 serves again on its
+  running revision; the group reads Paused throughout; after the unpause
+  nothing moves: every Instance keeps serving its running revision and no run
+  is open; every row ends Ready with no operation open
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 4 engines serve version 1 and the group is first observed Idle"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the engine's Instance 3 crashes at every start: its row reads Failed naming CrashLoopBackOff; the group reads Failed"
+    events:
+      - clock.advance: 5s
+      - member.failed: {component: engine, index: 3, reason: CrashLoopBackOff}
+  - tick: 3
+    note: "the operator pauses the service while the repair of the broken Instance is in flight; the pause outranks the failure and the group reads Paused"
+    events:
+      - clock.advance: 5s
+      - spec.pause
+  - tick: 4
+    note: "the repair of the engine's Instance 3 finishes under the pause: the row reads Ready again on its running revision; the group stays Paused"
+    events:
+      - clock.advance: 5s
+      - member.recovered: {component: engine, index: 3}
+  - tick: 5
+    note: "the service is held paused for two minutes; nothing moves"
+    events:
+      - clock.advance: 2m
+  - tick: 6
+    note: "the operator removes the pause; the group is recomputed from its members"
+    events:
+      - clock.advance: 5s
+      - spec.unpause
+  - tick: 7
+    note: "a resync after the unpause changes nothing: every row Ready with no operation open and no run open"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

@@ -1,0 +1,115 @@
+# Two gangs of a leader and a worker serve version 1. The second gang's
+# leader restarts and the repair rebuilds the gang just as the operator
+# pushes version 2, so the rebuild lands on version 2 and the row records
+# it. The rebuilt gang fails on a ConfigMap key it cannot find and the
+# repair stops Failed on it; the operator then rolls back to version 1, so
+# the roll back takes the gang as a gang surge whose replacement never comes up
+# on the same key. The abandon resets the
+# source Ready on version 2 and counts the attempt on version 1's retry schedule.
+# The first gang has served version 1 all along, and that is not the
+# source outliving its failure: the block stands, the roll holds on it,
+# no new replacement appears, and the next attempt opens only when the
+# retry schedule's backoff comes due.
+scenario: gang-surge-failed-sibling-serves-target
+arrows:
+  - T-ready-restart-crash
+  - T-restart-stuck
+  - T-failedrepair-corrective-surge
+  - T-empty-gang-surge-target
+  - T-surge-stuck
+  - T-gangtarget-stuck-failed
+  - T-failedgangtarget-cleanup-failed
+  - T-failedgangsurge-reset
+  - T-failedgangcleanup-done
+  - T-ready-stuck-failed
+  - T-failed-retry-surge
+cells:
+  - instance/Failed/pod.deleted[target]/before
+  - instance/Failed/GangSurge/pod.deleted[target]/before
+intentional: >-
+  the retry block a failed gang surge records on the roll target outlives
+  the abandon while any Instance still has to roll onto that target: a
+  sibling that never left the target does not stand in for the source
+  whose attempt failed, so the retry schedule paces the next attempt instead of a
+  fresh surge opening on the very next pass;
+  the source's record of the member that could not start stays on its row
+  through the SourceUnrouted wait, which the token alone reports: a wait
+  never replaces a record that names a container
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-3}
+timeline:
+  - tick: 1
+    note: both gangs are steady on their serving members
+  - tick: 2
+    note: a minute of steady serving, so the restart that follows is unambiguously after Ready
+    events:
+      - clock.advance: 1m
+  - tick: 3
+    note: the second gang's leader restarts in place, so the repair opens a Restart and takes the gang out of serving
+    events:
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+  - tick: 4
+    note: the leader leaves rotation as the operator pushes version 2; the repair has created no pod yet, so it deletes the drained members, and the first gang stays on version 1 behind the repair
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the drained members are gone, so the repair rebuilds the second gang on the pushed revision and the row records it
+    events:
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 6
+    note: the rebuilt leader wedges on a ConfigMap key it cannot find, past the grace, so the repair parks Failed with the row naming version 2
+    events:
+      - clock.advance: 2m
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 1, runner: leader}, message: "couldn't find key value in ConfigMap"}
+  - tick: 7
+    note: the operator rolls back to version 1 with the second gang's repair stopped on the key, and the roll back takes the gang as a gang surge at the free index
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 8
+    note: the replacement's PodGroup is announced before its first member, and both members are created on version 1
+  - tick: 9
+    note: the replacement leader wedges on the same missing key past the grace, so both halves of the pair are failed
+    events:
+      - clock.advance: 2m
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 2, runner: leader}, message: "couldn't find key value in ConfigMap"}
+  - tick: 10
+    note: the source abandons the surge, claiming the marker as a cleanup and deleting the replacement members
+  - tick: 11
+    note: the retired members are gone, so the marker is removed, the source is reset Ready on version 2 and the failed attempt is counted on version 1's ladder
+    events:
+      - pod.deleted[target]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 2, runner: worker}}
+  - tick: 12
+    note: the source's own wedged leader fails the row where it stands, and the roll holds on the ladder instead of surging again; the first gang serving version 1 does not clear the block
+  - tick: 13
+    note: a further pass finds the hold standing and two rows, no new replacement
+  - tick: 14
+    note: the ladder's backoff comes due, so the roll opens the next attempt at the same free index
+    events:
+      - timer.retryAt: {slack: 1s}

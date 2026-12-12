@@ -1,0 +1,63 @@
+scenario: manager-restart-blue-green-held-plan
+cells:
+  - run/NoRun/policy.unresolved[notFound]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Parked/ctrl.crash/before
+intentional: >-
+  three engines behind a blueGreen policy that was deleted; a push is held
+  with RolloutPlanReady False; the manager restarts on the hold; the new
+  manager re-attempts the open against the same missing policy and holds the
+  push again, and the restored policy opens the run
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: bluegreen-policy, progression: blueGreen}
+  policies:
+    - name: bluegreen-policy
+      spec: {blueGreen: {}}
+  config: {requeue: 10s, parkedRequeue: 1m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: "a settled service of three engines behind a blueGreen policy; the policy resolves and no run is on file"
+  - tick: 2
+    note: "the operator deletes the policy while nothing rolls"
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: bluegreen-policy}
+  - tick: 3
+    note: "version 2 is pushed; the projection catches up one pass later"
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the engine diverges but its plan cannot be composed; the push is held with RolloutPlanReady False PolicyNotFound"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: "the manager restarts on the held push; the new manager waits 60s for the leader Lease, then re-attempts the open against the same missing policy and holds the push again"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 6
+    note: "a minute later the pass finds the same hold and writes nothing"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: "the operator restores the policy; the new manager opens the run from it and the group reads Surging"
+    events:
+      - clock.advance: 1m
+      - policy.resolved: {name: bluegreen-policy}
+  - tick: 8
+    note: "every Instance stands Ready on version 2 and the old pods are gone"
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 9
+    note: "the replica promotes its current revision; the run closes Completed"
+    events:
+      - member.converged: {component: engine}

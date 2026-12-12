@@ -248,6 +248,8 @@ func TestApplyHolds_PhaseWrittenFailedWhileTheReleasedInstancesRollKeepsPromotin
 // the operator learns what to fix, and says that a rollback still applies
 // under the hold while a promote waits for the plan. The unit itself holds
 // as before: Serving at step 0, the split as written.
+//
+// Cells: canary/Serving/Manual/run.lost/before
 func TestReconcile_RunLostUnderAPlanThatDoesNotComposeNamesThePlanError(t *testing.T) {
 	isvc, in := fixtureServingManual(t)
 	in.RunActive = false

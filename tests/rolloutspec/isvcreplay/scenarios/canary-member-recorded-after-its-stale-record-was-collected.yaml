@@ -1,0 +1,52 @@
+scenario: canary-member-recorded-after-its-stale-record-was-collected
+cells:
+  - revision/Settled/replica.currentPromoted[roll]/before
+  - revision/Behind/cr.collected/before
+  - revision/Ahead/write.canarySettled/before
+intentional: >-
+  two engines in a canary group are pushed to version 2 and the replica
+  promotes in the pass that first reads the edit fresh, so no run opens
+  and no canary starts; every version 2 pod drops out of readiness in the
+  same pass, so the settled write has no Ready pod to record and the
+  record keeps naming version 1 behind the promoted replica. Version 1's
+  ControllerRevision has no live name left and the retention sweep
+  removes it, so the record names history the replica no longer carries;
+  once a pod is Ready again the settled write records version 2 with the
+  collected version 1 as previous, and the record is level again
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands; the projection catches up one pass behind it
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replica has promoted version 2 before the run layer reads the pair fresh and every version 2 pod has dropped out of readiness; no run opens, no canary starts, and the settled write has no Ready pod to record, so the record keeps naming version 1
+    events:
+      - ir.converged: {component: engine}
+      - member.capacityLost: {component: engine}
+  - tick: 4
+    note: version 1's ControllerRevision has no live name left and the sweep removes it; the record still names it and the settled write still has no Ready pod
+    events:
+      - clock.advance: 1m
+      - cr.collected: {component: engine, image: registry.example.com/runtime:v1}
+  - tick: 5
+    note: the pods are Ready again on version 2; with no canary active the settled write records version 2 with the collected version 1 as previous, and the record is level again
+    events:
+      - clock.advance: 1m
+      - member.readyOnTarget: {component: engine}
+  - tick: 6
+    note: a resync changes nothing
+    events:
+      - ctrl.resync

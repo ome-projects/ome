@@ -1,0 +1,61 @@
+package isvcreplay_test
+
+// The gen-node family's rows of the settled-end table: a service at rest,
+// under a rollingUpdate group or under none, while a stopped node takes
+// every pod on it in one tick. No run opens, and every walk ends with each
+// Instance Ready on version 1.
+var settledEndScenariosGenNode = []string{
+	"node-notready-four-engines-two-lost-rolling-serve-again",
+	"node-notready-four-engines-two-lost-rolling-rebuilt",
+	"node-notready-four-engines-two-lost-no-group-serve-again",
+	"node-notready-four-engines-two-lost-no-group-rebuilt",
+	"node-notready-four-engines-three-lost-rolling-serve-again",
+	"node-notready-four-engines-three-lost-rolling-rebuilt",
+	"node-notready-four-engines-three-lost-no-group-serve-again",
+	"node-notready-four-engines-three-lost-no-group-rebuilt",
+	"node-notready-four-engines-one-lost-rolling-serve-again",
+	"node-notready-four-engines-one-lost-no-group-serve-again",
+	"node-notready-four-engines-four-lost-rolling-serve-again",
+	"node-notready-four-engines-four-lost-rolling-rebuilt",
+	"node-notready-pd-four-four-two-two-one-lost-rolling-serve-again",
+	"node-notready-pd-four-four-two-two-one-lost-rolling-rebuilt",
+	"node-notready-pd-four-four-two-two-one-lost-no-group-serve-again",
+	"node-notready-pd-four-four-two-two-one-lost-no-group-rebuilt",
+	"node-notready-pd-four-four-three-three-one-lost-rolling-serve-again",
+	"node-notready-pd-four-four-three-three-one-lost-rolling-rebuilt",
+	"node-notready-pd-four-four-three-three-one-lost-no-group-serve-again",
+	"node-notready-pd-four-four-three-three-one-lost-no-group-rebuilt",
+	"node-notready-pd-four-four-one-none-one-lost-rolling-serve-again",
+	"node-notready-pd-four-four-one-one-one-lost-no-group-serve-again",
+	"node-notready-pd-four-four-one-three-none-lost-rolling-serve-again",
+	"node-notready-pd-four-four-two-none-none-lost-no-group-serve-again",
+	"node-notready-pd-four-four-two-one-two-lost-rolling-serve-again",
+	"node-notready-pd-four-four-two-one-two-lost-no-group-serve-again",
+	"node-notready-pd-four-four-two-three-one-lost-no-group-serve-again",
+	"node-notready-pd-four-four-three-one-none-lost-no-group-rebuilt",
+	"node-notready-pd-four-four-three-one-two-lost-rolling-rebuilt",
+	"node-notready-pd-four-four-three-two-none-lost-rolling-serve-again",
+	"node-notready-pd-four-four-three-two-one-lost-rolling-serve-again",
+	"node-notready-pd-four-four-three-three-two-lost-rolling-rebuilt",
+	"node-notready-pd-four-four-three-four-none-lost-rolling-serve-again",
+	"node-notready-pd-four-four-three-four-two-lost-rolling-rebuilt",
+	"node-notready-pd-four-four-four-two-none-lost-rolling-serve-again",
+	"node-notready-pd-four-four-four-two-one-lost-no-group-serve-again",
+	"node-notready-pd-four-four-four-three-one-lost-no-group-serve-again",
+	"node-notready-pd-four-four-four-three-one-lost-no-group-rebuilt",
+	"node-notready-pd-four-four-four-four-one-lost-no-group-rebuilt",
+	"node-notready-two-engine-gangs-both-lost-rolling-serve-again",
+	"node-notready-two-engine-gangs-both-lost-rolling-rebuilt",
+	"node-notready-two-engine-gangs-both-lost-no-group-serve-again",
+	"node-notready-two-engine-gangs-both-lost-no-group-rebuilt",
+	"node-notready-two-engine-gangs-two-routers-both-one-lost-no-group-serve-again",
+	"node-notready-two-engine-gangs-two-routers-both-one-lost-no-group-rebuilt",
+	"node-notready-pd-two-two-gangs-both-both-one-lost-rolling-serve-again",
+	"node-notready-pd-two-two-gangs-both-both-one-lost-rolling-rebuilt",
+	"node-notready-pd-two-two-gangs-both-both-one-lost-no-group-serve-again",
+	"node-notready-pd-two-two-gangs-both-both-one-lost-no-group-rebuilt",
+}
+
+func init() {
+	settledEndScenarios = append(settledEndScenarios, settledEndScenariosGenNode...)
+}

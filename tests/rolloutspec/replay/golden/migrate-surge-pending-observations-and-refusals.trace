@@ -1,0 +1,87 @@
+tick=1 note both indexes are planned and no row exists, so the Create pass opens both attempts
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 event Normal InstanceCreated OMENative component=engine instance=1 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-1-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note both pods are bound, become Ready and enter rotation, so each row records a running revision on a known node
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+0s
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-1-default-0 node=node-1 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=2 event Normal InstanceReady OMENative component=engine instance=1 is Ready (1 pod(s) serving)
+tick=2 pass result=none
+tick=3 note the operator asks Instance 0 off node-0, and the migrate pass admits the request and establishes the pair on the first free index
+tick=3 apply spec.migrateRequest uuid=uid#3 instance=0 fromNode=node-0 now=t+0s
+tick=3 condition type=MigrationPolicyUnconfigured status=False reason=MigrationCapacityConfigured message=Migration capacity policy is configured
+tick=3 migration uuid=uid#3 write phase=Accepted→SurgePending surge=nil→2 message=nil→surge allocated; waiting for surge pods allocatedAt=nil→t+0s
+tick=3 row=0 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#3{type=Migrate step=CreateSurge surgeIndex=2 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#4{type=Migrate step=CreateSurge surgeIndex=0 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal MigrationRequestAccepted OMENative component=engine instance=0 migration accepted (uuid=uid#3, source-node=node-0, surge-index=2)
+tick=3 pod create name=svc-a-engine-2-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=3 pass result=after:5s
+tick=4 note the surge binds to a node off node-0, which is observed and writes nothing on either row
+tick=4 apply pod.scheduled[target] pod=svc-a-engine-2-default-0 node=node-2 now=t+0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 migration uuid=uid#3 write message=surge allocated; waiting for surge pods→0 of 1 replacement pods Available; waiting on pod svc-a-engine-2-default-0 to be Ready
+tick=4 pass result=after:5s
+tick=5 note the source's serving gate flips off while it still holds its endpoint; the drive reads the surge, not the source, and nothing is written
+tick=5 apply pod.servingOff[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 pass result=after:5s
+tick=6 note the source's endpoint is written again, which no step of the migration reads
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 pass result=after:5s
+tick=7 note the controller restarts and re-derives the pair from the rows and the record alone
+tick=7 apply ctrl.crash expectations=dropped now=t+0s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 pass result=after:5s
+tick=8 note the cached client lags a pass behind the apiserver; the pair is re-read as it was and nothing is written
+tick=8 apply ctrl.staleRead cache=end-of-tick-7 now=t+0s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 pass result=after:5s
+tick=9 note the operator asks Instance 1 off node-1 while one move is in flight and the cap is one, so the request is recorded Accepted and held behind it with nothing naming the wait
+tick=9 apply spec.migrateRequest uuid=uid#5 instance=1 fromNode=node-1 now=t+0s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=2 write no-op precondition=no-change
+tick=9 pass result=after:5s
+tick=10 note a quota refusal is set up for the next pod create; the surge already stands, so no create is issued and it is not consumed
+tick=10 apply api.quotaDenied verb=create resource=pods count=1 now=t+0s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 row=2 write no-op precondition=no-change
+tick=10 pass result=after:5s
+tick=11 note a shed write is set up for the next pod create and is not consumed either
+tick=11 apply api.throttled[TooManyRequests] verb=create resource=pods count=1 retryAfter=30s now=t+0s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 row=2 write no-op precondition=no-change
+tick=11 pass result=after:5s
+tick=12 note an already-exists answer is set up for the next pod create and is not consumed either
+tick=12 apply api.alreadyExists verb=create resource=pods count=1 now=t+0s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 row=2 write no-op precondition=no-change
+tick=12 pass result=after:5s
+tick=13 note the node under the surge pod stops reporting and its phase reads Unknown; the pair keeps waiting on the surge
+tick=13 apply pod.phaseTerminal[Unknown] pod=svc-a-engine-2-default-0 now=t+0s
+tick=13 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#4{type=Migrate step=CreateSurge waiting=NodeUnknown surgeIndex=0 placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-2-default-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-2-default-0 on node node-2 is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=13 row=0 write no-op precondition=no-change
+tick=13 row=2 write no-op precondition=no-change
+tick=13 pass result=after:5s
+tick=13 row=0 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#3{type=Migrate step=CreateSurge surgeIndex=2 started=t+0s lastProgressAt=t+0s deadline=nil} precondition=ok
+tick=13 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#4{type=Migrate step=CreateSurge waiting=NodeUnknown surgeIndex=0 placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-2-default-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-2-default-0 on node node-2 is not reported by its kubelet, so the name is held rather than recycled} precondition=ok

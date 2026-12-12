@@ -2,8 +2,11 @@ package strategies
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -550,7 +553,7 @@ func TestGatewayAPIStrategy_CheckHTTPRouteStatuses(t *testing.T) {
 
 			strategy := createGatewayAPIStrategyWithClient(t, fakeClient)
 
-			ready, err := strategy.(*GatewayAPIStrategy).checkHTTPRouteStatuses(context.Background(), tt.isvc)
+			ready, err := strategy.(*GatewayAPIStrategy).checkHTTPRouteStatuses(context.Background(), tt.isvc, true)
 
 			if tt.expectedError {
 				assert.Error(t, err)
@@ -604,7 +607,7 @@ func TestGatewayAPIStrategy_CheckHTTPRouteStatuses_NotFoundIsTolerated(t *testin
 
 	strategy := createGatewayAPIStrategyWithClient(t, fakeClient)
 
-	ready, err := strategy.(*GatewayAPIStrategy).checkHTTPRouteStatuses(context.Background(), isvc)
+	ready, err := strategy.(*GatewayAPIStrategy).checkHTTPRouteStatuses(context.Background(), isvc, false)
 	assert.NoError(t, err, "checkHTTPRouteStatuses must tolerate NotFound and not return an error")
 	assert.True(t, ready, "absent routes are the create-path's signal, not the status-check's")
 
@@ -813,6 +816,474 @@ func TestSubdomainKeepsAnotherServicesRoute(t *testing.T) {
 	}
 }
 
+// The gateway has accepted the model route and both backends have a serving pod.
+func readySubdomain(t *testing.T, additional ...controllerconfig.IngressGatewaySpec) (*GatewayAPIStrategy, *v1beta1.InferenceService, *gatewayapiv1.HTTPRoute, *gatewayapiv1.HTTPRoute) {
+	t.Helper()
+	isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
+	isvc.UID = "model-uid"
+	isvc.Spec.Engine.MinReplicas, isvc.Spec.Router.MinReplicas = ptr.To(8), ptr.To(1)
+	setComponentStatusReadyGateway(isvc)
+	cfg := gatewayTestIngressConfig()
+	cfg.PerISVCSubdomain = true
+	cfg.OmeIngressGateway = "team-a/gateway"
+	cfg.AdditionalIngressGateways = additional
+	g := gatewayStrategyWithConfig(t, cfg)
+	top := createReadyHTTPRoute(isvc.Name, isvc.Namespace)
+	engine := createReadyHTTPRoute(constants.EngineServiceName(isvc.Name), isvc.Namespace)
+	makeHTTPRouteSpecsCurrent(t, isvc, cfg, []client.Object{top, engine})
+	top.CreationTimestamp = metav1.NewTime(time.Unix(11, 0))
+	engine.CreationTimestamp = metav1.NewTime(time.Unix(2, 0))
+	top.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(isvc, v1beta1.SchemeGroupVersion.WithKind("InferenceService"))}
+	for _, route := range []*gatewayapiv1.HTTPRoute{top, engine} {
+		acceptResolvedRoute(route)
+		name := string(route.Spec.Rules[0].BackendRefs[0].Name)
+		require.NoError(t, g.client.Create(t.Context(), &discoveryv1.EndpointSlice{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: isvc.Namespace, Labels: map[string]string{discoveryv1.LabelServiceName: name}},
+			Ports:      []discoveryv1.EndpointPort{{Port: ptr.To(int32(8080))}},
+			Endpoints:  []discoveryv1.Endpoint{{TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: name + "-0"}}},
+		}))
+	}
+	for _, obj := range append(backendServices(isvc), top) {
+		require.NoError(t, g.client.Create(t.Context(), obj))
+	}
+	return g, isvc, top, engine
+}
+
+func TestSubdomainUsesTheControllerThatAcceptedItsServiceRoute(t *testing.T) {
+	g, isvc, top, engine := readySubdomain(t)
+	current := top.Status.Parents[0].ControllerName
+	engine.Status.Parents[0].ControllerName = "example.com/old-gateway"
+	refused := engine.Status.Parents[0].DeepCopy()
+	refused.ControllerName = current
+	refused.Conditions[0].Status = metav1.ConditionFalse
+	engine.Status.Parents = append(engine.Status.Parents, *refused)
+	require.NoError(t, g.client.Create(t.Context(), engine))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.True(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+
+	engine.Status.Parents[1].Conditions[0].Status = metav1.ConditionTrue
+	require.NoError(t, g.client.Status().Update(t.Context(), engine))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.False(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+}
+
+func TestSubdomainReportsWhenTwoControllersClaimTheModelRoute(t *testing.T) {
+	g, isvc, top, engine := readySubdomain(t)
+	old := top.Status.Parents[0].DeepCopy()
+	old.ControllerName = "example.com/old-gateway"
+	top.Status.Parents = append(top.Status.Parents, *old)
+	require.NoError(t, g.client.Status().Update(t.Context(), top))
+	engine.Status.Parents[0].Conditions[0].Status = metav1.ConditionFalse
+	engine.Status.Parents = append(engine.Status.Parents, *old)
+	require.NoError(t, g.client.Create(t.Context(), engine))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	condition := isvc.Status.GetCondition(v1beta1.IngressReady)
+	require.NotNil(t, condition)
+	require.Equal(t, HTTPRouteParentStatusNotAvailable, condition.Reason)
+	require.Contains(t, condition.Message, "which controller")
+	require.Contains(t, condition.Message, engine.Name)
+}
+
+func TestSubdomainChecksTheGatewayNamespaceGroupAndKind(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*gatewayapiv1.ParentReference)
+	}{
+		{"namespace", func(p *gatewayapiv1.ParentReference) { p.Namespace = ptr.To(gatewayapiv1.Namespace("team-b")) }},
+		{"group", func(p *gatewayapiv1.ParentReference) { p.Group = ptr.To(gatewayapiv1.Group("example.com")) }},
+		{"kind", func(p *gatewayapiv1.ParentReference) { p.Kind = ptr.To(gatewayapiv1.Kind("Other")) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, isvc, _, engine := readySubdomain(t)
+			tc.edit(&engine.Spec.ParentRefs[0])
+			markHTTPRouteAccepted(engine)
+			require.NoError(t, g.client.Create(t.Context(), engine))
+			require.NoError(t, g.Reconcile(t.Context(), isvc))
+			require.True(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+		})
+	}
+}
+
+func TestSubdomainReportsWhichListenerNeedsChecking(t *testing.T) {
+	g, isvc, top, engine := readySubdomain(t)
+	g.ingressConfig.UrlScheme = "http"
+	host := top.Spec.Hostnames[0]
+	otherHost := gatewayapiv1.Hostname("metrics.example.com")
+	gateway := &gatewayapiv1.Gateway{
+		ObjectMeta: metav1.ObjectMeta{Name: "gateway", Namespace: isvc.Namespace},
+		Spec: gatewayapiv1.GatewaySpec{GatewayClassName: "example", Listeners: []gatewayapiv1.Listener{
+			{Name: "model", Protocol: gatewayapiv1.HTTPProtocolType, Port: 80, Hostname: &host},
+			{Name: "metrics", Protocol: gatewayapiv1.HTTPProtocolType, Port: 80, Hostname: &otherHost},
+		}},
+	}
+	require.NoError(t, g.client.Create(t.Context(), gateway))
+	engine.Spec.Hostnames = append(engine.Spec.Hostnames, otherHost)
+	engine.Spec.ParentRefs[0].SectionName = ptr.To(gateway.Spec.Listeners[1].Name)
+	markHTTPRouteAccepted(engine)
+	require.NoError(t, g.client.Create(t.Context(), engine))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.Equal(t, "http", isvc.Status.URL.Scheme)
+	condition := isvc.Status.GetCondition(v1beta1.IngressReady)
+	require.NotNil(t, condition)
+	require.Equal(t, corev1.ConditionFalse, condition.Status)
+	require.Equal(t, HTTPRouteParentStatusNotAvailable, condition.Reason)
+	require.Contains(t, condition.Message, engine.Name)
+	require.Contains(t, condition.Message, "metrics")
+	require.Contains(t, condition.Message, string(host))
+}
+
+func TestSubdomainReportsTheRouteThatWinsTheHostname(t *testing.T) {
+	for _, owner := range []string{"", "other-service"} {
+		t.Run("owner="+owner, func(t *testing.T) {
+			g, isvc, top, engine := readySubdomain(t)
+			if owner != "" {
+				ref := top.OwnerReferences[0]
+				ref.Name, ref.UID = owner, "other-uid"
+				engine.OwnerReferences = []metav1.OwnerReference{ref}
+			}
+			require.NoError(t, g.client.Create(t.Context(), engine))
+			for range 2 {
+				require.NoError(t, g.Reconcile(t.Context(), isvc))
+				current := &gatewayapiv1.HTTPRoute{}
+				require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(engine), current))
+				require.Equal(t, engine.ResourceVersion, current.ResourceVersion)
+				condition := isvc.Status.GetCondition(v1beta1.IngressReady)
+				require.NotNil(t, condition)
+				assert.Equal(t, corev1.ConditionFalse, condition.Status)
+				assert.NotEmpty(t, condition.Reason)
+				assert.Contains(t, condition.Message, engine.Name)
+				assert.Contains(t, condition.Message, string(top.Spec.Hostnames[0]))
+			}
+			require.NoError(t, g.client.Delete(t.Context(), engine))
+			require.NoError(t, g.Reconcile(t.Context(), isvc))
+			require.True(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+		})
+	}
+}
+
+func TestRouteConflictExplainsHowToRestoreTheModelRoute(t *testing.T) {
+	g, isvc, top, engine := readySubdomain(t)
+	require.NoError(t, g.client.Create(t.Context(), engine))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	condition := isvc.Status.GetCondition(v1beta1.IngressReady)
+	require.NotNil(t, condition)
+	require.Contains(t, condition.Message, engine.Name)
+	require.Contains(t, condition.Message, "change its hostname or match")
+
+	top.OwnerReferences = nil
+	require.NoError(t, g.client.Update(t.Context(), top))
+	require.Error(t, g.Reconcile(t.Context(), isvc))
+	condition = isvc.Status.GetCondition(v1beta1.IngressReady)
+	require.NotNil(t, condition)
+	require.Contains(t, condition.Message, client.ObjectKeyFromObject(top).String())
+	require.Contains(t, condition.Message, "free this route name")
+}
+
+func TestSubdomainRemovesItsOwnRouteWhileAnotherRouteTakesTheHostname(t *testing.T) {
+	g, isvc, top, engine := readySubdomain(t)
+	require.NoError(t, g.client.Create(t.Context(), engine))
+
+	isvc.Spec.Decoder = &v1beta1.DecoderSpec{}
+	setComponentStatusReadyGateway(isvc)
+	decoderService := testServingService(isvc.Namespace, constants.DecoderServiceName(isvc.Name), 8080)
+	require.NoError(t, g.client.Create(t.Context(), decoderService))
+	addRouteEndpoint(t, g, decoderService, "192.0.2.3")
+	decoder := seedSubdomainRoute(t, g, isvc, builders.DecoderComponent, 1, true)
+	owned := top.DeepCopy()
+	owned.Name, owned.ResourceVersion = constants.RouterServiceName(isvc.Name), ""
+	require.NoError(t, g.client.Create(t.Context(), owned))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	current := &gatewayapiv1.HTTPRoute{}
+	require.True(t, apierr.IsNotFound(g.client.Get(t.Context(), client.ObjectKeyFromObject(owned), current)))
+	require.True(t, apierr.IsNotFound(g.client.Get(t.Context(), client.ObjectKeyFromObject(decoder), current)))
+	require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(engine), current))
+	require.Equal(t, engine.ResourceVersion, current.ResourceVersion)
+	condition := isvc.Status.GetCondition(v1beta1.IngressReady)
+	require.NotNil(t, condition)
+	require.Equal(t, corev1.ConditionFalse, condition.Status)
+	require.Contains(t, condition.Message, engine.Name)
+}
+
+func TestSubdomainChecksMoreSpecificMatchesAtTheModelPath(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		match gatewayapiv1.HTTPRouteMatch
+		ready bool
+	}{
+		{"exact path", gatewayapiv1.HTTPRouteMatch{Path: &gatewayapiv1.HTTPPathMatch{Type: ptr.To(gatewayapiv1.PathMatchExact), Value: ptr.To("/")}}, false},
+		{"another exact path", gatewayapiv1.HTTPRouteMatch{Path: &gatewayapiv1.HTTPPathMatch{Type: ptr.To(gatewayapiv1.PathMatchExact), Value: ptr.To("/other")}}, true},
+		{"method", gatewayapiv1.HTTPRouteMatch{Method: ptr.To(gatewayapiv1.HTTPMethodPost)}, true},
+		{"header", gatewayapiv1.HTTPRouteMatch{Headers: []gatewayapiv1.HTTPHeaderMatch{{Name: "accept", Value: "application/json"}}}, true},
+		{"query parameter", gatewayapiv1.HTTPRouteMatch{QueryParams: []gatewayapiv1.HTTPQueryParamMatch{{Name: "model", Value: "example-model"}}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, isvc, top, engine := readySubdomain(t)
+			engine.CreationTimestamp = metav1.NewTime(top.CreationTimestamp.Add(time.Second))
+			engine.Spec.Rules[0].Matches = []gatewayapiv1.HTTPRouteMatch{tc.match}
+			require.NoError(t, g.client.Create(t.Context(), engine))
+			require.NoError(t, g.Reconcile(t.Context(), isvc))
+			condition := isvc.Status.GetCondition(v1beta1.IngressReady)
+			require.NotNil(t, condition)
+			require.Equal(t, tc.ready, condition.IsTrue())
+			if !tc.ready {
+				require.Contains(t, condition.Message, engine.Name)
+				require.Contains(t, condition.Message, string(top.Spec.Hostnames[0]))
+			}
+		})
+	}
+}
+
+func TestSubdomainChecksWhichRouteWinsOnThePublishedGateway(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		edit  func(*gatewayapiv1.HTTPRoute)
+		ready bool
+	}{
+		{"newer engine", func(r *gatewayapiv1.HTTPRoute) { r.CreationTimestamp = metav1.NewTime(time.Unix(12, 0)) }, true},
+		{"same timestamp", func(r *gatewayapiv1.HTTPRoute) { r.CreationTimestamp = metav1.NewTime(time.Unix(11, 0)) }, true},
+		{"different hostname", func(r *gatewayapiv1.HTTPRoute) { r.Spec.Hostnames[0] = "other.example.com" }, true},
+		{"different path", func(r *gatewayapiv1.HTTPRoute) { r.Spec.Rules[0].Matches[0].Path.Value = ptr.To("/other") }, true},
+		{"different gateway", func(r *gatewayapiv1.HTTPRoute) {
+			r.Spec.ParentRefs[0].Name = "other"
+			markHTTPRouteAccepted(r)
+		}, true},
+		{"refused by gateway", func(r *gatewayapiv1.HTTPRoute) { r.Status.Parents[0].Conditions[0].Status = metav1.ConditionFalse }, true},
+		{"acceptance for an older generation", func(r *gatewayapiv1.HTTPRoute) { r.Generation++ }, true},
+		{"default gateway namespace and path", func(r *gatewayapiv1.HTTPRoute) {
+			r.Spec.ParentRefs[0] = gatewayapiv1.ParentReference{Name: r.Spec.ParentRefs[0].Name}
+			r.Spec.Rules[0].Matches = nil
+			markHTTPRouteAccepted(r)
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, isvc, _, engine := readySubdomain(t)
+			tc.edit(engine)
+			require.NoError(t, g.client.Create(t.Context(), engine))
+			require.NoError(t, g.Reconcile(t.Context(), isvc))
+			require.Equal(t, tc.ready, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+			stored := &gatewayapiv1.HTTPRoute{}
+			require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(engine), stored))
+			require.Equal(t, engine.ResourceVersion, stored.ResourceVersion)
+		})
+	}
+}
+
+func TestDeletingServiceRouteKeepsItsFinalizerWhenItsBackendChanges(t *testing.T) {
+	g, isvc, top, _ := readySubdomain(t)
+	markIngressReady(isvc)
+	top.Spec.Rules[0].BackendRefs[0].Name = gatewayapiv1.ObjectName(constants.EngineServiceName(isvc.Name))
+	top.Finalizers = []string{"example.com/cleanup"}
+	require.NoError(t, g.client.Update(t.Context(), top))
+	require.NoError(t, g.client.Delete(t.Context(), top))
+
+	for range 2 {
+		require.NoError(t, g.Reconcile(t.Context(), isvc))
+		condition := isvc.Status.GetCondition(v1beta1.IngressReady)
+		require.NotNil(t, condition)
+		require.Equal(t, corev1.ConditionFalse, condition.Status)
+		require.Contains(t, condition.Message, client.ObjectKeyFromObject(top).String())
+		stored := &gatewayapiv1.HTTPRoute{}
+		require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(top), stored))
+		require.Equal(t, top.Finalizers, stored.Finalizers)
+		require.Equal(t, top.Spec.Rules, stored.Spec.Rules)
+	}
+}
+
+func TestServiceRouteDisappearsBeforeTheGatewayStatusRead(t *testing.T) {
+	for _, beforeUpdate := range []bool{true, false} {
+		t.Run(fmt.Sprint(beforeUpdate), func(t *testing.T) {
+			g, isvc, top, _ := readySubdomain(t)
+			markIngressReady(isvc)
+			g.client = interceptor.NewClient(g.client.(client.WithWatch), interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if _, ok := obj.(*gatewayapiv1.HTTPRoute); !ok {
+						return c.Update(ctx, obj, opts...)
+					}
+					if beforeUpdate {
+						require.NoError(t, c.Delete(ctx, top))
+						return c.Get(ctx, client.ObjectKeyFromObject(top), &gatewayapiv1.HTTPRoute{})
+					}
+					require.NoError(t, c.Update(ctx, obj, opts...))
+					return c.Delete(ctx, top)
+				},
+			})
+			require.NoError(t, g.Reconcile(t.Context(), isvc))
+			require.True(t, apierr.IsNotFound(g.client.Get(t.Context(), client.ObjectKeyFromObject(top), &gatewayapiv1.HTTPRoute{})))
+			condition := isvc.Status.GetCondition(v1beta1.IngressReady)
+			require.NotNil(t, condition)
+			require.Equal(t, corev1.ConditionFalse, condition.Status)
+			require.Contains(t, condition.Message, client.ObjectKeyFromObject(top).String())
+		})
+	}
+}
+
+func TestSubdomainWaitsForADeletingServiceRoute(t *testing.T) {
+	g, isvc, top, _ := readySubdomain(t)
+	top.Finalizers = []string{"example.com/cleanup"}
+	require.NoError(t, g.client.Update(t.Context(), top))
+	require.NoError(t, g.client.Delete(t.Context(), top))
+	for range 2 {
+		require.NoError(t, g.Reconcile(t.Context(), isvc))
+		require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(top), top))
+		require.False(t, top.DeletionTimestamp.IsZero())
+		condition := isvc.Status.GetCondition(v1beta1.IngressReady)
+		require.NotNil(t, condition)
+		assert.Equal(t, corev1.ConditionFalse, condition.Status)
+		assert.NotEmpty(t, condition.Reason)
+		assert.Contains(t, condition.Message, client.ObjectKeyFromObject(top).String())
+	}
+	top.Finalizers = nil
+	require.NoError(t, g.client.Update(t.Context(), top))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.False(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+	require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(isvc), top))
+	markHTTPRouteAccepted(top)
+	require.NoError(t, g.client.Status().Update(t.Context(), top))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.True(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+}
+
+func TestSubdomainKeepsTheServingRouterUntilItsReplacementCanWin(t *testing.T) {
+	g, isvc, top, engine := readySubdomain(t)
+	router := servingRouterRoute(t, g, isvc, top, engine)
+	require.NoError(t, g.client.Create(t.Context(), router))
+	require.NoError(t, g.client.Create(t.Context(), engine))
+	stored := &gatewayapiv1.HTTPRoute{}
+	key := client.ObjectKeyFromObject(router)
+	for range 2 {
+		require.NoError(t, g.Reconcile(t.Context(), isvc))
+		require.NoError(t, g.client.Get(t.Context(), key, stored))
+		require.Equal(t, router.ResourceVersion, stored.ResourceVersion)
+		require.False(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+		require.Contains(t, isvc.Status.GetCondition(v1beta1.IngressReady).Message, engine.Name)
+	}
+	require.NoError(t, g.client.Delete(t.Context(), engine))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.True(t, apierr.IsNotFound(g.client.Get(t.Context(), key, stored)))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.True(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+}
+
+func TestRetainedRouterFollowsSplitWhenTheServiceRouteAlreadyHasIt(t *testing.T) {
+	ctx := t.Context()
+	g, isvc, top, engine := readySubdomain(t)
+	router := servingRouterRoute(t, g, isvc, top, engine)
+	require.NoError(t, g.client.Create(ctx, router))
+	require.NoError(t, g.client.Create(ctx, engine))
+	targets := []v1beta1.ComponentTrafficTarget{{RevisionName: "router-v1", Percent: 90}, {RevisionName: "router-v2", Percent: 10}}
+	isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{v1beta1.RouterComponent: {Traffic: targets}}
+	for i, target := range targets {
+		svc := testServingService(isvc.Namespace, target.RevisionName, 8080)
+		require.NoError(t, g.client.Create(ctx, svc))
+		addRouteEndpoint(t, g, svc, fmt.Sprintf("192.0.2.%d", i+1))
+	}
+
+	// A pass can end after writing the service route, before it writes the router route.
+	desired, err := g.desiredHTTPRoute(ctx, isvc, builders.TopLevelComponent)
+	require.NoError(t, err)
+	top.Spec = desired.Spec
+	top.Generation++
+	require.NoError(t, g.client.Update(ctx, top))
+	acceptResolvedRoute(top)
+	require.NoError(t, g.client.Status().Update(ctx, top))
+	for range 2 {
+		require.NoError(t, g.Reconcile(ctx, isvc))
+		require.NoError(t, g.client.Get(ctx, client.ObjectKeyFromObject(router), router))
+		require.False(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+		require.Equal(t, HTTPRouteBlocked, isvc.Status.GetCondition(v1beta1.IngressReady).Reason)
+		require.Contains(t, isvc.Status.GetCondition(v1beta1.IngressReady).Message, engine.Name)
+		refs := router.Spec.Rules[0].BackendRefs
+		require.Len(t, refs, len(targets))
+		for i, target := range targets {
+			require.Equal(t, gatewayapiv1.ObjectName(target.RevisionName), refs[i].Name)
+			require.Equal(t, &target.Percent, refs[i].Weight)
+		}
+	}
+	require.NoError(t, g.client.Delete(ctx, engine))
+	require.NoError(t, g.Reconcile(ctx, isvc))
+	require.True(t, apierr.IsNotFound(g.client.Get(ctx, client.ObjectKeyFromObject(router), router)))
+	require.NoError(t, g.Reconcile(ctx, isvc))
+	require.True(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+}
+
+func servingRouterRoute(t *testing.T, g *GatewayAPIStrategy, isvc *v1beta1.InferenceService, top, engine *gatewayapiv1.HTTPRoute) *gatewayapiv1.HTTPRoute {
+	t.Helper()
+	router := top.DeepCopy()
+	router.Name, router.ResourceVersion = constants.RouterServiceName(isvc.Name), ""
+	makeHTTPRouteSpecsCurrent(t, isvc, g.ingressConfig, []client.Object{router})
+	router.Status = *top.Status.DeepCopy()
+	router.CreationTimestamp = metav1.NewTime(engine.CreationTimestamp.Add(-time.Second))
+	require.Equal(t, top.Spec.Rules[0], router.Spec.Rules[0])
+	require.NotEqual(t, router.Spec.Rules[0].BackendRefs, engine.Spec.Rules[0].BackendRefs)
+	return router
+}
+
+func acceptResolvedRoute(route *gatewayapiv1.HTTPRoute) {
+	markHTTPRouteAccepted(route)
+	for i := range route.Status.Parents {
+		parent := &route.Status.Parents[i]
+		parent.Conditions = append(parent.Conditions, metav1.Condition{
+			Type: string(gatewayapiv1.RouteConditionResolvedRefs), Status: metav1.ConditionTrue, ObservedGeneration: route.Generation,
+		})
+	}
+}
+
+func TestSubdomainCleanupRecognizesEquivalentGatewayAttachments(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*gatewayapiv1.HTTPRoute)
+		keep bool
+	}{
+		{"reordered gateways", func(r *gatewayapiv1.HTTPRoute) {
+			slices.Reverse(r.Spec.ParentRefs)
+			slices.Reverse(r.Spec.Hostnames)
+		}, true},
+		{"default gateway group", func(r *gatewayapiv1.HTTPRoute) { r.Spec.ParentRefs[0].Group = nil }, true},
+		{"default gateway kind", func(r *gatewayapiv1.HTTPRoute) { r.Spec.ParentRefs[0].Kind = nil }, true},
+		{"different gateway group", func(r *gatewayapiv1.HTTPRoute) {
+			r.Spec.ParentRefs[0].Group = ptr.To(gatewayapiv1.Group("example.com"))
+		}, false},
+		{"different gateway kind", func(r *gatewayapiv1.HTTPRoute) {
+			r.Spec.ParentRefs[0].Kind = ptr.To(gatewayapiv1.Kind("Other"))
+		}, false},
+		{"different gateway name", func(r *gatewayapiv1.HTTPRoute) { r.Spec.ParentRefs[0].Name = "third" }, false},
+		{"different listener", func(r *gatewayapiv1.HTTPRoute) {
+			r.Spec.ParentRefs[0].SectionName = ptr.To(gatewayapiv1.SectionName("alternate"))
+		}, false},
+		{"different port", func(r *gatewayapiv1.HTTPRoute) {
+			r.Spec.ParentRefs[0].Port = ptr.To(gatewayapiv1.PortNumber(8443))
+		}, false},
+		{"gateway in the route namespace", func(r *gatewayapiv1.HTTPRoute) { r.Spec.ParentRefs[0].Namespace = nil }, true},
+		{"gateway in another namespace", func(r *gatewayapiv1.HTTPRoute) {
+			r.Spec.ParentRefs[0].Namespace = ptr.To(gatewayapiv1.Namespace("team-b"))
+		}, false},
+		{"different hostname", func(r *gatewayapiv1.HTTPRoute) { r.Spec.Hostnames[0] = "metrics.example.com" }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g, isvc, top, engine := readySubdomain(t, controllerconfig.IngressGatewaySpec{
+				OmeIngressGateway: "team-a/second", IngressDomain: "second.example.com",
+			})
+			router := servingRouterRoute(t, g, isvc, top, engine)
+			engine.Spec.ParentRefs = engine.Spec.ParentRefs[:1]
+			engine.Spec.Hostnames = engine.Spec.Hostnames[:1]
+			acceptResolvedRoute(engine)
+			tc.edit(router)
+			acceptResolvedRoute(router)
+			require.NoError(t, g.client.Create(t.Context(), router))
+			require.NoError(t, g.client.Create(t.Context(), engine))
+			require.NoError(t, g.Reconcile(t.Context(), isvc))
+			stored := &gatewayapiv1.HTTPRoute{}
+			err := g.client.Get(t.Context(), client.ObjectKeyFromObject(router), stored)
+			if tc.keep {
+				require.NoError(t, err)
+				require.Equal(t, router.ResourceVersion, stored.ResourceVersion)
+				return
+			}
+			require.True(t, apierr.IsNotFound(err), "%v", err)
+		})
+	}
+}
+
 func TestSubdomainRetiresOwnedRoutesAfterTheEntrypointCanServe(t *testing.T) {
 	isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
 	isvc.UID = "model-uid"
@@ -989,7 +1460,7 @@ func TestEntrypointWaitsForEveryBackendToServeItsPort(t *testing.T) {
 			slice.Ports[0] = tc.port
 			slice.Endpoints[0].Conditions = tc.conditions
 			require.NoError(t, g.client.Update(t.Context(), slice))
-			ready, err := g.entrypointCanTakeTraffic(t.Context(), isvc)
+			ready, err := g.entrypointCanTakeTraffic(t.Context(), isvc, top)
 			require.NoError(t, err)
 			assert.Equal(t, tc.canServe, ready)
 		})
@@ -1787,6 +2258,348 @@ func TestRouteGroupFinishesWhileAnIndependentEngineWaitsForItsPort(t *testing.T)
 	}
 }
 
+func TestSubdomainKeepsTheEngineSplitUntilTheRouterCanServe(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		topSecond   int64
+		moveGateway bool
+		missingPort bool
+	}{
+		{name: "older engine while the new gateway waits", topSecond: 11, moveGateway: true},
+		{name: "younger engine while the new gateway waits", topSecond: 1, moveGateway: true},
+		{name: "router has no serving pods", topSecond: 11},
+		{name: "router Service has no port", topSecond: 11, missingPort: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
+			isvc.UID = "model-uid"
+			isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{Components: []v1beta1.ComponentType{v1beta1.RouterComponent}}}}
+			mode := constants.OMENative
+			isvc.Spec.DeploymentMode = &mode
+			require.NoError(t, validation.ValidateCoordination(&isvc.Spec))
+			setComponentStatusReadyGateway(isvc)
+			cfg := gatewayTestIngressConfig()
+			cfg.PerISVCSubdomain, cfg.OmeIngressGateway = true, "team-a/source"
+			g := gatewayStrategyWithConfig(t, cfg)
+			router := targetServiceRaw(isvc, 8080)
+			router.Spec.ClusterIP = corev1.ClusterIPNone
+			require.NoError(t, g.client.Create(t.Context(), router))
+			for _, revision := range []struct {
+				name, ip string
+				port     int32
+			}{{"engine-v1", "192.0.2.1", 9000}, {"engine-v2", "192.0.2.2", 9100}} {
+				svc := testServingService(isvc.Namespace, revision.name, revision.port)
+				require.NoError(t, g.client.Create(t.Context(), svc))
+				addRouteEndpoint(t, g, svc, revision.ip)
+			}
+			isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
+				v1beta1.EngineComponent: {Traffic: []v1beta1.ComponentTrafficTarget{{RevisionName: "engine-v1", Percent: 100}}},
+			}
+			engine := seedSubdomainRoute(t, g, isvc, builders.EngineComponent, 2, true)
+			engine.OwnerReferences = append(engine.OwnerReferences, metav1.OwnerReference{
+				APIVersion: "v1", Kind: "ConfigMap", Name: "settings", UID: "settings-uid", BlockOwnerDeletion: ptr.To(true),
+			})
+			require.NoError(t, g.client.Update(t.Context(), engine))
+			require.True(t, allParentsResolved(engine))
+			require.Len(t, engine.Spec.Rules[0].BackendRefs, 1)
+			require.EqualValues(t, 100, *engine.Spec.Rules[0].BackendRefs[0].Weight)
+			if tc.moveGateway {
+				cfg.OmeIngressGateway = "team-a/destination"
+				timeout := int64(45)
+				isvc.Spec.Engine.TimeoutSeconds = &timeout
+			}
+			top := seedSubdomainRoute(t, g, isvc, builders.TopLevelComponent, tc.topSecond, !tc.moveGateway)
+			ports := router.Spec.Ports
+			if tc.moveGateway {
+				addRouteEndpoint(t, g, router, "192.0.2.3")
+			} else {
+				isvc.Status.RemoveCondition(v1beta1.RouterReady)
+			}
+			if tc.missingPort {
+				router.Spec.Ports = nil
+				require.NoError(t, g.client.Update(t.Context(), router))
+			}
+			isvc.Status.Components[v1beta1.EngineComponent] = v1beta1.ComponentStatusSpec{Traffic: []v1beta1.ComponentTrafficTarget{
+				{RevisionName: "engine-v1", Percent: 90}, {RevisionName: "engine-v2", Percent: 10},
+			}}
+			checkServingEngineSplit(t, g, isvc, engine, tc.missingPort)
+			if tc.missingPort {
+				router.Spec.Ports = ports
+				require.NoError(t, g.client.Update(t.Context(), router))
+			}
+			if !tc.moveGateway {
+				addRouteEndpoint(t, g, router, "192.0.2.3")
+			}
+			setComponentStatusReadyGateway(isvc)
+			checkRouterTakeover(t, g, isvc, top, engine)
+		})
+	}
+}
+
+func retainedPairWithSplit(t *testing.T) (*GatewayAPIStrategy, *v1beta1.InferenceService) {
+	t.Helper()
+	isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
+	isvc.UID = "model-uid"
+	isvc.Spec.Decoder = &v1beta1.DecoderSpec{}
+	mode := constants.OMENative
+	isvc.Spec.DeploymentMode = &mode
+	isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+		Components:    []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+		RollingUpdate: &v1beta1.GroupRollingUpdate{},
+	}}}
+	require.NoError(t, validation.ValidateCoordination(&isvc.Spec))
+	setComponentStatusReadyGateway(isvc)
+	cfg := gatewayTestIngressConfig()
+	cfg.PerISVCSubdomain = true
+	g := gatewayStrategyWithConfig(t, cfg)
+	for _, svc := range backendServices(isvc) {
+		require.NoError(t, g.client.Create(t.Context(), svc))
+	}
+	seedSubdomainRoute(t, g, isvc, builders.EngineComponent, 1, true)
+	seedSubdomainRoute(t, g, isvc, builders.DecoderComponent, 2, true)
+	seedSubdomainRoute(t, g, isvc, builders.TopLevelComponent, 3, false)
+	isvc.Status.Components = make(map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec)
+	for _, role := range isvc.Spec.Rollout.Groups[0].Components {
+		stable, next := string(role)+"-v1", string(role)+"-v2"
+		for _, name := range []string{stable, next} {
+			require.NoError(t, g.client.Create(t.Context(), testServingService(isvc.Namespace, name, 9000)))
+		}
+		isvc.Status.Components[role] = v1beta1.ComponentStatusSpec{Traffic: []v1beta1.ComponentTrafficTarget{
+			{RevisionName: stable, Percent: 90}, {RevisionName: next, Percent: 10},
+		}}
+	}
+	return g, isvc
+}
+
+func TestRetainedPairWaitsForTheDecoder(t *testing.T) {
+	g, isvc := retainedPairWithSplit(t)
+	reads := 0
+	reader := interceptor.NewClient(g.client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.Service); ok && key.Name == "decoder-v2" {
+				reads++
+			}
+			return c.Get(ctx, key, obj, opts...)
+		},
+	})
+	g.httpRouteBuilder = builders.NewHTTPRouteBuilder(reader, g.ingressConfig, g.isvcConfig, g.domainService, g.pathService)
+	routeFor := func(role v1beta1.ComponentType) *gatewayapiv1.HTTPRoute {
+		t.Helper()
+		route := &gatewayapiv1.HTTPRoute{}
+		key := client.ObjectKey{Namespace: isvc.Namespace, Name: isvc.Name + "-" + string(role)}
+		require.NoError(t, g.client.Get(t.Context(), key, route))
+		return route
+	}
+	isvc.Status.RemoveCondition(v1beta1.DecoderReady)
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	for _, role := range isvc.Spec.Rollout.Groups[0].Components {
+		route := routeFor(role)
+		refs := route.Spec.Rules[0].BackendRefs
+		require.Len(t, refs, 1)
+		require.EqualValues(t, route.Name, refs[0].Name)
+	}
+	setComponentStatusReadyGateway(isvc)
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.LessOrEqual(t, reads, 1, "both routes use the same observation of their group's ports")
+	for _, role := range isvc.Spec.Rollout.Groups[0].Components {
+		refs := routeFor(role).Spec.Rules[0].BackendRefs
+		require.Len(t, refs, 2)
+		weights := make(map[string]int32)
+		for _, ref := range refs {
+			require.NotNil(t, ref.Weight)
+			weights[string(ref.Name)] = *ref.Weight
+		}
+		require.Equal(t, map[string]int32{string(role) + "-v1": 90, string(role) + "-v2": 10}, weights)
+	}
+	decoder := routeFor(v1beta1.DecoderComponent)
+	decoder.Finalizers = []string{"example.com/cleanup"}
+	require.NoError(t, g.client.Update(t.Context(), decoder))
+	require.NoError(t, g.client.Delete(t.Context(), decoder))
+	delete(isvc.Status.Components, v1beta1.DecoderComponent)
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.Equal(t, decoder.Spec, routeFor(v1beta1.DecoderComponent).Spec)
+}
+
+func TestRetainedRouteReportsARefusedServiceRead(t *testing.T) {
+	g, isvc := retainedPairWithSplit(t)
+	key := client.ObjectKey{Namespace: isvc.Namespace, Name: "decoder-v2"}
+	denied := apierr.NewForbidden(corev1.Resource("services"), key.Name, errors.New("permission denied"))
+	reader := interceptor.NewClient(g.client.(client.WithWatch), interceptor.Funcs{
+		Get: func(ctx context.Context, c client.WithWatch, name client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+			if _, ok := obj.(*corev1.Service); ok && name == key {
+				return denied
+			}
+			return c.Get(ctx, name, obj, opts...)
+		},
+	})
+	g.httpRouteBuilder = builders.NewHTTPRouteBuilder(reader, g.ingressConfig, g.isvcConfig, g.domainService, g.pathService)
+	require.ErrorIs(t, g.Reconcile(t.Context(), isvc), denied)
+}
+
+func TestRetainedDecoderDisappearsDuringUpdate(t *testing.T) {
+	g, isvc := retainedPairWithSplit(t)
+	key := client.ObjectKey{Namespace: isvc.Namespace, Name: constants.DecoderServiceName(isvc.Name)}
+	removed := false
+	g.client = interceptor.NewClient(g.client.(client.WithWatch), interceptor.Funcs{
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if route, ok := obj.(*gatewayapiv1.HTTPRoute); ok && client.ObjectKeyFromObject(route) == key && !removed {
+				require.NoError(t, c.Delete(ctx, route))
+				removed = true
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+	})
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.True(t, removed)
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.True(t, apierr.IsNotFound(g.client.Get(t.Context(), key, &gatewayapiv1.HTTPRoute{})))
+}
+
+func seedSubdomainRoute(t *testing.T, g *GatewayAPIStrategy, isvc *v1beta1.InferenceService, component string, second int64, accepted bool) *gatewayapiv1.HTTPRoute {
+	t.Helper()
+	route, err := g.desiredHTTPRoute(t.Context(), isvc, component)
+	require.NoError(t, err)
+	require.NotNil(t, route)
+	route.UID = types.UID(route.Name)
+	route.CreationTimestamp = metav1.Unix(second, 0)
+	route.Generation = 1
+	if accepted {
+		acceptResolvedRoute(route)
+	}
+	require.NoError(t, g.client.Create(t.Context(), route))
+	return route
+}
+
+func addRouteEndpoint(t *testing.T, g *GatewayAPIStrategy, svc *corev1.Service, ip string) {
+	t.Helper()
+	ready := true
+	require.NoError(t, g.client.Create(t.Context(), &discoveryv1.EndpointSlice{
+		ObjectMeta:  metav1.ObjectMeta{Name: svc.Name, Namespace: svc.Namespace, Labels: map[string]string{discoveryv1.LabelServiceName: svc.Name}},
+		AddressType: discoveryv1.AddressTypeIPv4,
+		Ports:       []discoveryv1.EndpointPort{{Port: &svc.Spec.Ports[0].Port}},
+		Endpoints: []discoveryv1.Endpoint{{Addresses: []string{ip}, Conditions: discoveryv1.EndpointConditions{Ready: &ready},
+			TargetRef: &corev1.ObjectReference{Kind: "Pod", Name: svc.Name + "-0"}}},
+	}))
+}
+
+func checkServingEngineSplit(t *testing.T, g *GatewayAPIStrategy, isvc *v1beta1.InferenceService, engine *gatewayapiv1.HTTPRoute, missingPort bool) {
+	t.Helper()
+	ports := map[string]int32{"engine-v1": 9000, "engine-v2": 9100}
+	var version string
+	for pass := 1; pass <= 2; pass++ {
+		err := g.Reconcile(t.Context(), isvc)
+		if missingPort {
+			require.ErrorContains(t, err, "declares no port")
+			require.Equal(t, TargetServicePortNotAvailable, isvc.Status.GetCondition(v1beta1.IngressReady).Reason)
+		} else {
+			require.NoError(t, err)
+		}
+		require.False(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+		stored := &gatewayapiv1.HTTPRoute{}
+		require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(engine), stored))
+		require.Equal(t, engine.UID, stored.UID)
+		require.ElementsMatch(t, engine.OwnerReferences, stored.OwnerReferences)
+		require.Len(t, stored.Spec.Rules, 1)
+		weights := map[string]int32{}
+		for _, ref := range stored.Spec.Rules[0].BackendRefs {
+			require.NotNil(t, ref.Weight)
+			require.NotNil(t, ref.Port)
+			name := string(ref.Name)
+			require.NotContains(t, weights, name)
+			weights[name] = *ref.Weight
+			assert.Equal(t, ports[name], int32(*ref.Port))
+		}
+		t.Logf("pass %d engine weights %v", pass, weights)
+		assert.Equal(t, map[string]int32{"engine-v1": 90, "engine-v2": 10}, weights)
+		stored.Spec.Rules[0].BackendRefs = engine.Spec.Rules[0].BackendRefs
+		require.Equal(t, engine.Spec, stored.Spec, "the engine must keep its address and matches while the router waits")
+		if pass == 2 {
+			require.Equal(t, version, stored.ResourceVersion, "a repeated pass must leave the same split in place")
+		}
+		version = stored.ResourceVersion
+	}
+}
+
+func checkRouterTakeover(t *testing.T, g *GatewayAPIStrategy, isvc *v1beta1.InferenceService, top, engine *gatewayapiv1.HTTPRoute) {
+	t.Helper()
+	require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(isvc), top))
+	acceptResolvedRoute(top)
+	require.NoError(t, g.client.Status().Update(t.Context(), top))
+	for range 2 {
+		require.NoError(t, g.Reconcile(t.Context(), isvc))
+		require.True(t, apierr.IsNotFound(g.client.Get(t.Context(), client.ObjectKeyFromObject(engine), &gatewayapiv1.HTTPRoute{})))
+		require.NoError(t, g.client.Get(t.Context(), client.ObjectKeyFromObject(isvc), top))
+		require.Len(t, top.Spec.Rules[0].BackendRefs, 1)
+		require.Equal(t, constants.RouterServiceName(isvc.Name), string(top.Spec.Rules[0].BackendRefs[0].Name))
+	}
+	require.True(t, isvc.Status.IsConditionReady(v1beta1.IngressReady))
+}
+
+func TestRetainedRoutesFollowTheirOwnGroupsTraffic(t *testing.T) {
+	isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
+	isvc.UID = "model-uid"
+	isvc.Spec.Decoder = &v1beta1.DecoderSpec{}
+	isvc.Spec.Rollout = &v1beta1.RolloutSpec{Groups: []v1beta1.RolloutGroup{{
+		Components: []v1beta1.ComponentType{v1beta1.EngineComponent, v1beta1.DecoderComponent},
+	}}}
+	mode := constants.OMENative
+	isvc.Spec.DeploymentMode = &mode
+	require.NoError(t, validation.ValidateCoordination(&isvc.Spec))
+	setComponentStatusReadyGateway(isvc)
+	cfg := gatewayTestIngressConfig()
+	cfg.PerISVCSubdomain = true
+	g := gatewayStrategyWithConfig(t, cfg)
+	for _, svc := range backendServices(isvc) {
+		require.NoError(t, g.client.Create(t.Context(), svc))
+	}
+	engine := seedSubdomainRoute(t, g, isvc, builders.EngineComponent, 1, true)
+	router := seedSubdomainRoute(t, g, isvc, builders.RouterComponent, 2, true)
+	otherOwner := isvc.DeepCopy()
+	otherOwner.UID = "other-uid"
+	decoder := seedSubdomainRoute(t, g, otherOwner, builders.DecoderComponent, 3, true)
+	isvc.Status.Components = make(map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec)
+	for _, role := range v1beta1.ServiceRoles(&isvc.Spec).Declared() {
+		name := string(role.Type) + "-v2"
+		isvc.Status.Components[role.Type] = v1beta1.ComponentStatusSpec{Traffic: []v1beta1.ComponentTrafficTarget{{RevisionName: name, Percent: 100}}}
+		if role.Type != v1beta1.DecoderComponent {
+			require.NoError(t, g.client.Create(t.Context(), testServingService(isvc.Namespace, name, 9000)))
+		}
+	}
+	checkBackend := func(routeName, backend string) {
+		t.Helper()
+		route := &gatewayapiv1.HTTPRoute{}
+		require.NoError(t, g.client.Get(t.Context(), client.ObjectKey{Namespace: isvc.Namespace, Name: routeName}, route))
+		require.Len(t, route.Spec.Rules[0].BackendRefs, 1)
+		assert.Equal(t, backend, string(route.Spec.Rules[0].BackendRefs[0].Name), routeName)
+	}
+
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.Contains(t, isvc.Status.GetCondition(v1beta1.IngressReady).Message, "decoder-v2")
+	require.NotEmpty(t, isvc.Status.Addresses)
+	checkBackend(engine.Name, engine.Name)
+	checkBackend(router.Name, "router-v2")
+	checkBackend(isvc.Name, "router-v2")
+
+	svc := testServingService(isvc.Namespace, "decoder-v2", 9100)
+	ports := svc.Spec.Ports
+	svc.Spec.ClusterIP, svc.Spec.Ports = corev1.ClusterIPNone, nil
+	require.NoError(t, g.client.Create(t.Context(), svc))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	require.Contains(t, isvc.Status.GetCondition(v1beta1.IngressReady).Message, "decoder-v2")
+	checkBackend(engine.Name, engine.Name)
+	svc.Spec.Ports = ports
+	require.NoError(t, g.client.Update(t.Context(), svc))
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	checkBackend(engine.Name, "engine-v2")
+	checkBackend(decoder.Name, decoder.Name)
+
+	delete(isvc.Status.Components, v1beta1.EngineComponent)
+	require.NoError(t, g.Reconcile(t.Context(), isvc))
+	checkBackend(engine.Name, engine.Name)
+	checkBackend(router.Name, "router-v2")
+	checkBackend(isvc.Name, "router-v2")
+}
+
 func checkRoutesDuringDecoderPortWait(t *testing.T, grouped bool) {
 	t.Helper()
 	isvc := createTestInferenceServiceWithDecoderGateway("model", "team-a")
@@ -1926,5 +2739,69 @@ func TestGatewayAPIStrategy_Reconcile_RoutesAreControlledByTheService(t *testing
 	require.Len(t, routes.Items, 2, "the engine route and the top-level route")
 	for i := range routes.Items {
 		require.True(t, metav1.IsControlledBy(&routes.Items[i], isvc), "HTTPRoute %s is controlled by the service", routes.Items[i].Name)
+	}
+}
+
+func TestRetainedRouteWithGatewayDefaultsSkipsUpdate(t *testing.T) {
+	for _, weighted := range []bool{true, false} {
+		t.Run(fmt.Sprintf("weighted_%t", weighted), func(t *testing.T) {
+			isvc := createTestInferenceServiceWithRouterGateway("model", "team-a")
+			isvc.UID = "model-uid"
+			setComponentStatusReadyGateway(isvc)
+			cfg := gatewayTestIngressConfig()
+			cfg.PerISVCSubdomain = true
+			g := gatewayStrategyWithConfig(t, cfg)
+			for _, svc := range backendServices(isvc) {
+				require.NoError(t, g.client.Create(t.Context(), svc))
+			}
+			if weighted {
+				name := "engine-v1"
+				isvc.Status.Components = map[v1beta1.ComponentType]v1beta1.ComponentStatusSpec{
+					v1beta1.EngineComponent: {Traffic: []v1beta1.ComponentTrafficTarget{{RevisionName: name, Percent: 100}}},
+				}
+				require.NoError(t, g.client.Create(t.Context(), testServingService(isvc.Namespace, name, 9000)))
+			}
+			engine := seedSubdomainRoute(t, g, isvc, builders.EngineComponent, 1, true)
+			ref := &engine.Spec.Rules[0].BackendRefs[0]
+			coreGroup := gatewayapiv1.Group(corev1.GroupName)
+			ref.Group = &coreGroup
+			if ref.Weight == nil {
+				weight := int32(1)
+				ref.Weight = &weight
+			}
+			require.NoError(t, g.client.Update(t.Context(), engine))
+			seedSubdomainRoute(t, g, isvc, builders.TopLevelComponent, 2, false)
+			g.client = interceptor.NewClient(g.client.(client.WithWatch), interceptor.Funcs{
+				Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+					if route, ok := obj.(*gatewayapiv1.HTTPRoute); ok && route.Name == engine.Name {
+						t.Errorf("unchanged route received an update, dry-run options %v", (&client.UpdateOptions{}).ApplyOptions(opts).DryRun)
+						return c.Get(ctx, client.ObjectKeyFromObject(route), route)
+					}
+					return c.Update(ctx, obj, opts...)
+				},
+			})
+			for range 2 {
+				require.NoError(t, g.Reconcile(t.Context(), isvc))
+			}
+		})
+	}
+}
+
+func TestRetainedRouteBackendsRespectExplicitValues(t *testing.T) {
+	backend := gatewayapiv1.HTTPBackendRef{}
+	backend.Name = "engine"
+	port, otherPort := gatewayapiv1.PortNumber(8080), gatewayapiv1.PortNumber(9090)
+	otherGroup := gatewayapiv1.Group("example.com")
+	zero := int32(0)
+	backend.Port = &port
+	want := []gatewayapiv1.HTTPBackendRef{backend}
+	for _, change := range []func(*gatewayapiv1.HTTPBackendRef){
+		func(ref *gatewayapiv1.HTTPBackendRef) { ref.Group = &otherGroup },
+		func(ref *gatewayapiv1.HTTPBackendRef) { ref.Weight = &zero },
+		func(ref *gatewayapiv1.HTTPBackendRef) { ref.Port = &otherPort },
+	} {
+		stored := backend
+		change(&stored)
+		require.False(t, sameRouteBackends([]gatewayapiv1.HTTPBackendRef{stored}, want))
 	}
 }

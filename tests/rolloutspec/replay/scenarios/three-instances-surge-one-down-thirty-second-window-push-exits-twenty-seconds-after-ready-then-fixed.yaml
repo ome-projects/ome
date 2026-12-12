@@ -1,0 +1,466 @@
+# The clock of this walk is the walk's own choice, not a cluster's. A new pod
+# is bound 1 s after its creation, and its containers are ready 15 s after it.
+# OME then opens the pod's serving gate, and the pod reports Ready 1 s later
+# and enters the endpoints with it. A deleted pod leaves the endpoints 1 s
+# after the delete and is gone 2 s after it.
+# The pushed runner exits 20 s after its containers are ready. The kubelet
+# starts it again at once the first time, and then after 10, 20, 40, 80 and
+# 160 s. The operator pushes the fix 30 s after the retry record reads Held,
+# while the crashing runner is down.
+# The engine is called 1 s before a new pod set has been Ready for the window,
+# again when it has, and 1 s before the first exit of a crashing runner.
+scenario: three-instances-surge-one-down-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/pod.containerRestart/before
+  - instance/Update/Surge/pod.containersNotReady[target]/before
+  - instance/Failed/spec.revision/before
+intentional: >-
+  Three single-pod Instances serve version 1 under SurgeThenDrain with
+  maxSurge 1, maxUnavailable 1 and minReadySeconds 30. A new pod counts as
+  available only once it has been Ready for 30 s. The walk calls the engine 29
+  s after a new pod set turned Ready and again at 30 s: the first pass writes
+  nothing. The operator pushes version 2, whose runner exits 20 s after its
+  containers are ready, every time the kubelet starts it. No pod of version 2
+  ever holds Ready for 30 s, so none counts as available and the roll takes no
+  second Instance. The walk also calls the engine 19 s after a crashing runner
+  first came up, 1 s before it exits, and the engine writes nothing. Each try
+  ends at the Instance ready timeout of 120 s, and the engine tries again
+  after 60 s and after 120 s. After the third failed try the retry record of
+  version 2 reads Held, and the status says why at every step. The old pod
+  serves on beside the failed replacement, so all three Instances serve
+  throughout. The operator pushes the fix, version 3, 30 s after the retry
+  record read Held, while the crashing pod is down. The engine drops the retry
+  record and takes every Instance to version 3, one at a time, each paced by
+  the same 30 s. Every Instance is Ready on version 3 151 s after the fix. The
+  live pods never exceed 4, and at least 3 Instances serve at every tick.
+initial:
+  spec:
+    replicas: 3
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    minReadySeconds: 30
+    instanceReadyTimeout: 120s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+timeline:
+  - tick: 1
+    note: "The three pods have served version 1 for 45 s, longer than the window of 30 s. Nothing rolls."
+    events:
+      - clock.advance: 45s
+  - tick: 2
+    note: "5 s later the operator pushes version 2. Its runner exits 20 s after its containers are ready, every time the kubelet starts it. The engine starts Instance 0 toward version 2 and creates its replacement pod on version 2."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "1 s later the scheduler binds the version 2 replacement pod of Instance 0 to a node. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}, message: node-3}
+  - tick: 4
+    note: "14 s later the containers of the version 2 replacement pod of Instance 0 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 2 replacement pod of Instance 0."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: "1 s later the version 2 replacement pod of Instance 0 reports Ready and enters the endpoints. OME records the readiness wait. The roll waits until the new pod has been Ready for 30 s."
+    events:
+      - clock.advance: 1s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 6
+    note: "18 s later the engine passes again, 19 s after the containers of the version 2 replacement pod of Instance 0 were ready. The runner is still up, and the pod has been Ready for 18 s. The engine writes nothing: the pod counts only after 30 s of Ready."
+    events:
+      - clock.advance: 18s
+  - tick: 7
+    note: "1 s later the runner of the version 2 replacement pod of Instance 0 exits, 20 s after the containers were ready. The kubelet starts it again at once. The pod leaves readiness and the endpoints. OME clears the readiness wait."
+    events:
+      - clock.advance: 1s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 8
+    note: "15 s later the runner of the version 2 replacement pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. OME records the readiness wait."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 9
+    note: "20 s later the runner of the version 2 replacement pod of Instance 0 exits again. The kubelet waits 10 s before it starts it again. The pod leaves readiness and the endpoints. OME clears the readiness wait."
+    events:
+      - clock.advance: 20s
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 10
+    note: "10 s later the kubelet starts the runner of the version 2 replacement pod of Instance 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 10s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+  - tick: 11
+    note: "15 s later the runner of the version 2 replacement pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. OME records the readiness wait."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 12
+    note: "20 s later the runner of the version 2 replacement pod of Instance 0 exits again. The kubelet waits 20 s before it starts it again. The pod leaves readiness and the endpoints. OME clears the readiness wait."
+    events:
+      - clock.advance: 20s
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 13
+    note: "6 s later the engine passes again. The try has run for 120 s, the Instance ready timeout, and the replacement pod never held Ready for 30 s. The engine ends the try and writes Instance 0 Failed on version 1, whose pod serves on. It records InstanceFailed, and the failed replacement stands beside the old pod. The retry record of version 2 reads Backoff: 1 try failed, and the next may start in 60 s."
+    events:
+      - clock.advance: 6s
+  - tick: 14
+    note: "1 s later the engine passes again, after its own writes. The status says why the roll waits: version 2 is in backoff after 1 failed try."
+    events:
+      - clock.advance: 1s
+  - tick: 15
+    note: "13 s later the kubelet starts the runner of the version 2 replacement pod of Instance 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 13s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+  - tick: 16
+    note: "15 s later the runner of the version 2 replacement pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 17
+    note: "20 s later the runner of the version 2 replacement pod of Instance 0 exits again. The kubelet waits 40 s before it starts it again. The pod leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 20s
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 18
+    note: "12 s later the engine passes again. The backoff is over. The engine starts the second try of Instance 0 toward version 2 and deletes the failed version 2 replacement pod of Instance 0."
+    events:
+      - clock.advance: 12s
+  - tick: 19
+    note: "2 s later the version 2 replacement pod of Instance 0 is gone. The engine creates a new replacement pod of Instance 0 on version 2."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 20
+    note: "1 s later the scheduler binds the version 2 replacement pod of Instance 0 to a node. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}, message: node-3}
+  - tick: 21
+    note: "14 s later the containers of the version 2 replacement pod of Instance 0 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 2 replacement pod of Instance 0."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 22
+    note: "1 s later the version 2 replacement pod of Instance 0 reports Ready and enters the endpoints. OME records the readiness wait."
+    events:
+      - clock.advance: 1s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 23
+    note: "18 s later the engine passes again, 19 s after the containers of the version 2 replacement pod of Instance 0 were ready. The runner is still up, and the pod has been Ready for 18 s. The engine writes nothing: the pod counts only after 30 s of Ready."
+    events:
+      - clock.advance: 18s
+  - tick: 24
+    note: "1 s later the runner of the version 2 replacement pod of Instance 0 exits, 20 s after the containers were ready. The kubelet starts it again at once. The pod leaves readiness and the endpoints. OME clears the readiness wait."
+    events:
+      - clock.advance: 1s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 25
+    note: "15 s later the runner of the version 2 replacement pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. OME records the readiness wait."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 26
+    note: "20 s later the runner of the version 2 replacement pod of Instance 0 exits again. The kubelet waits 10 s before it starts it again. The pod leaves readiness and the endpoints. OME clears the readiness wait."
+    events:
+      - clock.advance: 20s
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 27
+    note: "10 s later the kubelet starts the runner of the version 2 replacement pod of Instance 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 10s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+  - tick: 28
+    note: "15 s later the runner of the version 2 replacement pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. OME records the readiness wait."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 29
+    note: "20 s later the runner of the version 2 replacement pod of Instance 0 exits again. The kubelet waits 20 s before it starts it again. The pod leaves readiness and the endpoints. OME clears the readiness wait."
+    events:
+      - clock.advance: 20s
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 30
+    note: "4 s later the engine passes again. The second try ends the same way, 120 s after it started. The engine ends the try and writes Instance 0 Failed on version 1, whose pod serves on. It records InstanceFailed, and the failed replacement stands beside the old pod. The retry record of version 2 reads Backoff: 2 tries failed, and the next may start in 120 s."
+    events:
+      - clock.advance: 4s
+  - tick: 31
+    note: "1 s later the engine passes again, after its own writes. The status says why the roll waits: version 2 is in backoff after 2 failed tries."
+    events:
+      - clock.advance: 1s
+  - tick: 32
+    note: "15 s later the kubelet starts the runner of the version 2 replacement pod of Instance 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+  - tick: 33
+    note: "15 s later the runner of the version 2 replacement pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 34
+    note: "20 s later the runner of the version 2 replacement pod of Instance 0 exits again. The kubelet waits 40 s before it starts it again. The pod leaves readiness and the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 20s
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 35
+    note: "40 s later the kubelet starts the runner of the version 2 replacement pod of Instance 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 40s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+  - tick: 36
+    note: "15 s later the runner of the version 2 replacement pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 37
+    note: "14 s later the engine passes again on its own timer. The backoff is over. The engine starts the third try of Instance 0 toward version 2."
+    events:
+      - clock.advance: 14s
+  - tick: 38
+    note: "6 s later the runner of the version 2 replacement pod of Instance 0 exits again. The kubelet waits 80 s before it starts it again. The pod leaves readiness and the endpoints. The engine deletes the failed version 2 replacement pod of Instance 0."
+    events:
+      - clock.advance: 6s
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 39
+    note: "2 s later the version 2 replacement pod of Instance 0 is gone. The engine creates a new replacement pod of Instance 0 on version 2."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 40
+    note: "1 s later the scheduler binds the version 2 replacement pod of Instance 0 to a node. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}, message: node-3}
+  - tick: 41
+    note: "14 s later the containers of the version 2 replacement pod of Instance 0 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 2 replacement pod of Instance 0."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 42
+    note: "1 s later the version 2 replacement pod of Instance 0 reports Ready and enters the endpoints. OME records the readiness wait."
+    events:
+      - clock.advance: 1s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 43
+    note: "18 s later the engine passes again, 19 s after the containers of the version 2 replacement pod of Instance 0 were ready. The runner is still up, and the pod has been Ready for 18 s. The engine writes nothing: the pod counts only after 30 s of Ready."
+    events:
+      - clock.advance: 18s
+  - tick: 44
+    note: "1 s later the runner of the version 2 replacement pod of Instance 0 exits, 20 s after the containers were ready. The kubelet starts it again at once. The pod leaves readiness and the endpoints. OME clears the readiness wait."
+    events:
+      - clock.advance: 1s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 45
+    note: "15 s later the runner of the version 2 replacement pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. OME records the readiness wait."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 46
+    note: "20 s later the runner of the version 2 replacement pod of Instance 0 exits again. The kubelet waits 10 s before it starts it again. The pod leaves readiness and the endpoints. OME clears the readiness wait."
+    events:
+      - clock.advance: 20s
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 47
+    note: "10 s later the kubelet starts the runner of the version 2 replacement pod of Instance 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 10s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+  - tick: 48
+    note: "15 s later the runner of the version 2 replacement pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. OME records the readiness wait."
+    events:
+      - clock.advance: 15s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 49
+    note: "20 s later the runner of the version 2 replacement pod of Instance 0 exits again. The kubelet waits 20 s before it starts it again. The pod leaves readiness and the endpoints. The third try ends the same way, 120 s after it started. The engine ends the try and writes Instance 0 Failed on version 1, whose pod serves on. It records InstanceFailed, and the failed replacement stands beside the old pod. The retry record of version 2 reads Held after 3 failed tries, and the engine records RetryHeld."
+    events:
+      - clock.advance: 20s
+      - pod.containersNotReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 50
+    note: "1 s later the engine passes again, after its own writes. The status says version 2 is held after 3 failed tries: nothing more starts toward it until another version is pushed."
+    events:
+      - clock.advance: 1s
+  - tick: 51
+    note: "19 s later the kubelet starts the runner of the version 2 replacement pod of Instance 0 again. The engine writes nothing."
+    events:
+      - clock.advance: 19s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+  - tick: 52
+    note: "10 s later the operator pushes the fix, which is version 3. Its runner stays up. The engine drops the retry record of version 2 and starts Instance 0 toward version 3. The engine deletes the failed version 2 replacement pod of Instance 0."
+    events:
+      - clock.advance: 10s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 53
+    note: "2 s later the version 2 replacement pod of Instance 0 is gone. The engine creates the replacement pod of Instance 0 on version 3."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 54
+    note: "1 s later the scheduler binds the version 3 replacement pod of Instance 0 to a node. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}, message: node-3}
+  - tick: 55
+    note: "14 s later the containers of the version 3 replacement pod of Instance 0 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 3 replacement pod of Instance 0."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 56
+    note: "1 s later the version 3 replacement pod of Instance 0 reports Ready and enters the endpoints. OME records the readiness wait. The roll waits until the new pod has been Ready for 30 s."
+    events:
+      - clock.advance: 1s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 57
+    note: "29 s later the engine passes again, 29 s after the version 3 replacement pod of Instance 0 reported Ready. The engine writes nothing: the pod is 1 s short of the 30 s it needs."
+    events:
+      - clock.advance: 29s
+  - tick: 58
+    note: "1 s later the engine passes again, 30 s after the version 3 replacement pod of Instance 0 reported Ready. The replacement pod has been Ready for 30 s, so the engine takes the version 1 pod of Instance 0 out of rotation."
+    events:
+      - clock.advance: 1s
+  - tick: 59
+    note: "1 s later the version 1 pod of Instance 0 leaves the endpoints. The engine deletes the version 1 pod of Instance 0."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 60
+    note: "2 s later the version 1 pod of Instance 0 is gone. The old pod is gone, so Instance 0 now runs version 3."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 61
+    note: "1 s later the engine passes again, after its own writes. The engine starts Instance 1 toward version 3 and creates its replacement pod on version 3."
+    events:
+      - clock.advance: 1s
+  - tick: 62
+    note: "1 s later the scheduler binds the version 3 replacement pod of Instance 1 to a node. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[target]: {pod: {index: 1, ordinal: 1}, message: node-4}
+  - tick: 63
+    note: "14 s later the containers of the version 3 replacement pod of Instance 1 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 3 replacement pod of Instance 1."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 64
+    note: "1 s later the version 3 replacement pod of Instance 1 reports Ready and enters the endpoints. OME records the readiness wait. The roll waits until the new pod has been Ready for 30 s."
+    events:
+      - clock.advance: 1s
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 65
+    note: "29 s later the engine passes again, 29 s after the version 3 replacement pod of Instance 1 reported Ready. The engine writes nothing: the pod is 1 s short of the 30 s it needs."
+    events:
+      - clock.advance: 29s
+  - tick: 66
+    note: "1 s later the engine passes again, 30 s after the version 3 replacement pod of Instance 1 reported Ready. The replacement pod has been Ready for 30 s, so the engine takes the version 1 pod of Instance 1 out of rotation."
+    events:
+      - clock.advance: 1s
+  - tick: 67
+    note: "1 s later the version 1 pod of Instance 1 leaves the endpoints. The engine deletes the version 1 pod of Instance 1."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 68
+    note: "2 s later the version 1 pod of Instance 1 is gone. The old pod is gone, so Instance 1 now runs version 3."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 69
+    note: "1 s later the engine passes again, after its own writes. The engine starts Instance 2 toward version 3 and creates its replacement pod on version 3."
+    events:
+      - clock.advance: 1s
+  - tick: 70
+    note: "1 s later the scheduler binds the version 3 replacement pod of Instance 2 to a node. The engine writes nothing."
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[target]: {pod: {index: 2, ordinal: 1}, message: node-5}
+  - tick: 71
+    note: "14 s later the containers of the version 3 replacement pod of Instance 2 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 3 replacement pod of Instance 2."
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 72
+    note: "1 s later the version 3 replacement pod of Instance 2 reports Ready and enters the endpoints. OME records the readiness wait. The roll waits until the new pod has been Ready for 30 s."
+    events:
+      - clock.advance: 1s
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 73
+    note: "29 s later the engine passes again, 29 s after the version 3 replacement pod of Instance 2 reported Ready. The engine writes nothing: the pod is 1 s short of the 30 s it needs."
+    events:
+      - clock.advance: 29s
+  - tick: 74
+    note: "1 s later the engine passes again, 30 s after the version 3 replacement pod of Instance 2 reported Ready. The replacement pod has been Ready for 30 s, so the engine takes the version 1 pod of Instance 2 out of rotation."
+    events:
+      - clock.advance: 1s
+  - tick: 75
+    note: "1 s later the version 1 pod of Instance 2 leaves the endpoints. The engine deletes the version 1 pod of Instance 2."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 76
+    note: "2 s later the version 1 pod of Instance 2 is gone. The old pod is gone, so Instance 2 now runs version 3."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 77
+    note: "5 s later a last pass changes nothing."
+    events:
+      - clock.advance: 5s

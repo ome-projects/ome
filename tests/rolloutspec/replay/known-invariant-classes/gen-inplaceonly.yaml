@@ -1,0 +1,45 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+  - reading: "I4/ready-row-dark"
+    means: "a Ready row keeps its phase until the restart policy or the terminating-pod grace moves it off Ready"
+classes:
+  - class: "I4/podcount-differs[Restart/Drain]"
+    means: "the restart deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - in-place-only-four-gangs-leader-crash-after-load-at-rest-recreate-instance
+      - in-place-only-four-gangs-leader-crash-at-start-at-rest-none
+      - in-place-only-four-gangs-leader-crash-at-start-at-rest-recreate-instance
+      - in-place-only-four-instances-crash-after-load-at-rest-recreate-instance
+      - in-place-only-four-instances-crash-at-start-at-rest-none
+      - in-place-only-four-instances-crash-at-start-at-rest-recreate-instance
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - in-place-only-four-gangs-env-edit-rebuilds-each-gang-none
+      - in-place-only-four-gangs-env-edit-rebuilds-each-gang-recreate-instance
+      - in-place-only-four-gangs-image-push-rebuilds-each-gang-none
+      - in-place-only-four-gangs-image-push-rebuilds-each-gang-recreate-instance
+      - in-place-only-four-gangs-leader-crash-under-env-edit-none
+      - in-place-only-four-gangs-leader-crash-under-env-edit-recreate-instance
+      - in-place-only-four-gangs-request-edit-rebuilds-each-gang-none
+      - in-place-only-four-gangs-request-edit-rebuilds-each-gang-recreate-instance
+  - class: "I4/ready-row-dark[pods-not-serving]"
+    means: "a Ready row whose pod lost readiness, went Unknown, came back under a new UID or left rotation; a Ready row leaves Ready only when the restart policy or the terminating-pod grace says so"
+    scenarios:
+      - in-place-only-four-instances-crash-under-refused-env-edit-none
+      - in-place-only-four-instances-crash-under-refused-env-edit-recreate-instance

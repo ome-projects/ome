@@ -1,0 +1,68 @@
+scenario: pairing-one-prefill-one-decode-surge-beside-rebuild-none-out-of-pairing-protocol-removed-with-no-group
+cells:
+  - revision/Settled/replica.targetBumped[spec]/before
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  One cell of the pairing matrix: 1 prefill Instance that surges and
+  1 decode Instance that is rebuilt with no rollout group; the prefill side
+  surges up to 1 replacement at a time and may have none of its Instances
+  without a partner (maxUnavailable 0); the decode side moves one Instance at
+  a time (maxUnavailable 1); the pairing protocol pair-v1 is removed from both
+  templates. With no rollout group nothing coordinates the two sides: each
+  rolls under its own budget, and the probe records that the gates admit every
+  start and every drain. The prefill side's pairable minimum is recorded, not
+  held: its only partner is the decode pod that is rebuilt, so it has none
+  while that pod is out of rotation or serves the new protocol alone. The
+  prefill side runs at most 2 pods and the decode side at most 1; a rebuilt
+  Instance's old pod is deleted in the tick its replacement is created, so the
+  decode side never runs more than its count. The roll ends with every
+  Instance on no protocol.
+initial:
+  service:
+    components:
+      engine: {replicas: 1, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+    pairingProtocol: pair-v1
+    revisionProtocols:
+      "registry.example.com/runtime:v1": pair-v1
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: a settled service; 1 prefill pod(s) and 1 decode pod(s) serve version 1 on pair-v1
+  - tick: 2
+    note: one patch removes the pairing protocol from the service and both images stay as they are
+    events:
+      - clock.advance: 5s
+      - spec.pairingProtocol: {protocol: null}
+  - tick: 3
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "prefill 0 surges its replacement, the update gate admitting the start; decoder 0 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: new prefill pod 0 is Ready on no protocol and serves beside the old pod; new decode pod 0 is Ready on no protocol and decoder 0 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: old prefill pod 0 leaves rotation, the drain gate allowing it, and prefill 0 promotes
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 7
+    note: both sides converge
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 8
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

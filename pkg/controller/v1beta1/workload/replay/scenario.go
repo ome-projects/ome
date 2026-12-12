@@ -568,21 +568,11 @@ func (p PodRef) RunnerName() string {
 	return p.Runner
 }
 
-// UnmarshalJSON accepts the one-key mapping form the timeline uses:
-// `{pod.deleted[source]: {pod: {index: 0}}}`, or a bare duration scalar
-// for the events that take one.
+// UnmarshalJSON reads one event key with a null body, a duration string or named arguments.
 func (e *TimelineEvent) UnmarshalJSON(data []byte) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return fmt.Errorf("event: expected a one-key mapping: %w", err)
-	}
-	if len(raw) != 1 {
-		return fmt.Errorf("event: expected exactly one key, got %d", len(raw))
-	}
-	var key string
-	var body json.RawMessage
-	for k, v := range raw {
-		key, body = k, v
+	key, body, err := decodeEventEntry(data)
+	if err != nil {
+		return err
 	}
 	id, variant, err := splitEventKey(key)
 	if err != nil {
@@ -592,38 +582,58 @@ func (e *TimelineEvent) UnmarshalJSON(data []byte) error {
 	if len(body) == 0 || string(body) == "null" {
 		return nil
 	}
-	// A scalar body is the event's duration, which is how clock.advance
-	// and the timer events read in a timeline.
-	var scalar string
-	if err := json.Unmarshal(body, &scalar); err == nil {
-		e.Args.Duration = scalar
+	var duration string
+	if err := json.Unmarshal(body, &duration); err == nil {
+		e.Args.Duration = duration
 		return nil
 	}
-	// The union is decoded strictly: an argument the event has no use for
-	// is a scenario that does not do what it reads as, so it fails to load
-	// rather than being silently dropped.
-	var seen map[string]json.RawMessage
-	if err := json.Unmarshal(body, &seen); err != nil {
+	return e.decodeArgumentObject(key, body)
+}
+
+// decodeEventEntry requires one key to name the event its body belongs to.
+func decodeEventEntry(data []byte) (string, json.RawMessage, error) {
+	var entry map[string]json.RawMessage
+	if err := json.Unmarshal(data, &entry); err != nil {
+		return "", nil, fmt.Errorf("event: expected a one-key mapping: %w", err)
+	}
+	if len(entry) == 1 {
+		for key, body := range entry {
+			return key, body, nil
+		}
+	}
+	return "", nil, fmt.Errorf("event: expected exactly one key, got %d", len(entry))
+}
+
+// decodeArgumentObject checks every argument name before writing any of the values.
+func (e *TimelineEvent) decodeArgumentObject(key string, body json.RawMessage) error {
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
 		return fmt.Errorf("event %s: %w", key, err)
 	}
-	allowed := eventArgKeys[id]
-	for name := range seen {
+	allowed := eventArgKeys[e.ID]
+	for name := range fields {
 		if !contains(allowed, name) {
 			return fmt.Errorf("event %s: argument %q is not one of %s", key, name, strings.Join(allowed, ", "))
 		}
 	}
-	if id == PairingProtocolEdit {
-		if seen["protocol"] != nil {
-			if err := json.Unmarshal(body, &e.Args.Pairing); err != nil {
-				return fmt.Errorf("event %s: %w", key, err)
-			}
-		}
-		return nil
-	}
-	if err := json.Unmarshal(body, &e.Args); err != nil {
+	if err := e.decodeArgumentFields(body, fields); err != nil {
 		return fmt.Errorf("event %s: %w", key, err)
 	}
-	e.Args.clearReadinessProbe = string(seen["readinessProbe"]) == "null"
+	return nil
+}
+
+// decodeArgumentFields distinguishes an explicit null from an omitted protocol or probe.
+func (e *TimelineEvent) decodeArgumentFields(body json.RawMessage, fields map[string]json.RawMessage) error {
+	if e.ID == PairingProtocolEdit {
+		if fields["protocol"] == nil {
+			return nil
+		}
+		return json.Unmarshal(body, &e.Args.Pairing)
+	}
+	if err := json.Unmarshal(body, &e.Args); err != nil {
+		return err
+	}
+	e.Args.clearReadinessProbe = string(fields["readinessProbe"]) == "null"
 	return nil
 }
 
@@ -745,7 +755,27 @@ func Parse(data []byte, vocab Vocabulary) (*Scenario, error) {
 	return s, nil
 }
 
-func (s *Scenario) validate(vocab Vocabulary) error {
+// validate reports the first error in the scenario header, starting settings, citations or ticks.
+func (s *Scenario) validate(vocabulary Vocabulary) error {
+	if err := s.validateHeader(); err != nil {
+		return err
+	}
+	if err := s.validateInitialSpec(); err != nil {
+		return err
+	}
+	if err := s.validateCitations(vocabulary); err != nil {
+		return err
+	}
+	for i, tick := range s.Timeline {
+		if err := s.validateTick(tick, i+1, vocabulary); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateHeader requires a name, at least one citation and at least one tick.
+func (s *Scenario) validateHeader() error {
 	if s.Scenario == "" {
 		return fmt.Errorf("replay: scenario has no name")
 	}
@@ -755,119 +785,142 @@ func (s *Scenario) validate(vocab Vocabulary) error {
 	if len(s.Timeline) == 0 {
 		return fmt.Errorf("replay: %s: empty timeline", s.Scenario)
 	}
+	return nil
+}
+
+// validateInitialSpec checks the starting resource amounts and restart policy.
+func (s *Scenario) validateInitialSpec() error {
 	if err := validRequests(s.Initial.Spec.Requests); err != nil {
 		return fmt.Errorf("replay: %s: initial.spec.requests: %w", s.Scenario, err)
 	}
 	if !validRestartPolicy(s.Initial.Spec.RestartPolicy) {
 		return fmt.Errorf("replay: %s: initial.spec.restartPolicy: policy %q is not one of %v", s.Scenario, s.Initial.Spec.RestartPolicy, restartPolicies)
 	}
-	if vocab.Arrows != nil {
-		for _, arrow := range s.Arrows {
-			if _, ok := vocab.Arrows[arrow]; !ok {
-				return fmt.Errorf("replay: %s: arrow %q is not in the table", s.Scenario, arrow)
-			}
-		}
-		if strings.HasPrefix(s.Scenario, "T-") {
-			if _, ok := vocab.Arrows[s.Scenario]; !ok {
-				return fmt.Errorf("replay: %s: scenario name reads as an arrow but is not in the table", s.Scenario)
-			}
+	return nil
+}
+
+// validateCitations checks listed arrows first, then an arrow used as the name, then the cells.
+func (s *Scenario) validateCitations(vocabulary Vocabulary) error {
+	if arrow, missing := firstUnlistedCitation(s.Arrows, vocabulary.Arrows); missing {
+		return fmt.Errorf("replay: %s: arrow %q is not in the table", s.Scenario, arrow)
+	}
+	if vocabulary.Arrows != nil && strings.HasPrefix(s.Scenario, "T-") {
+		if _, ok := vocabulary.Arrows[s.Scenario]; !ok {
+			return fmt.Errorf("replay: %s: scenario name reads as an arrow but is not in the table", s.Scenario)
 		}
 	}
-	if vocab.Cells != nil {
-		for _, cell := range s.Cells {
-			if _, ok := vocab.Cells[cell]; !ok {
-				return fmt.Errorf("replay: %s: cell %q is not in the grid", s.Scenario, cell)
-			}
+	if cell, missing := firstUnlistedCitation(s.Cells, vocabulary.Cells); missing {
+		return fmt.Errorf("replay: %s: cell %q is not in the grid", s.Scenario, cell)
+	}
+	return nil
+}
+
+// firstUnlistedCitation reads names in scenario order when the vocabulary supplies a table.
+func firstUnlistedCitation(names []string, table map[string]struct{}) (string, bool) {
+	if table == nil {
+		return "", false
+	}
+	for _, name := range names {
+		if _, ok := table[name]; !ok {
+			return name, true
 		}
 	}
-	for i, tick := range s.Timeline {
-		if tick.Tick != i+1 {
-			return fmt.Errorf("replay: %s: timeline entry %d declares tick %d; ticks are consecutive from 1", s.Scenario, i+1, tick.Tick)
-		}
-		for _, ev := range tick.Events {
-			if err := validateEvent(s.Scenario, tick.Tick, ev, vocab); err != nil {
-				return err
-			}
+	return "", false
+}
+
+// validateTick checks the tick number before checking its events in file order.
+func (s *Scenario) validateTick(tick Tick, position int, vocabulary Vocabulary) error {
+	if tick.Tick != position {
+		return fmt.Errorf("replay: %s: timeline entry %d declares tick %d; ticks are consecutive from 1", s.Scenario, position, tick.Tick)
+	}
+	for _, event := range tick.Events {
+		if err := validateEvent(s.Scenario, tick.Tick, event, vocabulary); err != nil {
+			return err
 		}
 	}
 	return nil
 }
 
-func validateEvent(scenario string, tick int, ev TimelineEvent, vocab Vocabulary) error {
-	if ev.ID == imageRestarted {
-		return validateImageRestart(ev)
-	}
-	if ev.ID == placeGang {
-		if ev.Variant != "" || ev.Args.Instance == nil || *ev.Args.Instance < 0 || len(ev.Args.Nodes) < 2 {
-			return fmt.Errorf("%s tick %d: gang.place needs an instance and one node for each member", scenario, tick)
-		}
-		return nil
-	}
-	if ev.ID == podRefusalStatus {
-		if _, err := requirePod(ev); err != nil {
-			return fmt.Errorf("%s tick %d: %w", scenario, tick, err)
-		}
-		if _, err := refusalReason(ev); err != nil {
+// validateEvent checks events built into the driver directly. Other events follow the supplied table.
+func validateEvent(scenario string, tick int, event TimelineEvent, vocabulary Vocabulary) error {
+	switch event.ID {
+	case imageRestarted:
+		return validateImageRestart(event)
+	case placeGang:
+		return validateGangPlacement(scenario, tick, event)
+	case podRefusalStatus, podimage.Event:
+		if err := validatePodRefusalOrImageEdit(event); err != nil {
 			return fmt.Errorf("%s tick %d: %w", scenario, tick, err)
 		}
 		return nil
-	}
-	if ev.ID == PairingProtocolEdit {
-		return validateProtocolEvent(ev)
-	}
-	if ev.ID == NodeRecovered || ev.ID == nodeUncordoned {
-		if ev.Variant != "" {
-			return fmt.Errorf("replay: %s tick %d: %s takes no variant", scenario, tick, ev.ID)
-		}
-		if ev.Args.Node == "" {
-			return fmt.Errorf("replay: %s tick %d: %s needs the name of the node", scenario, tick, ev.ID)
-		}
-		return nil
-	}
-	if ev.ID == ReplicaScale {
-		if ev.Variant != "" {
-			return fmt.Errorf("replay: %s tick %d: %s takes no variant", scenario, tick, ReplicaScale)
-		}
-		if ev.Args.To == nil || *ev.Args.To < 0 {
-			return fmt.Errorf("replay: %s tick %d: %s takes only a nonnegative replica count in to", scenario, tick, ReplicaScale)
-		}
-		return nil
-	}
-	if ev.ID == podimage.Event {
-		if _, err := requirePod(ev); err != nil {
-			return fmt.Errorf("%s tick %d: %w", scenario, tick, err)
-		}
-		if err := podimage.Validate(ev.Variant, ev.Args.Image); err != nil {
-			return fmt.Errorf("%s tick %d: %w", scenario, tick, err)
-		}
-		return nil
-	}
-	if ev.ID == ClockAdvance {
-		if ev.Variant != "" {
-			return fmt.Errorf("replay: %s tick %d: %s takes no variant", scenario, tick, ClockAdvance)
-		}
-		if ev.Args.Duration == "" {
-			return fmt.Errorf("replay: %s tick %d: %s needs a duration", scenario, tick, ClockAdvance)
-		}
-		return nil
-	}
-	if ev.ID == "spec.policyTuning" {
-		if err := validatePolicyTuning(scenario, tick, ev); err != nil {
+	case PairingProtocolEdit:
+		return validateProtocolEvent(event)
+	case NodeRecovered, nodeUncordoned, ReplicaScale, ClockAdvance:
+		return validateUnqualifiedEvent(scenario, tick, event)
+	case "spec.policyTuning":
+		if err := validatePolicyTuning(scenario, tick, event); err != nil {
 			return err
 		}
 	}
-	if vocab.Events != nil {
-		variants, declared := vocab.Events[ev.ID]
-		if !declared {
-			return fmt.Errorf("replay: %s tick %d: event %q is not declared in the table", scenario, tick, ev.ID)
+	return validateDeclaredEvent(scenario, tick, event, vocabulary)
+}
+
+// validateGangPlacement requires an instance index and enough nodes for a leader and a worker.
+func validateGangPlacement(scenario string, tick int, event TimelineEvent) error {
+	if event.Variant != "" || event.Args.Instance == nil || *event.Args.Instance < 0 || len(event.Args.Nodes) < 2 {
+		return fmt.Errorf("%s tick %d: gang.place needs an instance and one node for each member", scenario, tick)
+	}
+	return nil
+}
+
+// Both events report a missing pod before they check the refusal reason or requested image.
+func validatePodRefusalOrImageEdit(event TimelineEvent) error {
+	if _, err := requirePod(event); err != nil {
+		return err
+	}
+	if event.ID == podRefusalStatus {
+		_, err := refusalReason(event)
+		return err
+	}
+	return podimage.Validate(event.Variant, event.Args.Image)
+}
+
+// validateUnqualifiedEvent checks the required node, replica count or duration after ruling out a variant.
+func validateUnqualifiedEvent(scenario string, tick int, event TimelineEvent) error {
+	if event.Variant != "" {
+		return fmt.Errorf("replay: %s tick %d: %s takes no variant", scenario, tick, event.ID)
+	}
+	switch event.ID {
+	case NodeRecovered, nodeUncordoned:
+		if event.Args.Node == "" {
+			return fmt.Errorf("replay: %s tick %d: %s needs the name of the node", scenario, tick, event.ID)
 		}
-		if ev.Variant != "" && !contains(variants, ev.Variant) {
-			return fmt.Errorf("replay: %s tick %d: event %s has no variant %q (declared: %s)",
-				scenario, tick, ev.ID, ev.Variant, strings.Join(variants, ", "))
+	case ReplicaScale:
+		if event.Args.To == nil || *event.Args.To < 0 {
+			return fmt.Errorf("replay: %s tick %d: %s takes only a nonnegative replica count in to", scenario, tick, ReplicaScale)
+		}
+	case ClockAdvance:
+		if event.Args.Duration == "" {
+			return fmt.Errorf("replay: %s tick %d: %s needs a duration", scenario, tick, ClockAdvance)
 		}
 	}
-	if _, known := eventAppliers[ev.ID]; !known {
-		return fmt.Errorf("replay: %s tick %d: event %s is declared but the driver does not apply it", scenario, tick, ev.ID)
+	return nil
+}
+
+// validateDeclaredEvent checks the table's name and variant before requiring a driver for the event.
+func validateDeclaredEvent(scenario string, tick int, event TimelineEvent, vocabulary Vocabulary) error {
+	if vocabulary.Events != nil {
+		variants, declared := vocabulary.Events[event.ID]
+		if !declared {
+			return fmt.Errorf("replay: %s tick %d: event %q is not declared in the table", scenario, tick, event.ID)
+		}
+		if event.Variant != "" && !contains(variants, event.Variant) {
+			return fmt.Errorf("replay: %s tick %d: event %s has no variant %q (declared: %s)",
+				scenario, tick, event.ID, event.Variant, strings.Join(variants, ", "))
+		}
+	}
+	if _, known := eventAppliers[event.ID]; !known {
+		return fmt.Errorf("replay: %s tick %d: event %s is declared but the driver does not apply it", scenario, tick, event.ID)
 	}
 	return nil
 }

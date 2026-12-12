@@ -1,0 +1,113 @@
+scenario: gen-competing-gang-two-gangs-eight-pods-in-place-first-held-placed-no-group
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  The operator changes a pod annotation on 2 engine gangs of 8 pods.
+  InPlaceIfPossible allows one gang down and no extra gangs. The competitor queues before the first replacement can take the freed room.
+  Gang 0 waits for 20 seconds. The remaining gangs continue to serve.
+  The scheduler binds the waiting pods after the competitor leaves.
+  Their containers start, then pass their probes 16 seconds later.
+  Every gang finishes on version 2 without opening a rollout group.
+initial:
+  replicas:
+    engine:
+      nodeName: node-a
+      headlessEndpoints: true
+      podNodes:
+        svc-a-engine-0-leader-0: [node-a, "", node-a]
+        svc-a-engine-0-worker-0: [node-a, "", node-a]
+        svc-a-engine-0-worker-1: [node-a, "", node-a]
+        svc-a-engine-0-worker-2: [node-a, "", node-a]
+        svc-a-engine-0-worker-3: [node-a, "", node-a]
+        svc-a-engine-0-worker-4: [node-a, "", node-a]
+        svc-a-engine-0-worker-5: [node-a, "", node-a]
+        svc-a-engine-0-worker-6: [node-a, "", node-a]
+  service:
+    components:
+      engine: {replicas: 2, workers: 7, image: registry.example.com/runtime:v1, updateStrategy: {type: InPlaceIfPossible, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: 2 engine gangs serve version 1 and nothing rolls."
+  - tick: 2
+    note: "The operator pushes version 2 by pod annotation on the engine template alone; the replica spec moves."
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2}}}
+  - tick: 3
+    note: "With no rollout group the run layer opens nothing and records nothing; the replica rolls under its own budget and the service only publishes what it reports."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "OME begins draining gang 0. Its old pods leave service."
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+  - tick: 5
+    note: "The old pods of gang 0 disappear after OME requests their deletion."
+    events:
+      - clock.advance: 2s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true, afterDeleteRequest: true}
+  - tick: 6
+    note: "The competitor holds the freed room. The scheduler refuses gang 0."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 0, waiting: Unschedulable}
+  - tick: 7
+    note: "15 s later the wait stands with its reason and the other gang still serves. The engine takes no other gang down."
+    events:
+      - clock.advance: 15s
+  - tick: 8
+    note: "After 20 seconds the competitor leaves and the scheduler binds gang 0 and its containers start."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled: {component: engine, index: 0, runner: leader, ordinal: 0}
+      - pod.scheduled: {component: engine, index: 0, runner: worker, ordinal: 0}
+      - pod.scheduled: {component: engine, index: 0, runner: worker, ordinal: 1}
+      - pod.scheduled: {component: engine, index: 0, runner: worker, ordinal: 2}
+      - pod.scheduled: {component: engine, index: 0, runner: worker, ordinal: 3}
+      - pod.scheduled: {component: engine, index: 0, runner: worker, ordinal: 4}
+      - pod.scheduled: {component: engine, index: 0, runner: worker, ordinal: 5}
+      - pod.scheduled: {component: engine, index: 0, runner: worker, ordinal: 6}
+  - tick: 9
+    note: "After startup the pods of gang 0 pass their probes and serve version 2."
+    events:
+      - clock.advance: 16s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 10
+    note: "OME begins draining gang 1. Its old pods leave service."
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 1}
+  - tick: 11
+    note: "The old pods of gang 1 disappear after OME requests their deletion."
+    events:
+      - clock.advance: 2s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true, afterDeleteRequest: true}
+  - tick: 12
+    note: "The replacement pods of gang 1 start."
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 13
+    note: "16 s later the rebuilt gang 1 reports Ready and serves version 2, past the 15 s startup wait."
+    events:
+      - clock.advance: 16s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 14
+    note: "The engine replica promotes version 2. Nothing is held."
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 15
+    note: "A quiet pass after the promotion changes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "A resync finds every replica settled on version 2; the run layer records nothing without a group."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

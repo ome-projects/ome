@@ -1,0 +1,39 @@
+tick=1 note the Pending gang sits with both members present and not yet Ready, so the Create pass creates nothing and the publication records the full member count
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 pass result=after:5s
+tick=2 note the worker dies before the gang ever served; a terminal member below Ready reads the gang as short of its recorded count, so the repair opens a Restart that drains the surviving leader
+tick=2 apply pod.phaseTerminal[Failed] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-f21a855c readySince=nil op=op#1{type=Restart step=Drain reason=gang member lost: 1 of 2 pods present started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-0-worker-0 reason=Failed container=ome-container exitCode=1} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: gang member lost: 1 of 2 pods present (incarnation=2)
+tick=2 pod delete name=svc-a-engine-0-leader-0 grace=default uidPrecondition=set
+tick=2 pod delete name=svc-a-engine-0-worker-0 grace=default uidPrecondition=set
+tick=2 pass result=after:5s
+tick=3 note the worker that died is gone and the leader is deleted by the drain
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=4 note the old gang is gone, so the repair rebuilds both members at a new incarnation
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-leader-0 revision=f21a855c incarnation=2 ordinal=0
+tick=4 pod create name=svc-a-engine-0-worker-0 revision=f21a855c incarnation=2 ordinal=0
+tick=4 pass result=after:5s
+tick=5 note both rebuilt members report Ready and the leader enters rotation, so the repair promotes the row
+tick=5 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=5 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=5 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=5 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=5 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-f21a855c readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-worker-0 reason=Failed container=ome-container exitCode=1} precondition=ok
+tick=5 event Normal RestartCompleted OMENative component=engine instance=0 restart complete (incarnation=2)
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 event Normal InstanceReady OMENative component=engine instance=0 is Ready (2 pod(s) serving)
+tick=5 pass result=none

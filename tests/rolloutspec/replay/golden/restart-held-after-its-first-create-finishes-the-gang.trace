@@ -1,0 +1,94 @@
+tick=1 note both gangs serve
+tick=1 hold cleared
+tick=1 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=1 pod status-patch name=svc-a-engine-1-worker-0 serving=absent→True
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note twenty seconds in, the first gang's leader dies and the kubelet starts it again; the first death after Ready is the policy's free rebuild, so the repair opens and takes the members out of traffic
+tick=2 apply clock.advance by=20s now=t+20s
+tick=2 apply pod.containerRestart pod=svc-a-engine-0-leader-0 container=ome-container reason=Error now=t+20s
+tick=2 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-6aa62e83 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-0-leader-0 container ome-container restarted after Ready: Error (exit 1) started=t+20s lastProgressAt=t+20s deadline=t+30m20s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod svc-a-engine-0-leader-0 container ome-container restarted after Ready: Error (exit 1) (incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=2 pass result=after:5s
+tick=3 note the first gang's members are gone, so the rebuild creates the gang anew
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+20s
+tick=3 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+20s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod create name=svc-a-engine-0-leader-0 revision=6aa62e83 incarnation=2 ordinal=0
+tick=3 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-6aa62e83 readySince=t+0s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-0-leader-0 container ome-container restarted after Ready: Error (exit 1) started=t+20s lastProgressAt=t+20s deadline=t+30m20s} lastFailure={pod=svc-a-engine-0-leader-0 reason=Error container=ome-container exitCode=1} announced=[GangSplitRisk@#2] precondition=ok
+tick=3 event Warning GangSplitRisk OMENative component=engine is a multi-node gang but its worker pods have no co-location podAffinity: the gang may be scheduled across separate network/NVLink/TPU topology domains, breaking the tightly-coupled collectives a multi-node runtime needs (NCCL/RCCL/NIXL all-reduce, multi-host TPU sessions). Set engine.topologyKey to the node label that identifies the required topology domain, or declare a worker podAffinity.
+tick=3 pod create name=svc-a-engine-0-worker-0 revision=6aa62e83 incarnation=2 ordinal=0
+tick=3 hold gate=Budget target=svc-a-engine-6aa62e83 reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-6aa62e83 not serving
+tick=3 pass result=after:5s
+tick=4 note the rebuilt members report Ready and the leader enters rotation, so the repair completes
+tick=4 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+20s
+tick=4 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+20s
+tick=4 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+20s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=4 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=4 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6aa62e83 readySince=t+20s op=nil lastFailure={pod=svc-a-engine-0-leader-0 reason=Error container=ome-container exitCode=1} announced=[GangSplitRisk@#2] precondition=ok
+tick=4 event Normal RestartCompleted OMENative component=engine instance=0 restart complete (incarnation=2)
+tick=4 hold gate=Budget target=svc-a-engine-6aa62e83 reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-6aa62e83 not serving
+tick=4 row=0 write no-op precondition=no-change
+tick=4 event Normal InstanceReady OMENative component=engine instance=0 is Ready (2 pod(s) serving)
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pass result=after:1m0s
+tick=5 note twenty seconds later the second gang's leader dies for the first time; the record has no failure yet, so this is the policy's free rebuild, and the second gang's repair opens and takes its members out of traffic
+tick=5 apply clock.advance by=20s now=t+40s
+tick=5 apply pod.containerRestart pod=svc-a-engine-1-leader-0 container=ome-container reason=Error now=t+40s
+tick=5 row=1 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-6aa62e83 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod svc-a-engine-1-leader-0 container ome-container restarted after Ready: Error (exit 1) started=t+40s lastProgressAt=t+40s deadline=t+30m40s} lastFailure={pod=svc-a-engine-1-leader-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=5 event Warning RestartTriggered OMENative component=engine instance=1 restart triggered: pod svc-a-engine-1-leader-0 container ome-container restarted after Ready: Error (exit 1) (incarnation=2)
+tick=5 pod status-patch name=svc-a-engine-1-leader-0 serving=True→False
+tick=5 pod status-patch name=svc-a-engine-1-worker-0 serving=True→False
+tick=5 pass result=after:5s
+tick=6 note the second gang's members are gone, so the repair creates the rebuilt gang; the record admits it
+tick=6 apply pod.deleted[source] pod=svc-a-engine-1-leader-0 now=t+40s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-1-worker-0 now=t+40s
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-1-leader-0 revision=6aa62e83 incarnation=2 ordinal=0
+tick=6 row=1 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-6aa62e83 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod svc-a-engine-1-leader-0 container ome-container restarted after Ready: Error (exit 1) started=t+40s lastProgressAt=t+40s deadline=t+30m40s} lastFailure={pod=svc-a-engine-1-leader-0 reason=Error container=ome-container exitCode=1} announced=[GangSplitRisk@#2] precondition=ok
+tick=6 event Warning GangSplitRisk OMENative component=engine is a multi-node gang but its worker pods have no co-location podAffinity: the gang may be scheduled across separate network/NVLink/TPU topology domains, breaking the tightly-coupled collectives a multi-node runtime needs (NCCL/RCCL/NIXL all-reduce, multi-host TPU sessions). Set engine.topologyKey to the node label that identifies the required topology domain, or declare a worker podAffinity.
+tick=6 pod create name=svc-a-engine-1-worker-0 revision=6aa62e83 incarnation=2 ordinal=0
+tick=6 hold gate=Budget target=svc-a-engine-6aa62e83 reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-6aa62e83 serving, not yet proven (pod svc-a-engine-0-worker-0 rebuilt after the failure recorded at t+20s, Ready again for less than the 60s window (40s left)); Instance 1 on revision svc-a-engine-6aa62e83 not serving
+tick=6 pass result=after:5s
+tick=7 note the first gang's rebuilt leader dies while the second gang's rebuilt members are still starting; that set was built right after the failure before it, so the death spends the record's one attempt and the revision is held
+tick=7 apply pod.containerRestart pod=svc-a-engine-0-leader-0 container=ome-container reason=Error now=t+40s
+tick=7 retryblock target=svc-a-engine-6aa62e83 persist nil→{state=Held attempts=1 reason=Error}
+tick=7 warn retryHeld target=svc-a-engine-6aa62e83 attempts=1 reason=Error
+tick=7 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6aa62e83 readySince=t+20s op=nil lastFailure={pod=svc-a-engine-0-leader-0 reason=Error container=ome-container exitCode=1} announced=[GangSplitRisk@#2] precondition=ok
+tick=7 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6aa62e83 readySince=t+20s op=nil lastFailure={pod=svc-a-engine-0-leader-0 reason=Error container=ome-container exitCode=1 message=crash loop on a held revision: the pod set serves between crashes, and the Instance reads Failed while it is down} announced=[GangSplitRisk@#2] precondition=ok
+tick=7 row=1 write no-op precondition=no-change
+tick=7 hold gate=Budget target=svc-a-engine-6aa62e83 reason=per-Component unavailability budget 1 exhausted; Instance 0 on revision svc-a-engine-6aa62e83 serving, not yet proven (pod svc-a-engine-0-worker-0 rebuilt after the failure recorded at t+20s, Ready again for less than the 60s window (40s left)); Instance 1 on revision svc-a-engine-6aa62e83 not serving
+tick=7 pass result=after:5s
+tick=8 note the second gang's rebuilt worker reaches a terminal phase before the gang served; the repair removes that member while the hold stands, since the rebuilt leader is running
+tick=8 apply pod.phaseTerminal[Failed] pod=svc-a-engine-1-worker-0 now=t+40s
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=1 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-6aa62e83 readySince=t+0s op=op#2{type=Restart step=Drain reason=pod svc-a-engine-1-leader-0 container ome-container restarted after Ready: Error (exit 1) retryCount=1 started=t+40s lastProgressAt=t+40s deadline=t+30m40s} lastFailure={pod=svc-a-engine-1-worker-0 reason=Failed container=ome-container exitCode=1} announced=[GangSplitRisk@#2] precondition=ok
+tick=8 pod delete name=svc-a-engine-1-worker-0 grace=default
+tick=8 event Warning TerminalPodRecycled OMENative component=engine instance=1 deleted terminal pod(s) svc-a-engine-1-worker-0 (Failed) for recreate (Restart recycle 1)
+tick=8 hold gate=Held target=svc-a-engine-6aa62e83 reason=update to svc-a-engine-6aa62e83 held after 1 failed attempt(s): Error; Instance 0 on revision svc-a-engine-6aa62e83 serving, not yet proven (pod svc-a-engine-0-leader-0 restarted since Ready, Ready again for less than the 60s window (40s left)); Instance 1 on revision svc-a-engine-6aa62e83 not serving; publish a corrected revision, or fix the cause and set annotation ome.io/release-held-revision=svc-a-engine-6aa62e83 to release the hold
+tick=8 pass result=after:5s
+tick=9 note the ended worker is gone and its name is created again under the held record, finishing the set the record admitted
+tick=9 apply pod.deleted[source] pod=svc-a-engine-1-worker-0 now=t+40s
+tick=9 row=1 write no-op precondition=no-change
+tick=9 pod create name=svc-a-engine-1-worker-0 revision=6aa62e83 incarnation=2 ordinal=0
+tick=9 hold gate=Held target=svc-a-engine-6aa62e83 reason=update to svc-a-engine-6aa62e83 held after 1 failed attempt(s): Error; Instance 0 on revision svc-a-engine-6aa62e83 serving, not yet proven (pod svc-a-engine-0-leader-0 restarted since Ready, Ready again for less than the 60s window (40s left)); Instance 1 on revision svc-a-engine-6aa62e83 not serving; publish a corrected revision, or fix the cause and set annotation ome.io/release-held-revision=svc-a-engine-6aa62e83 to release the hold
+tick=9 pass result=after:5s
+tick=10 note the rebuilt members report Ready and the leader enters rotation, so the second gang serves again while the revision stays held
+tick=10 apply pod.ready[source] pod=svc-a-engine-1-leader-0 now=t+40s
+tick=10 apply pod.ready[source] pod=svc-a-engine-1-worker-0 now=t+40s
+tick=10 apply endpoint.rotationIn[source] pod=svc-a-engine-1-leader-0 now=t+40s
+tick=10 row=1 write no-op precondition=no-change
+tick=10 pod status-patch name=svc-a-engine-1-leader-0 serving=absent→True
+tick=10 pod status-patch name=svc-a-engine-1-worker-0 serving=absent→True
+tick=10 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6aa62e83 readySince=t+40s op=nil lastFailure={pod=svc-a-engine-1-worker-0 reason=Failed container=ome-container exitCode=1} announced=[GangSplitRisk@#2] precondition=ok
+tick=10 event Normal RestartCompleted OMENative component=engine instance=1 restart complete (incarnation=2)
+tick=10 hold gate=Held target=svc-a-engine-6aa62e83 reason=update to svc-a-engine-6aa62e83 held after 1 failed attempt(s): Error; Instance 0 on revision svc-a-engine-6aa62e83 serving, not yet proven (pod svc-a-engine-0-leader-0 restarted since Ready, Ready again for less than the 60s window (40s left)); Instance 1 on revision svc-a-engine-6aa62e83 not serving; publish a corrected revision, or fix the cause and set annotation ome.io/release-held-revision=svc-a-engine-6aa62e83 to release the hold
+tick=10 row=0 write no-op precondition=no-change
+tick=10 row=1 write no-op precondition=no-change
+tick=10 event Normal InstanceReady OMENative component=engine instance=1 is Ready (2 pod(s) serving)
+tick=10 pass result=after:40s

@@ -1,0 +1,47 @@
+# Two Instances scaled to four at idle: Instances 2 and 3 are created on version 1 and promote
+# when their pods serve; the kept ones are untouched.
+scenario: two-instances-scaled-up-to-four
+arrows:
+  - T-empty-create
+  - T-create-ready
+cells:
+  - instance/Empty/spec.replicasUp/boundary@T-empty-create
+  - instance/Ready/spec.replicasUp/before
+  - instance/Create/CreatePods/pod.ready[source]/boundary@T-create-ready
+initial:
+  spec:
+    replicas: 2
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all two Instances serve version 1; nothing moves
+  - tick: 2
+    note: the operator raises the count from 2 to 4; Instances 2 and 3 are planned and the Create pass opens their attempts in one pass, while Instances 0 and 1 are untouched
+    events:
+      - clock.advance: 5s
+      - spec.replicasUp: {to: 4}
+  - tick: 3
+    note: the pods of the new Instances 2 and 3 become Ready and enter rotation, so Instances 2 and 3 promote on version 1
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 4
+    note: a quiet pass; all four Instances serve version 1, Instances 0 and 1 on the pods they started with, and nothing is held
+    events:
+      - clock.advance: 5s

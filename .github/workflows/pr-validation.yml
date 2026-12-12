@@ -77,31 +77,117 @@ jobs:
               body: body
             });
 
-  test-and-build:
-    name: Test and Build (${{ matrix.shard }})
+  test-plan:
+    name: Plan the test jobs
     runs-on: ubuntu-latest
-    # The in-process rollout models are CPU-bound and scale with cores; on a
-    # four-core runner the whole suite needs several hours, so the heaviest
-    # packages run in shards of their own (make test-packages).
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Read the tests and build the job list
+        id: plan
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import re
+          import sys
+
+          # The packages that run in jobs of their own. A package without
+          # patterns runs whole in one job. A package with patterns runs one
+          # job per list, each the tests whose whole name matches one of the
+          # list's patterns, and one more job that runs every test no pattern
+          # names, so a new test runs without a list edit. Keep every job under
+          # about 30 minutes on a four-core runner. Every package not named here
+          # runs in the other-packages job.
+          SPLIT = [
+              ("coordination", "./pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination", []),
+              ("inferenceservice", "./pkg/controller/v1beta1/inferenceservice", []),
+              ("canary", "./pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary", []),
+              ("scaling", "./pkg/controller/v1beta1/inferenceservice/reconcilers/scaling", []),
+              ("rolloutrun", "./pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/rolloutrun", []),
+              ("inferencereplica", "./pkg/controller/v1beta1/inferencereplica", []),
+              # The workload engine's model tests walk every order of a roll's
+              # events and take minutes each. The first list is the slowest
+              # family, and each other list takes about as long as it.
+              ("workload", "./pkg/controller/v1beta1/workload", [
+                  ["TestStrategyEdit_.*"],
+                  ["TestHeldExits_.*", "TestSurgeDrainDeadline_.*", "TestCrashLoopRetries_.*"],
+                  ["TestRestartMidInPlaceRoll_.*", "TestScaleDownBrokenPush_.*",
+                   "TestRepair_NodeFaultsEndServingOrNamed"],
+                  ["TestRepairsUnderTheRatioGate_.*", "TestRepair_FaultsDuringARollEndServingOrNamed",
+                   "TestRepair_PushesOfABrokenRevisionEndHeldOrNamed"],
+                  ["TestPartition_.*", "TestScaleBesideARoll_.*",
+                   "TestRepair_OperatorActionsBesideAFaultEndServingOrNamed"],
+                  ["TestMove_.*", "TestMoveGang_.*", "TestMoveKubeletOutage_.*", "TestGangSurgeResume_.*",
+                   "TestRepair_FaultsUnderAHeldCanaryOrPausedRollEndServingOrNamed",
+                   "TestRepair_PodFaultsEndServingOrNamed"],
+              ]),
+          ]
+
+          def fail(message):
+              print(f"::error::{message}")
+              sys.exit(1)
+
+          def job(shard, name, packages="", exclude="", run="", skip=""):
+              return {"shard": shard, "name": name, "packages": packages, "exclude": exclude, "run": run, "skip": skip}
+
+          declared = re.compile(r"^func (Test[A-Za-z0-9_]*)\(\w+ \*testing\.T\)", re.M)
+          module = re.search(r"^module\s+(\S+)", pathlib.Path("go.mod").read_text(), re.M).group(1)
+          paths = "|".join(re.escape(package.removeprefix("./")) for _, package, _ in SPLIT)
+          jobs = [job("other-packages", "other packages", exclude=f"{re.escape(module)}/({paths})")]
+          for slug, package, named in SPLIT:
+              directory = pathlib.Path(package)
+              if not directory.is_dir():
+                  fail(f"{package} is not a directory of the repository")
+              if not named:
+                  jobs.append(job(slug, slug, packages=package))
+                  continue
+              tests = set()
+              for path in directory.glob("*_test.go"):
+                  tests.update(declared.findall(path.read_text()))
+              owner = {}
+              for index, patterns in enumerate(named, start=1):
+                  for pattern in patterns:
+                      if not re.fullmatch(r"[A-Za-z0-9_.*]+", pattern):
+                          fail(f"{pattern} of {package}: a pattern is letters, digits, `_`, `.` and `*`")
+                      matched = [test for test in tests if re.fullmatch(pattern, test)]
+                      if not matched:
+                          fail(f"{pattern} names no test of {package}")
+                      for test in matched:
+                          if test in owner:
+                              fail(f"{test} of {package} is in lists {owner[test]} and {index}")
+                          owner[test] = index
+              total = len(named) + 1
+              for index, patterns in enumerate(named, start=1):
+                  jobs.append(job(f"{slug}-{index}-of-{total}", f"{slug} {index}/{total}",
+                                  packages=package, run="|".join(patterns)))
+              every = [pattern for patterns in named for pattern in patterns]
+              jobs.append(job(f"{slug}-{total}-of-{total}", f"{slug} {total}/{total}",
+                              packages=package, skip="|".join(every)))
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write("matrix=" + json.dumps({"include": jobs}) + "\n")
+          print(f"{len(jobs)} jobs")
+          for entry in jobs:
+              print(f"  {entry['shard']}: {entry['packages'] or 'every other package'}")
+          PY
+
+  test-and-build:
+    name: Test and Build (${{ matrix.name }})
+    needs: test-plan
+    runs-on: ubuntu-latest
+    # The in-process rollout models are CPU-bound and scale with cores. On a
+    # four-core runner the whole suite needs several hours, so the plan job
+    # spreads it over jobs of a few packages or a share of one package's tests.
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - shard: workload
-            packages: ./pkg/controller/v1beta1/workload/...
-          - shard: coordination
-            packages: ./pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/...
-          - shard: canary-scaling
-            packages: >-
-              ./pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/canary/...
-              ./pkg/controller/v1beta1/inferenceservice/reconcilers/scaling/...
-              ./pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/rolloutrun/...
-          - shard: rest
-            packages: ''
-    env:
-      # The packages the other shards run, dropped from the rest shard.
-      HEAVY_PACKAGES: pkg/controller/v1beta1/workload|reconcilers/omenative/coordination|reconcilers/omenative/canary|reconcilers/scaling|reconcilers/omenative/rolloutrun
+      matrix: ${{ fromJSON(needs.test-plan.outputs.matrix) }}
     steps:
       - name: Checkout code
         uses: actions/checkout@v6
@@ -112,7 +198,9 @@ jobs:
         uses: actions/setup-go@v6
         with:
           go-version: '1.26'
-          cache: true
+          # The next cache step restores the Go module and build caches with
+          # the Rust ones. Two restores of one directory collide.
+          cache: false
 
       - name: Setup Rust
         uses: dtolnay/rust-toolchain@stable
@@ -136,24 +224,37 @@ jobs:
             ${{ runner.os }}-rust-
 
       - name: Build the xet library
-        # The shard vets and builds before it tests; a restored pkg/xet/target
+        # The job vets and builds before it tests; a restored pkg/xet/target
         # may hold an archive with LLVM bitcode, which go vet refuses to link,
         # so build (and strip) it first.
         run: make xet-build
 
       - name: Vet
-        if: matrix.shard == 'rest'
+        if: matrix.shard == 'other-packages'
         run: make fmt vet
 
       - name: Run tests
+        env:
+          SHARD: ${{ matrix.shard }}
+          PACKAGES: ${{ matrix.packages }}
+          EXCLUDE: ${{ matrix.exclude }}
+          RUN: ${{ matrix.run }}
+          SKIP: ${{ matrix.skip }}
         run: |
-          if [ "${{ matrix.shard }}" = rest ]; then
-            make test-packages TEST_SHARD=rest TEST_EXCLUDE="$HEAVY_PACKAGES"
-          else
-            make test-packages TEST_SHARD="${{ matrix.shard }}" TEST_PACKAGES="${{ matrix.packages }}"
+          set -o pipefail
+          args=(TEST_SHARD="$SHARD")
+          if [ -n "$PACKAGES" ]; then args+=(TEST_PACKAGES="$PACKAGES"); fi
+          if [ -n "$EXCLUDE" ]; then args+=(TEST_EXCLUDE="$EXCLUDE"); fi
+          if [ -n "$RUN" ]; then args+=(TEST_RUN="$RUN"); fi
+          if [ -n "$SKIP" ]; then args+=(TEST_SKIP="$SKIP"); fi
+          make test-packages "${args[@]}" 2>&1 | tee test-output.log
+          # Patterns that name no test would let the job pass with nothing run.
+          if [ -n "$RUN" ] && grep -q 'no tests to run' test-output.log; then
+            echo "::error::the patterns of $SHARD name no test of $PACKAGES"
+            exit 1
           fi
 
-      - name: Upload the shard's coverage profile
+      - name: Upload the job's coverage profile
         uses: actions/upload-artifact@v7
         if: always()
         with:
@@ -162,7 +263,7 @@ jobs:
           retention-days: 7
 
       - name: Build binaries
-        if: matrix.shard == 'rest'
+        if: matrix.shard == 'other-packages'
         run: |
           make ome-manager
           make model-agent
@@ -189,8 +290,9 @@ jobs:
           merge-multiple: true
 
       - name: Assemble one profile per package group
-        # The shards test disjoint packages, so their blocks never overlap and
-        # make coverage reads the three group profiles it always has.
+        # The jobs of a split package report the same blocks, and go tool
+        # cover adds up the counts of a block it reads twice, so make coverage
+        # reads the three group profiles it always has.
         run: |
           module="$(go list -m)"
           for group in cmd pkg internal; do
@@ -424,7 +526,7 @@ jobs:
   summary:
     name: PR Validation Summary
     runs-on: ubuntu-latest
-    needs: [pre-commit-checks, test-and-build, coverage, cli-cross-compile, docker-validation, lint, generate-drift]
+    needs: [pre-commit-checks, test-plan, test-and-build, coverage, cli-cross-compile, docker-validation, lint, generate-drift]
     if: always()
     steps:
       - name: PR Status Summary
@@ -437,6 +539,7 @@ jobs:
 
             const jobs = {
               'pre-commit-checks': '${{ needs.pre-commit-checks.result }}',
+              'test-plan': '${{ needs.test-plan.result }}',
               'test-and-build': '${{ needs.test-and-build.result }}',
               'coverage': '${{ needs.coverage.result }}',
               'cli-cross-compile': '${{ needs.cli-cross-compile.result }}',

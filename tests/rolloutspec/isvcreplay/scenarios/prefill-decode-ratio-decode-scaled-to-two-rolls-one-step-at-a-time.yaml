@@ -1,0 +1,174 @@
+scenario: prefill-decode-ratio-decode-scaled-to-two-rolls-one-step-at-a-time
+cells:
+  - coordination/Idle/spec.replicas[down]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/ScalingDown/member.converged/boundary@T-sd-idle
+intentional: >-
+  a ratio group scaled to a shape no single step of one side keeps inside
+  the tolerance still rolls: eight prefill pods patched in place beside
+  four decode pods recreated one at a time, in one rollingUpdate group with
+  maintainRatio tolerance 20, have their decode side scaled to two by its
+  autoscaler before a push; the service lane has no scale-subresource
+  event, so the scale is staged as the count the replica's spec then
+  carries, which is what the gates read whichever writer set it, and the
+  pass after the scale rewrites the reference from 8:4 to 8:2; one decode
+  pod out then reads 8:1, 100 points off 8:2 and past twice the tolerance,
+  so no single decode step fits, and the tolerance admits one step of that side
+  at a time from a balanced fleet, announced with RatioStepOutsideTolerance,
+  while the version check paces the sides against each other; both sides end on
+  version 2 at 8:2; the member events are staged in the order the gate
+  admits them, one Instance at a time, and the member stand-in has no
+  in-place or recreate event, so each replaced Instance is staged as a new
+  pod beside its old one, the Instance reading as not serving until the
+  old pod leaves, and the gate probe records what the engine's own gate
+  answers on each pass
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: 1}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; eight prefill pods and four decode pods serve version 1 and the group is first observed Idle with its reference at 8:4
+  - tick: 2
+    note: the decode side's autoscaler scales it to two; the two retired Instances leave and this pass rewrites the reference from 8:4 to 8:2, the shape the autoscaler asked for
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: decoder, to: 2}
+  - tick: 3
+    note: the next pass reads the reference at 8:2 back and keeps it; one decode pod out would read 8:1, 100 points off 8:2 and past twice the tolerance of 20, so no single decode step fits the tolerance at this shape
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: version 2 is pushed on both templates; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the run opens and pins the plan; the gate admits a first step of either side, the decode side's as the one step the band takes when none fits, with a RatioStepOutsideTolerance event naming 8:2
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: the first prefill Instance is patched and its new pod starts
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 7
+    note: the first prefill Instance is on version 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 8
+    note: the second prefill Instance is patched
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 9
+    note: two prefill Instances are on version 2, 25 points ahead of the decode side's none, so the lockstep holds the prefill side; the decode side's first step is the one the band admits, announced with the numbers
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 10
+    note: the first decode Instance is taken down and its replacement starts; the side serves one of two until it is Ready
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 11
+    note: the first decode Instance is on version 2, one of two; the decode side now leads by 25 points and waits while the prefill side catches up
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 12
+    note: the third prefill Instance is patched
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 13
+    note: three prefill Instances are on version 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 14
+    note: the fourth prefill Instance is patched
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 15
+    note: four prefill Instances are on version 2, level with the decode side's one of two
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 16
+    note: the fifth prefill Instance is patched
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 17
+    note: five prefill Instances are on version 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 18
+    note: the sixth prefill Instance is patched
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 19
+    note: six prefill Instances are on version 2, 25 points ahead of the decode side's one of two, so the lockstep holds the prefill side again; the decode side's last step is the one the band admits
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 20
+    note: the last decode Instance is taken down and its replacement starts
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 21
+    note: both decode Instances are on version 2 at the side's new count of two; it converges and paces nobody from here
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.converged: {component: decoder}
+  - tick: 22
+    note: the seventh prefill Instance is patched
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+  - tick: 23
+    note: seven prefill Instances are on version 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 24
+    note: the last prefill Instance is patched
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 7}
+  - tick: 25
+    note: every Instance of both sides is on version 2 at 8:2; the prefill side converges and the group reads Idle with the reference at 8:2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.converged: {component: engine}
+  - tick: 26
+    note: a quiet pass on the settled service at its new shape
+    events:
+      - clock.advance: 5s

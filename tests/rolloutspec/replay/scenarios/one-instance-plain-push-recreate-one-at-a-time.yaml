@@ -1,0 +1,56 @@
+# One single-pod Instance rolls under RecreatePod with maxUnavailable 1: a
+# push takes the Instance out of rotation, deletes its pod and rebuilds it on
+# the new revision; nothing surges, and while the pod is rebuilt nothing
+# serves, which a budget of one Instance out of one allows. The Instance ends
+# on the new revision.
+scenario: one-instance-plain-push-recreate-one-at-a-time
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/boundary@T-drain-ready
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "one pod serves version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 is pushed; the budget of 1 admits the only Instance, so its pod leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the pod leaves rotation, so it is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "the old pod is gone, so Instance 0 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the rebuilt pod reports Ready and enters rotation, so Instance 0 promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "a quiet pass; the Instance serves version 2 and nothing is left to do"
+    events:
+      - clock.advance: 5s

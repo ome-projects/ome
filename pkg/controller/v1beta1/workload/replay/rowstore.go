@@ -283,14 +283,56 @@ func (s *RowStore) ApplyInstanceMutationsWithRetryBlock(
 		errors.New("the object has been modified; please apply your changes to the latest version and try again"))
 }
 
-// applyBatch is one attempt at the batch against a fresh snapshot: the
-// batch guards first, then each mutation against the working rows, then
-// the retry block, and the commits reported and called back in order.
+// applyBatch is one attempt to write a batch against a fresh copy of
+// the rows. It checks the batch conditions, decides every change and
+// the retry record, then stores and reports the result.
 func (s *RowStore) applyBatch(
-	muts []types.InstanceMutation,
+	mutations []types.InstanceMutation,
 	targetRevision string,
 	mutateRetryBlock func(*types.RetryBlock) types.RetryBlockDisposition,
 ) error {
+	if err := s.checkBatchConditions(mutations); err != nil {
+		return err
+	}
+	s.commitBatch(s.resolveBatch(mutations, targetRevision, mutateRetryBlock))
+	return nil
+}
+
+// resolvedBatch is every decision of one batch attempt before the store
+// changes. Rows that did not commit keep their reports apart from the
+// rows that did, because the two groups are reported in that order.
+type resolvedBatch struct {
+	rows         batchRows
+	notCommitted []RowCommit
+	committed    []committedMutation
+	block        RetryBlockCommit
+	blockChanged bool
+}
+
+// committedMutation is one committed row change with the callback that
+// runs after the whole batch is stored and reported.
+type committedMutation struct {
+	callback func(*types.InstanceStatus, *types.InstanceStatus)
+	record   RowCommit
+}
+
+// checkBatchConditions runs each batch condition against one snapshot
+// of the stored rows. The first refusal reports every change in the
+// batch and returns the condition error, with nothing stored.
+func (s *RowStore) checkBatchConditions(mutations []types.InstanceMutation) error {
+	snapshot := s.batchSnapshot()
+	for _, mutation := range mutations {
+		if mutation.BatchPrecondition != nil && !mutation.BatchPrecondition(snapshot) {
+			s.reportRefusedBatch(mutations)
+			return types.ErrStatusMutationPrecondition
+		}
+	}
+	return nil
+}
+
+// batchSnapshot is the owner and a copy of each stored row, keyed by
+// row index. Every batch condition of one attempt receives this map.
+func (s *RowStore) batchSnapshot() types.InstanceMutationSnapshot {
 	snapshot := types.InstanceMutationSnapshot{
 		OwnerUID:        s.ownerUID,
 		OwnerGeneration: s.ownerGeneration,
@@ -299,67 +341,87 @@ func (s *RowStore) applyBatch(
 	for _, row := range s.rows {
 		snapshot.Instances[row.Index] = CloneRow(row)
 	}
-	for _, mutation := range muts {
-		if mutation.BatchPrecondition != nil && !mutation.BatchPrecondition(snapshot) {
-			for _, rejected := range muts {
-				before := s.rowCopy(rejected.Index)
-				s.emitRow(RowCommit{Index: rejected.Index, Remove: rejected.Remove, Outcome: PreconditionBatchRejected, Before: before})
-			}
-			return types.ErrStatusMutationPrecondition
-		}
-	}
+	return snapshot
+}
 
-	type committedMutation struct {
-		callback func(*types.InstanceStatus, *types.InstanceStatus)
-		record   RowCommit
+// reportRefusedBatch reports each change of a refused batch in batch
+// order, with the stored row it named or no row when none is stored.
+func (s *RowStore) reportRefusedBatch(mutations []types.InstanceMutation) {
+	for _, rejected := range mutations {
+		before := s.rowCopy(rejected.Index)
+		s.emitRow(RowCommit{Index: rejected.Index, Remove: rejected.Remove, Outcome: PreconditionBatchRejected, Before: before})
 	}
-	next := batchRows(CloneRows(s.rows))
-	committed := make([]committedMutation, 0, len(muts))
-	var pending []RowCommit
-	for _, mutation := range muts {
-		var record RowCommit
-		var ok bool
-		if mutation.Remove {
-			record, ok = next.applyRemove(mutation)
-		} else {
-			record, ok = next.applyMutate(mutation)
-		}
-		if !ok {
-			pending = append(pending, record)
+}
+
+// Each mutation sees the working rows left by the preceding mutations.
+// The retry callback runs before the store publishes those rows.
+func (s *RowStore) resolveBatch(
+	mutations []types.InstanceMutation,
+	targetRevision string,
+	mutateRetryBlock func(*types.RetryBlock) types.RetryBlockDisposition,
+) resolvedBatch {
+	batch := resolvedBatch{
+		rows:      batchRows(CloneRows(s.rows)),
+		committed: make([]committedMutation, 0, len(mutations)),
+	}
+	for _, mutation := range mutations {
+		record, changed := batch.rows.applyMutation(mutation)
+		if !changed {
+			batch.notCommitted = append(batch.notCommitted, record)
 			continue
 		}
-		committed = append(committed, committedMutation{callback: mutation.OnCommit, record: record})
+		batch.committed = append(batch.committed, committedMutation{callback: mutation.OnCommit, record: record})
 	}
+	batch.block, batch.blockChanged = s.resolveRetryBlock(targetRevision, mutateRetryBlock)
+	return batch
+}
 
-	blockCommit, blockChanged := s.resolveRetryBlock(targetRevision, mutateRetryBlock)
-	if len(committed) == 0 && !blockChanged {
-		for _, record := range pending {
-			s.emitRow(record)
-		}
-		return nil
+// commitBatch stores a decided batch and reports it. Refused and
+// unchanged rows are reported before committed rows, the retry record
+// follows the rows, and commit callbacks run last.
+func (s *RowStore) commitBatch(batch resolvedBatch) {
+	if len(batch.committed) == 0 && !batch.blockChanged {
+		s.emitRows(batch.notCommitted)
+		return
 	}
-	s.rows = next
-	for _, record := range pending {
-		s.emitRow(record)
-	}
-	for _, mutation := range committed {
+	s.rows = batch.rows
+	s.emitRows(batch.notCommitted)
+	for _, mutation := range batch.committed {
 		s.emitRow(mutation.record)
 	}
-	if blockChanged {
-		s.applyRetryBlock(blockCommit)
-		s.emitRetryBlock(blockCommit)
+	if batch.blockChanged {
+		s.applyRetryBlock(batch.block)
+		s.emitRetryBlock(batch.block)
 	}
+	s.runCommitCallbacks(batch.committed)
+}
+
+func (s *RowStore) emitRows(records []RowCommit) {
+	for _, record := range records {
+		s.emitRow(record)
+	}
+}
+
+// runCommitCallbacks calls each committed change back in batch order
+// with the before and after rows from its report.
+func (s *RowStore) runCommitCallbacks(committed []committedMutation) {
 	for _, mutation := range committed {
 		if mutation.callback != nil {
 			mutation.callback(mutation.record.Before, mutation.record.After)
 		}
 	}
-	return nil
 }
 
 // batchRows is the rows of one batch attempt as its mutations rewrite
 // them. The store adopts them only when the attempt commits.
 type batchRows []types.InstanceStatus
+
+func (rows *batchRows) applyMutation(mutation types.InstanceMutation) (RowCommit, bool) {
+	if mutation.Remove {
+		return rows.applyRemove(mutation)
+	}
+	return rows.applyMutate(mutation)
+}
 
 // applyRemove drops the row the mutation names and reports the record
 // and whether the removal committed. A missing row is no change; a

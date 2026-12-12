@@ -1,0 +1,65 @@
+# A gang's recreate is ended by the gang verdict with the Update operation
+# kept, and the group's controller reference is then written to the other
+# owner once more. The row still claims the update verb, but
+# the update trigger withholds the revision the ended attempt aimed at, so a
+# pass with nothing new writes nothing: no fresh recreate is restamped, the
+# Incarnation stays where the verdict found it, and the conflict is not
+# announced again.
+scenario: recreate-gang-conflict-failed-resync
+arrows:
+  - T-ready-recreate
+cells:
+  - instance/Failed/Drain/ctrl.resync/before
+  - instance/Failed/Drain/gang.podGroup[OwnershipConflict]/before
+intentional: >-
+  a recreate the gang verdict ended stays Failed with its operation kept:
+  nothing this controller does frees a name another controller holds, so no
+  pass re-runs it at the target revision; it resumes through a revision
+  other than that target or a reset request
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members are bound to node-0 and report Ready, and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the pod template changes and the strategy rebuilds the gang in place of surging, so Phase A takes the serving gates down
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the leader leaves rotation, so Phase A deletes both members
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 5
+    note: both members are gone, so Phase B rebuilds the gang at the bumped incarnation behind its existing PodGroup
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 6
+    note: the group's controller reference is rewritten to another owner, which is a name this controller may not write, so the gang verdict stamps the Instance Failed with the recreate kept
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 7
+    note: the group's controller reference is written to the other owner again; the collision that ended the attempt stands, the kept recreate is not re-driven at the revision it names, and no second warning is written
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 8
+    note: a pass with nothing new writes nothing; the update trigger withholds the revision the ended attempt pinned, so the kept recreate is not re-driven and the Incarnation stays where the verdict found it

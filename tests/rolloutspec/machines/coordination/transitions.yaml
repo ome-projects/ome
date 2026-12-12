@@ -1,0 +1,747 @@
+# Each guard states what ComputeTransition (state.go) computes from the
+# member observations before the status writer persists the new phase, or
+# what the reconciler does around it (the first observation, the prune of a
+# removed group). A member fact that leaves one state for several
+# destinations carries one edge per destination; the cell names the one its
+# guard picks and its note the others.
+#
+# An arrow marked "table shape" lands where its before cell's "to" cannot
+# say: the cell names the destination the cited row takes, and the fact that
+# picks this arrow instead (which member fact the first observation finds,
+# whether the old pods are already gone, whether a later Sequential member
+# waits, what the unpause or the recovery finds) is one neither the state
+# nor the event carries. The goldens named beside each mark walk it; the
+# arrow stays uncounted by the cell.
+transitions:
+  # --- Unobserved: the first observation --------------------------------
+  - id: T-unobs-idle
+    from: Unobserved
+    event: ctrl.resync
+    guard: the first pass that resolves the group finds no member rolling, no Failed row and no pause
+    to: Idle
+    effects: [group entry written with lastTransitionTime now, ratio anchor snapshotted once every member reports a replica count, RolloutCoordinationReady stamped]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+  # table shape: Unobserved/ctrl.resync names Idle; this arrow is the first observation finding a member rolling with no new-revision pod yet; walked by first-observation-of-a-roll-in-flight (tick 1) and group-removed-from-each-rolling-phase (tick 6)
+  - id: T-unobs-rolling
+    from: Unobserved
+    event: ctrl.resync
+    guard: the first pass finds a member rolling with no new-revision pod yet (Waiting, Shifting or ScalingDown when it is further along)
+    to: Surging
+    effects: [group entry written at the computed phase, no transition event or metric since there is no prior phase]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+  # table shape: Unobserved/ctrl.resync names Idle; this arrow is the first observation finding an Instance row that reads Failed; walked by failed-row-at-each-phase-and-its-recovery (ticks 1 and 19)
+  - id: T-unobs-failed
+    from: Unobserved
+    event: ctrl.resync
+    guard: the first pass finds an Instance row reading Failed and no pause
+    to: Failed
+    effects: [group entry written Failed, failure metric recorded]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+  # table shape: Unobserved/ctrl.resync names Idle; this arrow is the first observation finding the pause annotation; walked by pause-at-each-rolling-phase (ticks 1 and 18)
+  - id: T-unobs-paused
+    from: Unobserved
+    event: ctrl.resync
+    guard: the first pass finds the pause annotation set
+    to: Paused
+    effects: [group entry written Paused]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+  # table shape: Unobserved/ctrl.resync names Idle; this arrow is the first observation finding every rolling member at its staged shape; walked by staged-group-through-a-failed-row-a-pause-a-revert-and-a-push (tick 31)
+  - id: T-unobs-staged
+    from: Unobserved
+    event: ctrl.resync
+    guard: the first pass finds every rolling member at its staged shape under a non-zero partition
+    to: Staged
+    effects: [group entry written Staged]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+
+  # --- Idle --------------------------------------------------------------
+  - id: T-idle-surging
+    from: Idle
+    event: member.targetChanged
+    guard: a member's target differs from its current revision and it has no new-revision pod yet
+    to: Surging
+    effects: [phase Surging with lastTransitionTime now, CoordinationGroupSurging event; Independent reads Shifting directly; Sequential names the first rolling member in Order on the composite phase]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-idle-waiting
+    from: Idle
+    event: member.surgePodCreated
+    guard: the bump and its first new-revision pod are observed in one pass and not every new pod is Ready
+    to: Waiting
+    effects: [phase Waiting with lastTransitionTime now]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-idle-shifting
+    from: Idle
+    event: member.readyOnTarget
+    guard: the bump and its Ready new-revision pods are observed in one pass while old pods remain
+    to: Shifting
+    effects: [phase Shifting with lastTransitionTime now, CoordinationGroupShifting event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-idle-staged
+    from: Idle
+    event: member.staged
+    guard: a roll under a non-zero partition is observed already at its staged shape
+    to: Staged
+    effects: [phase Staged with lastTransitionTime now]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-idle-failed
+    from: Idle
+    event: member.failed
+    guard: an Instance row of a member reads Failed
+    to: Failed
+    effects: [phase Failed with the failed indices on the message, CoordinationGroupFailed event, RolloutCoordinationReady False Failed]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-idle-paused
+    from: Idle
+    event: spec.pause
+    guard: the pause annotation is set
+    to: Paused
+    effects: [phase Paused before any member fact is read]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-idle-removed
+    from: Idle
+    event: spec.groupEdited
+    variant: groupRemoved
+    guard: the group is absent from the effective plan
+    to: Unobserved
+    effects: [entry pruned; with no coordination-style group left the status block and RolloutCoordinationReady are cleared]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+
+  # --- SeqAwaiting -------------------------------------------------------
+  - id: T-await-bump
+    from: SeqAwaiting
+    event: member.targetChanged
+    variant: first
+    guard: a member before the waiting one records a new target under the window, so it is the active member again; its recorded finish is dropped and the waiting member's edit stays deferred (the waiting member's own edit cannot land here, since the group reads Awaiting only once that member has a new target and the window runs)
+    to: Surging
+    effects: [composite phase names the member that rolls again, lastTransitionTime now; its next finish is recorded anew and the waiting member's window starts over from it]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-await-regrouped
+    from: SeqAwaiting
+    event: spec.groupEdited
+    variant: policyChanged
+    guard: the run reads a plan again in which the members no longer form a Sequential chain, so no wait holds the next member, and its roll is in flight with no new-revision pod yet
+    to: Surging
+    effects: [phase Surging with lastTransitionTime now, the entry and anchor carried over, the recorded finish dropped]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-await-soak
+    from: SeqAwaiting
+    event: timer.soak
+    guard: the next member rolls, the previous member is Ready, and now minus its recorded finish exceeds the soak
+    to: Surging
+    effects: [composite phase names the next member, lastTransitionTime now]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  # table shape: SeqAwaiting/member.surgePodCreated is a stay for the waiting member; this arrow is an earlier member rolling again under the window with its first new pod in the same pass; walked by sequential-earlier-member-edited-again-while-the-later-one-waits (tick 17)
+  - id: T-await-waiting
+    from: SeqAwaiting
+    event: member.surgePodCreated
+    guard: a member before the waiting one records a new target under the window and its first new-revision pod exists, not Ready, in the same pass
+    to: Waiting
+    effects: [composite phase names the member that rolls again, at Waiting]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  # table shape: SeqAwaiting/member.readyOnTarget is a stay for the waiting member; this arrow is an earlier member rolling again under the window with its new pods Ready beside old ones; walked by sequential-earlier-member-edited-again-while-the-later-one-waits (tick 19)
+  - id: T-await-shifting
+    from: SeqAwaiting
+    event: member.readyOnTarget
+    guard: a member before the waiting one records a new target under the window and its new-revision pods are Ready beside old ones in the same pass
+    to: Shifting
+    effects: [composite phase names the member that rolls again, at Shifting]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-await-complete
+    from: SeqAwaiting
+    event: member.converged
+    guard: every member in Order is done for handoff
+    to: Idle
+    effects: [composite phase Idle, CoordinationGroupCompleted event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-await-failed
+    from: SeqAwaiting
+    event: member.failed
+    guard: an Instance row of a member reads Failed
+    to: Failed
+    effects: [composite phase Sequential.Failed naming the failed member]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-await-paused
+    from: SeqAwaiting
+    event: spec.pause
+    guard: the pause annotation is set
+    to: Paused
+    effects: [phase Paused]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-await-removed
+    from: SeqAwaiting
+    event: spec.groupEdited
+    variant: groupRemoved
+    guard: the group is absent from the effective plan
+    to: Unobserved
+    effects: [entry pruned]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+
+  # --- Surging -----------------------------------------------------------
+  - id: T-surging-waiting
+    from: Surging
+    event: member.surgePodCreated
+    guard: every rolling member now has a new-revision pod and not all of them are Ready
+    to: Waiting
+    effects: [phase Waiting with lastTransitionTime now]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-surging-shifting
+    from: Surging
+    event: member.readyOnTarget
+    guard: every new-revision pod is Ready and old-revision pods remain
+    to: Shifting
+    effects: [phase Shifting, CoordinationGroupShifting event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  # table shape: Surging/member.readyOnTarget names Shifting; this arrow is the member whose old pods are already gone when its new pods turn Ready; walked by failed-surge-between-batches-of-a-rolling-group (tick 4) and old-partner-loses-readiness-at-each-phase-of-a-prefill-decode-roll (tick 25)
+  - id: T-surging-scalingdown
+    from: Surging
+    event: member.readyOnTarget
+    guard: every new-revision pod is Ready and no old-revision pod remains
+    to: ScalingDown
+    effects: [phase ScalingDown]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-surging-staged
+    from: Surging
+    event: member.staged
+    guard: every rolling member is at its staged shape and at least one holds old Instances under a non-zero partition
+    to: Staged
+    effects: [phase Staged]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-surging-idle
+    from: Surging
+    event: member.converged
+    guard: no member's target differs from its current revision any more
+    to: Idle
+    effects: [phase Idle, CoordinationGroupCompleted event, RolloutCoordinationReady True]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  # table shape: Surging/member.converged names Idle; this arrow is a Sequential member finishing with a later member left to roll under a wait; walked by sequential-chain-starts-the-next-member-from-each-phase (tick 31) and sequential-earlier-member-edited-again-while-the-later-one-waits (tick 8)
+  - id: T-surging-seq-await
+    from: Surging
+    event: member.converged
+    guard: Sequential, the active member is done for handoff and a later member in Order has not been bumped or a soak is running
+    to: SeqAwaiting
+    effects: [phase Idle with composite Sequential.AwaitingNextComponent, SequentialAwaitingNext event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-surging-revert
+    from: Surging
+    event: member.rollback
+    variant: settled
+    guard: the member's target returned to its current revision with every Instance still on it, an unserved attempt toward the pushed revision turned back included
+    to: Idle
+    effects: [phase Idle at once; the pushed revision's pods are the replica's to drain]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-surging-revert-served
+    from: Surging
+    event: member.rollback
+    variant: inFlight
+    guard: the member's target returned to its current revision after an Instance's attempt served on the pushed revision
+    to: Shifting
+    effects: [the replica no longer names a current revision; the Instances on the returned revision count as its new ones; the moved Instance's pod is an old pod]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-surging-gone
+    from: Surging
+    event: ir.missing
+    guard: the only rolling member's replica is gone, so it reads a zero observation
+    to: Idle
+    effects: [phase Idle]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+  - id: T-surging-failed
+    from: Surging
+    event: member.failed
+    guard: an Instance row of a member reads Failed
+    to: Failed
+    effects: [phase Failed, CoordinationGroupFailed event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-surging-paused
+    from: Surging
+    event: spec.pause
+    guard: the pause annotation is set
+    to: Paused
+    effects: [phase Paused]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-surging-removed
+    from: Surging
+    event: spec.groupEdited
+    variant: groupRemoved
+    guard: the group is absent from the effective plan
+    to: Unobserved
+    effects: [entry pruned]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+
+  # --- Waiting -----------------------------------------------------------
+  - id: T-waiting-shifting
+    from: Waiting
+    event: member.readyOnTarget
+    guard: every new-revision pod is Ready and old-revision pods remain
+    to: Shifting
+    effects: [phase Shifting, CoordinationGroupShifting event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  # table shape: Waiting/member.readyOnTarget names Shifting; this arrow is the member whose old pods are already gone when its new pods turn Ready; walked by first-observation-of-a-roll-in-flight (tick 3) and group-edited-mid-roll-is-drift-and-applies-at-rest (tick 10)
+  - id: T-waiting-scalingdown
+    from: Waiting
+    event: member.readyOnTarget
+    guard: every new-revision pod is Ready and no old-revision pod remains
+    to: ScalingDown
+    effects: [phase ScalingDown]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-waiting-surging
+    from: Waiting
+    event: member.capacityLost
+    variant: newRevision
+    guard: the loss leaves no Instance row counted on the target; the phase reads the rows, not the pods, so a new-revision pod that leaves readiness or disappears while its row keeps the target revision does not meet this guard
+    to: Surging
+    effects: [phase Surging]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-waiting-surging-scale
+    from: Waiting
+    event: spec.replicas
+    variant: down
+    guard: the removed Instances were the only ones counted on the target
+    to: Surging
+    effects: [phase Surging; the anchor follows the new count]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-shifting-surging-scale
+    from: Shifting
+    event: spec.replicas
+    variant: down
+    guard: the removed Instances were the only ones counted on the target
+    to: Surging
+    effects: [phase Surging; the anchor follows the new count]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-surging-scale
+    from: ScalingDown
+    event: spec.replicas
+    variant: down
+    guard: the removed Instances were the only ones counted on the target
+    to: Surging
+    effects: [phase Surging; the anchor follows the new count]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-waiting-rebump
+    from: Waiting
+    event: member.targetChanged
+    guard: a member's target moves to a revision with no pod yet, or a member outside Sequential joins the roll
+    to: Surging
+    effects: [phase Surging]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-waiting-staged
+    from: Waiting
+    event: member.staged
+    guard: every rolling member is at its staged shape and at least one holds old Instances under a non-zero partition
+    to: Staged
+    effects: [phase Staged]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-waiting-idle
+    from: Waiting
+    event: member.converged
+    guard: no member's target differs from its current revision any more
+    to: Idle
+    effects: [phase Idle, CoordinationGroupCompleted event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  # table shape: Waiting/member.converged names Idle; this arrow is a Sequential member finishing with a later member left to roll under a wait; walked by sequential-chain-starts-the-next-member-from-each-phase (tick 5) and sequential-earlier-member-edited-again-while-the-later-one-waits (tick 5)
+  - id: T-waiting-seq-await
+    from: Waiting
+    event: member.converged
+    guard: Sequential, the active member is done for handoff and the next is not bumped or a soak is running
+    to: SeqAwaiting
+    effects: [composite Sequential.AwaitingNextComponent]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-waiting-revert
+    from: Waiting
+    event: member.rollback
+    variant: inFlight
+    guard: the member's target returned to its current revision while an Instance promoted on the pushed revision waits for its pod and another still runs the returned one
+    to: Shifting
+    effects: [the replica no longer names a current revision; the Instances on the returned revision count as its new ones; the moved Instance's pod is an old pod]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-waiting-gone
+    from: Waiting
+    event: ir.missing
+    guard: the only rolling member's replica is gone
+    to: Idle
+    effects: [phase Idle]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+  - id: T-waiting-failed
+    from: Waiting
+    event: member.failed
+    guard: an Instance row of a member reads Failed
+    to: Failed
+    effects: [phase Failed, CoordinationGroupFailed event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-waiting-paused
+    from: Waiting
+    event: spec.pause
+    guard: the pause annotation is set
+    to: Paused
+    effects: [phase Paused]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-waiting-removed
+    from: Waiting
+    event: spec.groupEdited
+    variant: groupRemoved
+    guard: the group is absent from the effective plan
+    to: Unobserved
+    effects: [entry pruned]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+
+  # --- Shifting ----------------------------------------------------------
+  - id: T-shifting-scalingdown
+    from: Shifting
+    event: member.oldPodsGone
+    guard: no member keeps an old-revision pod
+    to: ScalingDown
+    effects: [phase ScalingDown]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-shifting-idle
+    from: Shifting
+    event: member.converged
+    guard: no member's target differs from its current revision any more
+    to: Idle
+    effects: [phase Idle, CoordinationGroupCompleted event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  # table shape: Shifting/member.converged names Idle; this arrow is a Sequential member finishing with a later member left to roll under a wait; walked by sequential-chain-starts-the-next-member-from-each-phase (tick 21) and sequential-earlier-member-edited-again-while-the-later-one-waits (tick 20)
+  - id: T-shifting-seq-await
+    from: Shifting
+    event: member.converged
+    guard: Sequential, the active member is done for handoff and the next is not bumped or a soak is running
+    to: SeqAwaiting
+    effects: [composite Sequential.AwaitingNextComponent, SequentialAwaitingNext event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-shifting-seq-next
+    from: Shifting
+    event: seq.nextTurn
+    guard: Sequential, the active member is done for handoff, a later member rolls and no soak holds
+    to: Surging
+    effects: [composite phase names the next member]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-shifting-waiting
+    from: Shifting
+    event: member.capacityLost
+    variant: newRevision
+    guard: a new-revision pod leaves readiness while others remain
+    to: Waiting
+    effects: [phase Waiting]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-shifting-waiting-surge
+    from: Shifting
+    event: member.surgePodCreated
+    guard: a further new-revision pod exists and is not Ready yet
+    to: Waiting
+    effects: [phase Waiting]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-shifting-rebump
+    from: Shifting
+    event: member.targetChanged
+    guard: a member's target moves to a revision with no pod yet, or a member outside Sequential joins the roll
+    to: Surging
+    effects: [phase Surging]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-shifting-staged
+    from: Shifting
+    event: member.staged
+    guard: every rolling member is at its staged shape and at least one holds old Instances under a non-zero partition
+    to: Staged
+    effects: [phase Staged]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-shifting-gone
+    from: Shifting
+    event: ir.missing
+    guard: the only rolling member's replica is gone
+    to: Idle
+    effects: [phase Idle]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+  - id: T-shifting-failed
+    from: Shifting
+    event: member.failed
+    guard: an Instance row of a member reads Failed
+    to: Failed
+    effects: [phase Failed, CoordinationGroupFailed event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-shifting-paused
+    from: Shifting
+    event: spec.pause
+    guard: the pause annotation is set
+    to: Paused
+    effects: [phase Paused]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-shifting-removed
+    from: Shifting
+    event: spec.groupEdited
+    variant: groupRemoved
+    guard: the group is absent from the effective plan
+    to: Unobserved
+    effects: [entry pruned]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+
+  # --- ScalingDown -------------------------------------------------------
+  - id: T-sd-shifting
+    from: ScalingDown
+    event: member.oldPodsGone
+    guard: "RollingUpdate: no member keeps an old-revision pod and every Instance on the target is Ready"
+    to: Shifting
+    effects: [phase Shifting]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-idle
+    from: ScalingDown
+    event: member.converged
+    guard: no member's target differs from its current revision any more
+    to: Idle
+    effects: [phase Idle, CoordinationGroupCompleted event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  # table shape: ScalingDown/member.converged names Idle; this arrow is a Sequential member finishing with a later member left to roll under a wait; walked by sequential-chain-starts-the-next-member-from-each-phase (tick 13)
+  - id: T-sd-seq-await
+    from: ScalingDown
+    event: member.converged
+    guard: Sequential, the active member is done for handoff and the next is not bumped or a soak is running
+    to: SeqAwaiting
+    effects: [composite Sequential.AwaitingNextComponent, SequentialAwaitingNext event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-seq-next
+    from: ScalingDown
+    event: seq.nextTurn
+    guard: Sequential, the active member is done for handoff, a later member rolls and no soak holds
+    to: Surging
+    effects: [composite phase names the next member]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-waiting
+    from: ScalingDown
+    event: member.capacityLost
+    variant: newRevision
+    guard: a new-revision pod leaves readiness while others remain
+    to: Waiting
+    effects: [phase Waiting]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-waiting-surge
+    from: ScalingDown
+    event: member.surgePodCreated
+    guard: a further new-revision pod exists and is not Ready yet
+    to: Waiting
+    effects: [phase Waiting]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-rebump
+    from: ScalingDown
+    event: member.targetChanged
+    guard: a member's target moves to a revision with no pod yet, or a member outside Sequential joins the roll
+    to: Surging
+    effects: [phase Surging]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-staged
+    from: ScalingDown
+    event: member.staged
+    guard: every rolling member is at its staged shape and at least one holds old Instances under a non-zero partition
+    to: Staged
+    effects: [phase Staged]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-revert
+    from: ScalingDown
+    event: member.rollback
+    variant: inFlight
+    guard: the member's target returned to its current revision with every other Instance promoted on the pushed revision and the last one's attempt toward it not yet served
+    to: Waiting
+    effects: [the replica no longer names a current revision; the last Instance's attempt is turned back and its row counts on the returned revision with its pod not Ready]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-revert-moved
+    from: ScalingDown
+    event: member.rollback
+    variant: inFlight
+    guard: the member's target returned to its current revision with every Instance promoted on the pushed revision
+    to: Surging
+    effects: [the returned revision is a roll target no Instance runs yet; the replica rebuilds every Instance on it]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-gone
+    from: ScalingDown
+    event: ir.missing
+    guard: the only rolling member's replica is gone
+    to: Idle
+    effects: [phase Idle]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+  - id: T-sd-failed
+    from: ScalingDown
+    event: member.failed
+    guard: an Instance row of a member reads Failed
+    to: Failed
+    effects: [phase Failed, CoordinationGroupFailed event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-paused
+    from: ScalingDown
+    event: spec.pause
+    guard: the pause annotation is set
+    to: Paused
+    effects: [phase Paused]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-sd-removed
+    from: ScalingDown
+    event: spec.groupEdited
+    variant: groupRemoved
+    guard: the group is absent from the effective plan
+    to: Unobserved
+    effects: [entry pruned]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+
+  # --- Staged ------------------------------------------------------------
+  - id: T-staged-rebump
+    from: Staged
+    event: member.targetChanged
+    guard: a member's target moves to a revision with no pod yet
+    to: Surging
+    effects: [phase Surging; the staged shape is judged against the new target]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-staged-waiting
+    from: Staged
+    event: member.surgePodCreated
+    guard: a new-revision pod beyond the staged shape exists and is not Ready yet
+    to: Waiting
+    effects: [phase Waiting]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-staged-waiting-loss
+    from: Staged
+    event: member.capacityLost
+    variant: newRevision
+    guard: a new-revision pod leaves readiness, so the member is no longer at its staged shape
+    to: Waiting
+    effects: [phase Waiting]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-staged-shifting-loss
+    from: Staged
+    event: member.capacityLost
+    variant: oldRevision
+    guard: a held old-revision Instance leaves readiness, so the member is no longer at its staged shape while its old pods remain
+    to: Shifting
+    effects: [phase Shifting]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-staged-scalingdown
+    from: Staged
+    event: member.oldPodsGone
+    guard: the held old-revision pods are gone before the replica rebuilt them
+    to: ScalingDown
+    effects: [phase ScalingDown until the replica restores the held Instances]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-staged-idle
+    from: Staged
+    event: member.converged
+    guard: the partition was cleared and every Instance reached the target, so the replica promoted its current revision
+    to: Idle
+    effects: [phase Idle, CoordinationGroupCompleted event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-staged-shifting-scale
+    from: Staged
+    event: spec.replicas
+    variant: up
+    guard: the desired count rose; the added Instance counts on no revision until its pod is Ready, so the staged shape no longer holds
+    to: Shifting
+    effects: [phase Shifting (ScalingDown under rollingUpdate) until the pod is Ready and the shape at the new count holds; the anchor follows the new count]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-staged-surging-scale
+    from: Staged
+    event: spec.replicas
+    variant: down
+    guard: the desired count fell and the removed Instances were the only ones counted on the target, so only held Instances remain
+    to: Surging
+    effects: [phase Surging until an Instance counts on the target again; a scale-down at which the shape still holds keeps Staged]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-staged-shifting-partition
+    from: Staged
+    event: spec.partition
+    guard: the partition was lowered or cleared, so a held Instance is released while old pods remain; a raise above the number of Instances still on the old revision keeps Staged
+    to: Shifting
+    effects: [phase Shifting; a cleared partition rolls the held Instances on to completion]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-staged-gone
+    from: Staged
+    event: ir.missing
+    guard: the only rolling member's replica is gone
+    to: Idle
+    effects: [phase Idle]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+  - id: T-staged-failed
+    from: Staged
+    event: member.failed
+    guard: an Instance row of a member reads Failed
+    to: Failed
+    effects: [phase Failed, CoordinationGroupFailed event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-staged-paused
+    from: Staged
+    event: spec.pause
+    guard: the pause annotation is set
+    to: Paused
+    effects: [phase Paused]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-staged-removed
+    from: Staged
+    event: spec.groupEdited
+    variant: groupRemoved
+    guard: the group is absent from the effective plan
+    to: Unobserved
+    effects: [entry pruned]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+
+  # --- Failed ------------------------------------------------------------
+  - id: T-failed-recover-surging
+    from: Failed
+    event: member.recovered
+    guard: no Instance row reads Failed and a member rolls with no new-revision pod yet
+    to: Surging
+    effects: [phase recomputed from the members (Waiting, Shifting or ScalingDown when further along), nothing latched]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  # table shape: Failed/member.recovered names Surging; this arrow is the recovery of a group in which no member rolls any more; walked by failed-row-at-each-phase-and-its-recovery (tick 20) and member-pods-all-leave-rotation-at-each-phase (tick 27)
+  - id: T-failed-recover-idle
+    from: Failed
+    event: member.recovered
+    guard: no Instance row reads Failed and no member rolls
+    to: Idle
+    effects: [phase Idle, CoordinationGroupCompleted event, RolloutCoordinationReady True]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-failed-gone
+    from: Failed
+    event: ir.missing
+    guard: the member carrying the Failed row has no replica any more
+    to: Idle
+    effects: [phase recomputed over the remaining members]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+  - id: T-failed-paused
+    from: Failed
+    event: spec.pause
+    guard: the pause annotation is set; the pause outranks the failure
+    to: Paused
+    effects: [phase Paused]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-failed-removed
+    from: Failed
+    event: spec.groupEdited
+    variant: groupRemoved
+    guard: the group is absent from the effective plan
+    to: Unobserved
+    effects: [entry pruned]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+
+  # --- Paused ------------------------------------------------------------
+  - id: T-paused-unpause-idle
+    from: Paused
+    event: spec.unpause
+    guard: the annotation is gone and no member rolls or reads Failed
+    to: Idle
+    effects: [phase Idle with lastTransitionTime now]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  # table shape: Paused/spec.unpause names Idle; this arrow is the unpause finding a member rolling with no new-revision pod yet; walked by pause-at-each-rolling-phase (tick 2) and failed-surge-keeps-its-pod-at-each-phase (tick 14)
+  - id: T-paused-unpause-surging
+    from: Paused
+    event: spec.unpause
+    guard: the annotation is gone and a member rolls (Waiting, Shifting or ScalingDown when further along)
+    to: Surging
+    effects: [phase recomputed from the members with lastTransitionTime now]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  # table shape: Paused/spec.unpause names Idle; this arrow is the unpause finding an Instance row that reads Failed; walked by failed-row-at-each-phase-and-its-recovery (tick 10)
+  - id: T-paused-unpause-failed
+    from: Paused
+    event: spec.unpause
+    guard: the annotation is gone and an Instance row reads Failed
+    to: Failed
+    effects: [phase Failed, CoordinationGroupFailed event]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+  - id: T-paused-removed
+    from: Paused
+    event: spec.groupEdited
+    variant: groupRemoved
+    guard: the group is absent from the effective plan
+    to: Unobserved
+    effects: [entry pruned]
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go

@@ -1,0 +1,287 @@
+tick=0 publish component=engine current=svc-a-engine-adf0ca5b update=svc-a-engine-adf0ca5b observedGeneration=1 replicas=30 ready=30 serving=30 updated=30 updatedReady=30 rows=[0:Ready@adf0ca5b 1:Ready@adf0ca5b 2:Ready@adf0ca5b 3:Ready@adf0ca5b 4:Ready@adf0ca5b 5:Ready@adf0ca5b 6:Ready@adf0ca5b 7:Ready@adf0ca5b 8:Ready@adf0ca5b 9:Ready@adf0ca5b 10:Ready@adf0ca5b 11:Ready@adf0ca5b 12:Ready@adf0ca5b 13:Ready@adf0ca5b 14:Ready@adf0ca5b 15:Ready@adf0ca5b 16:Ready@adf0ca5b 17:Ready@adf0ca5b 18:Ready@adf0ca5b 19:Ready@adf0ca5b 20:Ready@adf0ca5b 21:Ready@adf0ca5b 22:Ready@adf0ca5b 23:Ready@adf0ca5b 24:Ready@adf0ca5b 25:Ready@adf0ca5b 26:Ready@adf0ca5b 27:Ready@adf0ca5b 28:Ready@adf0ca5b 29:Ready@adf0ca5b]
+tick=0 publish component=decoder current=svc-a-decoder-3fd9dee7 update=svc-a-decoder-3fd9dee7 observedGeneration=1 replicas=10 ready=10 serving=10 updated=10 updatedReady=10 rows=[0:Ready@3fd9dee7 1:Ready@3fd9dee7 2:Ready@3fd9dee7 3:Ready@3fd9dee7 4:Ready@3fd9dee7 5:Ready@3fd9dee7 6:Ready@3fd9dee7 7:Ready@3fd9dee7 8:Ready@3fd9dee7 9:Ready@3fd9dee7]
+tick=1 note a settled prefill/decode service of thirty engines and ten decoders; the unit reads Stable with no run
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=disabled
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-engine-rev-adf0ca5b stage=dispatch
+tick=1 service create name=svc-a-engine-rev-adf0ca5b-headless stage=dispatch
+tick=1 service create name=svc-a-decoder-rev-3fd9dee7 stage=dispatch
+tick=1 service create name=svc-a-decoder-rev-3fd9dee7-headless stage=dispatch
+tick=1 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=engine nil
+tick=1 traffic component=decoder nil
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=adf0ca5b latest=adf0ca5b previous=nil phase=Stable
+tick=1 revisions component=decoder ready=3fd9dee7 latest=3fd9dee7 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=none
+tick=1 pass result=none
+tick=2 note both templates change in one edit to version 2; the pass that first sees the new generation projects the replicas and waits
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+0s
+tick=2 apply spec.revision[new] component=decoder image=registry.example.com/decode:v2 generation=3 now=t+0s
+tick=2 publish component=engine current=svc-a-engine-adf0ca5b update=svc-a-engine-bf0ff88a observedGeneration=1 replicas=30 ready=30 serving=30 updated=0 updatedReady=0 rows=[0:Ready@adf0ca5b 1:Ready@adf0ca5b 2:Ready@adf0ca5b 3:Ready@adf0ca5b 4:Ready@adf0ca5b 5:Ready@adf0ca5b 6:Ready@adf0ca5b 7:Ready@adf0ca5b 8:Ready@adf0ca5b 9:Ready@adf0ca5b 10:Ready@adf0ca5b 11:Ready@adf0ca5b 12:Ready@adf0ca5b 13:Ready@adf0ca5b 14:Ready@adf0ca5b 15:Ready@adf0ca5b 16:Ready@adf0ca5b 17:Ready@adf0ca5b 18:Ready@adf0ca5b 19:Ready@adf0ca5b 20:Ready@adf0ca5b 21:Ready@adf0ca5b 22:Ready@adf0ca5b 23:Ready@adf0ca5b 24:Ready@adf0ca5b 25:Ready@adf0ca5b 26:Ready@adf0ca5b 27:Ready@adf0ca5b 28:Ready@adf0ca5b 29:Ready@adf0ca5b]
+tick=2 publish component=decoder current=svc-a-decoder-3fd9dee7 update=svc-a-decoder-4a6f4de6 observedGeneration=1 replicas=10 ready=10 serving=10 updated=0 updatedReady=0 rows=[0:Ready@3fd9dee7 1:Ready@3fd9dee7 2:Ready@3fd9dee7 3:Ready@3fd9dee7 4:Ready@3fd9dee7 5:Ready@3fd9dee7 6:Ready@3fd9dee7 7:Ready@3fd9dee7 8:Ready@3fd9dee7 9:Ready@3fd9dee7]
+tick=2 pass cache=live generation=3
+tick=2 run outcome=none requeueAfter=10s policies=disabled
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→3 generation=1→2
+tick=2 ir patch name=svc-a-decoder stage=project image=registry.example.com/decode:v1→registry.example.com/decode:v2 parentGen=1→3 generation=1→2
+tick=2 dispatch unit=engine state=Idle phase=Stable record=nil requeue=after:10s
+tick=2 traffic component=engine nil
+tick=2 traffic component=decoder nil
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=adf0ca5b latest=adf0ca5b previous=nil phase=Stable
+tick=2 revisions component=decoder ready=3fd9dee7 latest=3fd9dee7 previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=after:10s
+tick=3 note the run opens with the pushed members recorded at version 2; the bind writes the record at step 0, which stages three engines and one decoder and holds the rest on the version they run
+tick=3 apply ctrl.resync now=t+0s
+tick=3 publish component=engine current=svc-a-engine-adf0ca5b update=svc-a-engine-bf0ff88a observedGeneration=2 replicas=30 ready=30 serving=30 updated=0 updatedReady=0 rows=[0:Ready@adf0ca5b 1:Ready@adf0ca5b 2:Ready@adf0ca5b 3:Ready@adf0ca5b 4:Ready@adf0ca5b 5:Ready@adf0ca5b 6:Ready@adf0ca5b 7:Ready@adf0ca5b 8:Ready@adf0ca5b 9:Ready@adf0ca5b 10:Ready@adf0ca5b 11:Ready@adf0ca5b 12:Ready@adf0ca5b 13:Ready@adf0ca5b 14:Ready@adf0ca5b 15:Ready@adf0ca5b 16:Ready@adf0ca5b 17:Ready@adf0ca5b 18:Ready@adf0ca5b 19:Ready@adf0ca5b 20:Ready@adf0ca5b 21:Ready@adf0ca5b 22:Ready@adf0ca5b 23:Ready@adf0ca5b 24:Ready@adf0ca5b 25:Ready@adf0ca5b 26:Ready@adf0ca5b 27:Ready@adf0ca5b 28:Ready@adf0ca5b 29:Ready@adf0ca5b]
+tick=3 publish component=decoder current=svc-a-decoder-3fd9dee7 update=svc-a-decoder-4a6f4de6 observedGeneration=2 replicas=10 ready=10 serving=10 updated=0 updatedReady=0 rows=[0:Ready@3fd9dee7 1:Ready@3fd9dee7 2:Ready@3fd9dee7 3:Ready@3fd9dee7 4:Ready@3fd9dee7 5:Ready@3fd9dee7 6:Ready@3fd9dee7 7:Ready@3fd9dee7 8:Ready@3fd9dee7 9:Ready@3fd9dee7]
+tick=3 pass cache=live generation=3
+tick=3 event Normal RolloutRunOpened run svc-a-3ea8e38a4f95 opened (rp1:fbf410e9b2bc)
+tick=3 run outcome=opened stateChanged=true requeueAfter=10s policies=disabled
+tick=3 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=3 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=3 bind unit=engine record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=0 weight=0 entered=t+0s} phase=Pending
+tick=3 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=3 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} requeue=after:10s
+tick=3 traffic component=engine nil
+tick=3 traffic component=decoder nil
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=adf0ca5b latest=adf0ca5b previous=nil phase=Pending
+tick=3 revisions component=decoder ready=3fd9dee7 latest=3fd9dee7 previous=nil phase=nil
+tick=3 flush which=final result=written statusWrites=1 run=same groups=none
+tick=3 pass result=after:10s
+tick=4 note The decoder runner on Instance 9 starts on version 2 and waits for its readiness probe.
+tick=4 apply capacity.reached component=decoder partition=9 staged=1 revision=registry.example.com/decode:v2 now=t+0s
+tick=4 apply capacity.dropped component=decoder index=9 now=t+0s
+tick=4 publish component=decoder current=svc-a-decoder-3fd9dee7 update=svc-a-decoder-4a6f4de6 observedGeneration=2 replicas=10 ready=9 serving=9 updated=1 updatedReady=0 rows=[0:Ready@3fd9dee7 1:Ready@3fd9dee7 2:Ready@3fd9dee7 3:Ready@3fd9dee7 4:Ready@3fd9dee7 5:Ready@3fd9dee7 6:Ready@3fd9dee7 7:Ready@3fd9dee7 8:Ready@3fd9dee7 9:Restarting@4a6f4de6]
+tick=4 pass cache=live generation=3
+tick=4 run outcome=none policies=disabled
+tick=4 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=4 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=4 service create name=svc-a-decoder-rev-4a6f4de6 stage=dispatch
+tick=4 service create name=svc-a-decoder-rev-4a6f4de6-headless stage=dispatch
+tick=4 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} requeue=after:10s
+tick=4 traffic component=engine nil
+tick=4 traffic component=decoder nil
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=adf0ca5b latest=adf0ca5b previous=nil phase=Pending
+tick=4 revisions component=decoder ready=3fd9dee7 latest=3fd9dee7 previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=after:10s
+tick=5 note The new runner passes its first probe after 15 seconds.
+tick=5 apply clock.advance by=15s now=t+15s
+tick=5 apply member.readyOnTarget component=decoder pods=1 now=t+15s
+tick=5 publish component=decoder current=svc-a-decoder-3fd9dee7 update=svc-a-decoder-4a6f4de6 observedGeneration=2 replicas=10 ready=10 serving=10 updated=1 updatedReady=1 rows=[0:Ready@3fd9dee7 1:Ready@3fd9dee7 2:Ready@3fd9dee7 3:Ready@3fd9dee7 4:Ready@3fd9dee7 5:Ready@3fd9dee7 6:Ready@3fd9dee7 7:Ready@3fd9dee7 8:Ready@3fd9dee7 9:Ready@4a6f4de6]
+tick=5 pass cache=live generation=3
+tick=5 run outcome=none policies=disabled
+tick=5 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=5 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=5 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=0 weight=0 entered=t+0s capacityWaitSince=t+0s} requeue=after:10s
+tick=5 traffic component=engine nil
+tick=5 traffic component=decoder nil
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=adf0ca5b latest=adf0ca5b previous=nil phase=Pending
+tick=5 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=5 flush which=final result=written statusWrites=1 run=same groups=none
+tick=5 pass result=after:10s
+tick=6 note the engine's staged Instances are Ready on version 2 (three engines); the step's capacity stands and the split serves at 10 percent
+tick=6 apply capacity.reached component=engine partition=27 staged=3 revision=registry.example.com/runtime:v2 now=t+15s
+tick=6 publish component=engine current=svc-a-engine-adf0ca5b update=svc-a-engine-bf0ff88a observedGeneration=2 replicas=30 ready=30 serving=30 updated=3 updatedReady=3 rows=[0:Ready@adf0ca5b 1:Ready@adf0ca5b 2:Ready@adf0ca5b 3:Ready@adf0ca5b 4:Ready@adf0ca5b 5:Ready@adf0ca5b 6:Ready@adf0ca5b 7:Ready@adf0ca5b 8:Ready@adf0ca5b 9:Ready@adf0ca5b 10:Ready@adf0ca5b 11:Ready@adf0ca5b 12:Ready@adf0ca5b 13:Ready@adf0ca5b 14:Ready@adf0ca5b 15:Ready@adf0ca5b 16:Ready@adf0ca5b 17:Ready@adf0ca5b 18:Ready@adf0ca5b 19:Ready@adf0ca5b 20:Ready@adf0ca5b 21:Ready@adf0ca5b 22:Ready@adf0ca5b 23:Ready@adf0ca5b 24:Ready@adf0ca5b 25:Ready@adf0ca5b 26:Ready@adf0ca5b 27:Ready@bf0ff88a 28:Ready@bf0ff88a 29:Ready@bf0ff88a]
+tick=6 pass cache=live generation=3
+tick=6 run outcome=none policies=disabled
+tick=6 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=6 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=6 service create name=svc-a-engine-rev-bf0ff88a stage=dispatch
+tick=6 service create name=svc-a-engine-rev-bf0ff88a-headless stage=dispatch
+tick=6 dispatch unit=engine state=Serving phase=Paused record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=0 weight=10 entered=t+15s} requeue=after:10s
+tick=6 traffic component=engine [svc-a-engine-rev-bf0ff88a:10(latest) svc-a-engine-rev-adf0ca5b:90]
+tick=6 traffic component=decoder [svc-a-decoder-rev-4a6f4de6:10(latest) svc-a-decoder-rev-3fd9dee7:90]
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Paused
+tick=6 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=6 flush which=final result=written statusWrites=1 run=same groups=none
+tick=6 pass result=after:10s
+tick=7 note a minute later the operator promotes; the record advances to step 1
+tick=7 apply clock.advance by=1m0s now=t+1m15s
+tick=7 apply verb.promote ome.io/rollout-promote=bf0ff88a now=t+1m15s
+tick=7 pass cache=live generation=3
+tick=7 run outcome=none policies=disabled
+tick=7 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=7 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=7 ir patch name=svc-a-engine stage=project excluded=nil→ome.io/rollout-promote
+tick=7 ir patch name=svc-a-decoder stage=project excluded=nil→ome.io/rollout-promote
+tick=7 event Normal CanaryStepAdvanced canary advanced to step 1
+tick=7 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=1 weight=10 entered=t+1m15s promotedThrough=bf0ff88a} requeue=after:10s consume=[ome.io/rollout-promote]
+tick=7 traffic component=engine [svc-a-engine-rev-bf0ff88a:10(latest) svc-a-engine-rev-adf0ca5b:90]
+tick=7 traffic component=decoder [svc-a-decoder-rev-4a6f4de6:10(latest) svc-a-decoder-rev-3fd9dee7:90]
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Pending
+tick=7 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=7 isvc patch name=svc-a stage=flush:final annotations=[ome.io/rollout-promote:bf0ff88a→nil]
+tick=7 flush which=final result=written statusWrites=1 run=same groups=none consume=[ome.io/rollout-promote]
+tick=7 pass result=after:10s
+tick=8 note step 1's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+tick=8 apply ctrl.resync now=t+1m15s
+tick=8 pass cache=live generation=3
+tick=8 run outcome=none policies=disabled
+tick=8 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=8 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=8 ir patch name=svc-a-engine stage=project partition=27→21 excluded=ome.io/rollout-promote→nil generation=2→3
+tick=8 ir patch name=svc-a-decoder stage=project partition=9→7 excluded=ome.io/rollout-promote→nil generation=2→3
+tick=8 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=1 weight=10 entered=t+1m15s capacityWaitSince=t+1m15s} requeue=after:10s
+tick=8 traffic component=engine [svc-a-engine-rev-bf0ff88a:10(latest) svc-a-engine-rev-adf0ca5b:90]
+tick=8 traffic component=decoder [svc-a-decoder-rev-4a6f4de6:10(latest) svc-a-decoder-rev-3fd9dee7:90]
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Pending
+tick=8 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=8 flush which=final result=written statusWrites=1 run=same groups=none
+tick=8 pass result=after:10s
+tick=9 note the decoder's staged Instances are Ready on version 2 (three decoders); the other side is still coming up
+tick=9 apply capacity.reached component=decoder partition=7 staged=3 revision=registry.example.com/decode:v2 now=t+1m15s
+tick=9 publish component=engine current=svc-a-engine-adf0ca5b update=svc-a-engine-bf0ff88a observedGeneration=3 replicas=30 ready=30 serving=30 updated=3 updatedReady=3 rows=[0:Ready@adf0ca5b 1:Ready@adf0ca5b 2:Ready@adf0ca5b 3:Ready@adf0ca5b 4:Ready@adf0ca5b 5:Ready@adf0ca5b 6:Ready@adf0ca5b 7:Ready@adf0ca5b 8:Ready@adf0ca5b 9:Ready@adf0ca5b 10:Ready@adf0ca5b 11:Ready@adf0ca5b 12:Ready@adf0ca5b 13:Ready@adf0ca5b 14:Ready@adf0ca5b 15:Ready@adf0ca5b 16:Ready@adf0ca5b 17:Ready@adf0ca5b 18:Ready@adf0ca5b 19:Ready@adf0ca5b 20:Ready@adf0ca5b 21:Ready@adf0ca5b 22:Ready@adf0ca5b 23:Ready@adf0ca5b 24:Ready@adf0ca5b 25:Ready@adf0ca5b 26:Ready@adf0ca5b 27:Ready@bf0ff88a 28:Ready@bf0ff88a 29:Ready@bf0ff88a]
+tick=9 publish component=decoder current=svc-a-decoder-3fd9dee7 update=svc-a-decoder-4a6f4de6 observedGeneration=3 replicas=10 ready=10 serving=10 updated=3 updatedReady=3 rows=[0:Ready@3fd9dee7 1:Ready@3fd9dee7 2:Ready@3fd9dee7 3:Ready@3fd9dee7 4:Ready@3fd9dee7 5:Ready@3fd9dee7 6:Ready@3fd9dee7 7:Ready@4a6f4de6 8:Ready@4a6f4de6 9:Ready@4a6f4de6]
+tick=9 pass cache=live generation=3
+tick=9 run outcome=none policies=disabled
+tick=9 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=9 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=9 dispatch unit=engine state=Staging phase=Pending record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=1 weight=10 entered=t+1m15s capacityWaitSince=t+1m15s} requeue=after:10s
+tick=9 traffic component=engine [svc-a-engine-rev-bf0ff88a:10(latest) svc-a-engine-rev-adf0ca5b:90]
+tick=9 traffic component=decoder [svc-a-decoder-rev-4a6f4de6:10(latest) svc-a-decoder-rev-3fd9dee7:90]
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Pending
+tick=9 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=9 flush which=final result=written statusWrites=1 run=same groups=none
+tick=9 pass result=after:10s
+tick=10 note the engine's staged Instances are Ready on version 2 (nine engines); the step's capacity stands and the split serves at 30 percent
+tick=10 apply capacity.reached component=engine partition=21 staged=9 revision=registry.example.com/runtime:v2 now=t+1m15s
+tick=10 publish component=engine current=svc-a-engine-adf0ca5b update=svc-a-engine-bf0ff88a observedGeneration=3 replicas=30 ready=30 serving=30 updated=9 updatedReady=9 rows=[0:Ready@adf0ca5b 1:Ready@adf0ca5b 2:Ready@adf0ca5b 3:Ready@adf0ca5b 4:Ready@adf0ca5b 5:Ready@adf0ca5b 6:Ready@adf0ca5b 7:Ready@adf0ca5b 8:Ready@adf0ca5b 9:Ready@adf0ca5b 10:Ready@adf0ca5b 11:Ready@adf0ca5b 12:Ready@adf0ca5b 13:Ready@adf0ca5b 14:Ready@adf0ca5b 15:Ready@adf0ca5b 16:Ready@adf0ca5b 17:Ready@adf0ca5b 18:Ready@adf0ca5b 19:Ready@adf0ca5b 20:Ready@adf0ca5b 21:Ready@bf0ff88a 22:Ready@bf0ff88a 23:Ready@bf0ff88a 24:Ready@bf0ff88a 25:Ready@bf0ff88a 26:Ready@bf0ff88a 27:Ready@bf0ff88a 28:Ready@bf0ff88a 29:Ready@bf0ff88a]
+tick=10 pass cache=live generation=3
+tick=10 run outcome=none policies=disabled
+tick=10 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=10 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=10 dispatch unit=engine state=Serving phase=Paused record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=1 weight=30 entered=t+1m15s} requeue=after:10s
+tick=10 traffic component=engine [svc-a-engine-rev-bf0ff88a:30(latest) svc-a-engine-rev-adf0ca5b:70]
+tick=10 traffic component=decoder [svc-a-decoder-rev-4a6f4de6:30(latest) svc-a-decoder-rev-3fd9dee7:70]
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Paused
+tick=10 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=10 flush which=final result=written statusWrites=1 run=same groups=none
+tick=10 pass result=after:10s
+tick=11 note The runner exits after serving version 2. The kubelet starts its next run on the same pod.
+tick=11 apply clock.advance by=1s now=t+1m16s
+tick=11 apply pod.canaryRestarted[secondary] component=decoder index=9 revision=registry.example.com/decode:v2 now=t+1m16s
+tick=11 publish component=decoder current=svc-a-decoder-3fd9dee7 update=svc-a-decoder-4a6f4de6 observedGeneration=3 replicas=10 ready=9 serving=9 updated=3 updatedReady=2 rows=[0:Ready@3fd9dee7 1:Ready@3fd9dee7 2:Ready@3fd9dee7 3:Ready@3fd9dee7 4:Ready@3fd9dee7 5:Ready@3fd9dee7 6:Ready@3fd9dee7 7:Ready@4a6f4de6 8:Ready@4a6f4de6 9:Restarting@4a6f4de6]
+tick=11 pass cache=live generation=3
+tick=11 run outcome=none policies=disabled
+tick=11 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=11 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=11 dispatch unit=engine state=Serving phase=Paused record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=1 weight=30 entered=t+1m15s capacityWaitSince=t+1m16s} requeue=after:10s
+tick=11 traffic component=engine [svc-a-engine-rev-bf0ff88a:30(latest) svc-a-engine-rev-adf0ca5b:70]
+tick=11 traffic component=decoder [svc-a-decoder-rev-4a6f4de6:30(latest) svc-a-decoder-rev-3fd9dee7:70]
+tick=11 coordination conditions RolloutCoordinationReady=absent
+tick=11 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Paused
+tick=11 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=11 flush which=final result=written statusWrites=1 run=same groups=none
+tick=11 pass result=after:10s
+tick=12 note The runner is still starting ten seconds after its first exit.
+tick=12 apply clock.advance by=10s now=t+1m26s
+tick=12 pass cache=live generation=3
+tick=12 run outcome=none policies=disabled
+tick=12 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=12 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=12 dispatch unit=engine state=Serving phase=Paused record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=1 weight=30 entered=t+1m15s capacityWaitSince=t+1m16s} requeue=after:10s
+tick=12 traffic component=engine [svc-a-engine-rev-bf0ff88a:30(latest) svc-a-engine-rev-adf0ca5b:70]
+tick=12 traffic component=decoder [svc-a-decoder-rev-4a6f4de6:30(latest) svc-a-decoder-rev-3fd9dee7:70]
+tick=12 coordination conditions RolloutCoordinationReady=absent
+tick=12 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Paused
+tick=12 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=12 flush which=final result=short-circuit
+tick=12 pass result=after:10s
+tick=13 note The restarted runner passes its probe after 15 seconds.
+tick=13 apply clock.advance by=5s now=t+1m31s
+tick=13 apply member.readyOnTarget component=decoder pods=1 now=t+1m31s
+tick=13 publish component=decoder current=svc-a-decoder-3fd9dee7 update=svc-a-decoder-4a6f4de6 observedGeneration=3 replicas=10 ready=10 serving=10 updated=3 updatedReady=3 rows=[0:Ready@3fd9dee7 1:Ready@3fd9dee7 2:Ready@3fd9dee7 3:Ready@3fd9dee7 4:Ready@3fd9dee7 5:Ready@3fd9dee7 6:Ready@3fd9dee7 7:Ready@4a6f4de6 8:Ready@4a6f4de6 9:Ready@4a6f4de6]
+tick=13 pass cache=live generation=3
+tick=13 run outcome=none policies=disabled
+tick=13 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=13 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=13 dispatch unit=engine state=Serving phase=Paused record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=1 weight=30 entered=t+1m15s} requeue=after:10s
+tick=13 traffic component=engine [svc-a-engine-rev-bf0ff88a:30(latest) svc-a-engine-rev-adf0ca5b:70]
+tick=13 traffic component=decoder [svc-a-decoder-rev-4a6f4de6:30(latest) svc-a-decoder-rev-3fd9dee7:70]
+tick=13 coordination conditions RolloutCoordinationReady=absent
+tick=13 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Paused
+tick=13 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=13 flush which=final result=written statusWrites=1 run=same groups=none
+tick=13 pass result=after:10s
+tick=14 note at the second step's manual gate, the version 2 pod of decode Instance 9 dies a second time since it served and the kubelet backs its restarts off; the pass reads the crash loop, stops the unit Failed at its step and returns the split to version 1 on both members
+tick=14 apply clock.advance by=5s now=t+1m36s
+tick=14 apply pod.canaryCrashed[secondary] component=decoder index=9 revision=registry.example.com/decode:v2 now=t+1m36s
+tick=14 publish component=decoder current=svc-a-decoder-3fd9dee7 update=svc-a-decoder-4a6f4de6 observedGeneration=3 replicas=10 ready=9 serving=9 updated=3 updatedReady=2 rows=[0:Ready@3fd9dee7 1:Ready@3fd9dee7 2:Ready@3fd9dee7 3:Ready@3fd9dee7 4:Ready@3fd9dee7 5:Ready@3fd9dee7 6:Ready@3fd9dee7 7:Ready@4a6f4de6 8:Ready@4a6f4de6 9:Restarting@4a6f4de6]
+tick=14 pass cache=live generation=3
+tick=14 run outcome=none policies=disabled
+tick=14 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=14 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=14 event Warning CanaryPodCrashed decoder canary pod svc-a-decoder-9-default-0 keeps dying after it was serving (container ome-container CrashLoopBackOff (exit 1)); the ladder is parked at step 1 and the step's traffic is back on the stable revision
+tick=14 event Warning CanaryRollHeld engine canary stopped at step 1 (CrashLoop): the roll is held where it stands, engine 9 of 30 Instances on revision bf0ff88a, decoder 2 of 10 Instances on revision 4a6f4de6, and the traffic split stays as written; a rollback (ome.io/rollout-rollback), a resume (ome.io/rollout-resume) or a new revision ends the hold
+tick=14 dispatch unit=engine state=Failed phase=Failed record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=1 weight=0 entered=t+1m15s failed=CrashLoop@t+1m36s} requeue=after:1m0s
+tick=14 traffic component=engine [svc-a-engine-rev-adf0ca5b:100]
+tick=14 traffic component=decoder [svc-a-decoder-rev-3fd9dee7:100]
+tick=14 coordination conditions RolloutCoordinationReady=absent
+tick=14 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Failed
+tick=14 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=14 flush which=final result=written statusWrites=1 run=same groups=none
+tick=14 pass result=after:1m0s
+tick=15 note a minute later the stop holds the roll where it stands: every Instance keeps the version it runs and the dispatch waits for the replicas' status to follow
+tick=15 apply clock.advance by=1m0s now=t+2m36s
+tick=15 apply ctrl.resync now=t+2m36s
+tick=15 pass cache=live generation=3
+tick=15 run outcome=none policies=disabled
+tick=15 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=15 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=15 ir patch name=svc-a-engine stage=project partition=21→30 generation=3→4
+tick=15 ir patch name=svc-a-decoder stage=project partition=7→10 generation=3→4
+tick=15 dispatch unit=engine state=Failed phase=Failed record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=1 weight=0 entered=t+1m15s failed=CrashLoop@t+1m36s} requeue=after:1m0s
+tick=15 traffic component=engine [svc-a-engine-rev-adf0ca5b:100]
+tick=15 traffic component=decoder [svc-a-decoder-rev-3fd9dee7:100]
+tick=15 coordination conditions RolloutCoordinationReady=absent
+tick=15 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Failed
+tick=15 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=15 flush which=final result=short-circuit
+tick=15 pass result=after:1m0s
+tick=16 note a minute later the stop stands, the crash-looping pod still named by its Instance row, and the run stays open
+tick=16 apply clock.advance by=1m0s now=t+3m36s
+tick=16 apply ctrl.resync now=t+3m36s
+tick=16 publish component=engine current=svc-a-engine-adf0ca5b update=svc-a-engine-bf0ff88a observedGeneration=4 replicas=30 ready=30 serving=30 updated=9 updatedReady=9 rows=[0:Ready@adf0ca5b 1:Ready@adf0ca5b 2:Ready@adf0ca5b 3:Ready@adf0ca5b 4:Ready@adf0ca5b 5:Ready@adf0ca5b 6:Ready@adf0ca5b 7:Ready@adf0ca5b 8:Ready@adf0ca5b 9:Ready@adf0ca5b 10:Ready@adf0ca5b 11:Ready@adf0ca5b 12:Ready@adf0ca5b 13:Ready@adf0ca5b 14:Ready@adf0ca5b 15:Ready@adf0ca5b 16:Ready@adf0ca5b 17:Ready@adf0ca5b 18:Ready@adf0ca5b 19:Ready@adf0ca5b 20:Ready@adf0ca5b 21:Ready@bf0ff88a 22:Ready@bf0ff88a 23:Ready@bf0ff88a 24:Ready@bf0ff88a 25:Ready@bf0ff88a 26:Ready@bf0ff88a 27:Ready@bf0ff88a 28:Ready@bf0ff88a 29:Ready@bf0ff88a]
+tick=16 publish component=decoder current=svc-a-decoder-3fd9dee7 update=svc-a-decoder-4a6f4de6 observedGeneration=4 replicas=10 ready=9 serving=9 updated=3 updatedReady=2 rows=[0:Ready@3fd9dee7 1:Ready@3fd9dee7 2:Ready@3fd9dee7 3:Ready@3fd9dee7 4:Ready@3fd9dee7 5:Ready@3fd9dee7 6:Ready@3fd9dee7 7:Ready@4a6f4de6 8:Ready@4a6f4de6 9:Restarting@4a6f4de6]
+tick=16 pass cache=live generation=3
+tick=16 run outcome=none policies=disabled
+tick=16 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=16 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=16 dispatch unit=engine state=Failed phase=Failed record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=1 weight=0 entered=t+1m15s failed=CrashLoop@t+1m36s} requeue=after:1m0s
+tick=16 traffic component=engine [svc-a-engine-rev-adf0ca5b:100]
+tick=16 traffic component=decoder [svc-a-decoder-rev-3fd9dee7:100]
+tick=16 coordination conditions RolloutCoordinationReady=absent
+tick=16 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Failed
+tick=16 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=16 flush which=final result=short-circuit
+tick=16 pass result=after:1m0s
+tick=17 note five minutes later nothing has changed; the stop stands and no run closes
+tick=17 apply clock.advance by=5m0s now=t+8m36s
+tick=17 apply ctrl.resync now=t+8m36s
+tick=17 pass cache=live generation=3
+tick=17 run outcome=none policies=disabled
+tick=17 run active id=svc-a-3ea8e38a4f95 openedAt=t+0s pinnedAt=t+0s targets=[engine=bf0ff88a/stable=adf0ca5b decoder=4a6f4de6/stable=3fd9dee7] digests=[Inline:rp1:13a3d4654fae]
+tick=17 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=17 dispatch unit=engine state=Failed phase=Failed record={targetID=ct1:27661c8d3d96 canary=bf0ff88a stable=adf0ca5b step=1 weight=0 entered=t+1m15s failed=CrashLoop@t+1m36s} requeue=after:1m0s
+tick=17 traffic component=engine [svc-a-engine-rev-adf0ca5b:100]
+tick=17 traffic component=decoder [svc-a-decoder-rev-3fd9dee7:100]
+tick=17 coordination conditions RolloutCoordinationReady=absent
+tick=17 revisions component=engine ready=bf0ff88a latest=adf0ca5b previous=nil phase=Failed
+tick=17 revisions component=decoder ready=4a6f4de6 latest=3fd9dee7 previous=nil phase=nil
+tick=17 flush which=final result=short-circuit
+tick=17 pass result=after:1m0s

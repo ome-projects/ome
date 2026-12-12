@@ -1,0 +1,90 @@
+# Three Instances serve. The operator asks the third off its node, so a
+# move opens and surges a replacement at a free index that never comes
+# up. Ten minutes later the second Instance loses its pod, so the restart
+# policy rebuilds it, and the operator raises the count to four, so a new
+# Instance is created at the next free index. The move's deadline comes
+# due while the rebuilt pod and the new pod are still coming up. The
+# expiry runs ahead of the restart pass, so the move is closed in the
+# pass its deadline comes due whatever else the Instance set is doing:
+# the record reads Failed naming the deadline, its source returns to
+# Ready and the replacement index is released, while the repairing row,
+# the creating row and the Ready row are left as they are. Five indices
+# then stand for a count of four; the move's leftover replacement, which
+# nothing drives, is the extra the scale-down retires, and the Instance
+# the scale-up created, whose create carries a deadline, stays as the
+# fourth Instance and promotes when its pod serves. The repair completes
+# once its rebuilt pod serves, untouched by the expiry.
+scenario: move-deadline-due-beside-a-repair-and-a-scale-up
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-ready-restart
+  - T-migrate-deadline-restore
+  - T-creating-reap
+  - T-delete-done
+  - T-create-ready
+cells:
+  - instance/Restart/Drain/timer.migrationDeadline/before
+  - instance/Create/CreatePods/timer.migrationDeadline/before
+  - instance/Ready/timer.migrationDeadline/before
+  - instance/Migrate/CreateSurge/timer.migrationDeadline/before
+  - instance/Migrate/SurgeTarget/timer.migrationDeadline/before
+initial:
+  spec:
+    replicas: 3
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: cold start materializes the three Instances
+  - tick: 2
+    note: every pod is bound, becomes Ready and enters rotation
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 3
+    note: the operator asks the third Instance off node-2, so the move is admitted and its replacement is surged at a free index
+    events:
+      - spec.migrateRequest: {instance: 2, fromNode: node-2, reason: NodeDrain}
+  - tick: 4
+    note: ten minutes later the second Instance's pod is deleted out from under it, so the restart policy rebuilds it; the operator raises the count to four, so a new Instance is created at the next free index
+    events:
+      - clock.advance: 10m
+      - pod.deleted[source]: {pod: {index: 1}}
+      - spec.replicasUp: {to: 4}
+  - tick: 5
+    note: the move's deadline comes due with its replacement never Ready while the rebuilt pod and the new pod are still coming up; the expiry runs ahead of the restart pass, so the move is closed in this pass, its source returns to Ready and the replacement index is released, while the repairing row, the creating row and the Ready row are left as they are
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 6
+    note: five indices stand for a count of four; the move's leftover replacement, which nothing drives, is the extra, so the scale-down wave retires it, and the Instance the scale-up created, whose create carries a deadline, is kept as the fourth Instance
+  - tick: 7
+    note: the leftover pod is gone, so the retired row leaves the owner's status
+    events:
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 8
+    note: the rebuilt pod reports Ready and enters rotation, so the repair completes, untouched by the expiry
+    events:
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 9
+    note: the scale-up's pod reports Ready and enters rotation, so the Create pass promotes it as the fourth Instance
+    events:
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}

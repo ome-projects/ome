@@ -239,6 +239,8 @@ func TestUpdate_InPlace_RestampsRevisionHashLabel(t *testing.T) {
 // Update flips serving=True and then holds at the promote bar until kubelet
 // folds that gate into PodReady; the pass that observes PodReady stamps
 // Phase=Ready with the new RunningRevision.
+//
+// Cells: instance/Update/InPlace/pod.containersReady[source]/before, instance/Update/InPlace/pod.containersReady[source]/boundary@T-inplace-ready
 func TestUpdate_InPlaceConverges_MarksReadyWithRunningRevision(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := legacyISVCReadyAtIncarnation("llama-70b", "prod", 1)
@@ -1806,6 +1808,8 @@ func retryGateFixture(t *testing.T, t0 time.Time) (*workload.ReconcileInput, wor
 
 // TestDetectUpdate_RetryBlockHeld_Denies: a Held block for the current
 // target denies the trigger with no wake-up and no writes of any kind.
+//
+// Cells: instance/Failed/gate.deny[Held]/before
 func TestDetectUpdate_RetryBlockHeld_Denies(t *testing.T) {
 	t0 := time.Now()
 	input, plan, tcr, calls, c, isvc := retryGateFixture(t, t0)
@@ -2471,6 +2475,8 @@ func disposedBackfillFixture(t *testing.T, t0 time.Time, podReady bool) (*worklo
 // the retry machinery while nothing is actually serving. The row is not
 // left alone either: refusing the stamp hands it back to the ordinary
 // roll, which is the retry its RetryBlock paces.
+//
+// Cells: instance/Failed/pod.containersReady[source]/before, instance/Failed/pod.containersNotReady[source]/before
 func TestDetectUpdate_BackfillRefusesWedgedPods(t *testing.T) {
 	for _, reason := range []string{"ImagePullBackOff", "CrashLoopBackOff"} {
 		t.Run(reason, func(t *testing.T) {
@@ -2508,6 +2514,8 @@ func TestDetectUpdate_BackfillRefusesWedgedPods(t *testing.T) {
 // the ladder — and the count reaches Held, after which the gate denies
 // and the churn stops. An on-target row left alone instead of rolled
 // opens no further attempt, so the block would sit at Backoff forever.
+//
+// Cells: instance/Failed/pod.containersReady[source]/before, instance/Failed/timer.retryAt/before, instance/Failed/gate.deny[Held]/before
 func TestDetectUpdate_WedgedPodsReachHeld(t *testing.T) {
 	const maxAttempts = 3
 	t0 := time.Now()
@@ -2603,6 +2611,7 @@ func TestDetectUpdate_WedgedPodsReachHeld(t *testing.T) {
 // rebuild. That rebuild is the roll this trigger opens: an on-target row
 // left alone is never recreated, so the pod keeps its node and its UID.
 //
+// Cells: instance/Failed/pod.containersReady[source]/before, instance/Failed/pod.runningNotReady[source]/before
 // TestAbandonedReplacementDeleteOptions pins the grace an abandoned
 // replacement is deleted with: the configured bound, rounded up to whole
 // seconds, for a pod that never carried the serving gate; the pod's own
@@ -2747,6 +2756,8 @@ func TestDetectUpdate_BackfillAdoptsRuntimeReadyPods(t *testing.T) {
 // desired template, so the pod under test is produced by the renderer
 // rather than hand-built — a comparison that cannot see past those
 // additions leaves this path unreachable in production.
+//
+// Cells: instance/Failed/pod.containersReady[source]/before
 func TestDetectUpdate_BackfillAdoptsEngineRenderedPods(t *testing.T) {
 	t0 := time.Now()
 	input, plan, tcr, calls, c, isvc, _ := disposedBackfillFixture(t, t0, true /* podReady */)
@@ -2782,6 +2793,8 @@ func TestDetectUpdate_BackfillAdoptsEngineRenderedPods(t *testing.T) {
 // all-or-nothing over the Instance's pod set. One member on another
 // revision means the Instance is not on the target, so the row takes the
 // ordinary roll and nothing is stamped.
+//
+// Cells: instance/Failed/pod.containersReady[source]/before
 func TestDetectUpdate_BackfillRollsPodSetWithAForeignRevision(t *testing.T) {
 	t0 := time.Now()
 	input, plan, tcr, calls, c, isvc, onTarget := disposedBackfillFixture(t, t0, true /* podReady */)
@@ -2835,6 +2848,8 @@ func TestPatchReadyOnRevisionWithOrdinal_PrunesBlock(t *testing.T) {
 // applied to a live pod cannot be taken back, so dispatching the recreate
 // machine over it would tear down a pod that is already converging — and
 // bump its Incarnation out from under the patch.
+//
+// Cells: instance/Update/InPlace/spec.strategy/before
 func TestUpdateWithPods_InPlacePatchIgnoresAStrategyEdit(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir, op := inPlaceRollWithoutPods(t)
@@ -2890,6 +2905,8 @@ func TestUpdateWithPods_InPlacePatchIgnoresAStrategyEdit(t *testing.T) {
 // no attempt, so there is nothing to keep on a mechanism. Editing the
 // strategy is the operator's rescue lever out of a mode that cannot make
 // progress, and the next admitted attempt has to honour it.
+//
+// Cells: instance/Failed/spec.strategy/before
 func TestUpdateWithPods_FailedRowPicksUpTheEditedStrategy(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := legacyISVCReadyAtIncarnation("llama-70b", "prod", 1)
@@ -2939,6 +2956,8 @@ func TestUpdateWithPods_FailedRowPicksUpTheEditedStrategy(t *testing.T) {
 // bump the old materialization is already being torn down. Handing the row to
 // the in-place patcher now would patch a pod that is on its way out and leave
 // the recreate's replacement unbuilt.
+//
+// Cells: instance/Update/Drain/spec.strategy/before
 func TestUpdateWithPods_RecreateDrainIgnoresAStrategyEdit(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := legacyISVCReadyAtIncarnation("llama-70b", "prod", 2)
@@ -3013,6 +3032,8 @@ const gangMarkerRevision = "llama-70b-engine-gangtgt1"
 // halfway through. The gang surge stays in control and finishes under
 // SurgeThenDrain; the edit reaches the pair at its next admitted
 // attempt.
+//
+// Cells: instance/Update/GangSurgeTarget/spec.strategy/before
 func TestEffectiveUpdateStrategy_GangSurgePairStaysOnThePinnedStrategy(t *testing.T) {
 	surgeIndex := int32(2)
 	source := &workload.InstanceStatus{
@@ -3057,6 +3078,8 @@ func TestEffectiveUpdateStrategy_GangSurgePairStaysOnThePinnedStrategy(t *testin
 // in-place patch: the attempt stays on the recreate, its Incarnation is
 // bumped again and the superseded pod is taken down for a rebuild at the
 // target, never relabeled onto a revision it does not run.
+//
+// Cells: instance/Update/Drain/spec.revision/before
 func TestUpdateWithPods_RecreateFallbackRetargetedToTheRunningRevisionStaysARecreate(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := legacyISVCReadyAtIncarnation("llama-70b", "prod", 2)
@@ -3353,6 +3376,8 @@ func TestRolledInstanceNotServing_NoReadyAnchorReadsTheRunnersRestarts(t *testin
 // state alone: not serving while a pod is not Ready, serving the moment
 // every pod is Ready and in rotation, whatever window a restarted pod would
 // still have to hold, and never crashed.
+//
+// Cells: instance/Restart/Drain/pod.nodeLost[NodeNotReady]/before
 func TestRolledInstanceNotServing_RebuiltSetIsReadByItsOwnServing(t *testing.T) {
 	const target = "llama-70b-engine-v2hash"
 	readySince := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -3608,6 +3633,8 @@ func rotationRunnerPod(name string) *corev1.Pod {
 // or mid-update, the Instance is not dark. A
 // gang reads every member: a dark worker beside a serving leader is dark,
 // a member inside the grace beside one past it is not yet.
+//
+// Cells: instance/Ready/pod.runningNotReady[source]/after@T-ready-surge, instance/Ready/pod.runningNotReady[source]/after@T-ready-recreate, instance/Ready/pod.runningNotReady[source]/after@T-ready-inplace, instance/Ready/gate.deny[Budget]/before
 func TestRolledInstanceDark_ShortfallOfDarkPodsAloneIsNotTheRollsOpenWork(t *testing.T) {
 	const target = "llama-70b-engine-v2hash"
 	const grace = time.Minute
@@ -3686,6 +3713,8 @@ func TestRolledInstanceDark_ShortfallOfDarkPodsAloneIsNotTheRollsOpenWork(t *tes
 // brief Ready between two crashes leaves: the anchor does not read the
 // crash as the ladder's yet, and the roll must not read the pod as dark
 // either, so the Instance stays short of serving and holds its slot.
+//
+// Cells: instance/Ready/pod.waiting[CrashLoopBackOff]/before, instance/Ready/gate.deny[Budget]/before
 func TestRolledInstanceDark_CrashLoopBeforeTheAnchorKeepsTheSlot(t *testing.T) {
 	const target = "llama-70b-engine-v2hash"
 	const grace = 10 * time.Second
@@ -3710,6 +3739,8 @@ func TestRolledInstanceDark_CrashLoopBeforeTheAnchorKeepsTheSlot(t *testing.T) {
 // it with the remaining wait, a held ladder denies it outright, a due
 // ladder triggers it as a fresh start, and it is never an attempt in
 // flight at its revision.
+//
+// Cells: instance/Update/Parked/gate.deny[RetryBlock]/before, instance/Update/Parked/gate.deny[Held]/before, instance/Update/Parked/timer.retryAt/before, instance/Failed/timer.retryAt/before
 func TestEvaluateUpdateTrigger_ParkedAttemptIsGatedByItsLadder(t *testing.T) {
 	t0 := time.Now()
 	target := &appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: "llama-70b-engine-newhash", Namespace: "prod"}}
@@ -3795,6 +3826,8 @@ func TestParkedAttempt_PinsNoStrategyAndIsScannedForWreckage(t *testing.T) {
 // toward any other target, with or without pods, since the pin already
 // proves it off target. A rollback onto the running revision is such a
 // target for a recreate pinned past it.
+//
+// Cells: instance/Failed/Create/ctrl.resync/before, instance/Failed/Create/spec.revision/before, instance/Failed/Drain/ctrl.resync/before, instance/Failed/Drain/spec.revision/before, instance/Failed/Drain/spec.rollbackTarget[set]/before
 func TestDetectUpdate_VerdictEndedAttemptRollsOnlyTowardAnotherRevision(t *testing.T) {
 	const other = "llama-70b-engine-otherrev"
 	verdict := &workload.InstanceTermination{Reason: workload.PodGroupOwnershipConflictReason, Message: "PodGroup llama-70b-engine-0 is controlled by StatefulSet/other-owner, not by this owner"}
@@ -4007,6 +4040,8 @@ func TestInstanceNotServingOutsideRoll_CrashLoopReadBetweenItsCrashes(t *testing
 // configured; the retry record's reader, which asks whether the set's
 // death is the revision's own, reads the order alone when no window is
 // configured, since nothing then proves a set by time.
+//
+// Cells: instance/Ready/pod.containerRestart/before
 func TestRebuiltAfterFailure_WindowBoundsTheRollAndNotTheRetryRecord(t *testing.T) {
 	born := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	failedAt := born.Add(10 * time.Minute)

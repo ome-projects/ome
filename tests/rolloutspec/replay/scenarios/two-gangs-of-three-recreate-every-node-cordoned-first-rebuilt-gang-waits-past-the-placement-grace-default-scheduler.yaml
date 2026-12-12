@@ -1,0 +1,138 @@
+# The clock of this walk is the walk's own choice, not a cluster's.
+# A pod with room is bound 1 s after its creation, and its containers are ready 14 s after it is bound.
+# OME then opens the pod's serving gate, and the pod reports Ready 1 s later and its leader enters the endpoints.
+# A deleted pod leaves the endpoints 1 s after the delete and is gone 2 s after it.
+# The lane runs no scheduler.
+# The walk marks the node under every running pod as cordoned in tick 1.
+# It states by hand what the scheduler tells each new pod.
+# The file room/two-gangs-of-three-recreate-every-node-cordoned-first-rebuilt-gang-waits-past-the-placement-grace-default-scheduler.yaml declares the room the cordon closes on each tick.
+# A pod with no open room is told so 1 s after its creation.
+# The cordon is never taken away.
+# The walk ends 30 s after the engine named the wait a second time.
+# The scheduler of this walk places pods one at a time.
+scenario: two-gangs-of-three-recreate-every-node-cordoned-first-rebuilt-gang-waits-past-the-placement-grace-default-scheduler
+cells:
+  - instance/Ready/pod.nodeCordoned/before
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/pod.unschedulable[source]/before
+intentional: >-
+  Two gangs of three pods serve version 1 under RecreatePod with maxSurge 0
+  and maxUnavailable 1. The service names no restart policy, so a gang
+  restarts whole. It names no scheduler: OME still writes a PodGroup for each
+  gang and warns that nothing enforces it (MaybeNoGangScheduler), and the
+  default scheduler places pods one by one. Every node is cordoned before the
+  operator pushes version 2. OME drains gang 0 and creates its three pods
+  again, and the scheduler finds no node for any of them. The row of gang 0
+  names the wait with reason Unschedulable, gang 1 keeps serving, and OME
+  takes nothing else down. The cordon stays to the end of the walk. The walk
+  carries short deadlines: a placement grace of 2 m and an Instance ready
+  timeout of 3 m. The walk calls the engine 60 s and 119 s after the wait was
+  named, and no pass writes anything. Once the grace has passed OME ends the
+  try as the cluster's doing: the row of gang 0 reads Failed with reason
+  Unschedulable, and no retry record is written against version 2. OME
+  deletes the refused pods and starts a fresh try, and the scheduler refuses
+  the new pods again. The walk ends 30 s after the wait was named a second
+  time, with gang 1 serving.
+initial:
+  spec:
+    replicas: 2
+    workers: 2
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 3m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 20s
+    unschedulableGrace: 2m
+    abandonedReplacementGrace: 10s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ordinal: 0, ready: true, serving: true, node: node-0-1}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-0-2}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ordinal: 0, ready: true, serving: true, node: node-1-1}
+    - {index: 1, runner: worker, ordinal: 1, ready: true, serving: true, node: node-1-2}
+timeline:
+  - tick: 1
+    note: "Every node is cordoned before the push: the walk marks the node under each of the six running pods, and both gangs keep serving version 1. The engine warns that the pods name no gang scheduler, so nothing holds a gang together at placement (MaybeNoGangScheduler)."
+    events:
+      - clock.advance: 15s
+      - pod.nodeCordoned: {pod: {index: 0, runner: leader}}
+      - pod.nodeCordoned: {pod: {index: 0, runner: worker}}
+      - pod.nodeCordoned: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.nodeCordoned: {pod: {index: 1, runner: leader}}
+      - pod.nodeCordoned: {pod: {index: 1, runner: worker}}
+      - pod.nodeCordoned: {pod: {index: 1, runner: worker, ordinal: 1}}
+  - tick: 2
+    note: "The operator pushes version 2. The engine starts the rebuild of gang 0 and takes its pods out of serving."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The leader of gang 0 leaves the endpoints. The engine deletes all three pods of gang 0. The engine repeats the MaybeNoGangScheduler warning."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: "All three pods of gang 0 are gone, and the cordon keeps the room they leave closed. The engine creates all three pods of gang 0 on version 2."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+  - tick: 5
+    note: "The scheduler finds no node for any of the three pods of gang 0: every node is cordoned. The engine names the wait Unschedulable on the row of gang 0. It stops the ready deadline of the try."
+    events:
+      - clock.advance: 1s
+      - pod.unschedulable[source]: {pod: {index: 0, runner: leader}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+  - tick: 6
+    note: "60 s after the wait was named, the walk calls the engine with nothing new from the cluster. The engine writes nothing, and the wait stands."
+    events:
+      - clock.advance: 60s
+  - tick: 7
+    note: "119 s after the wait was named, the walk calls the engine with nothing new from the cluster. The engine writes nothing, and the wait stands."
+    events:
+      - clock.advance: 59s
+  - tick: 8
+    note: "121 s after the wait was named, the walk calls the engine with nothing new from the cluster. The placement grace of 2 m has passed. The engine ends the try as the cluster's doing: the row of gang 0 reads Failed with reason Unschedulable. No retry record is written."
+    events:
+      - clock.advance: 2s
+  - tick: 9
+    note: "The engine starts a fresh try for gang 0 and deletes the pods the scheduler refused."
+    events:
+      - clock.advance: 1s
+  - tick: 10
+    note: "The engine repeats the MaybeNoGangScheduler warning."
+    events:
+      - clock.advance: 1s
+  - tick: 11
+    note: "All three pods of gang 0 are gone. The engine creates all three pods of gang 0 on version 2."
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+  - tick: 12
+    note: "The scheduler finds no node for any of the three pods of gang 0: every node is cordoned. The engine names the wait Unschedulable on the row of gang 0. It stops the ready deadline of the try."
+    events:
+      - clock.advance: 1s
+      - pod.unschedulable[source]: {pod: {index: 0, runner: leader}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker}}
+      - pod.unschedulable[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+  - tick: 13
+    note: "30 s after the wait was named a second time, the walk calls the engine with nothing new from the cluster. The engine writes nothing, and the wait stands."
+    events:
+      - clock.advance: 30s

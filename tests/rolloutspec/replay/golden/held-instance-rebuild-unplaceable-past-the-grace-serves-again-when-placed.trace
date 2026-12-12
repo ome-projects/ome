@@ -1,0 +1,98 @@
+tick=1 note the step serves with seven Instances on version 1 and one on version 2; the partition holds the seven and nothing moves
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 row=4 write no-op precondition=no-change
+tick=1 row=5 write no-op precondition=no-change
+tick=1 row=6 write no-op precondition=no-change
+tick=1 row=7 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note held Instance 2's pod is deleted; under restart policy None the Create pass rebuilds it, on version 1 because the step holds the Instance there
+tick=2 apply pod.deleted[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write incarnation=1 phase=Creating runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b started=t+0s lastProgressAt=t+0s deadline=t+2h0m0s} precondition=ok
+tick=2 pod create name=svc-a-engine-2-default-0 revision=8aa14b8b incarnation=1 ordinal=0 image=registry.example.com/runtime:v1
+tick=2 row=3 write no-op precondition=no-change
+tick=2 row=4 write no-op precondition=no-change
+tick=2 row=5 write no-op precondition=no-change
+tick=2 row=6 write no-op precondition=no-change
+tick=2 row=7 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=3 note the cluster has no room, so the scheduler refuses the rebuilt pod; the attempt records when it started waiting for placement
+tick=3 apply pod.unschedulable[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=3 row=2 write incarnation=1 phase=Creating runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=t+2h0m0s} lastFailure={pod=svc-a-engine-2-default-0 reason=Unschedulable} precondition=ok
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=3 write no-op precondition=no-change
+tick=3 row=4 write no-op precondition=no-change
+tick=3 row=5 write no-op precondition=no-change
+tick=3 row=6 write no-op precondition=no-change
+tick=3 row=7 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=3 row=2 write incarnation=1 phase=Creating runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=op#1{type=Create step=CreatePods target=svc-a-engine-8aa14b8b waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-2-default-0 reason=Unschedulable} precondition=ok
+tick=4 note the placement grace runs out with the pod still unplaced; the escalation ends the attempt, Failed with no operation, and the failure, the environment's, counts on no retry record
+tick=4 apply clock.advance by=15m1s now=t+15m1s
+tick=4 row=2 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=3 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 row=5 write no-op precondition=no-change
+tick=4 row=6 write no-op precondition=no-change
+tick=4 row=7 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=2 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=nil lastFailure={pod= reason=Unschedulable message=Unschedulable} precondition=ok
+tick=4 warn instanceFailed index=2 pod=svc-a-engine-2-default-0 reason=Unschedulable
+tick=4 pass result=after:5s
+tick=5 note room comes back, the pod is placed and its containers come up; the held Instance's whole set runs version 1 again, so the Create pass writes the serving gate on the pod and leaves the row Failed for the kubelet to fold the gate into Ready
+tick=5 apply pod.scheduled[source] pod=svc-a-engine-2-default-0 node=node-2 now=t+15m1s
+tick=5 apply pod.containersReady[source] pod=svc-a-engine-2-default-0 now=t+15m1s
+tick=5 hold cleared
+tick=5 pod status-patch name=svc-a-engine-2-default-0 serving=absent→True
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 row=4 write no-op precondition=no-change
+tick=5 row=5 write no-op precondition=no-change
+tick=5 row=6 write no-op precondition=no-change
+tick=5 row=7 write no-op precondition=no-change
+tick=5 pass result=after:5s
+tick=6 note the pod reports Ready and enters rotation, so the Instance returns to Ready on version 1, the revision the step holds it on
+tick=6 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+15m1s
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+15m1s
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+15m1s op=nil lastFailure={pod= reason=Unschedulable message=Unschedulable} precondition=ok
+tick=6 event Normal InstanceReady OMENative component=engine instance=2 is Ready (1 pod(s) serving)
+tick=6 row=3 write no-op precondition=no-change
+tick=6 row=4 write no-op precondition=no-change
+tick=6 row=5 write no-op precondition=no-change
+tick=6 row=6 write no-op precondition=no-change
+tick=6 row=7 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note a further pass moves nothing; the step still holds the Instance on version 1
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 row=4 write no-op precondition=no-change
+tick=7 row=5 write no-op precondition=no-change
+tick=7 row=6 write no-op precondition=no-change
+tick=7 row=7 write no-op precondition=no-change
+tick=7 pass result=none
+tick=8 note the step releases its hold, so the roll takes Instance 0 first, one Instance at a time, and the recovered Instance 2 waits its turn like any other
+tick=8 apply spec.partition canaryPartition=0 generation=1 now=t+15m1s
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=8 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc strategy=RecreatePod started=t+15m1s lastProgressAt=t+15m1s deadline=t+2h15m1s} precondition=ok
+tick=8 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc, incarnation=2)
+tick=8 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=8 hold cleared
+tick=8 pass result=after:5s

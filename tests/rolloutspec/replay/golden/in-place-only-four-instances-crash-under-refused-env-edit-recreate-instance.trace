@@ -1,0 +1,132 @@
+tick=1 note four Instances have served version 1 for two minutes; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the pod of Instance 3 is broken: the runner exits at every start, the kubelet backs the pod off into CrashLoopBackOff and it leaves rotation serving nothing; the environment edit lands in the same window, a diff InPlaceOnly refuses: the pass records an InPlaceUpdateNotPossible warning naming Instance 3, the Instance it would take first, ends in an error and writes no row; a repair yields an Instance that is off the roll's target to the roll, even one the strategy refuses, so neither the restart policy nor the crash-loop repair rebuilds Instance 3 and it stays broken; observed one pass earlier, the crash would have drawn the crash-loop repair under either policy
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply pod.containerRestart pod=svc-a-engine-3-default-0 container=ome-container reason=Error now=t+2m5s
+tick=2 apply pod.containerRestart pod=svc-a-engine-3-default-0 container=ome-container reason=Error now=t+2m5s
+tick=2 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-3-default-0 reason=CrashLoopBackOff now=t+2m5s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+2m5s
+tick=2 apply spec.revision env=[LOG_LEVEL:debug] generation=1 now=t+2m5s
+tick=2 event Warning InPlaceUpdateNotPossible OMENative component=engine instance=3 rejected update: InPlaceOnly strategy but diff exceeds container images
+tick=2 pass result=none err:workload.Reconcile: update instance 3: choose update mode (instance=3): InPlaceOnly strategy but diff exceeds container images
+tick=3 note the next pass refuses the same diff again; Instance 3 is still broken and nothing rebuilds it, while the three healthy Instances keep serving version 1
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 event Warning InPlaceUpdateNotPossible OMENative component=engine instance=3 rejected update: InPlaceOnly strategy but diff exceeds container images
+tick=3 pass result=none err:workload.Reconcile: update instance 3: choose update mode (instance=3): InPlaceOnly strategy but diff exceeds container images
+tick=4 note a minute and a half later the push is still held: the pass refuses the diff once more and nothing has moved
+tick=4 apply clock.advance by=1m30s now=t+3m40s
+tick=4 event Warning InPlaceUpdateNotPossible OMENative component=engine instance=3 rejected update: InPlaceOnly strategy but diff exceeds container images
+tick=4 pass result=none err:workload.Reconcile: update instance 3: choose update mode (instance=3): InPlaceOnly strategy but diff exceeds container images
+tick=5 note the corrective push puts the environment back and adds a template annotation, a metadata-only diff the engine applies in place; the broken Instance 3 is out of service and off the corrective revision, so the roll takes it first and, its pod being out of rotation already, lands the annotation patch on the crashing pod where it stands; nothing deletes it
+tick=5 apply clock.advance by=5s now=t+3m45s
+tick=5 apply spec.revision env=[LOG_LEVEL:info] annotations=[example.com/corrective-push:1] generation=2 now=t+3m45s
+tick=5 row=3 write incarnation=1 phase=Updating runningRevision=svc-a-engine-ce4d52a5 targetRevision=svc-a-engine-226ba560 readySince=t+0s op=op#1{type=Update step=InPlace target=svc-a-engine-226ba560 strategy=InPlaceOnly started=t+3m45s lastProgressAt=t+3m45s deadline=t+33m45s} precondition=ok
+tick=5 event Normal InPlaceUpdateStarted OMENative component=engine instance=3 in-place update to revision svc-a-engine-226ba560
+tick=5 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=5 pod patch name=svc-a-engine-3-default-0 labels=[ome.io/revision-hash:ce4d52a5→226ba560] annotations=[example.com/corrective-push:nil→1]
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the runner of Instance 3 comes up and the patched pod reports Ready on the corrective revision; Instance 3 promotes onto the corrective revision
+tick=6 apply clock.advance by=5s now=t+3m50s
+tick=6 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+3m50s
+tick=6 row=3 write no-op precondition=no-change
+tick=6 pod status-patch name=svc-a-engine-3-default-0 serving=False→True
+tick=6 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-226ba560 readySince=t+3m50s op=nil precondition=ok
+tick=6 event Normal InPlaceUpdateCompleted OMENative component=engine instance=3 in-place update to revision svc-a-engine-226ba560 complete
+tick=6 hold cleared
+tick=6 pass result=after:3s
+tick=7 note the endpoint of Instance 3 follows the pod back into rotation on the corrective revision; the roll takes Instance 0 in place and the engine takes it out of the serving gate
+tick=7 apply clock.advance by=5s now=t+3m55s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+3m55s
+tick=7 gate consult strategy=InPlaceOnly surge=0 unavail=0 verdict=allow
+tick=7 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-ce4d52a5 targetRevision=svc-a-engine-226ba560 readySince=t+0s op=op#2{type=Update step=InPlace target=svc-a-engine-226ba560 strategy=InPlaceOnly started=t+3m55s lastProgressAt=t+3m55s deadline=t+33m55s} precondition=ok
+tick=7 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-226ba560
+tick=7 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the pod of Instance 0 leaves rotation and the annotation patch lands on it where it stands
+tick=8 apply clock.advance by=5s now=t+4m0s
+tick=8 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+4m0s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod patch name=svc-a-engine-0-default-0 labels=[ome.io/revision-hash:ce4d52a5→226ba560] annotations=[example.com/corrective-push:nil→1]
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the pod of Instance 0 carries the metadata of the corrective revision and never left Ready, so Instance 0 promotes onto the corrective revision with no restart of its container
+tick=9 apply clock.advance by=5s now=t+4m5s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 pod status-patch name=svc-a-engine-0-default-0 serving=False→True
+tick=9 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-226ba560 readySince=t+4m5s op=nil precondition=ok
+tick=9 event Normal InPlaceUpdateCompleted OMENative component=engine instance=0 in-place update to revision svc-a-engine-226ba560 complete
+tick=9 hold cleared
+tick=9 pass result=after:3s
+tick=10 note the endpoint of Instance 0 follows the pod back into rotation on the corrective revision; the roll takes Instance 1 in place and the engine takes it out of the serving gate
+tick=10 apply clock.advance by=5s now=t+4m10s
+tick=10 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+4m10s
+tick=10 gate consult strategy=InPlaceOnly surge=0 unavail=0 verdict=allow
+tick=10 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-ce4d52a5 targetRevision=svc-a-engine-226ba560 readySince=t+0s op=op#3{type=Update step=InPlace target=svc-a-engine-226ba560 strategy=InPlaceOnly started=t+4m10s lastProgressAt=t+4m10s deadline=t+34m10s} precondition=ok
+tick=10 event Normal InPlaceUpdateStarted OMENative component=engine instance=1 in-place update to revision svc-a-engine-226ba560
+tick=10 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note the pod of Instance 1 leaves rotation and the annotation patch lands on it where it stands
+tick=11 apply clock.advance by=5s now=t+4m15s
+tick=11 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+4m15s
+tick=11 row=1 write no-op precondition=no-change
+tick=11 pod patch name=svc-a-engine-1-default-0 labels=[ome.io/revision-hash:ce4d52a5→226ba560] annotations=[example.com/corrective-push:nil→1]
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note the pod of Instance 1 carries the metadata of the corrective revision and never left Ready, so Instance 1 promotes onto the corrective revision with no restart of its container
+tick=12 apply clock.advance by=5s now=t+4m20s
+tick=12 row=1 write no-op precondition=no-change
+tick=12 pod status-patch name=svc-a-engine-1-default-0 serving=False→True
+tick=12 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-226ba560 readySince=t+4m20s op=nil precondition=ok
+tick=12 event Normal InPlaceUpdateCompleted OMENative component=engine instance=1 in-place update to revision svc-a-engine-226ba560 complete
+tick=12 hold cleared
+tick=12 pass result=after:3s
+tick=13 note the endpoint of Instance 1 follows the pod back into rotation on the corrective revision; the roll takes Instance 2 in place and the engine takes it out of the serving gate
+tick=13 apply clock.advance by=5s now=t+4m25s
+tick=13 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+4m25s
+tick=13 gate consult strategy=InPlaceOnly surge=0 unavail=0 verdict=allow
+tick=13 row=2 write incarnation=1 phase=Updating runningRevision=svc-a-engine-ce4d52a5 targetRevision=svc-a-engine-226ba560 readySince=t+0s op=op#4{type=Update step=InPlace target=svc-a-engine-226ba560 strategy=InPlaceOnly started=t+4m25s lastProgressAt=t+4m25s deadline=t+34m25s} precondition=ok
+tick=13 event Normal InPlaceUpdateStarted OMENative component=engine instance=2 in-place update to revision svc-a-engine-226ba560
+tick=13 pod status-patch name=svc-a-engine-2-default-0 serving=True→False
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note the pod of Instance 2 leaves rotation and the annotation patch lands on it where it stands
+tick=14 apply clock.advance by=5s now=t+4m30s
+tick=14 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+4m30s
+tick=14 row=2 write no-op precondition=no-change
+tick=14 pod patch name=svc-a-engine-2-default-0 labels=[ome.io/revision-hash:ce4d52a5→226ba560] annotations=[example.com/corrective-push:nil→1]
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 note the pod of Instance 2 carries the metadata of the corrective revision and never left Ready, so Instance 2 promotes onto the corrective revision with no restart of its container
+tick=15 apply clock.advance by=5s now=t+4m35s
+tick=15 row=2 write no-op precondition=no-change
+tick=15 pod status-patch name=svc-a-engine-2-default-0 serving=False→True
+tick=15 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-226ba560 readySince=t+4m35s op=nil precondition=ok
+tick=15 event Normal InPlaceUpdateCompleted OMENative component=engine instance=2 in-place update to revision svc-a-engine-226ba560 complete
+tick=15 hold cleared
+tick=15 pass result=requeue
+tick=16 note the endpoint of Instance 2 follows the pod back into rotation on the corrective revision
+tick=16 apply clock.advance by=5s now=t+4m40s
+tick=16 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+4m40s
+tick=16 hold cleared
+tick=16 row=0 write no-op precondition=no-change
+tick=16 row=1 write no-op precondition=no-change
+tick=16 row=2 write no-op precondition=no-change
+tick=16 row=3 write no-op precondition=no-change
+tick=16 pass result=none
+tick=17 note a quiet pass; every Instance serves the corrective revision and nothing is held
+tick=17 apply clock.advance by=5s now=t+4m45s
+tick=17 hold cleared
+tick=17 row=0 write no-op precondition=no-change
+tick=17 row=1 write no-op precondition=no-change
+tick=17 row=2 write no-op precondition=no-change
+tick=17 row=3 write no-op precondition=no-change
+tick=17 pass result=none

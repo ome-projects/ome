@@ -1,0 +1,99 @@
+scenario: prefill-decode-two-two-rolling-surge-both-pushed-to-an-image-that-cannot-be-pulled-held-after-three-failed-attempts-both-scaled-down-to-one
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.surgeFailed/before
+  - coordination/Surging/member.held[set]/before
+  - coordination/Surging/spec.replicas[down]/before
+intentional: >-
+  the whole-service view of a grouped prefill/decode push whose image no pod
+  can pull, on gangs: two prefill gangs beside two decode gangs behind two
+  routers, both SurgeThenDrain at a maxSurge of 1 in one rollingUpdate
+  group. A gang is a leader pod with its workers. The stand-in publishes one
+  pod per Instance, and what makes a gang here is the shape of its surge:
+  the whole replacement is a row of its own at the first free index. Both
+  sides are pushed and three attempts fail on each side. After each one OME
+  gives the replacement gang up, and gang 0 reads Ready on version 1 again.
+  The engine reads both rows Failed for two passes before that, which the
+  stand-in does not show. Both retry records then read Held, which the
+  stand-in publishes at the moment the scenario names since it runs no
+  retry schedule. The operator scales both sides from 2 to 1. The replica
+  controller chooses the Instances that leave, and the stand-in asks that
+  controller's own planner. Both gangs of a side read Ready on version 1,
+  so the planner removes the highest index, gang 1, on each side. Gang 0
+  keeps serving version 1 and the push rests where the scale found it
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service under one rollingUpdate group over engine and decoder: two prefill gangs and two decode gangs serve version 1 behind two routers, and the group is first observed Idle"
+  - tick: 2
+    note: version 2 is pushed on both templates; its image cannot be pulled; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens and records the plan; each side's first attempt opens on its gang 0"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "each side's gang 0 builds its replacement gang at the free index 2 beside the two gangs that serve; neither new gang can pull its image"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0, replacement: 2}
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 2}
+  - tick: 5
+    note: "each side's first attempt ends naming ImagePullBackOff: OME gives the replacement gang up, its row leaves, gang 0 reads Ready on version 1 again and each side's retry record counts one attempt"
+    events:
+      - clock.advance: 90s
+      - member.surgeFailed: {component: decoder, index: 0, reason: ImagePullBackOff}
+      - member.surgeFailed: {component: engine, index: 0, reason: ImagePullBackOff}
+  - tick: 6
+    note: "attempt 2 opens on each side: gang 0 builds a replacement gang at index 2 again; neither new gang can pull"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0, replacement: 2}
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 2}
+  - tick: 7
+    note: "the second attempt ends on each side the same way; each record counts two"
+    events:
+      - clock.advance: 90s
+      - member.surgeFailed: {component: decoder, index: 0, reason: ImagePullBackOff}
+      - member.surgeFailed: {component: engine, index: 0, reason: ImagePullBackOff}
+  - tick: 8
+    note: "attempt 3 opens on each side: gang 0 builds a replacement gang at index 2 again; neither new gang can pull"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0, replacement: 2}
+      - member.surgePodCreated: {component: engine, index: 0, replacement: 2}
+  - tick: 9
+    note: "the third attempt ends on each side and both retry schedules are spent: OME gives the replacement gang up and each record reads Held, which the stand-in publishes at the moment the scenario names"
+    events:
+      - clock.advance: 90s
+      - member.surgeFailed: {component: decoder, index: 0, reason: ImagePullBackOff}
+      - member.surgeFailed: {component: engine, index: 0, reason: ImagePullBackOff}
+      - member.held[set]: {component: decoder, attempts: 3}
+      - member.held[set]: {component: engine, attempts: 3}
+  - tick: 10
+    note: "while both sides' records read Held the operator scales both sides from 2 to 1: both gangs of a side read Ready on version 1, so the planner removes the highest index, gang 1, on each side"
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 1}
+      - spec.replicas[down]: {component: decoder, to: 1}
+  - tick: 11
+    note: "the pass after the scale: gang 0 of each side serves version 1 and nothing starts on the pushed revision"
+    events:
+      - clock.advance: 10s
+  - tick: 12
+    note: "five quiet minutes: the stand-in runs no retry schedule, so the push rests where the scale found it"
+    events:
+      - clock.advance: 5m

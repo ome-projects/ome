@@ -1,0 +1,86 @@
+scenario: chain-prefill-first-two-two-recreate-one-beside-recreate-one-manager-restarted-as-the-push-lands-set-back-at-the-first-new-pod
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - run/Open/spec.revision[revert]/before
+  - coordination/Surging/member.rollback[settled]/before
+  - run/Open/ctrl.crash/before
+intentional: >-
+  2 prefill and 2 decode single-pod Instances under a Sequential chain, prefill
+  then decode (one single-member blueGreen group per side, in order); the
+  prefill side rebuilds one Instance at a time (maxUnavailable 25%, at least 1
+  serving); the decode side rebuilds one Instance at a time (maxUnavailable 25%,
+  at least 1 serving); each Instance stands for a gang of a leader and one
+  worker; the lane models single-pod Instances, and the gang's own rebuild is
+  the Instance lane's walk at this count; both templates are pushed to version 2
+  at once; the chain rolls the first side and holds the second until the first
+  converges; as the push lands the manager pod is deleted and comes back; the
+  roll resumes from status with nothing created or deleted twice; version 1 is
+  set back at the first pod of version 2: the Instances in flight come back, the
+  second side never moves, and every Instance ends on version 1 serving with no
+  run open; a drain-first or in-place step is staged as the old pod gone beside
+  its replacement, so such a side peaks at its count and dips one step below it;
+  the stand-in runs no retry schedule or Sequential gate of its own: the
+  scenario stages what the chain admits and the goldens record the pass
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+      - components: [decoder]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 2 prefill pods, 2 decode pods serve version 1; the single-member groups collapse into one Sequential chain, prefill then decode, first observed Idle
+  - tick: 2
+    note: "version 2 is pushed on the prefill and decode templates at once; the prefill side rolls first and the decode side's change is deferred"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: as the push lands the manager pod is deleted and comes back; the new manager waits 60 seconds for the leader Lease, reads the run and the rows back and resumes with nothing created or deleted twice
+    events:
+      - clock.advance: 5s
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 4
+    note: prefill Instance 0 taken down, the replacement starting on version 2
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: the operator sets both templates back to version 1 at the first pod of version 2; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 5s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+      - spec.revision[revert]: {component: decoder, image: registry.example.com/runtime:v1}
+  - tick: 6
+    note: the run that targeted version 2 closes as replaced by a newer target; the chain re-plans toward version 1
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: the version 2 pod of prefill Instance 0 is deleted and a pod on version 1 is created for each
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 8
+    note: prefill Instance 0 serves version 1 and the old pod is gone
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 9
+    note: every Instance is back on version 1 with no run open; the decode side never moved; the group reads Idle
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s

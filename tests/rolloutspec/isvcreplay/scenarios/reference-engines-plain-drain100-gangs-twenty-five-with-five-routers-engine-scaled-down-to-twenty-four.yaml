@@ -1,0 +1,27 @@
+scenario: reference-engines-plain-drain100-gangs-twenty-five-with-five-routers-engine-scaled-down-to-twenty-four
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  a reference shape seen whole: 25 engine Instances drain-first at
+  maxUnavailable 100%, 5 router Instances surging at maxSurge 10%; the engine
+  side is scaled from 25 to 24 at steady state; the highest Instance goes and
+  the survivors keep their pods and keep serving; no side falls below its
+  serving minimum and no side runs more pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 25, image: registry.example.com/runtime:v1}
+      router: {replicas: 5, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 25 engine, 5 router pods serve version 1
+  - tick: 2
+    note: the operator scales the engine side from 25 to 24 at steady state; the highest Instance goes
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 24}
+  - tick: 3
+    note: a pass on the settled service
+    events:
+      - clock.advance: 5s

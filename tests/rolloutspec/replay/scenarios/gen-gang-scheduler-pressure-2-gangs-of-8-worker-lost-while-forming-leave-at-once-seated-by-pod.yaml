@@ -1,0 +1,191 @@
+scenario: gen-gang-scheduler-pressure-2-gangs-of-8-worker-lost-while-forming-leave-at-once-seated-by-pod
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/pod.deleted[source]/before
+intentional: >-
+  An operator marks the engine template perm.test/rev=v2 on a service where 2
+  gangs serve under RecreatePod. The cluster holds exactly the 16 settled pods.
+  The worker of the gang forming on the new revision is deleted at its first
+  pod. The open update absorbs the loss: no Restart opens, the surviving
+  forming pods stay, and only the missing member is placed again as its slot
+  frees. The gang is never counted as serving while short. The placement and
+  kubelet times are illustrative.
+initial:
+  spec:
+    replicas: 2
+    workers: 7
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    strategy: RecreatePod
+    maxSurge: '0'
+    maxUnavailable: '1'
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-0-2}
+    - {index: 0, runner: worker, ordinal: 2, ready: true, serving: true, node: node-0-3}
+    - {index: 0, runner: worker, ordinal: 3, ready: true, serving: true, node: node-0-4}
+    - {index: 0, runner: worker, ordinal: 4, ready: true, serving: true, node: node-0-5}
+    - {index: 0, runner: worker, ordinal: 5, ready: true, serving: true, node: node-0-6}
+    - {index: 0, runner: worker, ordinal: 6, ready: true, serving: true, node: node-0-7}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 1, runner: worker, ordinal: 1, ready: true, serving: true, node: node-1-2}
+    - {index: 1, runner: worker, ordinal: 2, ready: true, serving: true, node: node-1-3}
+    - {index: 1, runner: worker, ordinal: 3, ready: true, serving: true, node: node-1-4}
+    - {index: 1, runner: worker, ordinal: 4, ready: true, serving: true, node: node-1-5}
+    - {index: 1, runner: worker, ordinal: 5, ready: true, serving: true, node: node-1-6}
+    - {index: 1, runner: worker, ordinal: 6, ready: true, serving: true, node: node-1-7}
+timeline:
+  - tick: 1
+    note: 2 gangs serve version 1. The cluster holds exactly their 16 pods.
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: The operator marks the engine template. The revision moves on the annotation alone.
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: v2}}
+  - tick: 3
+    note: Gang 0 leaves rotation. The engine deletes every pod of gang 0.
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: Every pod of gang 0 is gone.
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 3}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 4}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 5}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+  - tick: 5
+    note: The scheduler binds the leader of the forming gang first.
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+  - tick: 6
+    note: The scheduler binds the workers of the forming gang.
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 1}, message: node-0-2}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 2}, message: node-0-3}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 3}, message: node-0-4}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 4}, message: node-0-5}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 5}, message: node-0-6}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 6}, message: node-0-7}
+  - tick: 7
+    note: The worker of the forming gang is deleted by hand.
+    events:
+      - clock.advance: 1s
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+  - tick: 8
+    note: The scheduler binds the missing worker again in its freed slot.
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 6}, message: node-0-7}
+  - tick: 9
+    note: The containers of gang 0 are ready.
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker, ordinal: 3}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker, ordinal: 4}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker, ordinal: 5}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+  - tick: 10
+    note: Gang 0 reports Ready. Its leader enters the endpoints.
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 2}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 3}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 4}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 5}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker, ordinal: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: Gang 1 leaves rotation. The engine deletes every pod of gang 1.
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 12
+    note: Every pod of gang 1 is gone.
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 3}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 4}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 5}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 6}}
+  - tick: 13
+    note: The scheduler binds the leader of gang 1 first.
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 1, runner: leader}, message: node-1-0}
+  - tick: 14
+    note: The scheduler binds the workers of gang 1.
+    events:
+      - clock.advance: 1s
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker}, message: node-1-1}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker, ordinal: 1}, message: node-1-2}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker, ordinal: 2}, message: node-1-3}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker, ordinal: 3}, message: node-1-4}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker, ordinal: 4}, message: node-1-5}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker, ordinal: 5}, message: node-1-6}
+      - pod.scheduled[source]: {pod: {index: 1, runner: worker, ordinal: 6}, message: node-1-7}
+  - tick: 15
+    note: The containers of gang 1 are ready.
+    events:
+      - clock.advance: 14s
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker, ordinal: 3}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker, ordinal: 4}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker, ordinal: 5}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker, ordinal: 6}}
+  - tick: 16
+    note: Gang 1 reports Ready. Its leader enters the endpoints.
+    events:
+      - clock.advance: 1s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 2}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 3}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 4}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 5}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker, ordinal: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 17
+    note: A quiet pass. Every gang serves version 2 and nothing is held.
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,80 @@
+scenario: gen-runtime-edits-three-three-rolling-surge-stand-still-after-a-refused-edit
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  three engines and three decoders in one rollingUpdate group, settled
+  on the revision their runtime renders under SurgeThenDrain.
+  Admission refuses a runtime edit that names an accelerator class that
+  does not exist. Passes provoked by nothing new, as the fifty seconds
+  after the refused write provoke them, find the status as it stands
+  and write nothing: every pod keeps its revision and its identity,
+  every Instance stays Ready and no rollout opens
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1}
+    components:
+      engine:
+        replicas: 3
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+      decoder:
+        replicas: 3
+        updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  replicas:
+    engine: {nodeName: node-a, headlessEndpoints: true}
+    decoder: {nodeName: node-b, headlessEndpoints: true}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service of three engines and three decoders records no run; the first pass writes the per-revision Services and the status once
+  - tick: 2
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 3
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 4
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 5
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 6
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 7
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 8
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 9
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 10
+    note: five seconds on, a pass with nothing new writes nothing
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 11
+    note: five seconds on; the window ends on the starting revision with no run opened
+    events:
+      - clock.advance: 5s

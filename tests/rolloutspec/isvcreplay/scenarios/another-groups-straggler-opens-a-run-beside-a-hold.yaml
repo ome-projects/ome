@@ -1,0 +1,87 @@
+scenario: another-groups-straggler-opens-a-run-beside-a-hold
+cells:
+  - run/Open/canary.rolledBack[settled]/before
+  - run/RejectedSticky/ir.straggling/before
+  - run/Open/ir.converged/before
+  - run/RejectedSticky/ctrl.resync/before
+  - revision/Settled/run.open[stableFromCanaryRecord]/before
+intentional: >-
+  two engines under an inline canary and two decoders in their own
+  blueGreen group. Version 2 of the engine is rolled out to one Instance
+  and rolled back, and the hold settles with its run closed while the
+  engine still targets version 2. Then version 2 of the decoder is pushed
+  and the decoder's replica promotes its current revision to it with one
+  Instance still behind: the straggler is outside the rejection, so a run
+  opens for the decoder with the engine recorded at its stable revision,
+  the trailing decoder rolls, and the run closes Completed while the
+  engine's hold stands
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decoder:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+      - components: [decoder]
+        blueGreen: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable and the decoder group Idle
+  - tick: 2
+    note: the engine's template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged engine is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator rolls back; the executor records the rejection and the revert starts draining
+    events:
+      - clock.advance: 1m
+      - verb.rollback
+  - tick: 6
+    note: the rejected pod is gone and the rows stand on version 1; the dispatch still reads the revert draining
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 7
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the run closes RolledBack; the engine still targets version 2, which is now a hold
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the decoder's template edit lands and its replica reports one Instance already on version 2 while its current revision stays on version 1; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decoder:v2}
+      - ir.straggling: {component: decoder, trailing: 1}
+  - tick: 10
+    note: the decoder's pair agrees while an Instance trails it and the straggler is outside the rejection, so a run opens for it with the engine recorded at its stable revision
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: the trailing decoder rolls; the run closes Completed and the engine's hold stands
+    events:
+      - clock.advance: 1m
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 12
+    note: a later pass re-reads the hold and opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

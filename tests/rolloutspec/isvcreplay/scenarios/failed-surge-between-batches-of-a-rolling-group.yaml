@@ -1,0 +1,64 @@
+scenario: failed-surge-between-batches-of-a-rolling-group
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/ctrl.resync/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/ScalingDown/member.surgeFailed/before
+  - coordination/ScalingDown/member.readyOnTarget/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/Shifting/member.converged/before
+intentional: >-
+  under a rollingUpdate group the step between two batches, with old pods
+  still serving beside the promoted Instances, reads ScalingDown: three
+  engines; Instance 2 promoted while Instances 0 and 1 serve the old
+  revision; a surge of Instance 1 that fails there leaves its row on the
+  old pod with the extra pod standing and the group keeps ScalingDown; the
+  retried start promotes Instance 1, Instance 0 follows, and with no old
+  pod left the group reads Shifting until the replica promotes
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service of three Instances under a rollingUpdate group; the group is first observed Idle
+  - tick: 2
+    note: the template edit lands; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens; nothing changes for the group
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: Instance 2 stands Ready on the new revision while Instances 0 and 1 serve the old one; the group reads ScalingDown
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 5
+    note: Instance 1 surges and the surge fails between batches; the row stays on its old pod with the new revision kept as its target and the group keeps ScalingDown
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgeFailed: {component: engine, index: 1}
+  - tick: 6
+    note: Instance 1 starts again in the failed replacement's slot and stands Ready on the new revision; Instance 0 still serves the old one and the group keeps ScalingDown
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 7
+    note: Instance 0 stands Ready on the new revision with no old pod left; the group reads Shifting
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 8
+    note: the replica promotes its current revision; the group reads Idle and the run closes
+    events:
+      - member.converged: {component: engine}

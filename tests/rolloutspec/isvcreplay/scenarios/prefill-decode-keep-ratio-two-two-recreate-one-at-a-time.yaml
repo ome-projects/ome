@@ -1,0 +1,75 @@
+scenario: prefill-decode-keep-ratio-two-two-recreate-one-at-a-time
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/ScalingDown/member.converged/before
+intentional: >-
+  2 prefill beside 2 decode, both under RecreatePod with one unavailable, in one
+  rollingUpdate group with one unavailable and maintainRatio at tolerance 25, both pushed to
+  version 2: each side rebuilds one Instance per round in step with the other and the run
+  closes Completed after two rounds; a gang on each side, rebuilt whole, reads the same here
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: 1}
+        maintainRatio: {tolerance: 25}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; two prefill pods, two decode pods and two router pods serve version 1; the group keeps the ratio within 25 points and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on the prefill and decode templates; the replica specs move and the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan; no replacement starts before that
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "round 1: old decode pod 0 stops serving and its replacement is created; old prefill pod 0 stops serving and its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "round 1 serves: decode Instance 0 serves version 2 and the old pod is gone; prefill Instance 0 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 6
+    note: "round 2: old decode pod 1 stops serving and its replacement is created; old prefill pod 1 stops serving and its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 7
+    note: "round 2 serves: decode Instance 1 serves version 2 and the old pod is gone; prefill Instance 1 serves version 2 and the old pod is gone"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 8
+    note: every pushed replica promotes its current revision; the group reads Idle again and the run closes Completed
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 9
+    note: a quiet pass after the promotion changes nothing
+    events:
+      - clock.advance: 5s

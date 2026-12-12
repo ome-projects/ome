@@ -126,6 +126,8 @@ func surgeMembers(t *testing.T, c client.Client, input workload.ReconcileInput, 
 // waits at the gate while the gang is short, the refusal is recorded on the
 // replacement's row and the wait names the gang's size. When the quota is
 // raised, every member is created on the same pass.
+//
+// Cells: instance/Update/GangSurgeTarget/api.quotaDenied/before
 func TestGangSurgeCreate_QuotaShortOfTheGang_CreatesNoMember(t *testing.T) {
 	input, store, surgeIndex, revision := gangSurgeRejectionFixture(t)
 	plan := gangOfFourPlan(workload.UpdateStrategySurgeThenDrain)
@@ -194,6 +196,8 @@ func TestGangSurgeCreate_QuotaShortOfTheGang_CreatesNoMember(t *testing.T) {
 // member of a replacement gang after admitting three. The three admitted
 // members are deleted on the same pass, the refusal is recorded and the
 // wait names the gang's size and the members retired.
+//
+// Cells: instance/Update/GangSurgeTarget/api.quotaDenied/before
 func TestGangSurgeCreate_QuotaRefusesMidSet_RetiresTheMembersCreated(t *testing.T) {
 	input, store, surgeIndex, revision := gangSurgeRejectionFixture(t)
 	plan := gangOfFourPlan(workload.UpdateStrategySurgeThenDrain)
@@ -247,6 +251,8 @@ func TestGangSurgeCreate_QuotaRefusesMidSet_RetiresTheMembersCreated(t *testing.
 // Instance's admission sees nothing admitted. Once the quota has room for
 // two, one pass creates the leader and the worker together and retires
 // nothing.
+//
+// Cells: instance/Create/CreatePods/api.quotaDenied/before
 func TestCreate_GangUnderAQuotaShortOfTheGang_CreatesNoMemberUntilTheRoomExists(t *testing.T) {
 	input, _, target, _, base, isvc := createGateFixture(t, time.Now())
 	plan := legacyMultiPodComponentPlan(workload.UpdateStrategyRecreatePod)
@@ -314,6 +320,8 @@ func TestCreate_GangUnderAQuotaShortOfTheGang_CreatesNoMemberUntilTheRoomExists(
 // single-pod Instance keeps the member-by-member create. Its surge reads
 // no quota before the create, the refusal is recorded as before and
 // nothing is deleted.
+//
+// Cells: instance/Update/Surge/api.quotaDenied/before
 func TestSurgeCreate_SinglePod_QuotaRefused_ReadsNoRoomAndRetiresNothing(t *testing.T) {
 	legacyResetExpectations(t)
 	isvc, ir := surgeISVCReady("llama-70b", "prod", 1)

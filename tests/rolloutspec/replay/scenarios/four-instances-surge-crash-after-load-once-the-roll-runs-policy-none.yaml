@@ -1,0 +1,145 @@
+scenario: four-instances-surge-crash-after-load-once-the-roll-runs-policy-none
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/pod.waiting[CrashLoopBackOff]/before
+intentional: >-
+  four single-pod Instances roll by surge one Instance at a time (maxSurge 1,
+  maxUnavailable 0) under restartPolicy None, which leaves a restarting runner
+  to its kubelet and rebuilds a pod that is gone; version 2 is pushed and the
+  roll opens on Instance 0; one pass later the pod of Instance 3, the Instance
+  the roll would reach last, is broken so that its runner dies after Ready and
+  the kubelet starts it again, until it backs the pod off into
+  CrashLoopBackOff; the broken Instance is off the pushed revision, so the
+  roll owns it: no repair opens on the revision it runs while Instance 0
+  lands, and the roll then takes it ahead of Instances 1 and 2, which still
+  serve version 1: the engine surges the fixed replacement beside the crashing
+  pod and drains it once the replacement serves, within the same budget as its
+  peers; every Instance ends on version 2 serving, nothing is held, and the
+  live pods never exceed the ceiling
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "all four Instances serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; the roll takes Instance 0 by surge; the engine surges a replacement for Instance 0"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "Instance 3 is broken: the runner dies after Ready, the kubelet starts it again and reports the pod not Ready; the pod leaves rotation serving nothing; it is off the pushed revision, so no repair opens on the revision it runs and the roll takes it once the budget frees"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - pod.containersNotReady[source]: {pod: {index: 3}}
+      - pod.servingOff[source]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 4
+    note: "the runner of Instance 3 dies again and the kubelet backs the pod off into CrashLoopBackOff; the replacement of Instance 0 reports Ready and enters rotation; the engine takes Instance 0 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 3}, message: "back-off restarting failed container"}
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: "the pod of Instance 0 leaves rotation; the engine deletes the old pod of Instance 0"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "the old pod of Instance 0 is gone; Instance 0 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "the roll takes Instance 3 by surge, which serves nothing, ahead of its serving peers; the engine surges a replacement for Instance 3"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "the replacement of Instance 3 reports Ready and enters rotation; the engine deletes the old pod of Instance 3"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 9
+    note: "the old pod of Instance 3 is gone; Instance 3 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 10
+    note: "the roll takes Instance 1 by surge; the engine surges a replacement for Instance 1"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the replacement of Instance 1 reports Ready and enters rotation; the engine takes Instance 1 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 12
+    note: "the pod of Instance 1 leaves rotation; the engine deletes the old pod of Instance 1"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 13
+    note: "the old pod of Instance 1 is gone; Instance 1 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 14
+    note: "the roll takes Instance 2 by surge; the engine surges a replacement for Instance 2"
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "the replacement of Instance 2 reports Ready and enters rotation; the engine takes Instance 2 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 16
+    note: "the pod of Instance 2 leaves rotation; the engine deletes the old pod of Instance 2"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 17
+    note: "the old pod of Instance 2 is gone; Instance 2 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 18
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: "a quiet pass; every Instance serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

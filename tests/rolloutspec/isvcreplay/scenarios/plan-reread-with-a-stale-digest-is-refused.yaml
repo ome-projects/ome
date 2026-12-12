@@ -1,0 +1,60 @@
+scenario: plan-reread-with-a-stale-digest-is-refused
+cells:
+  - run/Open/spec.planEdit[inlineBody]/before
+  - run/Open/verb.repin[mismatched]/before
+  - run/RepinPending/verb.repin[mismatched]/before
+  - run/Open/ctrl.resync/before
+intentional: >-
+  two engines under an inline canary, one serving version 2 at the first
+  step. The inline step list is edited to raise the first step to 20%,
+  which the run reports as drift. The operator then asks for the plan to
+  be read again, naming a render digest that is not the current one: the
+  request is refused with a warning event, the annotation is removed, the recorded plan stands, the split stays at 10% and the drift
+  is still reported on the pass after
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the inline step list is edited to raise the first step to 20%; the recorded plan continues and drift is reported
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                steps:
+                  - {capacity: "50%", traffic: 20, pause: {}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 6
+    note: the operator asks for the plan to be read again with a digest that is not the current render's; the request is refused, the annotation removed and the recorded plan kept
+    events:
+      - clock.advance: 1m
+      - verb.repin[mismatched]: {value: "000000000000"}
+  - tick: 7
+    note: the next pass still reports drift against the recorded plan; the split stays at 10%
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

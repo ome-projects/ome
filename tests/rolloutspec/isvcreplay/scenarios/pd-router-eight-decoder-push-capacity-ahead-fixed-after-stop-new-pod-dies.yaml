@@ -1,0 +1,125 @@
+scenario: pd-router-eight-decoder-push-capacity-ahead-fixed-after-stop-new-pod-dies
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/pass.resync/before
+  - canary/Staging/timer.readyTimeout[clocked]/before
+  - canary/Failed/pass.resync/before
+  - run/Open/canary.failed/before
+  - canary/Failed/target.new[runOpen]/before
+  - run/Open/spec.revision[new]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/pass.resync/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  eight engines and eight decoders, behind two routers that roll in the same
+  group as the unit's primary under a capacity-ahead canary (a quarter of the
+  Instances built at 0 percent traffic, then all of them, then the cutover);
+  the decoder alone is pushed; the first canary pod never reports Ready, the
+  capacity wait outlives the ready timeout and the unit stops Failed with the
+  reason CapacityTimeout; version 3, the fix, is pushed after the stop and the
+  canary walks every step to version 3.
+  Every Instance of the
+  decoder ends on version 3 serving and the run closes Completed.
+  The stop of this walk comes when the readiness deadline expires.
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          readyTimeout: "240s"
+          steps:
+            - {capacity: "25%", traffic: 0, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 0, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines and eight decoders, behind two routers that roll in the same group as the unit's primary; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2; its first canary pod dies at every start
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 6 Instances of the decoder on the stable revision and stages the rest at 0 percent traffic, so the canary capacity is built before any traffic moves, whose first canary pod comes up and never reports Ready
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: a minute in, the capacity wait holds with its clock; the stable side serves every Instance the step did not stage
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: The new pod has never served. The 240-second readiness deadline expires, so OME reports CapacityTimeout and keeps traffic on version 1.
+    events:
+      - timer.readyTimeout: {slack: 1s}
+  - tick: 6
+    note: a minute later the stop stands; no traffic names version 2
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the template changes to version 3, the fix without the broken runner; the pass that first sees it waits for the projection
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v3}
+  - tick: 8
+    note: the run toward version 2 closes and a fresh run opens toward version 3 with the stable revision carried; the record starts again at step 0 and the stop is cleared
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: step 0's staged Instances are Ready (2 of the decoder on version 3); the split serves at 0 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 10
+    note: the pause elapsed; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 11
+    note: the next pass projects step 1's partition, which keeps 1 Instance of the decoder on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: step 1's staged Instances are Ready (7 of the decoder on version 3); the split serves at 0 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 13
+    note: the pause elapsed; the record advances to step 2
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 14
+    note: the next pass projects step 2's partition, which keeps 1 Instance of the decoder on the stable revision; the step's capacity already stands from the step before, so 100 percent shifts onto version 3 at once and the held Instances drain with no window
+    events:
+      - ctrl.resync
+  - tick: 15
+    note: the capacity count confirms the last step (7 of the decoder on version 3); the done mark is set and the held Instances are released to roll
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 16
+    note: a pass after the done mark writes nothing; the released Instances are rolling
+    events:
+      - ctrl.resync
+  - tick: 17
+    note: the released Instances rolled; every Instance of the decoder stands on version 3, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 18
+    note: the run closes Completed
+    events:
+      - ctrl.resync
+  - tick: 19
+    note: the replicas promote their current revision; a converged read after the close changes nothing
+    events:
+      - member.converged: {component: decoder}
+  - tick: 20
+    note: a resync a minute after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

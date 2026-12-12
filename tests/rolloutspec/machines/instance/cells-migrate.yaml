@@ -1,0 +1,1831 @@
+# Migration family: the two rows a surge migration persists.
+#
+# Migrate/CreateSurge is the SOURCE row (Phase Migrating). Migrate/SurgeTarget
+# is the replacement row at a freshly allocated index (Phase Creating). Both
+# carry the same Migrate operation with Step CreateSurge: the operation is a
+# pin, never a step machine. The sub-phases operators think of as migration
+# steps — SurgePending, SurgeReady, Draining — live on the owner's
+# status.migrations record, so they appear here as guards, not as states.
+#
+# Two consequences run through every cell below:
+#   - the record, not the Instance operation, is the timeout authority. Both
+#     escalation paths skip a Migrate-pinned row, so nothing but the expiry
+#     pass can end a migration.
+#   - the record is also the resume anchor. Every effect is idempotent and
+#     re-derived from live reads, so crashes, stale caches and lost pods cost
+#     a pass, not the migration.
+#
+# Pod-event variants follow the machine-wide rule. On Migrate/CreateSurge the
+# source variant is this row's own pods and the target variant is the surge
+# pods; on Migrate/SurgeTarget the roles are reversed — source names the
+# paired source Instance's pods and target names this row's own pods.
+cells:
+  # --- Migrate/CreateSurge: pod lifecycle -------------------------------
+  - state: Migrate/CreateSurge
+    event: pod.scheduled
+    outcome: ignore
+    note: the drive re-reads both pod sets every pass; neither the long-scheduled
+      source nor the surge binding to a node off FromNode changes the pin
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.containersReady
+    outcome: ignore
+    note: surge ContainersReady is the drive's first surge gate and is followed by
+      the serving flip in the same pass; the source row keeps Phase Migrating
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.ready
+    variants: [source]
+    outcome: ignore
+    note: the source serves throughout; its readiness gates no migration step
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.ready
+    variants: [target]
+    outcome: ignore
+    guard: the record stays SurgePending until rotation and availability also pass
+    note: surge readiness alone advances nothing; the record reaches SurgeReady only
+      once the routable surge pod is in rotation and the surge AvailablePodCount
+      covers every pod, and the source row keeps its pin either way
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.servingOn
+    outcome: ignore
+    note: the drive itself marks the surge pods serving; the source keeps its own
+      serving gate until the drain step
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.servingOff
+    variants: [source]
+    outcome: ignore
+    note: the source's serving gate going False is the drive's own drain write under the
+      request's key, made once the surge passed its tail gates, and the record advances to
+      Draining in the same pass; the row keeps its pin until the source pods are gone
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_EntryLifecycle_SinglePod, TestMigrateExpiry_CrashWindow_DrainKeysAppliedAtSurgeReady_UnDrained], kind: [], replay: [migrate-surge-pending-observations-and-refusals]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.servingOff
+    variants: [target]
+    outcome: defer
+    note: a surge that leaves rotation re-blocks the shared tail gates, so the drain
+      and the promotion wait; nothing already written is rolled back and the record
+      expires if rotation never returns
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-pod-churn]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.deleted
+    variants: [source]
+    windows: [before]
+    outcome: ignore
+    note: losing a source pod early does not shorten the migration — the surge must
+      still pass its gates — it only leaves the delete loop with less to delete; the
+      Instance served and is down, and a roll pushed meanwhile starts nothing while
+      the pair stands, the pass being the move's
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-source-pod-lost, ready-move-source-lost-beside-its-replacement-holds-the-roll]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.deleted
+    variants: [source]
+    transition: T-migrate-complete
+    outcome: transition
+    to: Empty
+    note: with the source pods gone the tail promotes the surge, finalizes the
+      source resources and removes the source row under the ownership guard, then
+      writes the Completed ledger row and the terminal record last
+    invariants: [record.written.last]
+    placement: kind
+    coverage: {cluster: [], unit: [TestMigrate_EntryLifecycle_SinglePod, TestMigrate_EntryLifecycle_Gang], kind: [], replay: [T-migrate-complete, T-migrate-force-delete]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.deleted
+    variants: [source]
+    transition: T-migrate-deadline
+    outcome: ignore
+    note: expiry already took the unhealthy branch; one more lost source pod does
+      not change the stamp it is about to write
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-deadline-unhealthy-source-pod-lost]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.deleted
+    variants: [source]
+    transition: T-migrate-deadline-restore
+    outcome: ignore
+    note: expiry re-reads the live source pods, so losing the last runtime-ready one
+      in this window flips the observation and the sibling unhealthy branch stamps
+      Failed instead of Ready
+    placement: kind
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Migrate-CreateSurge-pod.deleted[source]@T-migrate-deadline-restore"], kind: [], replay: [migrate-deadline-source-lost-at-expiry]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.deleted
+    variants: [source]
+    transition: T-migrate-teardown
+    outcome: ignore
+    note: teardown hands the whole pair to the scale-down pipeline; a pod already
+      gone is one the batch no longer has to delete
+    placement: kind
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Migrate-CreateSurge-pod.deleted[source]@T-migrate-teardown"], kind: [], replay: [migrate-teardown-outruns-deadline]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.deleted
+    variants: [source]
+    transition: T-migrate-force-delete
+    outcome: ignore
+    note: the pod disappearing is exactly what the escalation force-deleted it for;
+      the next drive pass finds one fewer source pod and the drain carries on
+    placement: kind
+    coverage: {cluster: [], unit: [TestReconcile_MigrationSourceWedged_ForceDeletesAndCompletes, TestMigrate_SourceStuckTerminating_EscalationRuns], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.deleted
+    variants: [source]
+    transition: T-migrate-teardown-deadline
+    outcome: ignore
+    note: the teardown deadline already released the finalizer, so the owner and every
+      status row it carried are purged in one delete and a surviving pod, present or
+      gone, is left to background GC
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-teardown-outruns-deadline, teardown-deadline-observed-again-move-and-delete-shapes]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.deleted
+    variants: [target]
+    outcome: ignore
+    note: a missing surge pod reappears in the next drive pass's missing-pod diff and
+      is re-created from the source RunningRevision; after promotion the pod belongs
+      to the promoted row, not to the pair
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-pod-churn]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.waiting
+    variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError]
+    windows: [before]
+    outcome: transition
+    to: Ready
+    guard: a surge pod holds a terminal waiting reason past the stuck-pod grace and
+      the source still has live pods to restore
+    note: terminal kubelet evidence on the surge fails the migration early, and it
+      does so through the record rather than as a direct stamp on the source - the
+      record is closed Failed, the surge index is torn down, and the source is
+      restored to Ready on its untouched RunningRevision with its drain hold
+      released. A source that observation finds not runtime-ready is restored with
+      its own condition named on LastFailure under reason
+      MigrationClosedSourceUnhealthy, which describes the source rather than the
+      wedge; the wedge is what the record and the Warning carry. The check runs
+      after the completion tail, so a migration that is actually completing still
+      wins. Once the source is drained and deleted the handover is done and the
+      surge is the Instance whatever its pods do, so the tail promotes it on the
+      source's revision and closes the record Completed, and the broken pod set is
+      the repair's to rebuild, as any Instance's is. The record Deadline stays the
+      backstop for everything this evidence does not cover
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_SurgeWedgedInImagePull_FailsThroughRecord, TestMigrate_SurgeCrashLoop_ClosesOnlyPastTheGrace, TestMigrate_SurgeWedgedWhileDraining_RestoresRotation, TestMigrate_SurgeBreaksAfterSourceGone_CompletesTheHandover], kind: [], replay: [migrate-surge-wedged]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.waiting
+    variants: [DeadlineExceeded]
+    outcome: ignore
+    note: DeadlineExceeded is outside the terminal waiting set every reader of this
+      evidence shares, so it is not early-failure evidence; a surge holding it makes
+      no progress through the drive's gates and the record Deadline ends the move
+    invariants: [record.is.timeout.authority]
+    placement: sim
+    coverage: {cluster: [], unit: [TestMigrate_DeadlineExceededIsNotEarlyFailureEvidence], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.waiting
+    variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError]
+    windows: [boundary, after]
+    outcome: ignore
+    note: the record write is the single authority and it is idempotent - an
+      already-terminal record is not reopened and a restored source is not restored
+      twice
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_SurgeWedgeCloseIsIdempotent, TestMigrate_SurgeWedgeDoesNotReopenTerminalRecord], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.containerRestart
+    outcome: ignore
+    note: the restart trigger declines for a migrate-owned status, so a container
+      restart neither recreates nor fails the Instance while the pin is held
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-pod-churn]}
+    status: decided
+  - {state: Migrate/CreateSurge, event: pod.causeRemoved, outcome: ignore, note: "The operator clears the fault outside OME. The replay records that action without changing a pod.", placement: unit, coverage: {cluster: [], unit: [TestApplyCauseRemovedRecordsTheRemovalAndChangesNothing], kind: []}, status: decided}
+  - state: Migrate/CreateSurge
+    event: pod.uidRotated
+    outcome: ignore
+    note: the drive addresses pods by name against a live read each pass, so a
+      same-name successor is simply picked up
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-identity-and-nodes]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.stuckTerminating
+    outcome: escalate
+    guard: a force-delete policy is configured and the node-death evidence is past
+      its overdue slack (with skipGracePeriodOnUnreachableNode set, a node whose
+      kubelet has stopped reporting for the threshold is enough, even inside the
+      pod's grace period)
+    note: the drive force-deletes a wedged source pod before the expectations gate,
+      because a pod the delete loop skips would otherwise block every terminal
+      phase; unconfigured, the migration parks and expiry defers rather than tearing
+      down a serving surge. A parked record — every source pod Terminating past its
+      own deletion deadline — yields the dispatch head, so later Manual requests are
+      driven ahead of it while the pass keeps tending it; it yields the Component's
+      pass too, so a push rolls every other Instance and a scale-up creates its
+      Instances beside it, while the pair's two rows stay the record's. Once the pods
+      have stood past their deletion deadline for one operation requeue the record
+      carries the reason and raises one MigrationParked warning; a pod read right
+      after its kubelet's last delete is past its deletion deadline too, is gone
+      within the requeue and raises nothing. A wedged surge pod is not covered by
+      this loop
+    placement: kind
+    coverage: {cluster: [], unit: [TestMigrate_SourceStuckTerminating_EscalationRuns, TestMigrateExpiry_SourceWedgedUnconfigured_Parks, TestMigrate_SourceTeardownStalled_ParksThenCompletesOnRemoval, TestUnreachableInsideGrace, TestForceDelete_InsideGrace_UnreachableNodeSkipsTheGracePeriod, TestForceDelete_InsideGrace_CacheScreensAndTheLiveNodeDecides, TestReconcile_MoveWaitingOnItsKubeletYieldsToThePushAndTheScaleUp], kind: [], replay: [T-migrate-force-delete, move-waiting-on-a-lost-kubelet-yields-to-a-push-and-a-scale-up, move-waiting-on-a-lost-kubelet-with-a-second-instance-on-the-node-beside-a-push, ready-move-waiting-on-a-lost-kubelet-beside-a-rebuild-holds-the-roll]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.nodeLost
+    outcome: ignore
+    note: "node loss is usually why the migration was requested, not a trigger inside it; a surge pod on a Node that no longer exists is removed at once and the next drive pass re-creates it, and a source pod so removed is not rebuilt while the pair is the record's; the drive keeps polling and the record Deadline bounds the wait"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-identity-and-nodes]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.schedulingGated
+    outcome: ignore
+    note: admission gating parks the Instance operation deadline but not the record
+      Deadline, so a surge held long enough in a queue ends as a migration expiry
+      rather than as an Instance failure
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-gate-and-admission]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.evicted
+    outcome: ignore
+    note: an evicted source pod is one the delete loop no longer has to delete; an
+      evicted surge pod returns through the missing-pod diff
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-evicted]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.unschedulable
+    outcome: defer
+    guard: the row is not fully serving and its operation carries no other authority's waiting token except an operator pause, which a fact about the Instance takes the row from; the hold lasts while lifecycle.unschedulableGracePeriod is unconfigured or unelapsed, and past it the attempt is failed environment-caused
+    note: the hold pass reads PodScheduled=False/Unschedulable and records the Unschedulable waiting token, which parks the operation deadline; the migration record's own Deadline is the timeout authority for the move either way, so the hold is visibility rather than a new bound. The hold is scoped to the row whose OWN pod has no placement, so a serving source is never held for its replacement's fate. Past the configured grace the row is failed with the scheduler's message and no RetryBlock, which is the one path by which a scheduler hold ends a Migrate-pinned row before its record expires. A surge pod with the queue-name label whose PodScheduled time is no later than its creation may still carry its queue gate's time, as a pod refused in the second it was created also does. For such a pod, the first pass that sees the refusal records the start of the attempt's placement wait on the surge row, and the grace runs from that start
+    placement: cluster
+    coverage: {cluster: [], unit: [TestEscalation_UnschedulableMigrationSurgeHoldsTheSurgeRow, TestEscalation_UnschedulableMigrationSurgePastGraceFails], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.containersNotReady
+    variants: [target]
+    outcome: defer
+    note: the drive re-evaluates runtime readiness over the whole surge pod set every
+      pass, so a regression re-blocks the serving flip and the shared tail gates until
+      it clears or the record expires
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-readiness-regressions]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.containersNotReady
+    variants: [source]
+    outcome: ignore
+    note: no migration step gates on source container readiness, but expiry re-reads
+      it — a source that is not runtime-ready when the deadline lands takes the Failed
+      branch instead of the sibling restore branch
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-readiness-regressions]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.terminating
+    variants: [source]
+    outcome: ignore
+    note: the drive's own delete loop puts the source pods here and skips them on every later
+      pass, so the record stays Draining until they are gone; once every source pod is
+      past its own deletion deadline the record yields the dispatch head and the
+      Component's pass while the pass keeps tending it, and once the pods have stood
+      there for one operation requeue the record carries the reason with one
+      MigrationParked warning, since a pod read right after its kubelet's last delete
+      is past its deletion deadline too and is gone within the requeue
+    placement: kind
+    coverage: {cluster: [], unit: [TestMigrate_SourceTeardownStalled_ParksThenCompletesOnRemoval, TestReconcile_DrainWaitingOnItsKubeletAloneLetsTheCreatePassRun, TestReconcile_WhatAMoveSaysAboutItsOldPod], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.terminating
+    variants: [target]
+    outcome: defer
+    note: a Terminating surge pod still occupies its name in the live list, so the
+      missing-pod diff does not re-create it and the runtime-ready gate blocks until
+      the pod actually disappears
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-pod-churn]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.phaseTerminal
+    variants: [Failed, Succeeded]
+    outcome: ignore
+    note: the restart trigger and both escalation paths skip a Migrate-pinned row, so
+      a terminal pod is neither replaced nor stamped — a terminal surge pod stalls the
+      gates to the record Deadline and a terminal source pod is one more pod for the
+      delete loop
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-pod-churn]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.phaseTerminal
+    variants: [Unknown]
+    outcome: defer
+    guard: node death is proven - the Node object is gone, or has carried an unreachable taint or a NotReady condition past the threshold - and a force-delete policy is configured; with neither, the row holds instead of acting
+    note: a surge pod the kubelet will never report again is not recycled by name, because the node has stopped reporting rather than the pod having died and a returning kubelet may still be running it. The surge step routes it to the force-delete sweep, the same authority pod.nodeLost answers to, which deletes it only on proven node death under a configured force-delete policy, and the same request rebuilds the surge at its ordinal on the pass that observes it gone; the source is never touched and stays in rotation throughout. Without a policy nothing frees the name, so the hold pass records the NodeUnknown token on the surge row, and the record Deadline stays the bound on the request
+    invariants: [record.is.timeout.authority]
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrateSurge_UnknownTargetSweptOnProvenNodeDeath, TestMigrateSurge_UnknownTargetHeldWithoutForceDeletePolicy], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.admitted
+    outcome: ignore
+    note: the gate-exit restarts this row's parked operation deadline, but that clock
+      is never consumed under a Migrate pin and the record Deadline was never parked
+      by gating, so admission neither extends nor shortens the migration
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-gate-and-admission]}
+    status: decided
+
+  # --- Migrate/CreateSurge: gang and rotation ---------------------------
+  - state: Migrate/CreateSurge
+    event: gang.podGroup
+    variants: [Terminating, OwnershipConflict]
+    outcome: defer
+    note: a Migrate-owned row takes no gang waiting token and receives no terminal verdict - the migration record is the timeout authority for both pair rows, so nothing read off a PodGroup may park its clock or flip its phase. The name being unusable still withholds members, so the drive makes no progress on it and the record Deadline is what ends the move
+    placement: unit
+    coverage: {cluster: [], unit: [TestEscalation_GangTerminalKeepsOffRowsOwnedElsewhere], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: gang.podGroup
+    variants: [Deleted]
+    outcome: ignore
+    note: the surge index stays pinned in the plan, so the PodGroup pass re-creates the group
+      from the plan before the drive runs; pods already created keep their pod-group label
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-gang-podgroup-deleted, migrate-surge-pending-source-podgroup-deleted]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: gang.podGroup
+    variants: [PhaseFailed]
+    outcome: defer
+    note: a Migrate-owned row's group is never reset - deleting it would pull the gang contract out from under pods the migration record is still driving - so the absorbing Failed phase stands while the members it would place stay withheld, and the record Deadline is what ends the move
+    placement: sim
+    coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnAMigrationPair], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: gang.podGroup
+    variants: [Unschedulable, ScheduleTimeout]
+    outcome: ignore
+    note: neither reading exists on the PodGroup - the vendored gang scheduler writes no Unknown phase and no ScheduleStartTime - so there is no group-level verdict to observe. A surge gang that cannot be placed reaches the controller on its member pods instead, where the pod-level hold records it for visibility while the record Deadline still governs the move
+    placement: sim
+    coverage: {cluster: [], unit: [TestObserveGang_SchedulingPhasesReportNothing], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: endpoint.rotationIn
+    variants: [target]
+    outcome: ignore
+    note: the drive's rotation gate — once every surge pod is Ready in its routed
+      Service's EndpointSlice and the surge AvailablePodCount is full, the record
+      advances to SurgeReady and the drain begins; the source row keeps its pin
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_EntryLifecycle_SinglePod, TestMigrateExpiry_SurgeReadyButNotInRotation_Expires], kind: [], replay: [T-migrate-complete]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: endpoint.rotationIn
+    variants: [source]
+    outcome: defer
+    note: a source endpoint returning while the drain is in flight makes the drain
+      check false again, so the delete loop waits another pass rather than deleting a
+      pod that is still routable
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_DrainingIncomplete_Expired], kind: [], replay: [migrate-surge-pending-observations-and-refusals]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: endpoint.rotationOut
+    variants: [source]
+    outcome: ignore
+    note: this is the drain check the delete loop waits on, re-evaluated from live
+      EndpointSlices every pass rather than latched, so rotation-out releases the
+      deletes without any status change of its own
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_EntryLifecycle_SinglePod], kind: [], replay: [T-migrate-complete]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: endpoint.rotationOut
+    variants: [target]
+    outcome: defer
+    note: the surge leaving rotation re-blocks the shared tail gates, so the drain and
+      the promotion wait; at the deadline the same gate denies the completion carve-out
+      and expiry takes a failure branch
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_SurgeReadyButNotInRotation_Expires], kind: []}
+    status: decided
+
+  # --- Migrate/CreateSurge: operator edits ------------------------------
+  - state: Migrate/CreateSurge
+    event: spec.revision
+    outcome: defer
+    note: the rollout waits for the move on this source. The move keeps its recorded
+      version while the destination starts or serves. If its readiness probe fails for
+      the configured grace and none of its pods has a serving condition, the same move
+      can try an admitted revision. It removes the failed destination before creating pods off
+      the original node. The move keeps its deadline and drains the source only
+      once the destination is available and in rotation. Other Instances wait while
+      the move makes progress and can roll when its source pods outstay their deletion deadlines.
+    invariants: [one.operation.per.instance]
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrate_RevisionRetargetIsDeclinedWhileTheRecordDrives, TestMigrate_ReplacementKeepsItsRecordedRevisionWhenTheTargetMovesAgain, TestStoredTemplate_RevisionWithoutMetadataRendersNoneOfTheTargets, TestReconcile_MoveWaitingOnItsKubeletYieldsToThePushAndTheScaleUp, TestReconcile_MoveInFlightStillSerializesThePass], kind: [], replay: [move-waiting-on-a-lost-kubelet-yields-to-a-push-and-a-scale-up, move-waiting-on-a-lost-kubelet-with-a-second-instance-on-the-node-beside-a-push, migrate-surge-pending-retarget-rendered-from-runtime, ready-move-waiting-on-a-lost-kubelet-beside-a-rebuild-holds-the-roll, move-retries-a-destination-that-never-served]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.annotationOnly
+    outcome: ignore
+    note: an excluded annotation edit leaves the revision hash unchanged, so nothing
+      reaches the migration
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-plan-edits]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.strategy
+    outcome: ignore
+    note: migration moves placement, not template — the surge mirrors the source
+      RunningRevision layout and no migration step reads the update strategy
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-spec-edits-wait]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.replicasUp
+    outcome: defer
+    note: a move making progress returns from the dispatcher before the Update and
+      Create passes, so a newly planned index waits for it; a move whose source pods
+      are all Terminating past their own deletion deadlines waits on its kubelet and
+      yields the pass, so the index is materialized beside it while this row stays
+      the record's
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_MoveWaitingOnItsKubeletYieldsToThePushAndTheScaleUp, TestReconcile_MoveInFlightStillSerializesThePass], kind: [], replay: [migrate-surge-pending-spec-edits-wait, move-waiting-on-a-lost-kubelet-yields-to-a-push-and-a-scale-up]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.replicasDown
+    outcome: defer
+    note: the pair is pinned into the plan above the replica cap and excluded from
+      the scale-down selection, even when the source sits on a cordoned node, so the
+      reduction lands on other indices now and on this one only after the migration
+      is terminal
+    placement: unit
+    coverage: {cluster: [], unit: [TestInstancePlanIndices_ReplicaDropKeepsMigrationPair, TestInstancePlanIndices_MigrationTargetNotReadyKeepsSourcePinned, TestInstancePlanIndices_CordonDoesNotUnpinAMigrationPair], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.pauseTrue
+    outcome: defer
+    note: a paused plan selects neither the expiry nor the drive pass, so the pair
+      freezes with its pin held; a Migrate attempt is one a pause holds, so the
+      operation carries Operation.Waiting=Paused and its deadline is parked with it,
+      and the record's deadline is cleared with the pair's, so a pause longer than
+      the move's window never closes the move (escalation/deadline.go
+      ReconcilePausedMigrationDeadlines)
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcilePausedMigrationDeadlines_PauseClearsTheRecordsClockAndTheUnpauseStartsItAgain, TestReconcile_MovePausedPastItsWindowKeepsTheMoveAndRunsAFreshWindow], kind: [], replay: [migrate-surge-pending-pause-resume, ready-podless-under-a-pause-when-a-move-expires]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.pauseFreeze
+    outcome: defer
+    note: a frozen pause truncates the plan even earlier than a standard pause; the
+      migration is equally suspended and equally resumable
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-pause-resume]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.unpause
+    outcome: ignore
+    note: the record is the resume anchor — the next pass re-selects it, re-ensures
+      the idempotent pair stamps while it is at or below SurgePending, and carries on;
+      the pass the pause clears gives the record a full window measured from itself,
+      as it gives the pair's deadlines
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcilePausedMigrationDeadlines_PauseClearsTheRecordsClockAndTheUnpauseStartsItAgain, TestReconcile_MovePausedPastItsWindowKeepsTheMoveAndRunsAFreshWindow], kind: [], replay: [migrate-surge-pending-pause-resume, ready-podless-under-a-pause-when-a-move-expires]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.teardown
+    outcome: transition
+    to: Delete/Drain
+    note: teardown treats every observed index as a scale-down extra, so the
+      mid-migration exclusion does not apply and Phase Deleting plus the Delete
+      Drain operation are committed in one status transaction
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-teardown]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.migrateRequest
+    outcome: defer
+    note: a second request is consumed into status.migrations as a queued Accepted
+      record — at most one accept per pass — and dispatch is serial oldest-first, so
+      it never touches the in-flight pair. The one exception to that seriality is a
+      pair parked on its source teardown, every source pod Terminating past its own
+      deletion deadline, where the drive has nothing left to do but wait on the
+      kubelet - the queued record is driven behind it in the same pass while the
+      parked pair is tended in place, so a wait with no bound of its own never holds
+      the head; a re-delivery of the same uuid is deduped and its annotation dropped
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_SecondRequestQueuesBehindTheInFlightPair, TestPlan_Migrate_ParkedDrainYieldsTheHead, TestReconcile_ParkedDrainTendsTheRecordAndDispatchesTheNext], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.partition
+    outcome: ignore
+    note: partition holds Instances inside the update pass, which never selects a
+      migrate-owned row
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-plan-edits]}
+    status: decided
+  - {state: Migrate/CreateSurge, event: spec.gangWidth, variants: [grow, shrink], outcome: defer, note: "the width is part of the revision, so the edit is spec.revision, which the update trigger declines for a migrate-owned status: the surge is the source gang moved, rendered from the revision its pair recorded (the roll's target when the roll could take the source, else the source revision) at that revision's width, and a newer revision rolls the moved Instance once the record is terminal (pkg/controller/v1beta1/workload/plan.go, ops/migrate.go)", invariants: [one.operation.per.instance], placement: unit, coverage: {cluster: [], unit: [TestBuildPlan_MigrationSurgeRendersTheSourceWidth, TestBuildPlan_MigrationSurgeRendersTheRevisionItsOperationNames, TestGangWidth_EditCutsANewRevision], kind: [], replay: [migrate-surge-pending-width-grow, migrate-gang-surge-pending-width-grow, migrate-surge-pending-width-shrink, migrate-gang-surge-pending-width-shrink]}, status: decided}
+  - {state: Migrate/CreateSurge, event: spec.gangWidth, variants: [runnerSetChanged], outcome: n/a, reason: "adding or removing a Runner rewrites the hashed worker template, so the edit reaches this state as spec.revision", status: decided}
+  - state: Migrate/CreateSurge
+    event: spec.rollbackTarget
+    outcome: defer
+    note: the rollback swaps the roll target and the desired spec, but the update
+      trigger declines for a migrate-owned status and the surge renders from the
+      source RunningRevision, so the rollback rolls only once the record is terminal
+    invariants: [one.operation.per.instance]
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-rollback-waits]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.policyTuning
+    variants: [restartPolicy, instanceReadyTimeout, minReadySeconds, markNotReady]
+    outcome: ignore
+    note: none of these knobs is re-read for an in-flight migration - the record's deadline
+      was stamped from instanceReadyTimeout at accept and the restart and relocation
+      triggers decline for a migrate-owned status; minReadySeconds is the exception,
+      retiming the surge availability gate from the next pass on
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-spec-edits-wait]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: spec.policyTuning
+    variants: [migrationPolicy]
+    outcome: defer
+    note: a mode set to Never plans no migrate pass, and the Create pass leaves the row to
+      the record that owns the pair, serving under its pin on the revision it ran; only the
+      record's completion or expiry may clear the pin, and the record's deadline ends the move
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_MigrationPairStandsUnderModeNever], kind: [migrate_mode_never_pair], replay: [migrate-surge-pending-mode-never]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: config.changed
+    outcome: ignore
+    note: operator config is re-read each pass, so a change takes effect on the next drive
+      without touching the record - forceDelete arms or disarms the source-side escalation
+      and expiry's wedge carve-out, a new audit cap bounds only the next request, and the
+      requeue cadence only paces how often the pair is re-driven
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-plan-edits]}
+    status: decided
+
+  # --- Migrate/CreateSurge: timers --------------------------------------
+  - state: Migrate/CreateSurge
+    event: timer.operationDeadline
+    outcome: ignore
+    note: the Instance operation deadline is stamped but never consumed for a
+      migration — the fast and broad escalation paths skip the pin so a healthy
+      serving source is not failed while the record still drives the pair; only a
+      scheduler hold on this row's own pod ends an attempt, and it runs off its own
+      grace rather than this clock
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestEscalation_MigrationPairIgnoresTheInstanceOperationDeadline], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.minReady
+    outcome: ignore
+    note: the window feeds the surge AvailablePodCount, one of the shared tail gates
+      the drain waits on; the source row does not change when it elapses
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Migrate-CreateSurge-timer.minReady"], kind: [], replay: [migrate-surge-pending-readiness-regressions]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.expectationsTTL
+    outcome: ignore
+    note: an unobserved create or delete expectation only unblocks the next pass's
+      gate; the drive re-lists live pods and re-issues whatever is still missing
+    placement: sim
+    coverage: {cluster: [], unit: [TestMigrate_SurgeCreateWaitsOutTheExpectationsTTL], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.migrationDeadline
+    windows: [before]
+    outcome: transition
+    to: Failed
+    guard: the live source pods are not all runtime-ready when the record expires
+    note: the record Deadline is the migration timeout authority. Expiry clears the
+      pin, removes the drive's source-drain hold from every live source pod and
+      restores the phase from observation; the runtime-ready branch is the sibling
+      restore transition, so the surge and the source are never both failed
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_SourcePodsDead_SourceFailed, TestMigrateExpiry_DrainingIncomplete_Expired], kind: [], replay: [migrate-deadline-expired, migrate-deadline-restore]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.migrationDeadline
+    transition: T-migrate-complete
+    outcome: ignore
+    note: a migration that is actually completing wins over expiry — a Draining
+      record whose source is drained and whose surge passes the same tail gates is
+      left to the drive, and a promoted surge with an absent source closes the record
+      Completed rather than Failed
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_DrainingComplete_DrivenToCompleted, TestMigrateExpiry_NoPrematureExpiry_CompletesBeforeDeadline], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.migrationDeadline
+    transition: T-migrate-deadline
+    outcome: transition
+    to: Failed
+    note: idempotent — the terminal record write is skipped on an already-terminal
+      record and the Failed stamp is re-derived from the same live observation
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_MirrorPersistFails_RetriesUntilTerminal], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.migrationDeadline
+    transition: T-migrate-deadline-restore
+    outcome: transition
+    to: Ready
+    note: every live source pod runtime-ready restores the source to Ready on its
+      untouched RunningRevision, with the drain hold released so it returns to
+      rotation
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_CrashWindow_DrainKeysAppliedAtSurgeReady_UnDrained, TestMigrateExpiry_SurgeReadyButNotInRotation_Expires], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.migrationDeadline
+    transition: T-migrate-teardown
+    outcome: ignore
+    note: teardown short-circuits the reconcile before the expiry pass runs, so the
+      pair is deleted rather than expired
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-teardown-outruns-deadline]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.migrationDeadline
+    transition: T-migrate-force-delete
+    outcome: transition
+    to: Failed
+    note: expiry does not wait for the escalation — a source pod past its overdue
+      slack with a force-delete policy configured is precisely what denies the
+      tail-ready carve-out, so the deadline takes the unhealthy branch and closes the
+      record while the force-delete is still outstanding
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_SourceStuckTerminating_Expires, TestMigrateExpiry_SourceOvershootWithinSlack_NotExpired], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.migrationDeadline
+    transition: T-migrate-teardown-deadline
+    outcome: ignore
+    note: the finalizer is already released and the owner's status rows purged, so
+      there is no record left to expire
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-teardown-outruns-deadline]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.stuckPodGrace
+    outcome: ignore
+    note: the fast escalator skips a Migrate-pinned row outright, so the stuck-pod
+      grace never arms on this row's OWN pods; the drive's own escalation over wedged
+      source pods runs on the force-delete clocks instead. The same grace read
+      against the SURGE pods is what closes the record early
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_WedgedSourcePodLeavesTheMigrationDriving], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.forceDelete
+    outcome: transition
+    to: Migrate/CreateSurge
+    guard: both clocks are required and whichever lands last is the trigger (with
+      skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped
+      reporting for the threshold is enough, even inside the pod's grace period)
+    note: the drive force-deletes the wedged source pod under a UID precondition and
+      leaves the row where it was, so the migration completes on the resulting absence;
+      the same overdue-slack clock removes expiry's wedge carve-out, so a source still
+      wedged at the deadline expires instead of parking
+    placement: kind
+    coverage: {cluster: [], unit: [TestMigrate_SourceStuckTerminating_EscalationRuns, TestUnreachableInsideGrace, TestForceDelete_InsideGrace_UnreachableNodeSkipsTheGracePeriod, TestForceDelete_InsideGrace_CacheScreensAndTheLiveNodeDecides], kind: [], replay: [T-migrate-force-delete]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.teardownDeadline
+    outcome: transition
+    to: Empty
+    note: the owner's teardown deadline releases the finalizer whatever the migration
+      is doing, purging the owner and every status row it carried in one delete and
+      leaving surviving pods to background GC
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-teardown-outruns-deadline]}
+    status: decided
+
+  # --- Migrate/CreateSurge: controller and apiserver --------------------
+  - state: Migrate/CreateSurge
+    event: ctrl.crash
+    outcome: ignore
+    note: the record and both pin stamps are durable, so the next pass resumes from
+      the record SurgeInstance and Phase; the crash window between the allocation
+      write and the pair stamps is closed by re-ensuring the idempotent stamps while
+      the record is at or below SurgePending
+    invariants: [record.written.last]
+    placement: kind
+    coverage: {cluster: [], unit: [TestMigrate_ResumeAfterCrash_PreStamp, TestMigrate_ResumeAfterCrash_Draining, TestMigrate_CompletionTailCrashRecoversBeforeDeadline], kind: [], replay: [migrate-resumed-from-status, manager-restart-move-in-flight]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: ctrl.staleRead
+    outcome: defer
+    note: every destructive step live-lists its pods and every pair write is
+      preconditioned on both rows carrying the expected identity, so a lagging cache
+      fails the precondition and the pass retries instead of acting on drift
+    invariants: [pair.identity.guarded]
+    placement: sim
+    coverage: {cluster: [], unit: [TestMigrate_DrainRejectsAuthoritativePairDrift, TestMigrate_InitialPairStampRejectsAuthoritativeDrift, TestMigrate_PromotionRejectsPairDriftAfterDrainClaim], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: api.conflict
+    outcome: defer
+    note: status writes retry under conflict and the audit ledger write is a
+      compare-and-swap that re-reads and re-applies, so a conflict costs a pass; the
+      pair preconditions are re-evaluated on the retry
+    placement: sim
+    coverage: {cluster: [], unit: [TestMigrate_StatusConflictCostsAPassAndReDerives], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: api.alreadyExists
+    outcome: ignore
+    note: a surge pod create that races an uncaught cache entry is treated as
+      created, the expectation is rolled back and the pod is adopted by name next pass
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-create-collides]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: api.notFound
+    outcome: defer
+    note: a deleted source ControllerRevision or a vanished pod is tolerated — the
+      drive returns without changing ownership and retries, and the drain-hold
+      removal ignores NotFound outright
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-vanished-pod]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: api.quotaDenied
+    outcome: defer
+    note: a quota refusal is classified as capacity-blocked and named as such - the refusal is recorded on the surge row and the operation deadline parks on that pass, while the QuotaExceeded waiting token names the wait from the next one - and the surge create is still polled to the record Deadline with a warning naming the pod, not failed on the first rejection; only a record with no deadline turns the rejection into an error. A set of more than one pod is created only when the namespace's quotas leave room for all of it; when the room is short, nothing is created, the refusal is recorded the same way and the wait names the set's size; a refusal the apiserver gives after part of the set was admitted retires the members that pass created, so a gang that cannot start whole holds nothing
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_SurgePodCreateBlockUsesMigrationDeadline, TestMigrate_SurgePodCreateBlockRetries, TestMigrate_SurgePodCreateBlockRequiresBoundedRetry], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: ctrl.resync
+    outcome: ignore
+    note: the level-triggered tick is what re-runs the expiry and the drive at all;
+      with no gate flipped both re-read the live pod sets, re-derive the same decision
+      and requeue
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: api.invalid
+    outcome: escalate
+    to: Failed
+    guard: the rejected write is the surge pod create; a 422 on a status write is not classified and stays an opaque error
+    note: a 422 on the surge create is permanent, so the migration request is closed on the first rejection rather than idling to its record Deadline - the same early-fail the node-affinity conflict gate applies - with the apiserver's own explanation naming the rejected pod on the failure reason. The revision is NOT blamed and no RetryBlock is recorded, because the surge pod carries the request's placement overlay and the rejection may indict the overlay rather than anything the revision asked for
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrateSurge_RejectionDispositions, TestMigrateSurge_InvalidPodSpec_FailsTheMigration], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: api.throttled
+    outcome: defer
+    note: a shed create is classified as throttled and writes nothing; the server's Retry-After is deposited on the pass pacing, which floors the requeue so the drive wakes no earlier than the apiserver asked, and the create is still polled to the record Deadline like any other blocked create. A shed status write is not classified and returns into controller-runtime backoff
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrateSurge_RejectionDispositions], kind: [], replay: [migrate-target-grace-failed-edits-and-refusals]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: api.namespaceTerminating
+    outcome: escalate
+    to: Failed
+    guard: the rejected write is the surge pod create
+    note: no surge pod can be created in a terminating namespace, so the migration request is closed on the first rejection instead of being polled to its record Deadline, with NamespaceTerminating and the apiserver's message naming the rejected pod. Environment-caused, so no revision is blamed; in practice the owner's own deletion reaches the row as teardown shortly after
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrateSurge_RejectionDispositions], kind: []}
+    status: decided
+  - {state: Migrate/CreateSurge, event: api.admissionUnavailable, outcome: defer, note: "the move's replacement create is refused: the wait is recorded on the source's Migrate operation with the apiserver's words and named in one event, the source keeps serving on its node, and the create is retried on the operation's interval while the request stands", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Migrate-CreateSurge-api.admissionUnavailable], kind: [], replay: []}, status: decided}
+  - {state: Migrate/CreateSurge, event: api.admissionRestored, outcome: defer, note: "the restore changes no row by itself: the waiting attempt's next create goes through admission, which releases the wait and restores the set-aside deadline, and the row moves on when its own step lands (the replacement is created off the node and the move goes on to its drain)", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [four-instances-one-moved-off-its-node-admission-unreachable-as-the-move-is-accepted-restored-once-the-hold-is-recorded, four-instances-one-moved-off-its-node-admission-unreachable-as-the-move-is-accepted-restored-after-the-hold-window, two-gangs-one-moved-off-its-node-admission-unreachable-as-the-move-is-accepted-restored-once-the-hold-is-recorded, two-gangs-one-moved-off-its-node-admission-unreachable-as-the-move-is-accepted-restored-after-the-hold-window]}, status: decided}
+
+  # --- Migrate/SurgeTarget: pod lifecycle -------------------------------
+  - state: Migrate/SurgeTarget
+    event: pod.scheduled
+    outcome: ignore
+    note: this row's pods landing off FromNode is the whole point of the migration
+      overlay, but it is observed, not stamped; the node the move leaves is resolved
+      once, before the pair is stamped, from where the source actually runs
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.containersReady
+    variants: [target]
+    outcome: ignore
+    note: the drive's first gate on this row — ContainersReady on every own pod is
+      followed by the serving flip; the row keeps Phase Creating with the pin until
+      the source is gone
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.containersReady
+    variants: [source]
+    outcome: ignore
+    note: source container readiness gates no step of the migration
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.ready
+    variants: [target]
+    outcome: ignore
+    guard: rotation and full AvailablePodCount are still required
+    note: own-pod readiness plus in-rotation plus availability advances the RECORD to
+      SurgeReady and starts the source drain; this row stays Creating until the
+      source pods are gone
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.ready
+    variants: [source]
+    outcome: ignore
+    note: the source stays Ready and serving until the drain step, so nothing on this
+      row changes
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.servingOn
+    outcome: ignore
+    note: the drive marks this row's pods serving once they are runtime-ready; the
+      source keeps its gate on until the drain
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.servingOff
+    variants: [target]
+    outcome: defer
+    note: this row leaving rotation re-blocks the shared tail gates, so both the
+      source drain and the promotion wait until it returns or the record expires
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-pod-churn]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.servingOff
+    variants: [source]
+    outcome: ignore
+    note: the source's serving gate going False is the drive's own drain write under the
+      request's key, made once the surge passed its tail gates, and the record advances to
+      Draining in the same pass; this row waits for the source pods to disappear and keeps
+      its pin until the source pods are gone
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_EntryLifecycle_SinglePod, TestMigrateExpiry_CrashWindow_DrainKeysAppliedAtSurgeReady_UnDrained], kind: [], replay: [migrate-surge-pending-observations-and-refusals]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.deleted
+    variants: [source]
+    windows: [before]
+    outcome: ignore
+    note: promotion additionally requires this row's rotation and availability gates
+      and an ownership-guarded pair write, so a source pod disappearing early only
+      shortens the delete loop
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-source-pod-lost]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.deleted
+    variants: [source]
+    transition: T-migratetarget-promote
+    outcome: transition
+    to: Ready
+    note: the tail promotes this row to Ready on the revision the pair recorded (the
+      roll's target for a move admitted while the roll could take the source, else
+      the source running revision) with the pin cleared and the RetryBlock for that
+      revision pruned; a surge already promoted before a crash is re-confirmed
+      rather than re-promoted
+    invariants: [pair.identity.guarded]
+    placement: kind
+    coverage: {cluster: [], unit: [TestMigrate_EntryLifecycle_SinglePod, TestMigrate_GangPromotionTailCompletesFromRetainedSource], kind: [], replay: [T-migrate-complete]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.deleted
+    variants: [source]
+    transition: T-migratetarget-expired
+    outcome: ignore
+    note: expiry unpins this row on the record Deadline whatever the source pods are
+      doing; the unpinned index then leaves the plan
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-deadline-source-lost-at-expiry]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.deleted
+    variants: [source]
+    transition: T-migratetarget-teardown
+    outcome: ignore
+    note: teardown deletes both sides of the pair; the source pods going first
+      changes nothing here
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-teardown-outruns-deadline]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.deleted
+    variants: [source]
+    transition: T-migratetarget-teardown-deadline
+    outcome: ignore
+    note: the teardown deadline already released the finalizer, so the owner and every
+      status row it carried are purged in one delete and the surviving pods on either
+      side of the pair are left to background GC
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-teardown-outruns-deadline]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.deleted
+    variants: [target]
+    outcome: ignore
+    note: a missing own pod reappears in the next drive pass's missing-pod diff and
+      is re-created from the source RunningRevision with the same overlay
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-pod-churn]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.waiting
+    variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError]
+    windows: [before]
+    outcome: transition
+    to: Delete/Drain
+    guard: a pod of this surge holds a terminal waiting reason past the stuck-pod
+      grace and the paired source still has live pods to restore
+    note: terminal kubelet evidence fails the migration early through the record
+      rather than stamping this row Failed - the record is closed Failed and the pin
+      cleared, so the unpinned index leaves the plan and the scale-down pipeline
+      tears it down while the paired source is restored by the same record write,
+      carrying reason MigrationClosedSourceUnhealthy when observation finds it not
+      runtime-ready. A migration that is actually completing still wins, because the
+      completion tail is read first. Once the paired source is drained and deleted
+      the handover is done and this row is the Instance whatever its pods do, so
+      the tail promotes it Ready on the source's revision with the pin cleared and
+      closes the record Completed, and the broken pod set is the repair's to
+      rebuild. The record Deadline stays the backstop for everything else
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_SurgeWedgedInImagePull_FailsThroughRecord, TestMigrate_GangSurgeMemberWedged_FailsThroughRecord, TestMigrate_SurgeWedgedWhileDraining_RestoresRotation, TestMigrate_SurgeBreaksAfterSourceGone_CompletesTheHandover], kind: [], replay: [migrate-surge-wedged]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.waiting
+    variants: [DeadlineExceeded]
+    outcome: ignore
+    note: DeadlineExceeded is outside the terminal waiting set every reader of this
+      evidence shares, so it is not early-failure evidence; a member holding it
+      withholds the surge gates and the record Deadline ends the move
+    invariants: [record.is.timeout.authority]
+    placement: sim
+    coverage: {cluster: [], unit: [TestMigrate_DeadlineExceededIsNotEarlyFailureEvidence], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.waiting
+    variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError]
+    windows: [boundary, after]
+    outcome: ignore
+    note: the record write is the single authority, and clearing an already-cleared
+      pin is a no-op
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_SurgeWedgeCloseIsIdempotent], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.containerRestart
+    outcome: ignore
+    note: the restart trigger declines for a migrate-owned status, so a restarting
+      container neither recreates nor fails this row
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-pod-churn]}
+    status: decided
+  - {state: Migrate/SurgeTarget, event: pod.causeRemoved, outcome: ignore, note: "The operator clears the fault outside OME. The replay records that action without changing a pod.", placement: unit, coverage: {cluster: [], unit: [TestApplyCauseRemovedRecordsTheRemovalAndChangesNothing], kind: []}, status: decided}
+  - state: Migrate/SurgeTarget
+    event: pod.uidRotated
+    outcome: ignore
+    note: pods are addressed by name against a live read each pass, so a same-name
+      successor is picked up without a status change
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-identity-and-nodes]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.stuckTerminating
+    outcome: defer
+    note: the wedged own pod keeps its name until the Component sweep frees it at the
+      overdue clock under a configured force-delete policy (ops/force_delete.go
+      SweepStuckTerminatingPods); with no policy the clock never fires and the pod is
+      left to the scale-down pipeline that takes the index over once expiry unpins it
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-stuck-surge-left, migrate-surge-pending-stuck-surge-swept]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.nodeLost
+    outcome: ignore
+    note: "losing the node under this row's pods stalls the surge gates: a pod on a Node that no longer exists is removed at once and re-created by the drive, one on a node that stopped reporting waits; the record Deadline bounds the wait and expiry tears the index down"
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-identity-and-nodes]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.schedulingGated
+    outcome: ignore
+    note: A queued replacement reports SchedulingGated when it has no other wait.
+      Its readiness clock stops while the move keeps its deadline.
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-gate-and-admission]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.evicted
+    outcome: ignore
+    note: an evicted own pod returns through the missing-pod diff; an evicted source
+      pod only shortens the delete loop
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-evicted]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.unschedulable
+    outcome: defer
+    guard: the row is not fully serving and its operation carries no other authority's waiting token except an operator pause, which a fact about the Instance takes the row from; the hold lasts while lifecycle.unschedulableGracePeriod is unconfigured or unelapsed, and past it the attempt is failed environment-caused
+    note: an own pod the overlay's anti-affinity made unplaceable is read as such - the hold pass records the Unschedulable waiting token on this row, which parks its operation deadline while the migration record's Deadline stays the timeout authority for the move. Past the configured grace the row is failed with the scheduler's message and no RetryBlock, because the shortage of placements is the environment's, not the revision's
+    placement: cluster
+    coverage: {cluster: [], unit: [TestEscalation_UnschedulableMigrationSurgeHoldsTheSurgeRow, TestEscalation_UnschedulableMigrationSurgePastGraceFails], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.containersNotReady
+    variants: [target]
+    outcome: defer
+    note: the drive re-evaluates runtime readiness over this row's whole pod set every
+      pass, so a regression re-blocks the serving flip, the source drain and the
+      promotion until it clears or the record expires
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-readiness-regressions]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.containersNotReady
+    variants: [source]
+    outcome: ignore
+    note: no step of the migration gates on source container readiness; it decides only
+      which branch expiry takes on the source row
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-readiness-regressions]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.terminating
+    variants: [source]
+    outcome: ignore
+    note: source pods entering Terminating is the drive's own delete loop at work; this
+      row waits for them to be gone before the promotion, and the delete loop skips
+      them meanwhile
+    placement: kind
+    coverage: {cluster: [], unit: [TestMigrate_SourceTeardownStalled_ParksThenCompletesOnRemoval], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.terminating
+    variants: [target]
+    outcome: defer
+    note: a Terminating own pod still occupies its name in the live list, so the
+      missing-pod diff does not re-create it and the runtime-ready gate blocks until
+      the pod actually disappears
+    placement: kind
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-pod-churn]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.phaseTerminal
+    variants: [Failed, Succeeded]
+    outcome: ignore
+    note: the restart trigger and escalation both skip a Migrate-pinned row, so a
+      terminal own pod is neither replaced nor stamped and stalls the surge gates to
+      the record Deadline; a terminal source pod is one more pod for the delete loop
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-surge-pod-churn]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.phaseTerminal
+    variants: [Unknown]
+    outcome: defer
+    guard: node death is proven - the Node object is gone, or has carried an unreachable taint or a NotReady condition past the threshold - and a force-delete policy is configured; with neither, the row holds instead of acting
+    note: an own pod the kubelet will never report again is not recycled by name, because the node has stopped reporting rather than the pod having died and a returning kubelet may still be running it. The surge step routes it to the force-delete sweep, the same authority pod.nodeLost answers to, which deletes it only on proven node death under a configured force-delete policy, and the same request rebuilds the pod at its ordinal on the pass that observes it gone; the source is never touched and stays in rotation throughout. Without a policy nothing frees the name, so the hold pass records the NodeUnknown token on this row, and the record Deadline stays the bound on the request
+    invariants: [record.is.timeout.authority]
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrateSurge_UnknownTargetSweptOnProvenNodeDeath, TestMigrateSurge_UnknownTargetHeldWithoutForceDeletePolicy], kind: [], replay: [migrate-surge-pending-observations-and-refusals]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.admitted
+    outcome: ignore
+    note: Admission clears the queue wait and restarts the replacement's readiness
+      clock. The move still expires at its original deadline.
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-gate-and-admission]}
+    status: decided
+
+  # --- Migrate/SurgeTarget: gang and rotation ---------------------------
+  - state: Migrate/SurgeTarget
+    event: gang.podGroup
+    variants: [Terminating, OwnershipConflict]
+    outcome: defer
+    note: same reading from the replacement side - a Migrate-owned row takes no gang waiting token and receives no terminal verdict, because the migration record is the timeout authority for both pair rows. The unusable name still withholds this gang's members, so nothing is rendered until it resolves or the record Deadline ends the move
+    placement: unit
+    coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnAMigrationPair], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: gang.podGroup
+    variants: [Deleted]
+    outcome: ignore
+    note: the index stays pinned while the record lives, so the PodGroup pass re-creates the
+      group from the plan before the drive renders any missing member
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-gang-podgroup-deleted]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: gang.podGroup
+    variants: [PhaseFailed]
+    outcome: defer
+    note: a Migrate-owned row's group is never reset, so the absorbing Failed phase stands while the members it would place stay withheld; the record Deadline is what ends the move and expiry then unpins the index
+    placement: sim
+    coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnAMigrationPair], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: gang.podGroup
+    variants: [Unschedulable, ScheduleTimeout]
+    outcome: ignore
+    note: neither reading exists on the PodGroup - the vendored gang scheduler writes no Unknown phase and no ScheduleStartTime - so a group-level timeout is not something this controller can observe. An unplaceable replacement gang arrives on its member pods, where the pod-level hold records it while the record Deadline still governs
+    placement: sim
+    coverage: {cluster: [], unit: [TestObserveGang_SchedulingPhasesReportNothing], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: endpoint.rotationIn
+    variants: [target]
+    outcome: ignore
+    note: this row's rotation gate — own pods Ready in the routed Service's
+      EndpointSlice plus a full AvailablePodCount advances the RECORD to SurgeReady and
+      starts the source drain; the row itself stays Creating
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_EntryLifecycle_SinglePod, TestMigrateExpiry_SurgeReadyButNotInRotation_Expires], kind: [], replay: [T-migrate-complete]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: endpoint.rotationIn
+    variants: [source]
+    outcome: defer
+    note: a source endpoint returning while the drain is in flight makes the drain check
+      false again, so the delete loop — and with it this row's promotion — waits another
+      pass
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_DrainingIncomplete_Expired], kind: [], replay: [migrate-surge-pending-observations-and-refusals]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: endpoint.rotationOut
+    variants: [source]
+    outcome: ignore
+    note: the drain check the delete loop waits on, re-evaluated from live
+      EndpointSlices every pass; it releases the source deletes whose completion is
+      what promotes this row
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_EntryLifecycle_SinglePod], kind: [], replay: [T-migrate-complete]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: endpoint.rotationOut
+    variants: [target]
+    outcome: defer
+    note: this row leaving rotation re-blocks the shared tail gates, so both the drain
+      and the promotion wait; at the deadline the same gate denies the completion
+      carve-out and expiry unpins the index
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_SurgeReadyButNotInRotation_Expires], kind: []}
+    status: decided
+
+  # --- Migrate/SurgeTarget: operator edits ------------------------------
+  - state: Migrate/SurgeTarget
+    event: spec.revision
+    outcome: defer
+    note: the move owns this destination until it finishes. Its pods carry the stored
+      template and hash of the chosen revision. A failed probe can trigger a retry
+      after the configured grace while every destination pod still has no serving condition.
+      The failed pods must disappear before the move builds the corrected version at
+      the same index. A destination that becomes ready in time completes on its recorded
+      revision and the rollout can update it afterward.
+    invariants: [one.operation.per.instance]
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrate_RevisionRetargetIsDeclinedWhileTheRecordDrives, TestMigrate_ReplacementKeepsItsRecordedRevisionWhenTheTargetMovesAgain, TestReconcile_MoveWaitingOnItsKubeletYieldsToThePushAndTheScaleUp], kind: [], replay: [move-waiting-on-a-lost-kubelet-yields-to-a-push-and-a-scale-up, migrate-surge-pending-retarget-rendered-from-runtime, ready-move-waiting-on-a-lost-kubelet-beside-a-rebuild-holds-the-roll, move-retries-a-destination-that-never-served]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.annotationOnly
+    outcome: ignore
+    note: an excluded annotation edit leaves the revision hash unchanged, so nothing
+      reaches the migration
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-plan-edits]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.strategy
+    outcome: ignore
+    note: this row runs the source RunningRevision layout; the update strategy is
+      never consulted for it
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-spec-edits-wait]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.replicasUp
+    outcome: defer
+    note: a move making progress returns from the dispatcher before the Update and
+      Create passes, so new indices wait for it; a move whose source pods are all
+      Terminating past their own deletion deadlines waits on its kubelet and yields
+      the pass, so new indices are materialized beside it while this row stays the
+      record's
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_MoveWaitingOnItsKubeletYieldsToThePushAndTheScaleUp], kind: [], replay: [migrate-surge-pending-spec-edits-wait, move-waiting-on-a-lost-kubelet-yields-to-a-push-and-a-scale-up]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.replicasDown
+    outcome: defer
+    note: the surge index is migration-protected in the plan and excluded from the
+      scale-down selection while the pin is held; the reduction reaches it only after
+      the pin is cleared
+    placement: unit
+    coverage: {cluster: [], unit: [TestInstancePlanIndices_ReplicaDropKeepsMigrationPair, TestInstancePlanIndices_CordonDoesNotUnpinAMigrationPair], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.pauseTrue
+    outcome: defer
+    note: a paused plan selects neither the expiry nor the drive pass, so this row
+      freezes half-created with its pin held; a Migrate attempt is one a pause holds,
+      so the operation carries Operation.Waiting=Paused and its deadline is parked,
+      and the record's deadline is cleared with it
+    placement: unit
+    coverage: {cluster: [], unit: [TestReconcile_MovePausedPastItsWindowKeepsTheMoveAndRunsAFreshWindow], kind: [], replay: [migrate-surge-pending-pause-resume, ready-podless-under-a-pause-when-a-move-expires]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.pauseFreeze
+    outcome: defer
+    note: a frozen pause truncates the plan even earlier; the half-created surge is
+      equally suspended and equally resumable
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-pause-resume]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.unpause
+    outcome: ignore
+    note: the drive resumes from the record and re-ensures this row's stamp; a surge
+      slot missing from the rebuilt observation is treated as a fresh stamp so a gang
+      gets its PodGroup before its pods; the record's deadline starts again with a
+      full window measured from the pass the pause clears
+    placement: cluster
+    coverage: {cluster: [], unit: [TestReconcile_MovePausedPastItsWindowKeepsTheMoveAndRunsAFreshWindow], kind: [], replay: [migrate-surge-pending-pause-resume, ready-podless-under-a-pause-when-a-move-expires]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.teardown
+    outcome: transition
+    to: Delete/Drain
+    note: teardown treats the surge index like any other observed index, so Phase
+      Deleting and the Delete Drain operation are committed in one status transaction
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-teardown]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.migrateRequest
+    outcome: defer
+    note: a request naming this index as its source is queued as an Accepted record
+      and its fresh-request guard declines while this row is below Ready with an
+      operation in flight, so it waits for the promotion or for its own deadline
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_DeferWithoutOwnership_LeavesRecordAccepted], kind: [], replay: [migrate-surge-pending-observations-and-refusals]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.partition
+    outcome: ignore
+    note: partition holds Instances inside the update pass, which never selects this
+      row
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-plan-edits]}
+    status: decided
+  - {state: Migrate/SurgeTarget, event: spec.gangWidth, variants: [grow, shrink], outcome: defer, note: "the width is part of the revision, so the edit is spec.revision, which the update trigger declines for a migrate-owned status: this row is the source gang moved, rendered from the revision its operation recorded (the roll's target when the roll could take the source, else the source revision) at that revision's width, and a newer revision rolls the promoted Instance once the record is terminal (pkg/controller/v1beta1/workload/plan.go, ops/migrate.go)", invariants: [one.operation.per.instance], placement: unit, coverage: {cluster: [], unit: [TestBuildPlan_MigrationSurgeRendersTheSourceWidth, TestBuildPlan_MigrationSurgeRendersTheRevisionItsOperationNames, TestGangWidth_EditCutsANewRevision], kind: [], replay: [migrate-surge-pending-width-grow, migrate-gang-surge-pending-width-grow, migrate-surge-pending-width-shrink, migrate-gang-surge-pending-width-shrink]}, status: decided}
+  - {state: Migrate/SurgeTarget, event: spec.gangWidth, variants: [runnerSetChanged], outcome: n/a, reason: "adding or removing a Runner rewrites the hashed worker template, so the edit reaches this state as spec.revision", status: decided}
+  - state: Migrate/SurgeTarget
+    event: spec.rollbackTarget
+    outcome: defer
+    note: the rollback swaps the roll target and the desired spec, but this row renders
+      from the source RunningRevision and the update trigger declines for a
+      migrate-owned status, so the rollback rolls only once the record is terminal
+    invariants: [one.operation.per.instance]
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-rollback-waits]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.policyTuning
+    variants: [restartPolicy, instanceReadyTimeout, minReadySeconds, markNotReady]
+    outcome: ignore
+    note: none of these knobs is re-read for an in-flight migration - the record's deadline
+      was stamped from instanceReadyTimeout at accept and the restart and relocation
+      triggers decline for a migrate-owned status; minReadySeconds is the exception,
+      retiming the surge availability gate from the next pass on
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-spec-edits-wait]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: spec.policyTuning
+    variants: [migrationPolicy]
+    outcome: defer
+    note: a mode set to Never plans no migrate pass, so nothing drives this row again;
+      the Create pass leaves the pair to the record, and the row stands pinned until the
+      record's deadline tears the index down, so the knob also ends the move already in
+      flight and discards its serving surge
+    placement: unit
+    coverage: {cluster: [], unit: [TestCreate_MigrationPairStandsUnderModeNever], kind: [migrate_mode_never_pair], replay: [migrate-surge-pending-mode-never]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: config.changed
+    outcome: ignore
+    note: operator config is re-read each pass, so a change takes effect on the next drive
+      without touching the record - forceDelete governs the source-side escalation the
+      promotion waits on, a new audit cap bounds only the next request, and the requeue
+      cadence only paces how often the pair is re-driven
+    placement: unit
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-plan-edits]}
+    status: decided
+
+  # --- Migrate/SurgeTarget: timers --------------------------------------
+  - state: Migrate/SurgeTarget
+    event: timer.operationDeadline
+    outcome: ignore
+    note: the operation deadline stamped on this row is never consumed — the fast and
+      broad escalation paths skip the Migrate pin, and the record Deadline is what
+      ends the migration; a scheduler hold on this row's own pod runs off its own
+      grace rather than this clock
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestEscalation_MigrationPairIgnoresTheInstanceOperationDeadline], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.minReady
+    outcome: ignore
+    note: the window feeds this row's AvailablePodCount, one of the shared tail gates
+      the drain and the promotion wait on
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Migrate-SurgeTarget-timer.minReady"], kind: [], replay: [migrate-surge-pending-readiness-regressions]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.expectationsTTL
+    outcome: ignore
+    note: an unobserved create expectation only unblocks the next pass's gate; the
+      drive re-lists live pods and re-issues whatever is still missing
+    placement: sim
+    coverage: {cluster: [], unit: [TestMigrate_SurgeCreateWaitsOutTheExpectationsTTL], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.migrationDeadline
+    windows: [before]
+    outcome: transition
+    to: Delete/Drain
+    guard: the record is not one idempotent drive tail away from Completed
+    note: expiry clears the pin from this row but keeps its status slot, so the
+      unpinned index simply leaves the next pass's plan and the bounded scale-down
+      pipeline tears it down through the ordinary drain, escalation and atomic status
+      removal. The short window in between — Phase Creating with no operation — is
+      folded into this transition rather than modeled as a state
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_SurgeReadyButNotInRotation_Expires, TestMigrateExpiry_DrainingIncomplete_Expired], kind: [], replay: [migrate-deadline-expired]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.migrationDeadline
+    transition: T-migratetarget-promote
+    outcome: ignore
+    note: a promoted surge with an absent source is durable completion evidence, so
+      expiry finishes the idempotent tail and closes the record Completed, leaving
+      this row untouched
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_CompletedTailCrash_ClosedCompleted, TestMigrateExpiry_CompletedTailCrashRejectsStatusDrift], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.migrationDeadline
+    transition: T-migratetarget-expired
+    outcome: transition
+    to: Delete/Drain
+    note: idempotent — clearing an already-cleared pin is a no-op and an
+      already-terminal record is not reopened
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrateExpiry_AcceptedNeverAllocated], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.migrationDeadline
+    transition: T-migratetarget-teardown
+    outcome: ignore
+    note: teardown short-circuits the reconcile before the expiry pass, so the index
+      is deleted rather than unpinned
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-teardown-outruns-deadline]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.migrationDeadline
+    transition: T-migratetarget-teardown-deadline
+    outcome: ignore
+    note: the finalizer is already released and the owner's status rows purged, so
+      there is no record left to expire and no pin left to clear
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-teardown-outruns-deadline]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.stuckPodGrace
+    outcome: ignore
+    note: the fast escalator skips a Migrate-pinned row outright, so no escalation
+      arms here; the migration pass reads the same grace over this row's pods
+      instead, and a wedge past it closes the record rather than stamping the row
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_SurgeCrashLoop_ClosesOnlyPastTheGrace], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.forceDelete
+    outcome: transition
+    to: Migrate/SurgeTarget
+    guard: a force-delete policy is configured and a Terminating own pod is past its
+      deletion deadline plus the overdue slack while its node is gone or has been
+      unreachable past the threshold (with skipGracePeriodOnUnreachableNode set, a
+      node whose kubelet has stopped reporting for the threshold is enough, even
+      inside the pod's grace period)
+    note: the Component-wide sweep runs ahead of every verb pass over every Terminating
+      pod of the Component, whether or not an operation waits on it
+      (ops/force_delete.go SweepStuckTerminatingPods), so a wedged own pod is
+      force-deleted with grace zero under a UID precondition at the overdue clock and
+      the drive re-creates the freed name in the same pass; the row's step is
+      unchanged. The drive's own escalation loop still runs over the source pods only
+      (ops/migrate.go)
+    placement: kind
+    coverage: {cluster: [], unit: [TestUnreachableInsideGrace, TestForceDelete_InsideGrace_UnreachableNodeSkipsTheGracePeriod, TestForceDelete_InsideGrace_CacheScreensAndTheLiveNodeDecides], kind: [], replay: [migrate-surge-pending-stuck-surge-swept]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.teardownDeadline
+    outcome: transition
+    to: Empty
+    note: the owner's teardown deadline releases the finalizer whatever the migration
+      is doing, purging the owner and every status row it carried in one delete and
+      leaving surviving pods to background GC
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-teardown-outruns-deadline]}
+    status: decided
+
+  # --- Migrate/SurgeTarget: controller and apiserver --------------------
+  - state: Migrate/SurgeTarget
+    event: ctrl.crash
+    outcome: ignore
+    note: the pin and the record survive the restart; a surge slot missing from the
+      rebuilt observation is re-stamped as if fresh, and a gang surge then requeues
+      one pass so its PodGroup exists before its pods render
+    placement: kind
+    coverage: {cluster: [], unit: [TestMigrate_ResumeAfterCrash_PreStamp, TestMigrate_GangResume_SurgeSlotUnstamped_RequeuesBeforePods], kind: [], replay: [migrate-resumed-from-status, migrate-surge-pending-observations-and-refusals, manager-restart-move-in-flight]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: ctrl.staleRead
+    outcome: defer
+    note: the promotion and completion writes are preconditioned on both rows
+      carrying the expected identity and on the promoted revision matching, so a
+      lagging cache fails the precondition and the pass retries
+    invariants: [pair.identity.guarded]
+    placement: sim
+    coverage: {cluster: [], unit: [TestMigrate_CompletionRecoveryRejectsAuthoritativeTargetDrift, TestMigrate_GangPromotionTailRejectsDifferentRevision], kind: [], replay: [migrate-surge-pending-observations-and-refusals]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: api.conflict
+    outcome: defer
+    note: status writes retry under conflict and the audit ledger write is a
+      compare-and-swap that re-reads and re-applies, so a conflict costs a pass
+    placement: sim
+    coverage: {cluster: [], unit: [TestMigrate_StatusConflictCostsAPassAndReDerives], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: api.alreadyExists
+    outcome: ignore
+    note: an own pod create that races the cache is treated as created, the
+      expectation is rolled back and the pod is adopted by name on the next pass
+    placement: sim
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Migrate-SurgeTarget-api.alreadyExists"], kind: [], replay: [migrate-surge-create-collides, migrate-surge-pending-observations-and-refusals]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: api.notFound
+    outcome: defer
+    note: a deleted source ControllerRevision leaves the drive with no template, so
+      it returns without changing ownership and retries until the record expires
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-vanished-pod]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: api.quotaDenied
+    outcome: defer
+    note: a quota refusal is classified as capacity-blocked - the refusal is recorded on this row and its operation deadline parks on that pass, while the QuotaExceeded waiting token names the wait from the next one - and the own-pod create is still polled to the record Deadline with a warning naming the pod; a gang's members are created only once the quotas have room for all of them, a quota refusal after part of them was admitted retires the members that pass created, and the members an earlier pass admitted are kept while only the missing ones are retried
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_GangPartialCreateBlockRetriesMissingMembers, TestMigrate_GangCreateBlockBeforeFirstMember], kind: [], replay: [migrate-surge-pending-observations-and-refusals]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: ctrl.resync
+    outcome: ignore
+    note: the level-triggered tick is what re-runs the expiry and the drive at all;
+      with no gate flipped both re-read the live pod sets, re-derive the same decision
+      and requeue
+    placement: cluster
+    coverage: {cluster: [], unit: [], kind: [], replay: [migrate-surge-pending-observations]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: api.invalid
+    outcome: escalate
+    to: Failed
+    guard: the rejected write is the own-pod create; a 422 on a status write is not classified and stays an opaque error
+    note: a 422 on the replacement's own create is permanent, so this row is disposed and the migration request is closed rather than polled to its record Deadline. The revision is NOT blamed and no RetryBlock is recorded, because the replacement carries the request's placement overlay and the rejection may indict the overlay rather than anything the revision asked for
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrateSurge_RejectionDispositions], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: api.throttled
+    outcome: defer
+    note: a shed create is classified as throttled and writes nothing; the server's Retry-After is deposited on the pass pacing, which floors the requeue, and the create is still polled to the record Deadline like any other blocked create. A shed status write is not classified and returns into controller-runtime backoff
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrateSurge_RejectionDispositions], kind: [], replay: [migrate-surge-pending-observations-and-refusals]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: api.namespaceTerminating
+    outcome: escalate
+    to: Failed
+    guard: the rejected write is the own-pod create
+    note: no replacement pod can be created in a terminating namespace, so the request is closed on the first rejection instead of being polled to its record Deadline, with NamespaceTerminating and the apiserver's message naming the rejected pod. Environment-caused, so no revision is blamed; in practice the owner's own deletion reaches the row as teardown shortly after
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrateSurge_RejectionDispositions], kind: []}
+    status: decided
+  - {state: Migrate/SurgeTarget, event: api.admissionUnavailable, outcome: defer, note: "the surge row's own pod create is refused: the wait is recorded on the pair, in the apiserver's words, and the create is retried on the operation's interval while the source keeps serving", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Migrate-SurgeTarget-api.admissionUnavailable], kind: [], replay: []}, status: decided}
+  - {state: Migrate/SurgeTarget, event: api.admissionRestored, outcome: defer, note: "the restore changes no row by itself: the waiting attempt's next create goes through admission, which releases the wait and restores the set-aside deadline, and the row moves on when its own step lands (the replacement is created and the pair goes on)", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Migrate-SurgeTarget-api.admissionRestored], kind: [], replay: [four-instances-one-moved-off-its-node-admission-unreachable-as-the-move-is-accepted-restored-once-the-hold-is-recorded, four-instances-one-moved-off-its-node-admission-unreachable-as-the-move-is-accepted-restored-after-the-hold-window]}, status: decided}
+
+  # --- Migrate pair: kubelet admission and slow readiness ----------------
+  - state: Migrate/CreateSurge
+    event: pod.admissionRejected
+    windows: [before]
+    outcome: transition
+    to: Migrate/CreateSurge
+    guard: the rejected pod holds one of the surge's target names, the record Deadline has not elapsed, and the surge bucket's outstanding expectations are satisfied
+    note: a surge pod the kubelet refused never ran and never will, yet it still holds its name, so the migration could never hand over while it stayed; the shared terminal recycle frees it so the surge is placed again before the record's Deadline. The bookkeeping - retry pacing and the kubelet's pod-level reason on LastFailure - belongs to the source, which owns the Migrate operation, while the delete and its expectations bucket on the surge index. Environment-caused, so no RetryBlock is charged. A refused SOURCE pod is still just one more pod for the delete loop
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrateSurge_AdmissionRejectedTargetIsRecycled], kind: [], replay: [migrate-surge-pending-admission-rejected]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.admissionRejected
+    windows: [boundary, after]
+    outcome: defer
+    note: the recycle is a pod delete that changes neither the record phase nor the pin, so a
+      re-observed rejection lands on the same row and is either paced by the ladder or
+      satisfied by the delete already in flight
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Migrate-CreateSurge-pod.admissionRejected[OutOfResource]@T-migrate-teardown"], kind: [], replay: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.admissionRejected
+    windows: [before]
+    outcome: transition
+    to: Migrate/SurgeTarget
+    guard: the rejected pod holds one of this row's target names, the record Deadline has not elapsed, and its outstanding expectations are satisfied
+    note: same reading from the replacement side - a refused own pod is deleted and its name rebuilt through the shared terminal recycle, so the move is retried inside the record's window instead of stalling the surge gates until it expires
+    placement: unit
+    coverage: {cluster: [], unit: [TestMigrateSurge_AdmissionRejectedTargetIsRecycled], kind: [], replay: [migrate-surge-pending-admission-rejected]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.admissionRejected
+    windows: [boundary, after]
+    outcome: defer
+    note: the recycle writes no record phase, so a re-observed rejection lands on the same row
+      and is either paced by the ladder or satisfied by the delete already in flight
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Migrate-SurgeTarget-pod.admissionRejected[OutOfResource]@T-migratetarget-teardown"], kind: [], replay: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.runningNotReady
+    variants: [target]
+    outcome: defer
+    note: the drive re-evaluates runtime readiness over the whole surge pod set every pass, so
+      a replacement failing its probes re-blocks the serving flip and the shared tail
+      until it clears or the record expires
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Migrate-CreateSurge-pod.runningNotReady[target]"], kind: [], replay: [migrate-surge-pending-readiness-regressions, migrate-target-grace-failed-edits-and-refusals]}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.runningNotReady
+    variants: [source]
+    outcome: ignore
+    note: no migration step gates on source readiness, but expiry re-reads it - a source that
+      is not runtime-ready when the deadline lands takes the Failed branch instead of the
+      sibling restore branch
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Migrate-CreateSurge-pod.runningNotReady[source]"], kind: [], replay: [migrate-surge-pending-readiness-regressions]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.runningNotReady
+    variants: [target]
+    outcome: defer
+    note: the drive re-evaluates runtime readiness over this row's whole pod set every pass,
+      so a member failing its probes re-blocks the serving flip, the source drain and the
+      promotion until it clears or the record expires
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Migrate-SurgeTarget-pod.runningNotReady[target]"], kind: [], replay: [migrate-surge-pending-readiness-regressions]}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.runningNotReady
+    variants: [source]
+    outcome: ignore
+    note: no step of the migration gates on source readiness; it decides only which branch
+      expiry takes on the source row
+    placement: cluster
+    coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Migrate-SurgeTarget-pod.runningNotReady[source]"], kind: [], replay: [migrate-surge-pending-readiness-regressions]}
+    status: decided
+
+  # --- Migrate: terminal kubelet evidence closes the record early ---------
+  - state: Migrate/CreateSurge
+    event: pod.deleted
+    variants: [source]
+    windows: [boundary]
+    transition: T-migrate-surge-terminal
+    outcome: ignore
+    note: the restore write is preconditioned on both rows carrying the expected identity, so a source pod disappearing as it lands is rejected and re-derived rather than half-applied
+    invariants: [pair.identity.guarded]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_SourcePodLossAroundTheWedgeClose], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: pod.deleted
+    variants: [source]
+    windows: [after]
+    transition: T-migrate-surge-terminal
+    outcome: ignore
+    note: the row is Ready on its untouched running revision with the pin cleared, so pod loss is owned by the ordinary repair from there
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_SourcePodLossAroundTheWedgeClose], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.migrationDeadline
+    windows: [boundary]
+    transition: T-migrate-surge-terminal
+    outcome: ignore
+    note: the record is being closed Failed on the surge's own evidence, and expiry does not reopen a record that is already terminal
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_MigrationDeadlineAroundTheWedgeClose], kind: []}
+    status: decided
+  - state: Migrate/CreateSurge
+    event: timer.migrationDeadline
+    windows: [after]
+    transition: T-migrate-surge-terminal
+    outcome: ignore
+    note: the record is terminal and the source is back at Ready, so the deadline that remained the backstop has nothing left to end
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_MigrationDeadlineAroundTheWedgeClose], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.deleted
+    variants: [source]
+    windows: [boundary]
+    transition: T-migratetarget-terminal
+    outcome: ignore
+    note: the pin is being cleared on the record's terminal evidence; a source pod disappearing as that lands does not promote a surge the record has already failed
+    invariants: [pair.identity.guarded]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_SourcePodLossAroundTheWedgeClose], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: pod.deleted
+    variants: [source]
+    windows: [after]
+    transition: T-migratetarget-terminal
+    outcome: ignore
+    note: the unpinned index is on Delete/Drain and the paired source was restored through the record, so neither side reads this loss
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_SourcePodLossAroundTheWedgeClose], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.migrationDeadline
+    windows: [boundary]
+    transition: T-migratetarget-terminal
+    outcome: ignore
+    note: the record is being closed Failed on the surge's own evidence, and expiry does not reopen a record that is already terminal
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_MigrationDeadlineAroundTheWedgeClose], kind: []}
+    status: decided
+  - state: Migrate/SurgeTarget
+    event: timer.migrationDeadline
+    windows: [after]
+    transition: T-migratetarget-terminal
+    outcome: ignore
+    note: the pin is already cleared and the index is being torn down, so the deadline that remained the backstop has nothing left to end
+    invariants: [record.is.timeout.authority]
+    placement: cluster
+    coverage: {cluster: [], unit: [TestMigrate_MigrationDeadlineAroundTheWedgeClose], kind: []}
+    status: decided
+
+  # The replacement waits for every current pod to get a node. A bound member
+  # can report readiness while its unplaced peer keeps the gang waiting.
+  - {state: Failed/MigrateTarget, event: pod.scheduled, variants: [source], outcome: ignore, note: "the source was placed before the move was requested", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-pod-observations]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.scheduled, variants: [target], outcome: transition, to: Migrate/SurgeTarget, guard: "the replacement has at least one pod and every pod has a node", note: "OME restores Creating and keeps the operation and failure history. The move continues under its original deadline.", placement: unit, coverage: {cluster: [], unit: [TestMigrate_FailedSurgeRowResumesOnceItsPodIsPlaced], kind: [], replay: [migrate-target-grace-failed-surge-placed-after-all-completes, migrate-target-grace-failed-surge-placed-and-ready-in-one-observation, migrate-target-grace-failed-gang-surge-placed-member-by-member, migrate-target-grace-failed-pod-observations]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.unschedulable, variants: [source], outcome: n/a, reason: "the source has been running since before the move; no source pod is pending placement", status: decided}
+  - {state: Failed/MigrateTarget, event: pod.unschedulable, variants: [target], outcome: ignore, note: "Another refusal leaves the replacement waiting. The move keeps its deadline.", placement: unit, coverage: {cluster: [], unit: [TestEscalation_UnschedulableMigrationSurgePastGraceFails], kind: []}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.containersReady, variants: [source], outcome: ignore, note: "source container readiness gates no step of the migration", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-pod-observations]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.containersReady, variants: [target], outcome: ignore, note: "OME reads container readiness on the next pass after placement. An unplaced peer keeps the gang waiting.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-surge-placed-and-ready-in-one-observation, migrate-target-grace-failed-gang-one-member-bound-the-other-unplaced]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.containersNotReady, outcome: ignore, note: "Losing container readiness changes the counters. The replacement still waits for placement.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-pod-observations, migrate-target-grace-failed-gang-one-member-bound-the-other-unplaced, migrate-target-grace-failed-gang-serving-member-while-the-rebuilt-worker-waits]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.ready, outcome: ignore, note: "Readiness alone leaves the move waiting. Placement lets OME resume and check availability on the next pass.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-gang-serving-member-while-the-rebuilt-worker-waits]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.servingOn, outcome: ignore, note: "The serving gate alone leaves the move waiting. OME checks the gate after placement.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-pod-observations, migrate-target-grace-failed-gang-serving-member-while-the-rebuilt-worker-waits]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.servingOff, outcome: ignore, note: "A serving pod can leave rotation while a peer still needs a node. The gang keeps waiting.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-pod-observations, migrate-target-grace-failed-gang-serving-member-while-the-rebuilt-worker-waits]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.terminating, outcome: defer, note: "OME observes the terminating pod until it disappears. The move keeps its deadline.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-unplaced-pod-churn, migrate-target-grace-failed-force-delete]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.deleted, variants: [source], outcome: ignore, note: "the drive's promotion requires this row's rotation and availability gates and an ownership-guarded pair write it cannot pass; a source pod lost early is repaired after the source is restored through the record", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-source-pod-lost]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.deleted, variants: [target], outcome: ignore, note: "If the unplaced pod disappears, OME leaves its index empty until the move expires. A resumed move can rebuild a lost pod.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-unplaced-pod-churn]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.phaseTerminal, variants: [Failed, Succeeded], outcome: ignore, note: "OME can see placement and termination together. It restores Creating before handling termination on the next pass.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-terminal-own-pod]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.phaseTerminal, variants: [Unknown], outcome: defer, note: "A bound replacement member can stop reporting while its peer waits for a node. The source keeps serving.", placement: kind, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-gang-one-member-bound-the-other-unplaced]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.waiting, variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError], windows: [before], outcome: ignore, note: "An image or startup failure on a bound gang member leaves the move waiting while a peer needs a node.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-gang-surge-placed-member-by-member]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.waiting, variants: [ImagePullBackOff, ErrImagePull, InvalidImageName, CreateContainerConfigError, CreateContainerError, CrashLoopBackOff, RunContainerError], windows: [boundary, after], outcome: ignore, note: "Once every pod has a node, OME checks the startup failure against the configured grace period on the next pass.", placement: cluster, coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEventsAcrossAWindow/Failed-MigrateTarget-pod.waiting[ImagePullBackOff]@T-failedmigratetarget-teardown"], kind: [], replay: [migrate-target-grace-failed-surge-pod-cannot-pull-after-placement]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.waiting, variants: [DeadlineExceeded], outcome: ignore, note: "OME can see placement and DeadlineExceeded together. This container wait leaves the move open.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-lifecycle-observations]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.admissionRejected, outcome: ignore, note: "OME can see placement and a node refusal together. The resumed move handles the refused pod on its next pass.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-surge-pod-refused-as-it-lands]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.containerRestart, outcome: ignore, note: "Restart checks read a Ready instance. Neither the migrating source nor the waiting replacement qualifies.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-pod-observations]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.causeRemoved, outcome: ignore, note: "The operator clears the fault outside OME. The replay records that action without changing a pod.", placement: unit, coverage: {cluster: [], unit: [TestApplyCauseRemovedRecordsTheRemovalAndChangesNothing], kind: []}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.runningNotReady, outcome: ignore, note: "A bound member can run without readiness while its peer waits for a node. The move resumes when both have nodes.", placement: cluster, coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Failed-MigrateTarget-pod.runningNotReady[target]"], kind: [], replay: [migrate-target-grace-failed-edits-and-refusals, migrate-target-grace-failed-gang-one-member-bound-the-other-unplaced]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.uidRotated, outcome: ignore, note: "A pod with a new UID and no node leaves the replacement waiting.", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-unplaced-pod-churn]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.stuckTerminating, outcome: defer, note: "The force-delete check needs evidence about the pod's node. An unplaced pod has none.", placement: kind, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-unplaced-pod-churn, migrate-target-grace-failed-force-delete]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.nodeLost, outcome: ignore, note: "node-death evidence reaches the row through its pods and the force-delete sweep; a source pod on a Node that no longer exists is removed at once, and the expiry then restores a source with no pod as Failed", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-lifecycle-observations]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.schedulingGated, outcome: ignore, note: "A scheduling gate leaves the unplaced replacement waiting under the move's deadline.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-unplaced-pod-churn]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.admitted, outcome: ignore, note: "Removing a scheduling gate lets the scheduler consider the pod. The move still needs an assigned node.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-unplaced-pod-churn]}, status: decided}
+  - {state: Failed/MigrateTarget, event: pod.evicted, outcome: ignore, note: "OME can see placement and eviction together. Once the evicted pod disappears, the resumed move creates it again.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-surge-pod-evicted-as-it-lands]}, status: decided}
+  - {state: Failed/MigrateTarget, event: gang.podGroup, variants: [Terminating, OwnershipConflict], outcome: defer, note: "a Migrate-owned row takes no gang waiting token and receives no terminal verdict, because the record is the timeout authority for both pair rows; the unusable name withholds this gang's members until the record ends the move", invariants: [record.is.timeout.authority], placement: unit, coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnAFailedRowAreInert], kind: []}, status: decided}
+  - {state: Failed/MigrateTarget, event: gang.podGroup, variants: [Deleted], outcome: ignore, note: "the index stays pinned while the record lives, so the PodGroup pass re-creates the group from the plan", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-gang-target-grace-failed-podgroup-and-width]}, status: decided}
+  - {state: Failed/MigrateTarget, event: gang.podGroup, variants: [PhaseFailed], outcome: defer, note: "a Migrate-owned row's group is never reset, so the absorbing Failed phase stands while the members it would place stay withheld; the record's deadline ends the move", invariants: [record.is.timeout.authority], placement: unit, coverage: {cluster: [], unit: [TestEscalation_GangReadingsOnAFailedRowAreInert], kind: []}, status: decided}
+  - {state: Failed/MigrateTarget, event: gang.podGroup, variants: [Unschedulable, ScheduleTimeout], outcome: ignore, note: "neither reading exists on the PodGroup the controller watches", placement: sim, coverage: {cluster: [], unit: [TestObserveGang_SchedulingPhasesReportNothing], kind: []}, status: decided}
+  - {state: Failed/MigrateTarget, event: endpoint.rotationIn, outcome: ignore, note: "Entering rotation alone leaves the move waiting while a peer still needs a node.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-pod-observations, migrate-target-grace-failed-gang-serving-member-while-the-rebuilt-worker-waits]}, status: decided}
+  - {state: Failed/MigrateTarget, event: endpoint.rotationOut, outcome: ignore, note: "Leaving rotation alone leaves the move waiting while a peer still needs a node.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-pod-observations, migrate-target-grace-failed-gang-serving-member-while-the-rebuilt-worker-waits]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.revision, outcome: defer, note: "the update trigger declines a migrate-owned status; the new revision rolls the source once the record ends the move and restores it, or rebuilds it first when its pod is gone by then", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-spec-edits-wait, ready-move-source-lost-beside-its-replacement-holds-the-roll]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.annotationOnly, outcome: ignore, note: "excluded annotations and labels are kept out of the revision hash", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-spec-edits-wait]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.strategy, outcome: ignore, note: "a placement move reads no update strategy", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-spec-edits-wait]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.gangWidth, variants: [grow, shrink], outcome: defer, note: "the width is part of the revision, so the edit is spec.revision: the surge stays the source's width while the record lives, and the new revision rolls the restored source once the record ends the move", placement: cluster, coverage: {cluster: [], unit: [TestGangWidth_EditCutsANewRevision], kind: [], replay: [migrate-gang-target-grace-failed-podgroup-and-width]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.gangWidth, variants: [runnerSetChanged], outcome: n/a, reason: "adding or removing a Runner rewrites the hashed worker template, so the edit reaches this state as spec.revision", status: decided}
+  - {state: Failed/MigrateTarget, event: spec.replicasUp, outcome: ignore, note: "The move keeps the replacement index during scale-up. After expiry OME rebuilds that index if the requested replica count includes it.", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-unplaced-pod-churn]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.replicasDown, outcome: defer, note: "the surge index is migration-protected in the plan and excluded from the scale-down selection while the pin is held; the reduction reaches it once the record clears the pin", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-scale-down]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.pauseTrue, outcome: defer, note: "a standard pause plans no migrate pass, so the drive halts; the record's deadline is cleared with the pause, as the pair's are, so the pause never ends the move, and the expiry ends it only when the window the unpause gives it runs out", placement: unit, coverage: {cluster: [], unit: [TestReconcilePausedMigrationDeadlines_PauseClearsTheRecordsClockAndTheUnpauseStartsItAgain], kind: [], replay: [migrate-target-grace-failed-pause-expiry]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.pauseFreeze, outcome: defer, note: "a frozen pause suspends the drive; the record's deadline is cleared with the pause, as under a standard one", placement: unit, coverage: {cluster: [], unit: [TestReconcilePausedMigrationDeadlines_PauseClearsTheRecordsClockAndTheUnpauseStartsItAgain], kind: [], replay: [migrate-target-grace-failed-pause-expiry]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.unpause, outcome: defer, note: "the drive resumes on the next pass and waits on the same promote it cannot take; the record gets a full window measured from the pass the pause clears, and the expiry ends the move when it runs out", placement: unit, coverage: {cluster: [], unit: [TestReconcilePausedMigrationDeadlines_PauseClearsTheRecordsClockAndTheUnpauseStartsItAgain], kind: [], replay: [migrate-target-grace-failed-pause-expiry]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.teardown, windows: [before], outcome: transition, to: Delete/Drain, guard: "the owner carries a deletionTimestamp", note: "teardown treats the surge index like any other observed index (T-failedmigratetarget-teardown)", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-teardown]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.teardown, windows: [boundary, after], outcome: ignore, note: "the Delete stamp is committed once", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-teardown]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.migrateRequest, outcome: defer, note: "a second request against the source waits behind the record that already owns it", placement: unit, coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Failed-MigrateTarget-spec.migrateRequest"], kind: [], replay: [migrate-target-grace-failed-second-request-waits]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.resetInstances, outcome: reject, note: "a Migrate continuation belongs to the migration machinery: the reset skips the row untouched with an InstancesResetSkipped event, since clearing the pin would orphan the record", placement: unit, coverage: {cluster: [], unit: [TestConsumeResetInstances_RolloutOwnedTarget_SkipConsumed], kind: []}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.partition, outcome: ignore, note: "a Migrate-pinned surge row is excluded from the partition's candidates", placement: unit, coverage: {cluster: [], unit: [TestPartitionHeldIndices], kind: [], replay: [migrate-target-grace-failed-edits-and-refusals]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.rollbackTarget, outcome: defer, note: "the update trigger declines a migrate-owned status; the rolled-back target reaches the source once it is restored", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-rollback-pin]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.policyTuning, variants: [migrationPolicy], outcome: defer, note: "a mode set to Never stops new requests and plans no drive, which this row did not need; the Create pass leaves the pair to the record, whose deadline ends the move and restores the source", placement: unit, coverage: {cluster: [], unit: [TestCreate_MigrationPairStandsUnderModeNever], kind: [], replay: [migrate-target-grace-failed-mode-never]}, status: decided}
+  - {state: Failed/MigrateTarget, event: spec.policyTuning, variants: [restartPolicy, instanceReadyTimeout, minReadySeconds, markNotReady], outcome: ignore, note: "none is read by a row whose clock is the record's", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-spec-edits-wait]}, status: decided}
+  - {state: Failed/MigrateTarget, event: config.changed, outcome: ignore, note: "the grace and the sweep are read afresh every pass; no edit writes the row", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-force-delete]}, status: decided}
+  - {state: Failed/MigrateTarget, event: timer.operationDeadline, outcome: ignore, note: "the kept operation carries no deadline on the Failed pin: the fast and broad escalation paths skip a Failed row, and the record's deadline is what ends the migration", invariants: [record.is.timeout.authority], placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-operation-deadline]}, status: decided}
+  - {state: Failed/MigrateTarget, event: timer.minReady, outcome: ignore, note: "The availability window applies to a placed replacement. A replacement with no node is still waiting for placement.", placement: cluster, coverage: {cluster: [], unit: ["TestSeededRowsAnswerTheirEvents/Failed-MigrateTarget-timer.minReady"], kind: [], replay: []}, status: decided}
+  - {state: Failed/MigrateTarget, event: timer.expectationsTTL, outcome: ignore, note: "no drive write reaches a pair whose surge reads Failed, so a lapsed expectation on the surge index unblocks nothing; the record's deadline ends the move", placement: sim, coverage: {cluster: [], unit: [TestMigrate_FailedSurgeRowDrivesNothing], kind: []}, status: decided}
+  - {state: Failed/MigrateTarget, event: timer.migrationDeadline, windows: [before], outcome: transition, to: Delete/Drain, guard: "the migration record passed its deadline", note: "expiry clears the pin from this row and keeps its status slot and its Failed phase, so the unpinned index leaves the next pass's plan and the scale-down pipeline tears it down; the source is restored through the record to the phase its pods justify (T-failedmigratetarget-expired)", invariants: [record.is.timeout.authority], placement: unit, coverage: {cluster: [], unit: [TestMigrateExpiry_DrainingIncomplete_Expired], kind: [], replay: [migrate-gang-target-grace-failed-podgroup-and-width]}, status: decided}
+  - {state: Failed/MigrateTarget, event: timer.migrationDeadline, windows: [boundary, after], outcome: ignore, note: "clearing an already-cleared pin is a no-op and an already-terminal record is not reopened", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-deadline-observed-twice, migrate-target-grace-failed-then-teardown-and-the-deadline]}, status: decided}
+  - {state: Failed/MigrateTarget, event: timer.stuckPodGrace, outcome: ignore, note: "A bound member can exceed its startup grace period while a peer needs a node. The move checks startup after placement resumes it.", invariants: [record.is.timeout.authority], placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-gang-one-member-bound-the-other-unplaced]}, status: decided}
+  - {state: Failed/MigrateTarget, event: timer.forceDelete, outcome: ignore, note: "The component checks stuck pods independently. An unplaced pod supplies no evidence of a lost node.", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-unplaced-pod-churn]}, status: decided}
+  - {state: Failed/MigrateTarget, event: timer.teardownDeadline, windows: [before], outcome: transition, to: Empty, guard: "the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held", note: "the release is phase-blind: both rows of the pair are purged with the owner (T-failedmigratetarget-teardown-deadline)", placement: unit, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-teardown-outruns-deadline]}, status: decided}
+  - {state: Failed/MigrateTarget, event: timer.teardownDeadline, windows: [boundary, after], outcome: ignore, note: "the finalizer is removed once", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-teardown-outruns-deadline, teardown-deadline-observed-again-move-and-delete-shapes]}, status: decided}
+  - {state: Failed/MigrateTarget, event: ctrl.crash, outcome: ignore, note: "the pin and the record are durable; the next manager re-reads both", placement: kind, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-lifecycle-observations, manager-restart-held-move-deadline-elapses-during-the-lease-wait]}, status: decided}
+  - {state: Failed/MigrateTarget, event: ctrl.staleRead, outcome: ignore, note: "every pair write is fenced on both identities and the record is written last", placement: sim, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-spec-edits-wait]}, status: decided}
+  - {state: Failed/MigrateTarget, event: ctrl.resync, outcome: ignore, note: "A pass with no newly placed pod leaves the replacement waiting under the same deadline.", placement: unit, coverage: {cluster: [], unit: [TestMigrate_FailedSurgeRowResumesOnceItsPodIsPlaced], kind: [], replay: [migrate-target-grace-failed-pod-observations]}, status: decided}
+  - {state: Failed/MigrateTarget, event: api.conflict, outcome: defer, note: "status writers re-read and re-apply under conflict retry", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [migrate-target-grace-failed-source-unknown-status-conflict]}, status: decided}
+  - {state: Failed/MigrateTarget, event: api.alreadyExists, outcome: ignore, note: "the drive makes no write for a pair whose surge reads Failed - its pair confirmation requires the surge row to read Creating - so no create of its own meets an existing object; the pod stands until the expiry", placement: sim, coverage: {cluster: [], unit: [TestMigrate_FailedSurgeRowDrivesNothing], kind: [], replay: [migrate-target-grace-failed-edits-and-refusals]}, status: decided}
+  - {state: Failed/MigrateTarget, event: api.notFound, outcome: ignore, note: "the drive makes no write for a pair whose surge reads Failed, so no delete or re-create of its own meets a missing object; a lost own pod stands missing until the expiry unpins the index", placement: sim, coverage: {cluster: [], unit: [TestMigrate_FailedSurgeRowDrivesNothing], kind: []}, status: decided}
+  - {state: Failed/MigrateTarget, event: api.quotaDenied, outcome: ignore, note: "no create is issued for a pair whose surge reads Failed, so no quota answer reaches this row; the record's deadline is unaffected", placement: sim, coverage: {cluster: [], unit: [TestMigrate_FailedSurgeRowDrivesNothing], kind: [], replay: [migrate-target-grace-failed-edits-and-refusals]}, status: decided}
+  - {state: Failed/MigrateTarget, event: api.invalid, outcome: ignore, note: "no create is issued for a pair whose surge reads Failed, so no rejection is classified on this row; the record's deadline is the bound", placement: sim, coverage: {cluster: [], unit: [TestMigrate_FailedSurgeRowDrivesNothing], kind: [], replay: [migrate-target-grace-failed-edits-and-refusals]}, status: decided}
+  - {state: Failed/MigrateTarget, event: api.throttled, outcome: ignore, note: "no write is issued for a pair whose surge reads Failed, so the server has nothing of this row's to shed", placement: sim, coverage: {cluster: [], unit: [TestMigrate_FailedSurgeRowDrivesNothing], kind: [], replay: [migrate-target-grace-failed-edits-and-refusals]}, status: decided}
+  - {state: Failed/MigrateTarget, event: api.namespaceTerminating, outcome: ignore, note: "no create is issued for a pair whose surge reads Failed; the teardown that follows the namespace's deletion owns both rows", placement: sim, coverage: {cluster: [], unit: [TestMigrate_FailedSurgeRowDrivesNothing], kind: [], replay: [migrate-target-grace-failed-edits-and-refusals]}, status: decided}
+  - {state: Failed/MigrateTarget, event: api.admissionUnavailable, outcome: ignore, note: "no create is issued for a pair whose surge reads Failed, so no refusal reaches this row and the record's deadline is unaffected", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Failed-MigrateTarget-api.admissionUnavailable], kind: [], replay: []}, status: decided}
+  - {state: Failed/MigrateTarget, event: api.admissionRestored, outcome: ignore, note: "no wait stands on this row, so the restore changes nothing; the next create any pass issues goes through admission", placement: sim, coverage: {cluster: [], unit: [TestSeededRowsAnswerTheirEvents/Failed-MigrateTarget-api.admissionRestored], kind: [], replay: []}, status: decided}
+
+  # --- a clock that belongs to another attempt, another record or no
+  # operation lands on these rows and moves nothing ---
+  - {state: Migrate/CreateSurge, event: timer.retryAt, outcome: ignore, note: "the retry record governs revision rollouts, not placement moves; a record coming due while a move runs opens nothing on either side of the pair, and the pass leaves the row as it is", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [idle-empty-migrate-target-with-due-block]}, status: decided}
+  - {state: Migrate/SurgeTarget, event: timer.retryAt, outcome: ignore, note: "the retry record governs revision rollouts, not placement moves; a record coming due while a move runs opens nothing on either side of the pair, and the pass leaves the row as it is", placement: cluster, coverage: {cluster: [], unit: [], kind: [], replay: [idle-empty-migrate-target-with-due-block]}, status: decided}

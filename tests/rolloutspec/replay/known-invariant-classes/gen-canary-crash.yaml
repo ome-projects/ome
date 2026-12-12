@@ -1,0 +1,160 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I1/below-floor[Ready]"
+    scenarios:
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-step-first
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-late
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-step-first
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-step-first
+  - class: "I1/below-floor[Restart/Drain]"
+    scenarios:
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-step-first
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-recreate-on-restart
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-recreate-on-restart-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-recreate-on-restart
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-recreate-on-restart-late
+      - gen-canary-crash-one-held-crash-at-start-surge-one-recreate-on-restart
+      - gen-canary-crash-one-held-crash-at-start-surge-one-recreate-on-restart-late
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-late
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-slow-rebuild
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-crash-at-start-surge-two-recreate-on-restart
+      - gen-canary-crash-one-held-crash-at-start-surge-two-recreate-on-restart-late
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-late
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-step-first
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-late
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-late
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-step-first
+  - class: "I4/podcount-differs[Restart/Drain]"
+    scenarios:
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-step-first
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-recreate-on-restart
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-recreate-on-restart-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-recreate-on-restart
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-recreate-on-restart-late
+      - gen-canary-crash-one-held-crash-at-start-surge-one-recreate-on-restart
+      - gen-canary-crash-one-held-crash-at-start-surge-one-recreate-on-restart-late
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-late
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-slow-rebuild
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-crash-at-start-surge-two-recreate-on-restart
+      - gen-canary-crash-one-held-crash-at-start-surge-two-recreate-on-restart-late
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-late
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-step-first
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-late
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-late
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-step-first
+  - class: "I4/podcount-differs[Update/Surge]"
+    scenarios:
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-step-first
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-recreate-on-restart
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-recreate-on-restart-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-recreate-on-restart
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-recreate-on-restart-late
+      - gen-canary-crash-one-held-crash-at-start-surge-one-recreate-on-restart
+      - gen-canary-crash-one-held-crash-at-start-surge-one-recreate-on-restart-late
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-late
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-slow-rebuild
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-crash-at-start-surge-two-recreate-on-restart
+      - gen-canary-crash-one-held-crash-at-start-surge-two-recreate-on-restart-late
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-late
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-step-first
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-late
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-late
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-step-first
+  - class: "I4/ready-row-dark[pods-not-serving]"
+    scenarios:
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-after-ready-surge-one-policy-none-step-first
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-late
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-after-ready-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-late
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-crash-at-start-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-one-recreate-on-restart-step-first
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-two-policy-none-step-first
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-repair-waits
+      - gen-canary-crash-one-held-image-pull-surge-two-recreate-on-restart-step-first

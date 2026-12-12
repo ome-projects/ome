@@ -1,0 +1,3 @@
+scenario: gen-gang-scheduler-pressure-3-gangs-of-4-leader-lost-while-forming-leave-in-turn-seated-by-pod
+room:
+  places: 12

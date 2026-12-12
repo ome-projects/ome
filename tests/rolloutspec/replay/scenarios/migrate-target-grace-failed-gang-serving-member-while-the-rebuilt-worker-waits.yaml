@@ -1,0 +1,128 @@
+# A replacement leader serves while its rebuilt worker waits for a node beyond the placement grace period.
+# The leader loses readiness. The move expires with its worker still unplaced.
+scenario: migrate-target-grace-failed-gang-serving-member-while-the-rebuilt-worker-waits
+arrows:
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-failedmigratetarget-expired
+  - T-migrate-deadline-restore
+  - T-delete-done
+cells:
+  - instance/Migrate/SurgeTarget/pod.deleted[target]/before
+  - instance/Migrate/SurgeTarget/pod.unschedulable[target]/before
+  - instance/Failed/MigrateTarget/pod.servingOn[target]/before
+  - instance/Failed/MigrateTarget/pod.servingOff[target]/before
+  - instance/Failed/MigrateTarget/pod.ready[target]/before
+  - instance/Failed/MigrateTarget/endpoint.rotationIn[target]/before
+  - instance/Failed/MigrateTarget/endpoint.rotationOut[target]/before
+  - instance/Failed/MigrateTarget/pod.containersNotReady[target]/before
+  - instance/Failed/MigrateTarget/timer.migrationDeadline/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    migrationMode: Auto
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    unschedulableGrace: 10m
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0}
+timeline:
+  - tick: 1
+    note: The source gang serves version 1 on node-0.
+  - tick: 2
+    note: The operator asks OME to move gang 0 off node-0. OME accepts the move and reserves index 1 for the replacement.
+    events:
+      - clock.advance: 5s
+      - spec.migrateRequest: {instance: 0, fromNode: node-0, reason: NodeDrain}
+  - tick: 3
+    note: OME creates the replacement leader and worker at index 1.
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: Both members get nodes and report ContainersReady. OME enables their serving gates.
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 1, runner: leader}, message: node-1}
+      - pod.scheduled[target]: {pod: {index: 1, runner: worker}, message: node-1}
+      - pod.containersReady[target]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[target]: {pod: {index: 1, runner: worker}}
+  - tick: 5
+    note: Both pods report Ready. Only the leader enters rotation, so the gang still waits for availability.
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - pod.servingOn[target]: {pod: {index: 1, runner: leader}}
+      - pod.servingOn[target]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: The worker is deleted before the replacement gang counts as available.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 1, runner: worker}}
+  - tick: 7
+    note: OME creates the missing worker under the same move request.
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: The scheduler finds no room for the new worker. OME pauses both instance deadlines.
+    events:
+      - clock.advance: 5s
+      - pod.unschedulable[target]: {pod: {index: 1, runner: worker}}
+  - tick: 9
+    note: The placement grace period expires. OME marks the replacement Failed while its leader still serves.
+    events:
+      - clock.advance: 11m
+  - tick: 10
+    note: The leader loses container readiness and leaves rotation. Its serving gate stays enabled.
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[target]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationOut[target]: {pod: {index: 1, runner: leader}}
+  - tick: 11
+    note: The leader recovers with its serving gate still enabled. It re-enters rotation while the worker waits.
+    events:
+      - clock.advance: 5s
+      - pod.servingOn[target]: {pod: {index: 1, runner: leader}}
+      - pod.containersReady[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+  - tick: 12
+    note: The replacement leader loses readiness and leaves rotation. Its worker still needs a node, so the gang stays Failed.
+    events:
+      - clock.advance: 5s
+      - pod.servingOff[target]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationOut[target]: {pod: {index: 1, runner: leader}}
+      - pod.containersNotReady[target]: {pod: {index: 1, runner: leader}}
+  - tick: 13
+    note: The move expires while the worker waits for a node. OME releases the replacement and restores the source gang to Ready.
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 14
+    note: the released index is beyond the desired set, so the scale-down pipeline commits Phase Deleting on it
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: Neither gang member has a routed endpoint. OME requests deletion of both.
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: Both pods disappear and OME removes their instance status.
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}

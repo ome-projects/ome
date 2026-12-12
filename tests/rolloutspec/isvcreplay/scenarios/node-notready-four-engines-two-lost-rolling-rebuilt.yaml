@@ -1,0 +1,60 @@
+scenario: node-notready-four-engines-two-lost-rolling-rebuilt
+cells:
+  - coordination/Idle/member.capacityLost[oldRevision]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  Four engine Instances serve version 1. The engine is in a rollingUpdate group
+  of its own. The kubelet of one node stops and, in one tick, the pods of engine
+  Instances 2 and 3 stop serving. 2 of 4 engine Instances serve. After 90
+  seconds the force-delete policy frees the pod names, and each Instance that
+  lost its pod is rebuilt on its running revision. A node that reports again
+  finds no pod of the service left on it, so the walk waits 90 seconds more and
+  nothing changes. No run opens, the group reads Idle throughout and the service
+  settles with every Instance ready on version 1. A repair is not a roll, so the
+  rollout layer paces nothing here. The stand-in is one pod per Instance.
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    engine:
+      nodeName: node-b
+      podNodes:
+        svc-a-engine-2-default-0: [node-a]
+        svc-a-engine-3-default-0: [node-a]
+timeline:
+  - tick: 1
+    note: A settled service. Four engine Instances serve version 1. The engine is in a rollingUpdate group of its own. The group is first observed Idle.
+  - tick: 2
+    note: "The kubelet of one node stops. In this one tick the pods of engine Instances 2 and 3 stop serving: every pod of the service on that node. 2 of 4 engine Instances serve. No revision changes, so no run opens and the group stays Idle. The engine keeps the row Ready until the kubelet returns or the policy frees the pod, as the Instance walks of this loss show."
+    events:
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, kubeletStopped: true}
+  - tick: 3
+    note: The node has read unreachable for 90 seconds, so the force-delete policy frees the pod names it holds. The pods of engine Instances 2 and 3 are gone. The stand-in publishes their rows as Pending. The engine keeps such a row Ready for one pass and then writes Creating or Restarting.
+    events:
+      - clock.advance: 90s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+  - tick: 4
+    note: Each Instance that lost its pod is rebuilt on its running revision. The new pods are not Ready yet. The stand-in marks these rows Updating while the pods come up. A resync changes nothing. No run is open and the group stays Idle.
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - ctrl.resync
+  - tick: 5
+    note: The new pods are Ready on version 1 on the node that still reports. Every Instance is ready again while the other node is still down and the group reads Idle.
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 6
+    note: The walk has no event for a node that reports again, and no pod of the service is left on that node. Ninety seconds later a resync writes nothing. Every Instance is still ready on version 1 and the group reads Idle.
+    events:
+      - clock.advance: 90s
+      - ctrl.resync

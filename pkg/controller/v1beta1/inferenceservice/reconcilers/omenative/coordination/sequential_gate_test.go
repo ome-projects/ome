@@ -427,6 +427,7 @@ func TestCheckSequentialGate_APreviousMemberReadyFalseHoldsTheNextBeforeTheFinis
 
 // The engine waits five minutes from the decoder's recorded finish when its
 // last instance is ready before its replica publishes the current revision.
+// Cells: coordination/SeqAwaiting/timer.soak/before
 func TestCheckSequentialGate_TheNextMemberWaitsUntilTheGroupRecordsTheFinish(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1449,6 +1450,8 @@ func stagedIR(isvcName string, c v1beta1.ComponentType, currentHash, updateHash 
 // waits out the ten minutes from the moment the engine turned Ready, as it
 // does after an engine with no partition, and is admitted once they have
 // passed.
+//
+// Cells: coordination/SeqAwaiting/timer.soak/before, coordination/SeqAwaiting/ctrl.resync/before
 func TestCheckSequentialGate_TheWaitAfterReadinessIsMeasuredAfterAStagedComponent(t *testing.T) {
 	t.Parallel()
 	const name = "seq-isvc"
@@ -1586,6 +1589,8 @@ func TestCheckSequentialGate_APartitionAboveTheOldCountReleasesTheNextComponent(
 // five-minute wait: every decoder pod is out of rotation at t+2m45s and the
 // engine stays held; the pods are Ready again at t+3m and the engine is
 // admitted at t+5m, not t+8m.
+//
+// Cells: coordination/SeqAwaiting/member.dark/before, coordination/SeqAwaiting/timer.soak/before
 func TestCheckSequentialGate_TheWaitRunsFromTheRecordedFinishThroughAReadinessLoss(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1657,6 +1662,8 @@ func mkSequentialFixtureInOrder(name string, order ...v1beta1.ComponentType) *v1
 // records version 3 the router waits on the 6 decoders still to move. A
 // decoder the push did not touch rests done at its staged shape and the
 // router starts.
+//
+// Cells: coordination/Idle/member.targetChanged[first]/before, coordination/Idle/ir.stale/before
 func TestCheckSequentialGate_ALaterComponentWaitsUntilTheStagedOneRecordsThePush(t *testing.T) {
 	t.Parallel()
 	const name = "seq-isvc"

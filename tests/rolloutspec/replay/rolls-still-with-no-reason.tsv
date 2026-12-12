@@ -1,0 +1,17 @@
+# The walks of the Instance replay lane whose recording shows a roll that sat still past its window
+# with no reason in the status, one line per finding.
+# TestNoWalkLeavesARollStillWithNoReason reads this file. It keeps a listed walk only
+# while its recording shows the findings written here, word for word, and
+# no other.
+#
+# A line has five columns, with a tab between them. The first is the walk.
+# The second is the kind of step behind the finding, a key of
+# stillRollKinds in roll_that_sits_still_test.go. The third is the finding as the
+# test words it. The fourth is the reason the lane keeps the recording.
+# The fifth says what stands behind the finding. It reads "undecided" when
+# the finding shows what the engine does and no rule of the lock says what
+# it should do, and "none" on every other line.
+walk	kind	finding	reason	decision
+surge-replacement-succeeded-holds	deadline-while-serving	tick 6: the roll has not moved for 30m1s, since tick 4, against a window of 30m0s, and the status shows no hold, no waiting token, no Failed row with a reason, no deadline ahead and no pause: 1 Updating on 882059bb	The replacement exits with phase Succeeded at tick 4 and the engine deletes it. The delete is still outstanding when the surge's deadline passes at tick 6. The engine ends no attempt whose Instance still serves, so the row keeps its step and names no wait.	undecided
+surge-target-queued	queue-gate	tick 5: the roll has not moved for 1h0m0s, since tick 4, against a window of 30m0s, and the status shows no hold, no waiting token, no Failed row with a reason, no deadline ahead and no pause: 1 Updating on 882059bb	A queue holds the replacement behind a scheduling gate from tick 4. While the gate stands the engine stops the step's clock and writes no waiting token. Through the hour of tick 5 the status names no wait, and the gate on the pod is the only sign. The queue admits the pod at tick 6 and the clock runs again.	undecided
+surgedrain-deadline	deadline-while-serving	tick 6: the roll has not moved for 30m1s, since tick 4, against a window of 30m0s, and the status shows no hold, no waiting token, no Failed row with a reason, no deadline ahead and no pause: 1 Updating on 882059bb	The replacement serves from tick 4 and the source's gate is off, but the walk keeps the source in the routed Service. The drain's deadline passes at tick 6. The engine ends no attempt whose Instance still serves, so the row keeps its step and names no wait.	undecided

@@ -1,0 +1,474 @@
+# Cells for Closed and RejectedSticky: no run is pinned and a record of the
+# last one stands. Closed re-opens on any divergence; RejectedSticky reads a
+# member still targeting the revision its canary unit rolled back as a hold
+# and re-opens only on a different target, a cleared hold, or a straggler
+# outside the rejection (observe.go stickyRejectHashes, divergedMember,
+# canaryMidFlight; rolloutrun.go reconcile, openRun).
+cells:
+  # --- Closed ------------------------------------------------------------
+  - state: Closed
+    event: spec.revision
+    variants: [new]
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "every replica is fresh, a grouped member's target is off its current revision, and the plan composes from a live policy read"
+    note: "a fresh run opens with a new RunID; the stable revision is the replica's current one where it is off the pin, else the member sits the run out pinned at its own revision, and a record naming an earlier revision is never promoted to its rollback target. A plan that does not compose parks (T-closed-park)"
+    invariants: [park.fails.closed, decision.reads.live.replicas]
+    placement: kind
+    coverage: {cluster: [], unit: [TestOpenPinsSettledUnitAtItsOwnRevisionOverStaleRolledOutRecord, TestOpenPinsSettledUnitAtItsOwnRevisionOverStaleCanaryRecord, TestSettledUnitHasNoWorkInAnotherGroupsRun, TestAPushOverAFinishedCanaryClosesItCompletedAndOpensWithThePromotedStable], replay: [prefill-decode-canary-pushed-again-after-the-cutover, completed-run-adopts-the-next-canary-when-its-run-is-lost, adopted-revert-settles-as-a-hold, completed-run-then-a-push-that-cannot-compose, flush-fails-at-each-run-boundary, prefill-decode-rolling-engine-then-decoder-changed-in-turn], kind: [rolloutpolicy_run_kind_test.go]}
+    status: decided
+  - state: Closed
+    event: spec.revision
+    variants: [new]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the pass composed its targets from one live read; a target that moves after that read is the next pass's retarget"
+    placement: unit
+    coverage: {cluster: [], unit: [TestATargetThatMovesAfterTheReadIsTheNextPassesRetarget/Closed, "TestASecondPassFindsThePinTheFirstOneWrote/Closed/spec.revision[new]"], kind: []}
+    status: decided
+  - state: Closed
+    event: spec.revision
+    variants: [revert]
+    outcome: ignore
+    note: "a target returning to the running revision with nothing trailing leaves no divergence; Instances that do trail read as ir.straggling and open a run"
+    placement: unit
+    coverage: {cluster: [], unit: ["TestNoRunLeavesASettledServiceAlone/Closed/spec.revision[revert]"], kind: [], replay: [staged-group-through-a-failed-row-a-pause-a-revert-and-a-push, stale-pass-closes-the-first-run-again-then-a-push-reverted-a-second-later]}
+    status: decided
+  - state: Closed
+    event: spec.revision
+    variants: [rejected]
+    windows: [before]
+    outcome: transition
+    to: RejectedSticky
+    guard: "a member's target returns to the revision its unit's record still holds as rejected, and nothing else diverges"
+    note: "the hold ended when the member's target left the rejected revision, and the record kept the rejection; a target back on it is read as the standing hold again, with its member set from the rolled-back run record on file or from the observed targets when a controller without the run model wrote the status, so no run opens, no plan is held back and nothing is written"
+    invariants: [rejected.target.is.a.hold]
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRejectedRevisionPushedAgainAfterTheHoldEndedIsHeldAgain], kind: [], replay: [rejected-revision-pushed-again-is-held-with-no-run]}
+    status: decided
+  - state: Closed
+    event: spec.revision
+    variants: [rejected]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the hold is re-read from the record and the live targets on every pass and nothing was written, so a target that moved onto the rejected revision after the read is read the same way on the next pass"
+    invariants: [rejected.target.is.a.hold]
+    placement: unit
+    coverage: {cluster: [], unit: [TestTheRejectedRevisionPushedAgainAfterTheHoldEndedIsHeldAgain], kind: []}
+    status: decided
+  - state: Closed
+    event: spec.planEdit
+    outcome: ignore
+    note: "nothing is pinned; the resolution view is refreshed and the next open composes from the live spec"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/Closed/spec.planEdit], kind: [], replay: [group-removed-from-each-rolling-phase, group-edited-mid-roll-is-drift-and-applies-at-rest]}
+    status: decided
+  - state: Closed
+    event: policy.changed
+    outcome: ignore
+    note: "the edited body is picked up by the next run, which composes it from a live read; between runs the resolution view reports its digest"
+    placement: kind
+    coverage: {cluster: [], unit: [TestPassesThatPinNothingReadNoLivePolicy], kind: [rolloutpolicy_run_kind_test.go]}
+    status: decided
+  - state: Closed
+    event: policy.unresolved
+    outcome: ignore
+    note: "with no diverged member nothing is composed, so nothing parks until an open is attempted; a canary unit that finished its cutover and reads Stable keeps its finished record, which is no canary in flight, so a policy deleted after the run closed Completed changes nothing for it either"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/Closed/policy.unresolved, TestAFinishedCanaryIgnoresALostPolicy], kind: [], replay: [done-stale-record-and-lost-policy, completed-run-then-a-push-that-cannot-compose]}
+    status: decided
+  - state: Closed
+    event: policy.resolved
+    outcome: ignore
+    note: "nothing was waiting on the reference; the resolution view picks up its digest"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/Closed/policy.resolved], kind: []}
+    status: decided
+  - state: Closed
+    event: ir.stale
+    outcome: defer
+    note: "no open decision is made on a replica whose status trails its spec; requeue in ten seconds"
+    invariants: [decision.reads.live.replicas]
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunWaitsOnAStaleReplica/Closed/statusTrails, TestNoRunWaitsOnAStaleReplica/Closed/projectionTrails], kind: [], replay: [replica-publishes-behind-its-generation-at-each-phase]}
+    status: decided
+  - state: Closed
+    event: ir.missing
+    outcome: ignore
+    note: "a member with no replica reads as an empty pair, which never diverges"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/Closed/ir.missing], kind: [], replay: [replica-removed-at-each-phase-reads-idle-until-it-publishes-again]}
+    status: decided
+  - state: Closed
+    event: ir.converged
+    outcome: ignore
+    note: "no divergence; RolloutPlanReady stays True with reason NoActiveRun. A canary that completed is not followed by a run toward the same revision: the close waited for every member's current revision to reach the pin, so the pass after it finds nothing diverged"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/Closed/ir.converged, TestACompletedCanaryWaitsForTheMemberToPromoteItsCurrentRevision], kind: [], replay: []}
+    status: decided
+  - state: Closed
+    event: ir.straggling
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "a member's pair agrees while Instances still trail it, its group does not rest Staged, and the plan composes"
+    note: "a revert that leaves Instances on the withdrawn revision would otherwise strand them behind the plan gate forever, so the agreeing revision opens a run"
+    placement: unit
+    coverage: {cluster: [], unit: [TestStragglersOpenARun], kind: [], replay: [completed-run-reopens-for-a-straggler]}
+    status: decided
+  - state: Closed
+    event: ir.straggling
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the stragglers were read once; the pin carries the revision they roll to"
+    placement: unit
+    coverage: {cluster: [], unit: [TestASecondPassFindsThePinTheFirstOneWrote/Closed/ir.straggling], kind: []}
+    status: decided
+  - state: Closed
+    event: canary.rolledBack
+    variants: [inFlight]
+    windows: [before]
+    outcome: transition
+    to: Adopted
+    guard: "a unit's revert is still draining with no pin and the plan composes"
+    note: "the rejected target opens no run of its own, and the plan gate admits the roll back to stable only under a pinned run, so the revert is adopted and its completion closes the adopted run"
+    placement: unit
+    coverage: {cluster: [], unit: [TestRunLostWhileRollingBackIsAdopted], kind: [], replay: [adopted-revert-settles-as-a-hold]}
+    status: decided
+  - state: Closed
+    event: canary.rolledBack
+    variants: [inFlight]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the adoption pinned once; the draining revert is what Adopted reads"
+    placement: unit
+    coverage: {cluster: [], unit: ["TestASecondPassFindsThePinTheFirstOneWrote/Closed/canary.rolledBack[inFlight]"], kind: []}
+    status: decided
+  - state: Closed
+    event: canary.resumed
+    outcome: ignore
+    note: "a resume written after the member's target returned to its stable revision names a revision no member targets any more, so the executor refuses it with a warning, removes the annotation and clears nothing; the run layer finds the record as it was, a settled hold with nothing to roll, and opens nothing on this pass or the next"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARefusedResumeAfterTheHoldEndedOpensNothing, TestResume_RefusedWhenNoMemberTargetsTheStoppedRevision], kind: [], replay: [stale-resume-after-a-rollback-is-refused]}
+    status: decided
+  - state: Closed
+    event: coord.staged
+    outcome: ignore
+    note: "a member of a group resting Staged is at its staged shape under a lifecycle partition, which holds Instances off the target by design; its unpromoted pair and its held Instances are not pending work, so nothing opens: the run that closed Completed on the staged rest stays closed and its record stands; the run layer reads the rest on the member's rows, not on the group phase, so the group leaving Staged while the rows stand (a pod losing readiness, a pause) opens nothing, and a spec change that moves the rows (the partition cleared, a new target) opens a run on the next fresh pass"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/Closed/coord.staged, TestAStagedGroupOpensNoRun/Closed], kind: [], replay: [prefill-decode-recreate-partition-holds-two-prefill, staged-run-stays-closed-through-a-readiness-loss-and-a-pause]}
+    status: decided
+  - state: Closed
+    event: coord.settled
+    outcome: ignore
+    note: "the run layer reads the replica pairs, not the group phase"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/Closed/coord.settled], kind: []}
+    status: decided
+  - state: Closed
+    event: verb.repin
+    outcome: ignore
+    note: "the verb is read only while a run is pinned; the annotation lingers until a run opens and is then consumed by its first pass"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARepinWrittenWithNoRunWaitsForTheNextRun/Closed], kind: [], replay: [plan-reread-written-with-no-run-open-waits-for-the-next-open]}
+    status: decided
+  - state: Closed
+    event: verb.rollback
+    outcome: ignore
+    note: "the rollback verb is the canary executor's and applies only to a unit short of its ladder's end; a finished unit refuses it and the run layer never reads it"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/Closed/verb.rollback], kind: []}
+    status: decided
+  - state: Closed
+    event: ctrl.runLost
+    windows: [before]
+    outcome: transition
+    to: Adopted
+    guard: "a canary unit's record is short of the ladder's end toward targets its members still have, with no pin, replicas are fresh, and the plan composes"
+    note: "the run was lost while the unit was mid-ladder (the record outlived the pin); it is pinned in place without a reset. A unit whose record sits at the done sentinel has nothing in flight and opens nothing; a negative step, an external status write, is read as the sentinel on a unit that reads Stable and as the last step the recorded weight reached otherwise, so a finished unit opens nothing and a drain is adopted. A record written for targets the members no longer have is not a roll in flight either: nothing is taken over, and once every member rests on the target it has now the executor ends the record"
+    placement: unit
+    coverage: {cluster: [], unit: [TestStatusLossRecoveryReportsAdoption, TestFinishedRefCanaryOpensNoRun, TestAFinishedCanaryWithANegativeStepOpensNoRun, TestARevertBeforeAnyInstanceMovedOpensNoRunOverItsRecord], kind: [], replay: [completed-run-adopts-the-next-canary-when-its-run-is-lost]}
+    status: decided
+  - state: Closed
+    event: ctrl.runLost
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the adoption pinned once; a second observation of the same record finds the pin"
+    placement: unit
+    coverage: {cluster: [], unit: [TestASecondPassFindsThePinTheFirstOneWrote/Closed/ctrl.runLost], kind: []}
+    status: decided
+  - state: Closed
+    event: ctrl.staleRead
+    variants: [missesClose]
+    outcome: ignore
+    note: "a cached copy that still shows the closed run pinned re-judges it against the live replicas and closes it again, but the flush keeps the live record: the first close of the run stands, so the pass writes no change to it; the recorded outcome is the same unless the replicas moved on, in which case the retarget that follows opens the next run as usual"
+    invariants: [first.close.stands]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [stale-read-misses-completed-close]}
+    status: decided
+  - state: Closed
+    event: ctrl.resync
+    outcome: ignore
+    note: "settleNoRun re-derives the conditions: the first pass after the close replaces the close's message (last run closed ...) with the settled one and re-stamps RolloutPlanReady once for no state change, and every later pass writes nothing"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunResyncWritesNothing], kind: [], replay: [policy-returns-and-the-held-push-opens, held-plan-adopts-the-canary-when-the-policy-returns, adopted-run-closes-when-the-canary-reads-stable, completed-run-adopts-the-next-canary-when-its-run-is-lost, revert-before-any-pod-moved-closes-the-run, completed-run-reopens-for-a-straggler, adopted-run-closes-on-a-staged-group, prefill-decode-canary-push-reverted-after-the-crash-loop-stop, prefill-decode-canary-push-reverted-at-the-analysis-step, prefill-decode-canary-push-reverted-at-the-manual-step, prefill-decode-canary-push-reverted-behind-the-held-final-gate, prefill-decode-canary-push-reverted-during-the-timed-pause, prefill-decode-canary-push-reverted-in-the-drain-window, prefill-decode-canary-push-reverted-under-the-pre-step-hold, prefill-decode-canary-push-reverted-while-the-drain-is-short-after-its-window, prefill-decode-canary-push-reverted-while-the-drain-is-short-inside-its-window, prefill-decode-canary-push-reverted-while-the-final-step-stages, plan-reread-written-with-no-run-open-waits-for-the-next-open, stale-pass-closes-the-first-run-again-then-a-push-reverted-a-second-later]}
+    status: decided
+  - state: Closed
+    event: api.flushFailed
+    variants: [afterOpen]
+    windows: [before, after]
+    outcome: n/a
+    reason: a boundary flush exists only while an open is in memory and not yet persisted
+    status: decided
+  - state: Closed
+    event: api.flushFailed
+    variants: [afterOpen]
+    windows: [boundary]
+    outcome: defer
+    note: "the pass returns the error with nothing persisted; the next pass re-opens from the persisted record and the live replicas under a new RunID"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [flush-fails-at-each-run-boundary]}
+    status: decided
+  - state: Closed
+    event: api.conflict
+    outcome: defer
+    note: "the flush is rebased onto the live object; the record with the newer clock is kept"
+    invariants: [pin.newer.wins]
+    placement: unit
+    coverage: {cluster: [], unit: [TestPreserveNewerRunKeepsFresherPin], kind: [], replay: [status-conflict-at-each-run-boundary]}
+    status: decided
+
+  # --- RejectedSticky ----------------------------------------------------
+  - state: RejectedSticky
+    event: spec.revision
+    variants: [new]
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "a member's target moves to a hash that is not its unit's rejected one, every replica is fresh, and the plan composes"
+    note: "a different target re-arms: the run opens for the whole service, the retargeted unit is reset by BindRun, which also removes a rollback annotation left from the rejection, and a unit whose own target still names its rejected revision is pinned at its stable revision so its standing failure cannot close the new run. A plan that does not compose parks (T-rejected-park)"
+    invariants: [rejected.target.is.a.hold, one.active.run]
+    placement: unit
+    coverage: {cluster: [], unit: [TestOpenDoesNotRearmAnotherGroupsRejectedRevision, TestStickyRejectUsesPerComponentTargets, TestRetargetDuringRollbackUsesActiveComponentTargets], replay: [prefill-decode-canary-settled-rollback-loses-its-stable-revision-then-a-push-lands, hold-then-a-push-that-cannot-compose, rollback-settles-then-stale-copy], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: spec.revision
+    variants: [new]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the pass composed its targets from one live read; a target that moves again is the next pass's retarget"
+    placement: unit
+    coverage: {cluster: [], unit: [TestATargetThatMovesAfterTheReadIsTheNextPassesRetarget/RejectedSticky], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: spec.revision
+    variants: [revert]
+    outcome: ignore
+    note: "the rejected unit's target returning to its stable revision leaves nothing trailing after a completed revert, so no divergence remains and the hold simply ends; the service then reads Closed"
+    placement: unit
+    coverage: {cluster: [], unit: ["TestAStandingHoldOpensNothing/spec.revision[revert]"], kind: [], replay: [rejected-revision-pushed-again-is-held-with-no-run]}
+    status: decided
+  - state: RejectedSticky
+    event: spec.revision
+    variants: [rejected]
+    outcome: ignore
+    note: "the rejected revision is a hold, not a pending roll: it keeps being the replica's spec target throughout the hold, so the divergence and straggler checks both skip it and no run reopens toward it; the hold is scoped to the group that rolled back"
+    invariants: [rejected.target.is.a.hold]
+    placement: unit
+    coverage: {cluster: [], unit: [TestStickyRejectSuppressesReopen, TestStickyRejectIsScopedToTheGroupThatRolledBack], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: spec.planEdit
+    outcome: ignore
+    note: "nothing is pinned; the resolution view is refreshed and the next open composes from the live spec; an edit that removes the canary group ends the hold outside the run layer: the projector keeps a member's rollback target only while a canary governs it, so the member follows its own spec from the next pass on"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStandingHoldOpensNothing/spec.planEdit], kind: [], replay: [canary-removed-after-a-rollback-releases-the-rollback-target]}
+    status: decided
+  - state: RejectedSticky
+    event: policy.changed
+    outcome: ignore
+    note: "the edited body is picked up by the next run; the hold is unaffected"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStandingHoldOpensNothing/policy.changed], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: policy.unresolved
+    outcome: ignore
+    note: "with the only divergence read as a hold nothing is composed, so nothing parks until an open is attempted"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStandingHoldOpensNothing/policy.unresolved], kind: [], replay: [hold-then-a-push-that-cannot-compose]}
+    status: decided
+  - state: RejectedSticky
+    event: policy.resolved
+    outcome: ignore
+    note: "nothing was waiting on the reference; the resolution view picks up its digest"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStandingHoldOpensNothing/policy.resolved], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: ir.stale
+    outcome: defer
+    note: "no open decision is made on a replica whose status trails its spec; requeue in ten seconds"
+    invariants: [decision.reads.live.replicas]
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunWaitsOnAStaleReplica/RejectedSticky/statusTrails, TestNoRunWaitsOnAStaleReplica/RejectedSticky/projectionTrails], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: ir.missing
+    outcome: ignore
+    note: "a member with no replica reads as an empty pair; the hold on the rejected unit stands on its record"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStandingHoldOpensNothing/ir.missing], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: ir.converged
+    outcome: ignore
+    note: "a member converging elsewhere changes nothing about the hold; the rejected unit's replica reads current equal to its stable revision with the spec target still on the rejected hash"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStandingHoldOpensNothing/ir.converged], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: ir.straggling
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "the trailing member is not one whose target is its unit's rejected revision, its group does not rest Staged, replicas are fresh, and the plan composes"
+    note: "the rejected unit's own stragglers are skipped before the straggler clause and never reopen a run; a member outside the rejection that trails opens one as in Closed, with the rejected unit pinned at its stable revision"
+    invariants: [rejected.target.is.a.hold]
+    placement: unit
+    coverage: {cluster: [], unit: [TestASecondPassFindsThePinTheFirstOneWrote/RejectedSticky/ir.straggling], kind: [], replay: [another-groups-straggler-opens-a-run-beside-a-hold]}
+    status: decided
+  - state: RejectedSticky
+    event: ir.straggling
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the stragglers were read once; the pin carries the revision they roll to"
+    placement: unit
+    coverage: {cluster: [], unit: [TestASecondPassFindsThePinTheFirstOneWrote/RejectedSticky/ir.straggling], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: canary.resumed
+    windows: [before]
+    outcome: transition
+    to: Adopted
+    guard: "the unit's rejected revision is cleared, the member still targets it, replicas are fresh, and the plan composes"
+    note: "with the hold gone the still-diverged target is pending work again; the record the resume wrote again at step 0 is the roll in flight, so the open takes it over without a reset and reports Adopted, the way a resume under a plan that does not compose is read one state over; the rejection cleared off the stop a rollback reaches when its stable revision is not retained reads the same way, so that stop resumes with no run open and its record is taken over too"
+    invariants: [rejected.target.is.a.hold]
+    placement: unit
+    coverage: {cluster: [], unit: [TestClearedRejectReopensRunForResume], kind: [], replay: [resume-of-a-rejected-revision-takes-the-record-over, prefill-decode-canary-stable-revision-lost-after-the-run-closed-then-resumed]}
+    status: decided
+  - state: RejectedSticky
+    event: canary.resumed
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the open that took the record over consumed the cleared hold"
+    placement: unit
+    coverage: {cluster: [], unit: [TestASecondPassFindsThePinTheFirstOneWrote/RejectedSticky/canary.resumed], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: canary.parked
+    outcome: ignore
+    note: "a settled hold whose stable revision leaves the replica's history, under a replica re-projected with new names, is parked by the executor Failed with the reason StableRevisionMissing and the rejected revision kept; the run layer reads the park as the same hold, the member's target still on the rejected revision and nothing in flight to adopt, so nothing opens and nothing is written; a different target opens a run as before"
+    invariants: [rejected.target.is.a.hold]
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStandingHoldOpensNothing/canary.parked, TestDispatch_ASettledHoldFailsWhenItsStableRevisionLeavesTheHistory], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: coord.staged
+    outcome: ignore
+    note: "the hold stands on the unit's record; a member of a group resting Staged is no pending work either, so nothing opens"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStandingHoldOpensNothing/coord.staged], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: coord.settled
+    outcome: ignore
+    note: "the run layer reads the replica pairs, not the group phase"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStandingHoldOpensNothing/coord.settled], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: verb.repin
+    outcome: ignore
+    note: "the verb is read only while a run is pinned; the annotation lingers until a run opens and is then consumed by its first pass"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARepinWrittenWithNoRunWaitsForTheNextRun/RejectedSticky], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: verb.rollback
+    outcome: ignore
+    note: "the unit is already rolled back; the executor ignores a rollback on a unit carrying a rejection and the run layer never reads the verb"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAStandingHoldOpensNothing/verb.rollback], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: ctrl.staleRead
+    variants: [missesClose]
+    outcome: ignore
+    note: "a cached copy that still shows the rolled-back run pinned re-judges it and closes it RolledBack again, but the flush keeps the live record: the first close stands and the hold reads the same"
+    invariants: [first.close.stands]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [rollback-settles-then-stale-copy]}
+    status: decided
+  - state: RejectedSticky
+    event: ctrl.resync
+    outcome: ignore
+    note: "the hold is re-derived from the record and the live targets; nothing is written when nothing changed"
+    placement: unit
+    coverage: {cluster: [], unit: [TestSettledRollbackWithoutRunOpensNothing], replay: [prefill-decode-canary-analysis-step-decoder-pod-lost-past-the-ready-timeout, prefill-decode-canary-analysis-step-rolled-back, prefill-decode-canary-decoder-pod-lost-behind-the-held-gate-past-the-ready-timeout, prefill-decode-canary-drain-short-past-the-ready-timeout-after-its-window, prefill-decode-canary-drain-short-past-the-ready-timeout-inside-its-window, prefill-decode-canary-drain-short-rolled-back-after-its-window, prefill-decode-canary-drain-short-rolled-back-inside-its-window, prefill-decode-canary-drain-window-rolled-back, prefill-decode-canary-final-step-rolled-back-while-staging, prefill-decode-canary-held-final-gate-rolled-back, prefill-decode-canary-pre-step-hold-decoder-pod-lost-past-the-ready-timeout, prefill-decode-canary-pre-step-hold-rolled-back, prefill-decode-canary-settled-rollback-loses-its-stable-revision-then-a-push-lands, prefill-decode-canary-settled-rollback-resumed, prefill-decode-canary-timed-step-rolled-back-during-its-pause, adopted-revert-settles-as-a-hold, rejected-revision-pushed-again-is-held-with-no-run, another-groups-straggler-opens-a-run-beside-a-hold, held-plan-settles-when-the-revert-completes, held-plan-settles-when-the-rollback-finds-no-stable, prefill-decode-canary-analysis-step-fails-three-samples-and-rolls-back, prefill-decode-canary-analysis-step-reads-no-answer-past-the-ready-timeout, prefill-decode-canary-final-step-fails-three-samples-and-rolls-back, prefill-decode-canary-final-step-reads-no-answer-past-the-ready-timeout, plan-reread-and-rollback-written-in-the-same-pass, resume-of-a-rejected-revision-takes-the-record-over], kind: []}
+    status: decided
+  - state: RejectedSticky
+    event: api.flushFailed
+    variants: [afterOpen]
+    windows: [before, after]
+    outcome: n/a
+    reason: a boundary flush exists only while an open is in memory and not yet persisted
+    status: decided
+  - state: RejectedSticky
+    event: api.flushFailed
+    variants: [afterOpen]
+    windows: [boundary]
+    outcome: defer
+    note: "the pass returns the error with nothing persisted; BindRun's removal of the rollback annotation ran before the flush and survives it, which is harmless because the next open re-arms from the record alone"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [rollback-settles-then-stale-copy]}
+    status: decided
+  - state: RejectedSticky
+    event: api.conflict
+    outcome: defer
+    note: "the flush is rebased onto the live object; the record with the newer clock is kept"
+    invariants: [pin.newer.wins]
+    placement: unit
+    coverage: {cluster: [], unit: [TestPreserveNewerRunKeepsFresherPin], kind: []}
+    status: decided
+  - state: Closed
+    event: ir.staged
+    outcome: ignore
+    note: "a run that closed stays closed until the spec changes: a member resting at the shape its partition asks for is not pending work and no run opens over it. The engine reads the rest on the member's rows: a member of a blueGreen or rollingUpdate group whose Instances still off the target number at least one and at most its partition is skipped by the divergence and straggler clauses, whatever its pods' readiness and whatever the group phase reads, so the passes after a close open nothing through a pod losing readiness or a pause, and the Completed record stands until the partition is cleared or lowered below the held count or a new target lands (the goldens record quiet passes after the close); a Sequential member rests here only once its run has closed on its rest"
+    invariants: [close.reads.the.spec.shape]
+    placement: sim
+    coverage: {cluster: [], unit: [TestAStagedGroupOpensNoRun/Closed], kind: [], replay: [prefill-decode-recreate-partition-held-while-version-three-lands, partitioned-roll-rests-staged, prefill-decode-recreate-partition-holds-two-prefill, staged-run-stays-closed-through-a-readiness-loss-and-a-pause]}
+    status: decided
+  - state: RejectedSticky
+    event: ir.staged
+    outcome: ignore
+    note: "as in Closed: a member outside the rejection resting at the shape its partition asks for is no divergence, and the hold on the rejected unit stands as it is; a member whose rows rest at that shape is skipped by the divergence and straggler clauses like the rejected unit's own target, so nothing opens"
+    invariants: [rejected.target.is.a.hold, close.reads.the.spec.shape]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [prefill-decode-recreate-partition-held-while-version-three-lands]}
+    status: decided
+  - state: Closed
+    event: ctrl.crash
+    outcome: ignore
+    note: "the last run's record is status; the new manager opens nothing while no member diverges"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [manager-restart-blue-green-closed]}
+    status: decided
+  - state: RejectedSticky
+    event: ctrl.crash
+    outcome: ignore
+    note: "the rejected revision lives on the unit's record and the member's target on its replica, so the new manager reads the same hold"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [manager-restart-canary-rejected-sticky]}
+    status: decided

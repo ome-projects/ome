@@ -1,0 +1,104 @@
+# Three Instances roll in place one at a time under a two hour ready timeout.
+# The first Instance's patch is opened and its pod leaves the serving gate;
+# the operator then lowers the ready timeout to thirty minutes and asks the
+# third Instance off its node. The third Instance is steady, so the move is
+# admitted at once and a replacement is surged for it; from then on the move
+# paces every pass, and the first Instance's patch stands unapplied with its
+# pod out of rotation. The replacement never comes up, so thirty minutes later
+# the move's deadline closes it Failed and restores its source; the released
+# index is retired, and the patch is applied only then: the pod reports the
+# new image and the Instance promotes.
+scenario: move-deadline-due-beside-an-in-place-patch
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-deadline-restore
+cells:
+  - instance/Update/InPlace/timer.migrationDeadline/before
+  - instance/Update/InPlace/spec.migrateRequest/before
+  - instance/Ready/timer.migrationDeadline/before
+initial:
+  spec:
+    replicas: 3
+    strategy: InPlaceIfPossible
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 2h
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: "cold start materializes the three Instances on the starting revision"
+  - tick: 2
+    note: "every pod is bound, becomes Ready and enters rotation"
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 3
+    note: "only the image changes, so the first Instance's update opens in place and its pod leaves the serving gate; the other two wait on the unavailability budget"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the operator lowers the ready timeout to thirty minutes and asks the third Instance off node-2; that Instance is steady, so the move is admitted at once and a replacement is surged for it, and from here the move paces every pass"
+    events:
+      - clock.advance: 5s
+      - spec.policyTuning[instanceReadyTimeout]: {value: 30m}
+      - spec.migrateRequest: {instance: 2, fromNode: node-2, reason: NodeDrain}
+  - tick: 5
+    note: "the first Instance's pod leaves rotation, but the move paces the pass before the update pass, so the patch is not applied and the attempt stands where it was"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "a further pass is paced by the move again; the replacement has not come up"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the move's deadline comes due with its replacement never Ready, so the record is closed Failed, its source is restored to Ready and the surge index is released; the patching row and the Ready row are left as they are"
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 8
+    note: "the released index is an extra, so the scale-down wave retires it and ends the pass; the patch still waits"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "the wave deletes the leftover replacement pod and ends the pass again"
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "the leftover pod is gone, so the retired row is removed; the pass does nothing else"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 11
+    note: "nothing paces the pass any more, so the update pass runs again and writes the transition record on the pod, which is out of rotation"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 12
+    note: "the image patch lands"
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: "the kubelet has rolled the container and the runtime confirms the new image, so the first Instance promotes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 14
+    note: "the endpoint follows the pod back into rotation on the new revision; the budget frees and the second Instance's patch opens"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

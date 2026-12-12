@@ -1,0 +1,198 @@
+scenario: prefill-decode-recreate-partition-holds-two-prefill
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/Staged/ctrl.resync/before
+  - run/Open/coord.staged/boundary@T-open-staged
+  - run/Closed/coord.staged/before
+intentional: >-
+  the whole-service view of a prefill/decode roll under RecreatePod with a
+  partition of 2 on the prefill side: 8 prefill beside 8 decode in one
+  rollingUpdate group, both sides moving one Instance at a time, the decode
+  replacement Ready one tick after its create and the prefill replacement
+  two ticks after. The partition keeps prefill Instances 0 and 1 on version
+  1, so the prefill side rolls Instances 2 to 7 and the decode side rolls
+  all 8. The batch step counts each side's batches over the Instances the
+  roll may move, 6 prefill beside 8 decode, so after the sixth batch the
+  prefill side is done, the decode side's seventh and eighth starts are
+  admitted at once, and the roll ends with the decode side at 8 of 8 and
+  the prefill side at 6 of 8 with 2 held; the group rests Staged and the
+  run closes Completed on it. On the quiet pass and the resync after the
+  close the run stays closed: the two held prefill Instances are off the
+  target by design, and a member of a group resting Staged is not pending
+  work for the run layer. The member stand-in has no event that deletes
+  one old pod before its replacement exists, so each replaced Instance is
+  staged as a new pod beside its old one and reads as not serving until the
+  new pod is Ready; the gate record beside this trace shows the replica-side
+  gate admitting exactly these starts, and each wait on the prefill side
+  naming its 6 movable Instances of 8
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1, partition: 2}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxUnavailable: 1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service under a partition of two on the prefill side; eight prefill pods and eight decode pods serve version 1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and pins the plan; no replacement starts before the pin
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "batch 1: prefill Instances 0 and 1 are held by the partition, so the prefill side starts with Instance 2; old prefill pod 2 and old decode pod 0 stop serving and their replacements are created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: new decode pod 0 is Ready one tick after its create and old decode pod 0 is gone; the decode side's second drain waits for prefill batch 1, whose new pod is still starting
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: new prefill pod 2 is Ready two ticks after its create and old prefill pod 2 is gone; batch 1 serves on both sides, version 2 runs 1 prefill beside 1 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 7
+    note: "batch 2: old prefill pod 3 and old decode pod 1 stop serving and their replacements are created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 8
+    note: new decode pod 1 is Ready and old decode pod 1 is gone; the decode side waits for prefill batch 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 9
+    note: new prefill pod 3 is Ready and old prefill pod 3 is gone; version 2 runs 2 prefill beside 2 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 10
+    note: "batch 3: old prefill pod 4 and old decode pod 2 stop serving and their replacements are created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 11
+    note: new decode pod 2 is Ready and old decode pod 2 is gone; the decode side waits for prefill batch 3
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 12
+    note: new prefill pod 4 is Ready and old prefill pod 4 is gone; version 2 runs 3 prefill beside 3 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 13
+    note: "batch 4: old prefill pod 5 and old decode pod 3 stop serving and their replacements are created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 14
+    note: new decode pod 3 is Ready and old decode pod 3 is gone; the decode side waits for prefill batch 4
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 15
+    note: new prefill pod 5 is Ready and old prefill pod 5 is gone; version 2 runs 4 prefill beside 4 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 16
+    note: "batch 5: old prefill pod 6 and old decode pod 4 stop serving and their replacements are created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 17
+    note: new decode pod 4 is Ready and old decode pod 4 is gone; the decode side waits for prefill batch 5
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 18
+    note: new prefill pod 6 is Ready and old prefill pod 6 is gone; version 2 runs 5 prefill beside 5 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+  - tick: 19
+    note: "batch 6, the prefill side's last: old prefill pod 7 and old decode pod 5 stop serving and their replacements are created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 20
+    note: new decode pod 5 is Ready and old decode pod 5 is gone; the decode side waits for prefill batch 6
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 21
+    note: new prefill pod 7 is Ready and old prefill pod 7 is gone; the 6 movable prefill Instances serve version 2 and prefill Instances 0 and 1 stay on version 1 as the partition asks, so the prefill side is done and the replica withdraws its current revision; the decode side's seventh start is admitted
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - replica.currentWithdrawn: {component: engine}
+  - tick: 22
+    note: "batch 7, the decode side alone: old decode pod 6 stops serving and its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 23
+    note: new decode pod 6 is Ready and old decode pod 6 is gone; the decode side's eighth start is admitted
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 24
+    note: "batch 8: old decode pod 7 stops serving and its replacement is created"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 25
+    note: new decode pod 7 is Ready and old decode pod 7 is gone; every decode Instance is on version 2 and the decode side converges, while the prefill side holds 2 of 8 on version 1 by design, so the group rests Staged
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+      - member.converged: {component: decoder}
+  - tick: 26
+    note: a resync finds the group resting Staged, which is a run that reached its plan, so the run closes Completed and the group stays Staged
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 27
+    note: a quiet pass after the close; the two held prefill Instances are still off the target and the prefill replica's current revision stays withdrawn, but the group rests Staged, so the run layer reads no roll to do and the run stays closed
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    note: a resync a minute later finds the same picture; nothing opens, the record of the Completed close stands and the group stays Staged
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

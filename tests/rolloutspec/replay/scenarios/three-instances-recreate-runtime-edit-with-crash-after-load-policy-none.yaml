@@ -1,0 +1,116 @@
+# A runner that traps the stop signal exits 0, which the kubelet reports as
+# Completed. The lane records every staged restart with exit code 1, so the
+# repair reason reads Completed (exit 1) here and Completed (exit 0) for such
+# a runner. The engine acts on the restart, whatever the code.
+scenario: three-instances-recreate-runtime-edit-with-crash-after-load-policy-none
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/pod.containersNotReady[source]/before
+intentional: >-
+  Three single-pod Instances serve version 1 under RecreatePod with maxSurge
+  0, maxUnavailable 1 and restart policy None. The walk keeps the pace of a
+  cluster: the pods are 20 s old and have been Ready for 5 s when the fault
+  lands. The fault stops the runner of Instance 2's pod every 15 s while the
+  pod runs version 1, and the kubelet starts it again in the same pod. The
+  operator edits the image of the runtime every Component inherits, which
+  makes version 2. An edit of the runner's env takes the same path under this
+  strategy, which replaces the pod for any change. Both land in the same
+  second, and the engine reads the break and the edit in one pass. The broken
+  pod runs version 1, which the edit replaced, so the roll owns Instance 2:
+  the engine rebuilds it first and records no repair. Every Instance is Ready
+  on version 2 55 s after the edit. The live pods never exceed 3, and at least
+  2 Instances serve throughout.
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+timeline:
+  - tick: 1
+    note: "The three pods were created 15 s ago and have just reported Ready on version 1. Nothing rolls."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The fleet has been Ready for 5 s when the fault lands. The fault stops the runner of Instance 2's pod. The kubelet starts it again in the same pod, which stops reporting Ready while the runner loads. The pod leaves the endpoints. The operator edits the runtime every Component inherits: a new image, which is version 2. The engine reads the break and the edit in one pass. The roll owns the broken Instance and takes it ahead of the healthy ones. The engine starts Instance 2 toward version 2, takes the version 1 pod of Instance 2 out of rotation and deletes it."
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 2}, message: Completed}
+      - pod.containersNotReady[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 3
+    note: "The version 1 pod of Instance 2 is gone. The engine creates the version 2 pod of Instance 2."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 4
+    note: "The version 2 pod of Instance 2 reports Ready and enters the endpoints. Instance 2 now runs version 2. The engine marks the version 2 pod of Instance 2 as serving."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 5
+    note: "The engine's own writes bring its next pass 1 s later. The engine starts Instance 0 toward version 2 and takes the version 1 pod of Instance 0 out of rotation."
+    events:
+      - clock.advance: 1s
+  - tick: 6
+    note: "The version 1 pod of Instance 0 leaves the endpoints. The engine deletes the version 1 pod of Instance 0."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "The version 1 pod of Instance 0 is gone. The engine creates the version 2 pod of Instance 0."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 8
+    note: "The version 2 pod of Instance 0 reports Ready and enters the endpoints. Instance 0 now runs version 2. The engine marks the version 2 pod of Instance 0 as serving."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 9
+    note: "The engine's own writes bring its next pass 1 s later. The engine starts Instance 1 toward version 2 and takes the version 1 pod of Instance 1 out of rotation."
+    events:
+      - clock.advance: 1s
+  - tick: 10
+    note: "The version 1 pod of Instance 1 leaves the endpoints. The engine deletes the version 1 pod of Instance 1."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 11
+    note: "The version 1 pod of Instance 1 is gone. The engine creates the version 2 pod of Instance 1."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 12
+    note: "The version 2 pod of Instance 1 reports Ready and enters the endpoints. Instance 1 now runs version 2. The engine marks the version 2 pod of Instance 1 as serving."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 13
+    note: "A last pass on the settled Component changes nothing."
+    events:
+      - clock.advance: 5s

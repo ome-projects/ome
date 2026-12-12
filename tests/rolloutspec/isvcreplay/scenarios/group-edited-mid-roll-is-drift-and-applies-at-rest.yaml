@@ -1,0 +1,168 @@
+scenario: group-edited-mid-roll-is-drift-and-applies-at-rest
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/spec.groupEdited[memberRemoved]/before
+  - coordination/Idle/spec.groupEdited[memberAdded]/before
+  - coordination/Idle/spec.groupEdited[policyChanged]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/ctrl.resync/before
+  - coordination/Surging/spec.groupEdited[policyChanged]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Waiting/spec.groupEdited[memberRemoved]/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/ScalingDown/spec.groupEdited[memberAdded]/before
+  - coordination/ScalingDown/member.surgePodCreated/before
+  - coordination/Shifting/spec.groupEdited[policyChanged]/before
+  - coordination/Shifting/spec.groupEdited[memberRemoved]/before
+  - coordination/Shifting/spec.groupEdited[memberAdded]/before
+  - coordination/Shifting/member.converged/before
+  - coordination/Idle/spec.pause/before
+  - coordination/Paused/spec.groupEdited[memberRemoved]/before
+  - coordination/Paused/spec.groupEdited[memberAdded]/before
+  - coordination/Paused/spec.groupEdited[policyChanged]/before
+  - coordination/Paused/spec.unpause/before
+  - coordination/Idle/member.failed/before
+  - coordination/Failed/spec.groupEdited[policyChanged]/before
+  - coordination/Failed/spec.groupEdited[memberAdded]/before
+  - coordination/Failed/spec.groupEdited[memberRemoved]/before
+  - run/NoRun/spec.planEdit[inlineBody]/before
+  - run/Open/spec.planEdit[membersChanged]/before
+  - run/Closed/spec.planEdit[inlineBody]/before
+intentional: >-
+  a group's declaration edited while no run is open applies on the next pass
+  and leaves an Idle group Idle: the decoder removed, added back, and the
+  progression changed from blueGreen to rollingUpdate with a ratio rule; while
+  a run is open the gates read the ratio rule and the group's presence from
+  the spec and the run keeps the rest of the plan it opened on, its members
+  included: the ratio rule removed at Surging drops the anchor at once and the
+  group keeps Surging; the decoder removed at Waiting and again at Shifting is
+  drift (the plan reads SpecNewerThanRun, naming the members before and
+  after) while the group keeps pacing both recorded members and keeps its
+  phase, and the decoder added back reads InSync again; the progression
+  changed back to blueGreen at Shifting is drift and the group keeps Shifting;
+  under a pause the edits change nothing; beside a Failed row the edits change
+  nothing until the member carrying the row leaves the group, on which the
+  phase is recomputed over the remaining member and reads Idle
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the group is first observed Idle
+  - tick: 2
+    note: the decoder is removed from the group while nothing rolls; the group stays Idle
+    events:
+      - spec.planEdit: {groups: [{components: [engine], blueGreen: {}}]}
+  - tick: 3
+    note: the decoder is added back; still Idle
+    events:
+      - spec.planEdit: {groups: [{components: [engine, decoder], blueGreen: {}}]}
+  - tick: 4
+    note: the progression changes to rollingUpdate with a ratio rule at tolerance 20; still Idle
+    events:
+      - spec.planEdit: {groups: [{components: [engine, decoder], rollingUpdate: {}, maintainRatio: {tolerance: 20}}]}
+  - tick: 5
+    note: the engine's template edit lands; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 6
+    note: the run opens on the plan with the ratio rule; nothing changes for the group
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the ratio rule is removed while the group reads Surging; the rule is read from the spec, so the anchor is dropped at once and the group keeps Surging
+    events:
+      - spec.planEdit: {groups: [{components: [engine, decoder], rollingUpdate: {}}]}
+  - tick: 8
+    note: engine Instance 1 is rebuilt on the new revision with its pod not Ready; the group reads Waiting
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 9
+    note: the decoder is removed from the group while the group reads Waiting; the gates keep the members the run recorded, so the group keeps Waiting, and the plan reads drift
+    events:
+      - spec.planEdit: {groups: [{components: [engine], rollingUpdate: {}}]}
+  - tick: 10
+    note: the new pod is Ready while Instance 0 still serves the old revision; under rollingUpdate the step with old pods serving reads ScalingDown
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 11
+    note: the decoder is added back; the spec names the recorded members again and the plan reads InSync
+    events:
+      - spec.planEdit: {groups: [{components: [engine, decoder], rollingUpdate: {}}]}
+  - tick: 12
+    note: Instance 0 is rebuilt on the new revision with its pod not Ready; the group reads Waiting
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 13
+    note: every Instance is Ready on the new revision with no old pod left; under rollingUpdate that reads Shifting until the replica promotes
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 14
+    note: the replica promotes its current revision and the group reads Idle; the progression changes back to blueGreen on the resting group and applies at once, so the plan reads InSync
+    events:
+      - spec.planEdit: {groups: [{components: [engine, decoder], blueGreen: {}}]}
+  - tick: 15
+    note: the decoder is removed from the resting group; the edit applies at once and the plan reads InSync
+    events:
+      - spec.planEdit: {groups: [{components: [engine], blueGreen: {}}]}
+  - tick: 16
+    note: the decoder is added back; the plan reads InSync and the group stays Idle
+    events:
+      - spec.planEdit: {groups: [{components: [engine, decoder], blueGreen: {}}]}
+  - tick: 17
+    note: with no further edit, the run closes Completed on the converged pair
+    events:
+      - member.converged: {component: engine}
+  - tick: 18
+    note: the operator pauses the service; the group reads Paused
+    events:
+      - spec.pause
+  - tick: 19
+    note: the decoder is removed under the pause; the group keeps Paused
+    events:
+      - spec.planEdit: {groups: [{components: [engine], blueGreen: {}}]}
+  - tick: 20
+    note: the decoder is added back under the pause; the group keeps Paused
+    events:
+      - spec.planEdit: {groups: [{components: [engine, decoder], blueGreen: {}}]}
+  - tick: 21
+    note: the progression changes to rollingUpdate under the pause; the group keeps Paused
+    events:
+      - spec.planEdit: {groups: [{components: [engine, decoder], rollingUpdate: {}}]}
+  - tick: 22
+    note: the pause is removed; the group reads Idle
+    events:
+      - spec.unpause
+  - tick: 23
+    note: decoder Instance 0 reads Failed; the group reads Failed
+    events:
+      - member.failed: {component: decoder, index: 0}
+  - tick: 24
+    note: the progression changes back to blueGreen beside the Failed row; the group keeps Failed
+    events:
+      - spec.planEdit: {groups: [{components: [engine, decoder], blueGreen: {}}]}
+  - tick: 25
+    note: the engine, which carries no Failed row, is removed from the group; the decoder's row still reads Failed and the group keeps Failed
+    events:
+      - spec.planEdit: {groups: [{components: [decoder], blueGreen: {}}]}
+  - tick: 26
+    note: the engine is added back beside the Failed row; the group keeps Failed
+    events:
+      - spec.planEdit: {groups: [{components: [engine, decoder], blueGreen: {}}]}
+  - tick: 27
+    note: the decoder, which carries the Failed row, is removed from the group; the phase is recomputed over the engine alone and the group reads Idle
+    events:
+      - spec.planEdit: {groups: [{components: [engine], blueGreen: {}}]}
+  - tick: 28
+    note: the decoder's row reads Ready again and the decoder is added back; the group stays Idle
+    events:
+      - member.recovered: {component: decoder, index: 0}
+      - spec.planEdit: {groups: [{components: [engine, decoder], blueGreen: {}}]}

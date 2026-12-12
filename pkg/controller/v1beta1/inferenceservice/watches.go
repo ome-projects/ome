@@ -18,6 +18,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/irprojector"
+	"sigs.k8s.io/ome/pkg/controller/v1beta1/inferenceservice/reconcilers/traffic"
 	"sigs.k8s.io/ome/pkg/validation"
 )
 
@@ -25,6 +26,16 @@ var (
 	isvcGroupKind = v1beta1.SchemeGroupVersion.WithKind("InferenceService").GroupKind()
 	irGroupKind   = v1beta1.SchemeGroupVersion.WithKind("InferenceReplica").GroupKind()
 )
+
+// A service must check its hostname when another owner's component route changes or disappears.
+func componentRouteToISVC(_ context.Context, obj client.Object) []reconcile.Request {
+	for _, suffix := range traffic.ComponentHTTPRouteNames("") {
+		if service, ok := strings.CutSuffix(obj.GetName(), suffix); ok && service != "" {
+			return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: obj.GetNamespace(), Name: service}}}
+		}
+	}
+	return nil
+}
 
 // An endpoint change enqueues the InferenceService that owns the Service.
 // For a standalone replica's serving endpoints, it enqueues each service that names the replica.

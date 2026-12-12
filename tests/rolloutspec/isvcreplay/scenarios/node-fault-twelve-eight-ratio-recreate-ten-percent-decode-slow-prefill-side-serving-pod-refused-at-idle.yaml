@@ -1,0 +1,45 @@
+scenario: node-fault-twelve-eight-ratio-recreate-ten-percent-decode-slow-prefill-side-serving-pod-refused-at-idle
+cells:
+  - coordination/Idle/member.oldPodsGone/before
+  - coordination/Idle/member.readyOnTarget/before
+  - coordination/Idle/member.surgePodCreated/before
+intentional: >-
+  a reference shape seen whole: 12 prefill Instances drain-first at
+  maxUnavailable 10%, 8 decode Instances drain-first at maxUnavailable 10%;
+  the prefill and decode sides roll in one rollingUpdate group that keeps
+  their ratio within 20 percent; the decode pods start a tick later than the
+  prefill pods; the node under a serving prefill pod of the running version
+  refuses it and the pod is gone on the settled service with nothing rolling;
+  nothing is pushed: the lost Instance's pod is rebuilt on its own revision
+  and the service serves version 1 again with no run open; no side falls below
+  its serving minimum beyond the Instance the loss took and no side runs more
+  pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; 12 prefill, 8 decode pods serve version 1; the group reads Idle
+  - tick: 2
+    note: "the node under the version 1 pod of prefill Instance 11 refuses it: the kubelet reports it Failed and the controller deletes it, so the Instance stands with no pod; the replica rebuilds the pod on the Instance's own revision at once; the group reads Idle"
+    events:
+      - clock.advance: 5s
+      - pod.stableGone: {component: engine, index: 11, gone: true}
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 3
+    note: the rebuilt pod of prefill Instance 11 is Ready on its own revision and the Instance serves again; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 4
+    note: a quiet pass on the settled service; the group reads Idle
+    events:
+      - clock.advance: 5s

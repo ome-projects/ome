@@ -1,0 +1,127 @@
+# Eight Instances pushed under RecreatePod with 3 unavailable: three drained and rebuilt at a
+# time, then three, then the last two; never more than eight pods.
+scenario: eight-instances-plain-push-recreate-three-at-a-time
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 8
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "3"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all eight Instances serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; the budget of 3 unavailable takes Instances 0, 1 and 2 out of the serving gate and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the old pods of Instances 0, 1 and 2 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 4
+    note: the old pods of Instances 0, 1 and 2 are gone and the replacements are created on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 5
+    note: the replacements of Instances 0, 1 and 2 report Ready and enter rotation, so Instances 0, 1 and 2 promote onto the new revision
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 6
+    note: the budget is free again, so the engine takes Instances 3, 4 and 5 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: the old pods of Instances 3, 4 and 5 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 8
+    note: the old pods of Instances 3, 4 and 5 are gone and the replacements are created on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+      - pod.deleted[source]: {pod: {index: 4}}
+      - pod.deleted[source]: {pod: {index: 5}}
+  - tick: 9
+    note: the replacements of Instances 3, 4 and 5 report Ready and enter rotation, so Instances 3, 4 and 5 promote onto the new revision
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - pod.ready[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 10
+    note: the budget is free again, so the engine takes Instances 6 and 7 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: the old pods of Instances 6 and 7 are out of the routed Service, so the engine deletes them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 12
+    note: the old pods of Instances 6 and 7 are gone and the replacements are created on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6}}
+      - pod.deleted[source]: {pod: {index: 7}}
+  - tick: 13
+    note: the replacements of Instances 6 and 7 report Ready and enter rotation, so Instances 6 and 7 promote onto the new revision
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+      - pod.ready[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+  - tick: 14
+    note: a quiet pass; every Instance serves the new revision and nothing is held
+    events:
+      - clock.advance: 5s

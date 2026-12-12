@@ -1,0 +1,53 @@
+scenario: node-notready-two-instances-one-lost-kubelet-back-default-policies
+cells:
+  - instance/Ready/pod.nodeLost[UnreachableTaint]/before
+intentional: >-
+  Two Instances of one pod each serve version 1 on two nodes, one pod on each,
+  with no restart policy and no migration mode named. The kubelet of one node
+  stops, and the one pod on it leaves Ready. 1 of 2 Instances serves. No
+  force-delete policy is configured, so nothing frees the pod and nothing
+  rebuilds the Instance while the node is down. Two minutes later the kubelet
+  is started again and the same pod serves again, with no new pod and no new
+  revision.
+initial:
+  spec:
+    replicas: 2
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: worker-a}
+    - {index: 1, ready: true, serving: true, routed: true, node: worker-b}
+timeline:
+  - tick: 1
+    note: Two Instances of one pod each have served version 1 for two minutes. The spec names no restart policy and no migration mode. Pod 0 runs on worker-a and pod 1 on worker-b. Nothing rolls.
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: The kubelet of worker-b stops and the node reads unreachable. In this one tick the one pod on it, of Instance 1, leaves Ready and the endpoints. 1 of 2 Instances serves. The row of Instance 1 stays Ready. No force-delete policy is configured, so nothing frees the pod and nothing rebuilds the Instance.
+    events:
+      - pod.nodeLost[UnreachableTaint]: {pod: {index: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 3
+    note: Two minutes pass with worker-b down. Every pass reads the same picture, writes nothing and rebuilds nothing.
+    events:
+      - clock.advance: 2m
+  - tick: 4
+    note: The kubelet of worker-b is started again. The pod it ran was never stopped, so it reports Ready and enters the endpoints again. Both Instances serve on the pods they had.
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 5
+    note: A pass that writes nothing. Both Instances serve version 1 on their first pods, nothing was rebuilt and nothing is held.
+    events:
+      - clock.advance: 5s

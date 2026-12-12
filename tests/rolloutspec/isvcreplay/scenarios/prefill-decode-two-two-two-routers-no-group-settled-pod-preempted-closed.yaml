@@ -1,0 +1,48 @@
+scenario: prefill-decode-two-two-two-routers-no-group-settled-pod-preempted-closed
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  two engines and two decoders behind two routers with no rollout group serve
+  version 1. The lane models single-pod Instances, so each engine and decoder
+  Instance here stands for a gang of a leader and one worker. Nobody pushes
+  anything. The scheduler preempts the leader of engine Instance 0 for a
+  higher-priority pod, and every node is closed to the service from that moment.
+  The engine's own restart policy, which the Instance lane plays, builds
+  Instance 0 again, and its new pod finds no node. Intent: the Instance waits
+  with reason Unschedulable, nothing that serves is taken down to make room, no
+  run opens, and the decoders and the routers keep every pod and never stand
+  above their count. The nodes stay closed to the end. Ninety seconds after the
+  wait first shows, the wait still stands with the same reason, one engine
+  serves, the decoders and the routers keep every pod and no row reads Failed.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: two engines and two decoders behind two routers serve version 1. No group is declared and no run is open."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The scheduler preempts the leader of engine Instance 0 for a higher-priority pod, and the pod is gone. Instance 0 stops serving. From this moment every node is closed to the service's pods. No revision changes, so no run opens."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 3
+    note: "The engine rebuilds Instance 0 on its running revision, and the scheduler finds no node for the new pod. Instance 0 waits with reason Unschedulable."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0, waiting: Unschedulable}
+  - tick: 4
+    note: "Forty-five seconds on, the nodes are still closed and the wait stands with its reason. One engine serves and the decoders and the routers hold every pod."
+    events:
+      - clock.advance: 45s
+      - ctrl.resync
+  - tick: 5
+    note: "Ninety seconds after the wait first showed, the nodes are still closed. The wait stands with the same reason and no row reads Failed. One engine serves and the decoders and the routers hold every pod."
+    events:
+      - clock.advance: 45s
+      - ctrl.resync

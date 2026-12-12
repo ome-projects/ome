@@ -1,0 +1,84 @@
+scenario: prefill-decode-four-four-ratio-engine-only-change-router-in-the-group
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - revision/Settled/run.open[stableFromSettledCurrent]/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/Shifting/member.converged/before
+  - coordination/Surging/ratio.met/before
+  - coordination/ScalingDown/ratio.met/before
+intentional: >-
+  4 prefill, 4 decode and 2 router pods in one rollingUpdate group with
+  maintainRatio at tolerance 20; the prefill template alone changes; the ratio
+  rule reads the engine against members that have nothing to roll, so the
+  engine is rebuilt one Instance at a time with no Ratio hold (the gate record
+  beside this trace shows every prefill start admitted while nothing of its
+  own is open) while no decode pod and no router pod moves; the run closes
+  Completed with the decoder and the router still on version 1
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        rollingUpdate: {}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service; 4 prefill, 4 decode and 2 router pods serve version 1 and the group is first observed Idle with its ratio anchor
+  - tick: 2
+    note: the prefill template alone changes; the projection writes the new generation after the run layer read the replicas, so the open waits one pass
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the engine's pair is fresh and diverged, so the run opens with the decoder and the router recorded at the revision each already runs; the group reads Surging on the engine alone
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: old prefill pod 0 stops serving and its replacement on version 2 is created (the stand-in keeps the old pod beside it until the new one is Ready); decode pods and router pods never move
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: new prefill pod 0 is Ready and the old pod is gone; Instance 0 serves version 2 (1 of 4)
+    events:
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 6
+    note: old prefill pod 1 stops serving and its replacement on version 2 is created (the stand-in keeps the old pod beside it until the new one is Ready)
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 7
+    note: new prefill pod 1 is Ready and the old pod is gone; Instance 1 serves version 2 (2 of 4)
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 8
+    note: old prefill pod 2 stops serving and its replacement on version 2 is created (the stand-in keeps the old pod beside it until the new one is Ready)
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 9
+    note: new prefill pod 2 is Ready and the old pod is gone; Instance 2 serves version 2 (3 of 4)
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 10
+    note: old prefill pod 3 stops serving and its replacement on version 2 is created (the stand-in keeps the old pod beside it until the new one is Ready)
+    events:
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 11
+    note: new prefill pod 3 is Ready and the old pod is gone; Instance 3 serves version 2 (4 of 4)
+    events:
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 12
+    note: the engine replica promotes its current revision; the group reads Idle and the run closes Completed with the decoder and the router still on version 1
+    events:
+      - member.converged: {component: engine}
+  - tick: 13
+    note: a resync after the close changes nothing
+    events:
+      - ctrl.resync

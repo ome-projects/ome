@@ -1,0 +1,476 @@
+# Cells for NoRun and Parked: no run is pinned. Every grouped member is held
+# by the plan gate, the open is judged on live replica revision pairs, and a
+# plan that does not compose parks instead of opening (rolloutrun.go
+# reconcile, composePlan; observe.go observeGroupTargets, divergedMember).
+cells:
+  # --- NoRun -------------------------------------------------------------
+  - state: NoRun
+    event: spec.revision
+    variants: [new]
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "every observed replica is fresh, a grouped member's target is off its current revision, and the plan composes from a live policy read"
+    note: "the open pins every grouped member at its observed target with its stable revision resolved from the replica first and the records only where the replica cannot answer; a plan that does not compose parks instead (T-norun-park) with the reason on RolloutPlanReady and the old revision kept serving"
+    invariants: [park.fails.closed, decision.reads.live.replicas]
+    placement: unit
+    coverage: {cluster: [], unit: [TestOpenPinsInlinePlan, TestRefPinsPolicyBody, TestOpenPinsTheLivePolicyBodyWhenTheCacheLags, TestOpenPinsUnchangedGroupMemberAsStable, TestOneMemberChangeOpensARunThatPinsTheOtherAtItsOwnRevision, TestComponentStableRevision, TestRefParksOnMissingPolicy, TestRefParksOnProgressionMismatch, TestUnboundProviderParks, TestFeatureDisabledRefParks], kind: [rolloutpolicy_run_kind_test.go, group_one_member_kind_test.go], replay: [open-and-close, prefill-decode-rolling-engine-only-change, policy-returns-and-the-held-push-opens, held-push-reverted-settles-with-no-run, spec-push-under-a-runtime-drift-waits-for-the-sync, runtime-edit-under-a-pause-rolls-at-the-unpause, runtime-edit-mid-roll-under-a-rolling-update-recreate, runtime-edit-mid-roll-under-a-rolling-update-surge, runtime-drift-holds-the-unpause, manager-restart-blue-green-held-plan, prefill-decode-bluegreen-decoder-only-change-router-in-the-group, prefill-decode-bluegreen-engine-only-change, prefill-decode-bluegreen-router-in-the-group-changed-alone, prefill-decode-ratio-decoder-only-change, prefill-decode-ratio-engine-only-change-router-in-the-group, prefill-decode-ratio-router-in-the-group-changed-alone, prefill-decode-rolling-decoder-changed-while-the-engine-rolls, prefill-decode-rolling-decoder-only-change-routers-outside, prefill-decode-rolling-engine-only-change-beside-a-decoder-scale-up, prefill-decode-rolling-engine-only-change-router-in-the-group, prefill-decode-rolling-engine-then-decoder-changed-in-turn, sequential-chain-first-member-changed-alone, sequential-chain-last-member-router-changed-alone, sequential-chain-later-member-changed-alone]}
+    status: decided
+  - state: NoRun
+    event: spec.revision
+    variants: [new]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the pass composed its targets from one live read; a target that moves after that read is pinned by nobody this pass and is the next pass's retarget against the pin"
+    placement: unit
+    coverage: {cluster: [], unit: [TestATargetThatMovesAfterTheReadIsTheNextPassesRetarget/NoRun, "TestASecondPassFindsThePinTheFirstOneWrote/spec.revision[new]"], kind: []}
+    status: decided
+  - state: NoRun
+    event: spec.revision
+    variants: [revert]
+    outcome: ignore
+    note: "with no run ever pinned the plan gate let no Instance roll, so a target that returns to the running revision leaves nothing trailing and no divergence; an Instance that did trail reads as ir.straggling"
+    placement: unit
+    coverage: {cluster: [], unit: ["TestNoRunLeavesASettledServiceAlone/spec.revision[revert]"], kind: [], replay: [member-rollback-from-each-rolling-phase]}
+    status: decided
+  - state: NoRun
+    event: spec.planEdit
+    outcome: ignore
+    note: "nothing is pinned; the resolution view under status.rollout.groups is refreshed and the next open composes from the live spec"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/spec.planEdit], kind: [], replay: [idle-group-reads-each-fact-on-the-next-pass, group-edited-mid-roll-is-drift-and-applies-at-rest]}
+    status: decided
+  - state: NoRun
+    event: policy.changed
+    outcome: ignore
+    note: "a pass that pins nothing reads the policy through the cache for the resolution view only; the body executes when an open composes it live"
+    placement: unit
+    coverage: {cluster: [], unit: [TestPassesThatPinNothingReadNoLivePolicy], kind: []}
+    status: decided
+  - state: NoRun
+    event: policy.unresolved
+    outcome: ignore
+    note: "with no diverged member nothing is composed, so nothing parks; the resolution view reports an empty observed digest for the missing body"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/policy.unresolved], kind: [], replay: [canary-group-stops-resolving, policy-returns-and-the-held-push-opens, held-push-reverted-settles-with-no-run, second-policy-lost-while-the-plan-is-held-writes-nothing, manager-restart-blue-green-held-plan]}
+    status: decided
+  - state: NoRun
+    event: policy.resolved
+    outcome: ignore
+    note: "nothing was waiting on the reference; the resolution view picks up its digest"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/policy.resolved], kind: []}
+    status: decided
+  - state: NoRun
+    event: ir.stale
+    outcome: defer
+    note: "revision names from a replica whose status trails its spec describe an older workload; the pass makes no open decision and requeues in ten seconds"
+    invariants: [decision.reads.live.replicas]
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunWaitsOnAStaleReplica], kind: [], replay: [replica-publishes-behind-its-generation-at-each-phase]}
+    status: decided
+  - state: NoRun
+    event: ir.missing
+    outcome: ignore
+    note: "a member with no replica reads as an empty pair, which never diverges"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/ir.missing], kind: [], replay: [replica-removed-at-each-phase-reads-idle-until-it-publishes-again]}
+    status: decided
+  - state: NoRun
+    event: ir.converged
+    outcome: ignore
+    note: "no divergence; RolloutPlanReady is settled True with reason NoActiveRun and drift reads InSync"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/ir.converged], kind: []}
+    status: decided
+  - state: NoRun
+    event: ir.straggling
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "a member's pair agrees while Instances still trail it, its group does not rest Staged, and the plan composes"
+    note: "the trailing Instances need a pinned run before the plan gate admits their roll, so the agreeing revision opens one"
+    placement: unit
+    coverage: {cluster: [], unit: [TestStragglersOpenARun], kind: [], replay: [straggling-pair-pins-the-record]}
+    status: decided
+  - state: NoRun
+    event: ir.straggling
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the stragglers were read once; the pin carries the revision they roll to"
+    placement: unit
+    coverage: {cluster: [], unit: [TestASecondPassFindsThePinTheFirstOneWrote/ir.straggling], kind: []}
+    status: decided
+  - state: NoRun
+    event: coord.staged
+    outcome: ignore
+    note: "a member of a group resting Staged is at its staged shape under a lifecycle partition, which holds Instances off the target by design; its unpromoted pair and its held Instances are not pending work, so nothing opens, no plan is pinned and RolloutPlanReady settles True NoActiveRun; the run layer reads the rest on the member's rows (the Instances the partition lets move count on the target), not on the group phase, so the group leaving Staged while the rows stand (a pod losing readiness, a pause) opens nothing, and a spec change that moves the rows (the partition cleared, a new target) opens a run on the next fresh pass"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/coord.staged, TestAStagedGroupOpensNoRun/NoRun], kind: []}
+    status: decided
+  - state: NoRun
+    event: coord.settled
+    outcome: ignore
+    note: "the run layer reads the replica pairs, not the group phase"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/coord.settled], kind: []}
+    status: decided
+  - state: NoRun
+    event: verb.repin
+    outcome: ignore
+    note: "the verb is read only while a run is pinned; the annotation stays through the idle passes and through the pass that opens the next run, and the first pass under that run removes it as a cleanup because its render equals the fresh pin"
+    placement: unit
+    coverage: {cluster: [], unit: [TestARepinWrittenWithNoRunWaitsForTheNextRun/NoRun], kind: [], replay: [plan-reread-written-with-no-run-open-waits-for-the-next-open]}
+    status: decided
+  - state: NoRun
+    event: verb.rollback
+    outcome: ignore
+    note: "the rollback verb is the canary executor's; with no armed unit it is inert and the run layer never reads it"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunLeavesASettledServiceAlone/verb.rollback], kind: []}
+    status: decided
+  - state: NoRun
+    event: ctrl.runLost
+    windows: [before]
+    outcome: transition
+    to: Adopted
+    guard: "a canary unit's record is short of the ladder's end toward targets its members still have, or past its last step with its cutover still to land (the pre-canary stable identity still on record and the primary not yet reading Stable), or its revert is still draining; replicas are fresh, and the plan composes"
+    note: "the pin is rebuilt around the ladder in place: no reset, no traffic movement, the record bound by TargetID; a unit whose reference does not resolve parks the open instead and the adoption is re-attempted every pass. A record past its last step is in flight while its cutover is still to land, the pre-canary stable identity still on record and the primary not yet reading Stable: the last held Instance is rolling and the executor lands the cutover on a later pass, so the lost run is adopted and its close records the cutover; a finished unit, its identity dropped by the completion, opens nothing whatever phase a later write left on it. A negative step, an external status write, is read as the done sentinel on a unit that reads Stable, so a finished unit opens nothing. A record written for targets the members no longer have is not a roll in flight: nothing is taken over, and once every member rests on the target it has now the executor ends the record"
+    placement: unit
+    coverage: {cluster: [], unit: [TestStatusLossRecoveryReportsAdoption, TestMidLadderRefCanaryIsAdopted, TestAdoptingRunKeepsRecordsOnlyForTheUnitInFlight, TestAdoptedRunPinsStableFromTheRolledOutRevision, TestAFinishedCanaryWithANegativeStepOpensNoRun, TestARevertBeforeAnyInstanceMovedOpensNoRunOverItsRecord, TestARunLostPastTheLastStepIsAdoptedAndClosesWithTheCutover], replay: [held-plan-adopts-the-canary-when-the-policy-returns, adopted-run-closes-when-the-canary-reads-stable, adopted-run-retargets-to-a-plan-that-cannot-compose, held-plan-settles-when-the-revert-completes, held-plan-settles-when-the-rollback-finds-no-stable, adopted-run-closes-on-a-staged-group, canary-finishes-its-cutover-with-no-run, new-decoder-is-recorded-by-a-cutover-with-no-run], kind: []}
+    status: decided
+  - state: NoRun
+    event: canary.completed
+    outcome: ignore
+    note: "a unit found finished with no run on file, its record past its last step and its primary reading Stable with the replica promoted: the run that presented the revision was lost after the cutover landed, so nothing is adopted and no close is recorded; the completion stands on the record as the unit's done mark, and RolloutPlanReady reads True NoActiveRun with no last run on file"
+    placement: unit
+    coverage: {cluster: [], unit: [TestACanaryThatCompletedWithNoRunOnFileOpensNothing], replay: [canary-completed-then-its-run-is-lost-before-the-close], kind: []}
+    status: decided
+  - state: NoRun
+    event: ctrl.runLost
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the adoption pins once; a second observation of the same record finds the pin"
+    placement: unit
+    coverage: {cluster: [], unit: [TestASecondPassFindsThePinTheFirstOneWrote/ctrl.runLost], kind: []}
+    status: decided
+  - state: NoRun
+    event: ctrl.resync
+    outcome: ignore
+    note: "settleNoRun re-derives the same conditions and the resolution view; nothing is written when nothing changed"
+    placement: unit
+    coverage: {cluster: [], unit: [TestNoRunResyncWritesNothing], kind: [], replay: [held-push-reverted-settles-with-no-run, plan-reread-written-with-no-run-open-waits-for-the-next-open]}
+    status: decided
+  - state: NoRun
+    event: api.flushFailed
+    variants: [afterOpen]
+    windows: [before, after]
+    outcome: n/a
+    reason: a boundary flush exists only while an open is in memory and not yet persisted
+    status: decided
+  - state: NoRun
+    event: api.flushFailed
+    variants: [afterOpen]
+    windows: [boundary]
+    outcome: defer
+    note: "the pass returns the error with nothing persisted; the next pass re-opens from the persisted state and the live replicas under a new RunID. BindRun's removal of a rollback annotation runs before the flush and survives it, which is harmless because the record it preceded is rebuilt the same way on the retry"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [flush-fails-at-each-run-boundary]}
+    status: decided
+  - state: NoRun
+    event: api.conflict
+    outcome: defer
+    note: "the flush is rebased onto the live object; the pin with the newer clock is kept and an older live pin never replaces it"
+    invariants: [pin.newer.wins]
+    placement: unit
+    coverage: {cluster: [], unit: [TestPreserveNewerRunKeepsFresherPin], kind: [], replay: [status-conflict-at-each-run-boundary, apiserver-refusals-leave-the-group-entry]}
+    status: decided
+
+  # --- Parked ------------------------------------------------------------
+  - state: Parked
+    event: spec.revision
+    variants: [new]
+    outcome: defer
+    note: "the open is re-attempted on every pass and parks again until the plan composes; the new target is pinned by the open that finally renders"
+    invariants: [park.fails.closed]
+    placement: unit
+    coverage: {cluster: [], unit: ["TestParkedReattemptsTheOpenEveryPass/spec.revision[new]"], kind: [], replay: [second-push-while-the-plan-is-held-waits-for-the-policy]}
+    status: decided
+  - state: Parked
+    event: spec.revision
+    variants: [revert]
+    outcome: defer
+    note: "a target returning to the running revision with nothing trailing removes the divergence and reads as ir.converged, which settles the park; with Instances trailing the divergence stands and the park holds"
+    placement: unit
+    coverage: {cluster: [], unit: ["TestParkSettlesWhenNothingDivergesAnyMore/spec.revision[revert]"], kind: [], replay: [held-push-reverted-settles-with-no-run]}
+    status: decided
+  - state: Parked
+    event: spec.revision
+    variants: [rejected]
+    outcome: defer
+    note: "a target that moves onto a unit's rejected hash is a hold, not a divergence; with nothing else diverging the next pass settles the park and the service reads RejectedSticky"
+    invariants: [rejected.target.is.a.hold]
+    placement: unit
+    coverage: {cluster: [], unit: ["TestParkSettlesWhenNothingDivergesAnyMore/spec.revision[rejected]"], kind: []}
+    status: decided
+  - state: Parked
+    event: spec.planEdit
+    variants: [inlineBody, membersChanged, pacing, groupShape]
+    outcome: defer
+    note: "the plan is composed again from the edited spec on the next pass; an edit that renders opens the run, one that does not is held again under its own reason"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkedPlanEditIsComposedOnTheNextPass/inlineBody, TestParkedPlanEditIsComposedOnTheNextPass/groupShape, TestParkedPlanEditIsComposedOnTheNextPass/membersChanged], kind: [], replay: [retarget-parks-and-reopens]}
+    status: decided
+  - state: Parked
+    event: spec.planEdit
+    variants: [allGroupsRemoved]
+    outcome: ignore
+    note: "with no spec groups and no pin, the pass returns before any condition is touched: RolloutPlanReady keeps reading False with the park reason although nothing is parked any more and no member is grouped, so the plan gate holds no one; the condition reports a park that does not exist until a later open or settle rewrites it"
+    placement: unit
+    coverage: {cluster: [], unit: [TestRemovingEveryGroupLeavesTheParkConditionStanding], kind: []}
+    status: decided
+  - state: Parked
+    event: policy.changed
+    outcome: defer
+    note: "a body that still resolves is composed again on the next pass; the park lifts only when the whole plan renders"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkedIgnoresAnEditToAPolicyThatStillResolves], kind: []}
+    status: decided
+  - state: Parked
+    event: policy.unresolved
+    outcome: defer
+    note: "the hold stands; the condition is rewritten and RolloutPlanParked sent again whenever its reason or its message changes, as when the first reference that fails to compose is now another one, and left alone when neither changes; the resolution view of the references the pass observed is still written"
+    invariants: [park.fails.closed]
+    placement: unit
+    coverage: {cluster: [], unit: [TestRefParksOnMissingPolicy, TestRefParksOnProgressionMismatch, TestUnboundProviderParks, TestFeatureDisabledRefParks], kind: [], replay: [second-policy-lost-while-the-plan-is-held-writes-nothing]}
+    status: decided
+  - state: Parked
+    event: policy.resolved
+    windows: [before]
+    outcome: transition
+    to: Open
+    guard: "the plan composes from a live policy read and a grouped member still diverges"
+    note: "the policy watch re-enqueues the service when the missing policy appears and the one-minute requeue backstops it; a unit found mid-ladder is adopted instead (T-parked-adopt); a reference that resolves again while another one still fails leaves the hold standing, with RolloutPlanParked sent again because the condition now names the other reference (second-policy-lost-while-the-plan-is-held-writes-nothing, tick 7)"
+    placement: unit
+    coverage: {cluster: [], unit: [TestAPlanHeldForAMissingPolicyOpensOnceThePolicyExists], kind: [rolloutpolicy_run_kind_test.go], replay: [policy-returns-and-the-held-push-opens, held-plan-adopts-the-canary-when-the-policy-returns, second-push-while-the-plan-is-held-waits-for-the-policy, held-plan-reads-each-replica-fact]}
+    status: decided
+  - state: Parked
+    event: policy.resolved
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the open consumed the resolution; the pin now carries the composed body"
+    placement: unit
+    coverage: {cluster: [], unit: [TestASecondPassFindsThePinTheFirstOneWrote/Parked/policy.resolved], kind: []}
+    status: decided
+  - state: Parked
+    event: ir.stale
+    outcome: defer
+    note: "no open decision is made on a trailing replica; requeue in ten seconds"
+    invariants: [decision.reads.live.replicas]
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkedWaitsOnAStaleReplica], kind: [], replay: [second-push-while-the-plan-is-held-waits-for-the-policy, held-plan-reads-each-replica-fact]}
+    status: decided
+  - state: Parked
+    event: ir.missing
+    windows: [before]
+    outcome: transition
+    to: NoRun
+    guard: "the member with no replica carried the only divergence"
+    note: "a member with no replica reads as an empty pair, which never diverges, so the pass that finds the object gone reads nothing diverging and settles the hold at once through T-parked-settle's reading: RolloutPlanReady True NoActiveRun, any LastRun kept; the pass on which the member publishes again from the recreated object finds the divergence back and holds the service again with a second RolloutPlanParked event; a member of another group that still diverges keeps the plan unresolved and the hold stands"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkSettlesWhenNothingDivergesAnyMore/ir.missing], kind: [], replay: [held-plan-reads-each-replica-fact]}
+    status: decided
+  - state: Parked
+    event: ir.missing
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the open or the settle is landing from the replicas the pass read; a replica object that leaves in the same pass is read on the next one"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkSettlesWhenNothingDivergesAnyMore/ir.missing], kind: []}
+    status: decided
+  - state: Parked
+    event: ir.converged
+    windows: [before]
+    outcome: transition
+    to: NoRun
+    guard: "no grouped member diverges any more and no unit is mid-ladder"
+    note: "a roll that was already in flight before the park, or a revert with nothing trailing, can end the divergence; the pass then settles RolloutPlanReady True NoActiveRun with no pin, keeping any LastRun on the record"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkSettlesWhenNothingDivergesAnyMore/ir.converged], kind: [], replay: [held-push-reverted-settles-with-no-run]}
+    status: decided
+  - state: Parked
+    event: ir.converged
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the settle wrote its conditions once"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkSettlesWhenNothingDivergesAnyMore/ir.converged], kind: []}
+    status: decided
+  - state: Parked
+    event: ir.straggling
+    outcome: defer
+    note: "stragglers keep the divergence; the open is re-attempted each pass and parks until the plan composes"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkedReattemptsTheOpenEveryPass/ir.straggling], kind: [], replay: [held-plan-reads-each-replica-fact]}
+    status: decided
+  - state: Parked
+    event: canary.rolledBack
+    variants: [inFlight]
+    outcome: defer
+    note: "a revert still draining under an unresolvable reference counts as in flight, so the adoption is attempted and parks again each pass"
+    placement: unit
+    coverage: {cluster: [], unit: ["TestParkedAdoptionIsReattemptedUntilThePlanComposes/canary.rolledBack[inFlight]"], kind: [], replay: [held-plan-settles-when-the-revert-completes]}
+    status: decided
+  - state: Parked
+    event: canary.rolledBack
+    variants: [settled]
+    windows: [before]
+    outcome: transition
+    to: RejectedSticky
+    guard: "the only divergence left is a member targeting the revision its unit rolled back"
+    note: "a settled rejection is a hold, not work; the next pass finds nothing to open, settles the park, and the hold stands with no pin"
+    invariants: [rejected.target.is.a.hold]
+    placement: unit
+    coverage: {cluster: [], unit: ["TestParkSettlesWhenNothingDivergesAnyMore/canary.rolledBack[settled]"], kind: [], replay: [held-plan-settles-when-the-revert-completes]}
+    status: decided
+  - state: Parked
+    event: canary.rolledBack
+    variants: [settled]
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the settle wrote its conditions once"
+    placement: unit
+    coverage: {cluster: [], unit: ["TestParkSettlesWhenNothingDivergesAnyMore/canary.rolledBack[settled]"], kind: []}
+    status: decided
+  - state: Parked
+    event: canary.resumed
+    outcome: defer
+    note: "the cleared hold turns the member's target back into a divergence; the open is attempted and parks until the plan composes, and the open that lifts the park reports Adopted because the re-armed record is mid-ladder"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkedAdoptionIsReattemptedUntilThePlanComposes/canary.resumed], kind: []}
+    status: decided
+  - state: Parked
+    event: canary.parked
+    windows: [before]
+    outcome: transition
+    to: RejectedSticky
+    guard: "the unit's rollback parked for want of a stable revision to return to, its member still targets the rejected revision, and nothing else diverges"
+    note: "an inline body executes without a pin and the executor reads a rollback request before the run-lost hold, so a unit left mid-ladder by the run a retarget closed can start a revert under a park; when no retained ControllerRevision carries its stable revision the same pass parks the unit Failed with the rejected revision recorded. The next pass reads that target as a hold, not work: nothing opens, the park settles with RolloutPlanReady True NoActiveRun and no pin, and the hold stands; a different target is work again and its open parks until the plan composes"
+    invariants: [rejected.target.is.a.hold, park.fails.closed]
+    placement: unit
+    coverage: {cluster: [], unit: [TestAParkedPlanSettlesOnceItsUnitParkedForWantOfAStableRevision, TestDispatch_ARollbackRequestWithNoRunOpenParksOnAMissingStableRevision], kind: [], replay: [held-plan-settles-when-the-rollback-finds-no-stable]}
+    status: decided
+  - state: Parked
+    event: canary.parked
+    windows: [boundary, after]
+    outcome: ignore
+    note: "the settle wrote its conditions once; the hold is re-read from the record and the live targets on every later pass and nothing is written"
+    invariants: [rejected.target.is.a.hold]
+    placement: unit
+    coverage: {cluster: [], unit: [TestAParkedPlanSettlesOnceItsUnitParkedForWantOfAStableRevision], kind: []}
+    status: decided
+  - state: Parked
+    event: coord.staged
+    outcome: ignore
+    note: "a member of a group resting Staged is no divergence: a lifecycle partition holds its Instances off the target by design, so if it carried the only divergence the pass settles through ir.converged's reading, RolloutPlanReady True NoActiveRun with any LastRun kept on the record; a member of another group that still diverges keeps the plan unresolved"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkSettlesWhenNothingDivergesAnyMore/coord.staged], kind: []}
+    status: decided
+  - state: Parked
+    event: coord.settled
+    outcome: ignore
+    note: "the run layer reads the replica pairs, not the group phase"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkedReattemptsTheOpenEveryPass/coord.settled], kind: []}
+    status: decided
+  - state: Parked
+    event: verb.repin
+    outcome: ignore
+    note: "the verb is read only while a run is pinned; the annotation lingers until a run opens and is then consumed by its first pass"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkedReattemptsTheOpenEveryPass/verb.repin, TestARepinWrittenWithNoRunWaitsForTheNextRun/Parked], kind: [], replay: [second-push-while-the-plan-is-held-waits-for-the-policy]}
+    status: decided
+  - state: Parked
+    event: verb.rollback
+    outcome: ignore
+    note: "the rollback verb is the canary executor's; the run layer never reads it"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkedReattemptsTheOpenEveryPass/verb.rollback], kind: [], replay: [held-plan-settles-when-the-rollback-finds-no-stable]}
+    status: decided
+  - state: Parked
+    event: ctrl.runLost
+    outcome: defer
+    note: "a record found mid-ladder with no pin is exactly what the park is re-attempting to adopt; it opens as Adopted once the plan composes (T-parked-adopt)"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkedAdoptionIsReattemptedUntilThePlanComposes/ctrl.runLost], kind: [], replay: [held-plan-adopts-the-canary-when-the-policy-returns]}
+    status: decided
+  - state: Parked
+    event: ctrl.staleRead
+    variants: [missesClose]
+    outcome: ignore
+    note: "a cached copy that still shows the run a retarget closed before the park re-closes it and parks again, but the flush keeps the live record: the first close stands and the persisted record ends the same"
+    invariants: [first.close.stands]
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [retarget-parks-and-reopens]}
+    status: decided
+  - state: Parked
+    event: ctrl.resync
+    outcome: defer
+    note: "the plan is composed again from a live policy read; the same park reason writes nothing and the one-minute requeue is re-armed"
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkedResyncRewritesNothing], kind: [], replay: [policy-returns-and-the-held-push-opens, adopted-run-retargets-to-a-plan-that-cannot-compose, hold-then-a-push-that-cannot-compose, completed-run-then-a-push-that-cannot-compose, second-push-while-the-plan-is-held-waits-for-the-policy, second-policy-lost-while-the-plan-is-held-writes-nothing, held-plan-reads-each-replica-fact]}
+    status: decided
+  - state: Parked
+    event: api.flushFailed
+    variants: [afterOpen]
+    windows: [before, after]
+    outcome: n/a
+    reason: a boundary flush exists only while an open is in memory and not yet persisted
+    status: decided
+  - state: Parked
+    event: api.flushFailed
+    variants: [afterOpen]
+    windows: [boundary]
+    outcome: defer
+    note: "the open that lifted the park is lost with the failed flush; the park condition stays persisted and the next pass opens again under a new RunID"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [retarget-parks-and-reopens]}
+    status: decided
+  - state: Parked
+    event: api.conflict
+    outcome: defer
+    note: "the flush is rebased onto the live object; the condition is rewritten from the pass's copy and a pinned run on the live side with a newer clock is kept"
+    invariants: [pin.newer.wins]
+    placement: unit
+    coverage: {cluster: [], unit: [TestPreserveNewerRunKeepsALivePinOverAParkedCopy], kind: [], replay: [status-conflict-at-each-run-boundary]}
+    status: decided
+  - state: NoRun
+    event: ir.staged
+    outcome: ignore
+    note: "a member resting at the shape its partition asks for is not pending work, so no run opens over it: a controller that finds such a member with no run on file settles RolloutPlanReady True with no run on file. The engine reads the rest on the member's rows, the Instances the partition lets move counted on the target, so a controller that finds the member with no run and no group phase on file opens nothing either (the golden's first passes record quiet passes and the group written Staged)"
+    invariants: [close.reads.the.spec.shape]
+    placement: sim
+    coverage: {cluster: [], unit: [TestAStagedGroupOpensNoRun/NoRun, TestSequentialGate_ReferenceChainsUnderEveryMoveAtEveryMoment], kind: [], replay: [prefill-decode-recreate-partition-held-while-version-three-lands]}
+    status: decided
+  - state: Parked
+    event: ir.staged
+    outcome: defer
+    note: "the plan still does not compose, so the open is re-attempted on each pass and refused again; a member resting at its staged shape neither ends that refusal nor opens anything"
+    invariants: [decision.reads.live.replicas]
+    placement: unit
+    coverage: {cluster: [], unit: [TestParkedReattemptsTheOpenEveryPass/ir.straggling], kind: []}
+    status: decided
+  - state: NoRun
+    event: ctrl.crash
+    outcome: ignore
+    note: "no run is recorded and nothing is held in memory; the new manager decides the open from the live replica pairs as any pass does, and a push it finds opens the run on its own pass"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [manager-restart-blue-green-idle]}
+    status: decided
+  - state: Parked
+    event: ctrl.crash
+    outcome: ignore
+    note: "the hold is the RolloutPlanReady condition on the service; the new manager re-attempts the open against the same policies and holds the push again, and a policy restored after the restart opens the run"
+    placement: sim
+    coverage: {cluster: [], unit: [], kind: [], replay: [manager-restart-blue-green-held-plan]}
+    status: decided

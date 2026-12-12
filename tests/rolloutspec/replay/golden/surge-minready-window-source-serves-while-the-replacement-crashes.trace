@@ -1,0 +1,72 @@
+tick=1 note the four pods have served past their own window
+tick=1 apply clock.advance by=1m0s now=t+1m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note v2 is pushed, so Instance 0 surges a replacement
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+1m0s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+1m0s lastProgressAt=t+1m0s deadline=t+4m0s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the replacement is bound, reports Ready and enters rotation; the source holds its drain until the window has elapsed on the replacement, so five pods serve
+tick=3 apply pod.scheduled[target] pod=svc-a-engine-0-default-1 node=node-4 now=t+1m0s
+tick=3 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+1m0s
+tick=3 apply endpoint.rotationIn[target] pod=svc-a-engine-0-default-1 now=t+1m0s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod status-patch name=svc-a-engine-0-default-1 serving=absent→True
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc waiting=ReadinessWindow strategy=SurgeThenDrain started=t+1m0s lastProgressAt=t+1m0s deadline=t+4m0s} precondition=ok
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note 20 seconds later the replacement's runner exits under load, its readiness drops and its endpoint leaves rotation; the window had not elapsed, so the source still serves and four pods are in rotation
+tick=4 apply clock.advance by=20s now=t+1m20s
+tick=4 apply pod.containerRestart pod=svc-a-engine-0-default-1 container=ome-container reason=Error now=t+1m20s
+tick=4 apply pod.containersNotReady[target] pod=svc-a-engine-0-default-1 now=t+1m20s
+tick=4 apply endpoint.rotationOut[target] pod=svc-a-engine-0-default-1 now=t+1m20s
+tick=4 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+1m0s lastProgressAt=t+1m0s deadline=t+4m0s} precondition=ok
+tick=4 row=0 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note two minutes on the kubelet reports the runner in CrashLoopBackOff; with no grace configured nothing escalates yet, and the source serves on
+tick=5 apply clock.advance by=2m0s now=t+3m20s
+tick=5 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-1 reason=CrashLoopBackOff now=t+3m20s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the operation deadline elapses, so the attempt ends and counts on the revision's retry record; the source serves on
+tick=6 apply timer.operationDeadline to=t+4m1s now=t+4m1s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 retryblock target=svc-a-engine-c500c9bc persist nil→{state=Backoff attempts=1 nextRetryAt=t+6m1s reason=Error}
+tick=6 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=nil lastFailure={pod=svc-a-engine-0-default-1 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=6 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/Surge exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=6 pass result=after:5s
+tick=7 note The retry starts on instance 0. OME requests deletion of the crashed replacement before it can create another. The source keeps serving.
+tick=7 apply timer.retryAt to=t+6m2s now=t+6m2s
+tick=7 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=7 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+6m2s lastProgressAt=t+6m2s deadline=t+9m2s} lastFailure={pod=svc-a-engine-0-default-1 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=7 retryblock target=svc-a-engine-c500c9bc persist {state=Backoff attempts=1 nextRetryAt=t+6m1s reason=Error}→{state=RetryInProgress attempts=1 nextRetryAt=t+6m1s reason=Error}
+tick=7 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=7 pod delete name=svc-a-engine-0-default-1 grace=default
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note The kubelet reports the same pod Ready and its endpoint reappears while deletion is pending. OME keeps the source serving.
+tick=8 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+6m2s
+tick=8 apply endpoint.rotationIn[target] pod=svc-a-engine-0-default-1 now=t+6m2s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note After 20 seconds the same runner exits and its endpoint leaves. The four original pods still serve.
+tick=9 apply clock.advance by=20s now=t+6m22s
+tick=9 apply pod.containerRestart pod=svc-a-engine-0-default-1 container=ome-container reason=Error now=t+6m22s
+tick=9 apply pod.containersNotReady[target] pod=svc-a-engine-0-default-1 now=t+6m22s
+tick=9 apply endpoint.rotationOut[target] pod=svc-a-engine-0-default-1 now=t+6m22s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s

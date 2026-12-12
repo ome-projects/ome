@@ -493,6 +493,8 @@ ome:
     extraEnv: []
     extraVolumes: []
     extraVolumeMounts: []
+    # Init containers run before the manager, e.g. to stage files into an extraVolume.
+    extraInitContainers: []
     replicaCount: 3
     # managerPodDisruptionBudget adds a PodDisruptionBudget for the controller
     # manager pods when enabled. A node drain then takes down at most

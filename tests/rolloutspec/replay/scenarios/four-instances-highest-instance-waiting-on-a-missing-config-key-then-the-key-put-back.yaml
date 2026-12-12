@@ -1,0 +1,68 @@
+scenario: four-instances-highest-instance-waiting-on-a-missing-config-key-then-the-key-put-back
+cells:
+  - instance/Ready/pod.containerRestart/before
+intentional: >-
+  four Instances serve version 1 and the ConfigMap key the pod of Instance 3
+  reads is removed and its runner restarted, so it waits in
+  CreateContainerConfigError, as does every new pod of the Component while the
+  key is away; once the key is put back the rebuilt set serves and Instance 3
+  is Ready again; the other Instances keep their pods and nothing surges
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+    migrationMode: Auto
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: four Instances have served version 1 for two minutes; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the ConfigMap key the runner of the pod of Instance 3 reads is removed and the runner restarted: its next start waits in CreateContainerConfigError, out of the endpoints; it serves nothing; the pod is past the grace, so the repair opens a Restart on Instance 3 at once"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 3}, message: "couldn't find key value in ConfigMap"}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 3
+    note: the broken set is gone, so the repair creates it again; the new set waits on the same key
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 4
+    note: "the rebuilt pod's runner waits in CreateContainerConfigError too"
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 3}, message: "couldn't find key value in ConfigMap"}
+  - tick: 5
+    note: "the key is put back: the kubelet's own retry starts the runner, the rebuilt set reports Ready and the repair completes"
+    events:
+      - clock.advance: 20s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 6
+    note: a pass that writes nothing; four Instances serve version 1 and nothing is held
+    events:
+      - clock.advance: 5s

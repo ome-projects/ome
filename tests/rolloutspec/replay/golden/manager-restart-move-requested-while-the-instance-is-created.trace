@@ -1,0 +1,65 @@
+tick=1 note the index is planned and no row exists, so the Create pass opens the attempt
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the pod is bound and the operator asks the Instance off its node; the request is recorded and waits for the attempt to promote
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+0s
+tick=2 apply spec.migrateRequest uuid=uid#2 instance=0 fromNode=node-0 now=t+0s
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the manager restarts and waits 60s for the leader Lease; the new manager's first pass reads the recorded request back and still waits for the attempt
+tick=3 apply ctrl.crash expectations=dropped leaseWait=1m0s now=t+1m0s
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the pod reports Ready and enters rotation, so the attempt promotes and the row records its running revision
+tick=4 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+1m0s
+tick=4 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+1m0s
+tick=4 hold cleared
+tick=4 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=4 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+1m0s op=nil precondition=ok
+tick=4 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=4 pass result=none
+tick=5 note the source is a steady Ready now, so the waiting request is admitted, the pair is established and the replacement is created off node-0
+tick=5 condition type=MigrationPolicyUnconfigured status=False reason=MigrationCapacityConfigured message=Migration capacity policy is configured
+tick=5 migration uuid=uid#2 write phase=Accepted→SurgePending surge=nil→1 message=nil→surge allocated; waiting for surge pods allocatedAt=nil→t+1m0s
+tick=5 row=0 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+1m0s op=op#2{type=Migrate step=CreateSurge surgeIndex=1 started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=5 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Migrate step=CreateSurge surgeIndex=0 started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=5 event Normal MigrationRequestAccepted OMENative component=engine instance=0 migration accepted (uuid=uid#2, source-node=node-0, surge-index=1)
+tick=5 pod create name=svc-a-engine-1-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=5 pass result=after:5s
+tick=6 note the replacement is bound elsewhere, becomes Ready and enters rotation; the pass writes its serving gate and the publication carries it to the next pass
+tick=6 apply pod.scheduled[target] pod=svc-a-engine-1-default-0 node=node-1 now=t+1m0s
+tick=6 apply pod.ready[target] pod=svc-a-engine-1-default-0 now=t+1m0s
+tick=6 apply endpoint.rotationIn[target] pod=svc-a-engine-1-default-0 now=t+1m0s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=6 migration uuid=uid#2 write message=surge allocated; waiting for surge pods→0 of 1 replacement pods Available; waiting for all 1 replacement pods to be Available
+tick=6 pass result=after:5s
+tick=7 note the replacement reads available, so the source leaves the serving gate
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=0 write no-op precondition=no-change
+tick=7 migration uuid=uid#2 write phase=SurgePending→SurgeReady message=0 of 1 replacement pods Available; waiting for all 1 replacement pods to be Available→surge in rotation and available
+tick=7 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=7 migration uuid=uid#2 write phase=SurgeReady→Draining message=surge in rotation and available→source draining
+tick=7 pass result=after:5s
+tick=8 note the source leaves rotation, so it is deleted
+tick=8 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+1m0s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=0 write no-op precondition=no-change
+tick=8 migration uuid=uid#2 no-op
+tick=8 migration uuid=uid#2 no-op
+tick=8 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=8 pass result=after:5s
+tick=9 note the source is gone, so the move completes: the replacement is promoted at its own index and the record closes
+tick=9 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+1m0s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+1m0s op=nil precondition=ok
+tick=9 row=0 remove incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+1m0s op=op#2{type=Migrate step=CreateSurge surgeIndex=1 started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=9 row=0 write no-op precondition=no-change
+tick=9 migration uuid=uid#2 write phase=Draining→Completed message=source draining→migrated to instance=1 completedAt=nil→t+1m0s
+tick=9 event Normal MigrationCompleted OMENative migration uuid=uid#2 complete: component=engine instance=0 -> instance=1 (revision=svc-a-engine-882059bb)
+tick=9 pass result=requeue

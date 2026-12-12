@@ -1,0 +1,1816 @@
+# Each guard states, in one line, the condition the named file actually
+# checks before the write that leaves the source state. A transition whose
+# "to" is Empty removes the InstanceStatus row.
+#
+# lane says which kind of test drives the edge. The default, workload, means the
+# replay lane drives it: everything its guard reads is an input
+# workload.Reconcile receives. lane: adapter marks an edge whose guard
+# depends on something only the InferenceReplica adapter produces — the
+# teardown deadline, the published pod counters, the reset annotation — and
+# its why names that input. An adapter-lane edge is covered by a tagged Go
+# test in the adapter package instead.
+transitions:
+  # --- Empty -------------------------------------------------------------
+  - id: T-empty-create
+    from: Empty
+    event: spec.replicasUp
+    guard: the index is planned, pods are missing, its revision's retry record admits it, and no peer holds the start on the rollout target
+    to: Create/CreatePods
+    effects: [Phase Creating with a Create CreatePods operation committed before any pod create, pods created]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-empty-create-retry
+    from: Empty
+    event: timer.retryAt
+    guard: the RetryBlock that denied the create is due and no authorized attempt at that revision is in flight
+    to: Create/CreatePods
+    effects: [Phase Creating with a Create CreatePods operation committed, pods created]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-empty-unpause
+    from: Empty
+    event: spec.unpause
+    guard: a standard pause plans nothing past the restart pass, so a planned index with no row stays Empty until pause is cleared and the Create pass runs again
+    to: Create/CreatePods
+    effects: [Phase Creating with a Create CreatePods operation committed, pods created]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-empty-gang-surge-target
+    from: Empty
+    event: spec.revision
+    guard: a gang surge source claimed this free index as its replacement and the slot is still empty
+    to: Update/GangSurgeTarget
+    effects: [Phase Creating with the gang surge-target marker stamped at Incarnation one, the index pinned in the plan]
+    decided_in: pkg/controller/v1beta1/workload/status/decision.go
+  - id: T-empty-migrate-target
+    from: Empty
+    event: spec.migrateRequest
+    guard: the migration record allocated this index as its surge and the pair stamp is being established
+    to: Migrate/SurgeTarget
+    effects: [Phase Creating with the Migrate pin carrying the request uuid and a sibling pointer at the source]
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate.go
+
+  # --- Pending -----------------------------------------------------------
+  - id: T-pending-create
+    from: Pending
+    event: spec.unpause
+    guard: pause is cleared so the Create pass runs again, pods are missing, no RetryBlock denies the revision, and the row is not one the restart pass repairs (under RecreateInstanceOnPodRestart a row that records the revision it ran takes T-pending-restart instead, unless that revision is not the roll target and no pod is left, in which case the Create pass materializes it at the target)
+    to: Create/CreatePods
+    effects: [Phase Creating with a Create CreatePods operation committed, pods created]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-pending-restart
+    from: Pending
+    event: spec.unpause
+    guard: policy RecreateInstanceOnPodRestart, the row records the revision it ran, the pause does not suspend the restart pass, the live pod count is below the Instance's desired pod count, that revision's RetryBlock is not Held (a block in Backoff paces the push's attempts, not the rebuild of an Instance that served the revision), and that revision is still the roll target or the Component remains paused (a plain pause withholds the roll, so the repair keeps the row); once the pause clears, a demoted row off the target with no pod left is the Create pass's at the target
+    to: Restart/Drain
+    effects: [Incarnation bumped, Phase Restarting with the Restart Drain operation and the pod-count reason recorded, the pod set rebuilt at the running revision rather than the target]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-pending-promote
+    from: Pending
+    event: pod.containersReady
+    variant: source
+    guard: the Create pass finds the pod set complete and every pod PodReady past its minReadySeconds window, so its ready action promotes without stamping Creating first
+    to: Ready
+    effects: [Phase Ready with ReadySince stamped and the operation left nil, RunningRevision set when the pods carry the target revision hash]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-pending-stuck-failed
+    from: Pending
+    event: pod.waiting
+    guard: a leftover pod whose revision-hash label disagrees with the Component's current revision stays in a terminal waiting reason past the stuck-pod grace, and the pod set is not fully serving
+    to: Failed
+    effects: [Phase Failed with the stuck pod's termination on LastFailure and no operation, since an operation-less row is never disposed]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-pending-gang-restart
+    from: Pending
+    event: pod.deleted
+    variant: source
+    guard: a row under RecreateInstanceOnPodRestart that records the revision it ran, with no Held block naming that revision and no pause suspending the restart pass, left by the loss short of its pod set - a gang whose recorded pod count is complete with a survivor standing below it, or a row with no live pod left, which the pod-count repair a row written Pending for a total loss shares with Ready takes; a gang that recorded no revision is refilled by the Create pass instead, and a block in Backoff against the recorded revision neither holds nor releases the rebuild
+    to: Restart/Drain
+    effects: [Operation Restart Drain stamped on the pass of the loss, the surviving pods drained and deleted before the rebuild at a bumped incarnation]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+    lane: adapter
+    why: below Ready the rebuild trigger compares live pods against the row's recorded PodCount, which only the adapter's status publication writes
+  - id: T-pending-terminal-restart
+    from: Pending
+    event: pod.phaseTerminal
+    guard: a gang row whose recorded pod count is complete but whose live pods are fewer once terminal-phase pods are excluded, with at least one survivor and the rebuild gate admitting
+    to: Restart/Drain
+    effects: [Operation Restart Drain stamped, the surviving pods drained and deleted before the rebuild at a bumped incarnation]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+    lane: adapter
+    why: below Ready the rebuild trigger compares live pods against the row's recorded PodCount, which only the adapter's status publication writes
+  - id: T-pending-recycle-evicted
+    from: Pending
+    event: pod.evicted
+    guard: the evicted pod is terminal, so its name reads as free to the missing-pod diff, and the restart pass does not take the row - a policy other than RecreateInstanceOnPodRestart, or no running revision recorded
+    to: Create/CreatePods
+    effects: [Phase Creating with a Create CreatePods operation committed ahead of any pod write, the dead occupant deleted with the recycle counted on the operation and its diagnostics on LastFailure, TerminalPodRecycled warning, the target recreated once the delete is observed]
+    decided_in: pkg/controller/v1beta1/workload/ops/terminal_pod_replacement.go
+  - id: T-pending-scaledown
+    from: Pending
+    event: spec.replicasDown
+    guard: the index is beyond the desired set and the scale-down wave admits it
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-pending-teardown
+    from: Pending
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-pending-stuckgrace
+    from: Pending
+    event: timer.stuckPodGrace
+    guard: the grace elapsed on a leftover pod whose revision-hash label disagrees with the Component current revision while it holds a terminal waiting reason, and the pod set is not fully serving
+    to: Failed
+    effects: [Phase Failed with the stuck pod termination on LastFailure and no operation, since an operation-less row is never disposed]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-pending-teardown-deadline
+    from: Pending
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Ready -------------------------------------------------------------
+  - id: T-ready-surge
+    from: Ready
+    event: spec.revision
+    guard: strategy SurgeThenDrain, the coordination gate and the per-Component surge budget both admit a fresh start
+    to: Update/Surge
+    effects: [Phase Updating with the Surge step pinned to the rolling revision, replacement pod or gang created, any due RetryBlock flipped to RetryInProgress]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+  - id: T-ready-inplace
+    from: Ready
+    event: spec.revision
+    guard: a single-pod Instance under InPlaceIfPossible or InPlaceOnly whose diff against the running revision is regular-container images only
+    to: Update/InPlace
+    effects: [Phase Updating with the InPlace step, the image-transition marker written before the patch, one patch that moves the pod's images and template metadata together with its revision hash and pairing labels]
+    decided_in: pkg/controller/v1beta1/workload/ops/update.go
+  - id: T-ready-recreate
+    from: Ready
+    event: spec.revision
+    guard: strategy RecreatePod, or an in-place strategy whose diff is not image-only or whose Instance is multi-pod, or InPlaceIfPossible over a pod set dark on readiness with a diff that replaces no container, with the unavailability budget and the gate admitting
+    to: Update/Drain
+    effects: [Incarnation bumped, Phase Updating with the Drain step and the revision-pair cause recorded, source serving gate off]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-ready-inplaceonly-reject
+    from: Ready
+    event: spec.revision
+    guard: a single-pod Instance under InPlaceOnly whose diff exceeds container images
+    to: Ready
+    effects: [InPlaceUpdateNotPossible warning event, the update pass returns an error and no operation is stamped]
+    decided_in: pkg/controller/v1beta1/workload/ops/update.go
+  - id: T-ready-restart
+    from: Ready
+    event: pod.deleted
+    variant: source
+    guard: policy RecreateInstanceOnPodRestart, the live pod count is below the Instance's desired pod count, and the revision the row runs is still the roll target (or the Component is paused, the target is Held or the roll's partition holds the Instance, which withhold the roll the row would otherwise be left to)
+    to: Restart/Drain
+    effects: [Incarnation bumped, Phase Restarting with the Restart Drain operation and the trigger reason recorded]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-ready-restart-crash
+    from: Ready
+    event: pod.containerRestart
+    guard: policy RecreateInstanceOnPodRestart, the runner container started or terminated after ReadySince, and the revision the row runs is still the roll target (or the Component is paused, the target is Held or the roll's partition holds the Instance)
+    to: Restart/Drain
+    effects: [Incarnation bumped, Phase Restarting, the failing pod's termination captured into LastFailure before the drain (the runner named with its exit unobserved when the kubelet shows no termination for the restart yet; the runner's exit ahead of a member in phase Failed beside it)]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-ready-demote
+    from: Ready
+    event: pod.deleted
+    variant: source
+    guard: no operation and no pod left that could back the row, none or only pods in a terminal phase (status.PodSetBacksRow); written by the paused truth pass when no restart pass repairs the row this reconcile (a frozen pause, or a policy other than RecreateInstanceOnPodRestart) after the live read confirms it, and by the status publication at the end of every unpaused pass
+    to: Pending
+    effects: [Phase Pending with counters, revisions and Incarnation preserved so the pass that rebuilds the row still finds the revision it ran, InstanceDemoted warning event from the truth pass and none from the publication]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-ready-stuck-failed
+    from: Ready
+    event: pod.waiting
+    guard: a pod whose revision-hash label disagrees with the Component's current revision stays in a terminal waiting reason past the stuck-pod grace, and the pod set is not fully serving
+    to: Failed
+    effects: [Phase Failed with the stuck pod's termination on LastFailure]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-ready-crashloop-restart
+    from: Ready
+    event: pod.waiting
+    guard: a pod of a Ready row with no operation holds a terminal waiting reason past lifecycle.stuckPodGracePeriod while its revision-hash label still matches the Component's current revision, whatever the restart policy says, the revision the row runs is still the roll target (or the Component is paused, the target is Held or the roll's partition holds the Instance), and the RetryBlock for that revision admits the rebuild (a crash the record counts waits for the record's backoff; a pod set waiting in a terminal reason behind no counted crash is held by a Held block alone, since the Instance served the revision), as must the unavailability budget and the coordination gate when the pod set still serves (a pod set that serves nothing is admitted by neither), and the pass has opened fewer than lifecycle.repairBatchSize fresh repairs
+    to: Restart/Drain
+    effects: [Incarnation bumped, Phase Restarting with the crash-loop reason recorded on LastFailure, the rebuild paced by the per-Component budget when the pod set still serves and by lifecycle.repairBatchSize fresh repairs per pass either way, and held by a Held RetryBlock of the revision]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+
+  - id: T-ready-migrate
+    from: Ready
+    event: spec.migrateRequest
+    guard: migration mode allows it, the source is steady Ready with a recorded running revision and still on the node the request names, and the from-node, capacity and overlay checks pass
+    to: Migrate/CreateSurge
+    effects: [record advanced to SurgePending with the allocated surge index, Phase Migrating with the Migrate pin naming the roll's target when the roll could take the source, Started ledger row persisted]
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate.go
+  - id: T-ready-scaledown
+    from: Ready
+    event: spec.replicasDown
+    guard: the index leaves the desired set - a row with a pod on a cordoned node before any other, then a row on a revision the retry ladder reads as failing, then a serving row on a revision other than the roll's target, then the highest index, while a serving row on the roll's target, an Instance whose rebuild is coming up, a Ready row on the target whose counts trail its pods and a source whose SurgeThenDrain replacement is coming up on a sound revision leave last - and the scale-down wave admits it within its pod budget, which it does only once no Instance the plan keeps is still being rebuilt by the roll while this row serves
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-ready-teardown
+    from: Ready
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-ready-restart-podterminal
+    from: Ready
+    event: pod.phaseTerminal
+    guard: policy RecreateInstanceOnPodRestart, the revision the row runs is still the roll target (or the Component is paused, the target is Held or the roll's partition holds the Instance), and a pod of the Instance reaches a terminal phase - Failed, which the Ready-phase restart detector reads as an explicit phase check, or Succeeded, which drops the pod out of the live count that detector compares against the desired one; phase Unknown is neither
+    to: Restart/Drain
+    effects: [Incarnation bumped, Phase Restarting with the Restart Drain operation, the terminated pod's termination captured into LastFailure before the drain]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-ready-rollback-surge
+    from: Ready
+    event: spec.rollbackTarget
+    guard: the roll target resolves to the stored revision, or back to the rendered template when the override is cleared, and strategy SurgeThenDrain with the gate and the surge budget admitting a fresh start
+    to: Update/Surge
+    effects: [Phase Updating with the Surge step pinned to the resolved roll target, replacement pod or gang created; the rendered template is still reported as UpdateRevision]
+    decided_in: pkg/controller/v1beta1/inferencereplica/reconciler.go
+  - id: T-ready-rollback-inplace
+    from: Ready
+    event: spec.rollbackTarget
+    guard: the roll target resolves to the stored revision, or back to the rendered template when the override is cleared, on a single-pod Instance under an in-place strategy whose diff against the running revision is regular-container images only
+    to: Update/InPlace
+    effects: [Phase Updating with the InPlace step at the resolved roll target, the image-transition marker written before the patch]
+    decided_in: pkg/controller/v1beta1/inferencereplica/reconciler.go
+  - id: T-ready-rollback-recreate
+    from: Ready
+    event: spec.rollbackTarget
+    guard: the roll target resolves to the stored revision, or back to the rendered template when the override is cleared, under a recreate-resolved strategy with the unavailability budget and the gate admitting
+    to: Update/Drain
+    effects: [Incarnation bumped, Phase Updating with the Drain step at the resolved roll target and the revision-pair cause recorded, source serving gate off]
+    decided_in: pkg/controller/v1beta1/inferencereplica/reconciler.go
+  - id: T-ready-stuckgrace
+    from: Ready
+    event: timer.stuckPodGrace
+    guard: the grace elapsed on a pod whose revision-hash label disagrees with the Component current revision while it holds a terminal waiting reason, and the pod set is not fully serving
+    to: Failed
+    effects: [Phase Failed with the stuck pod termination on LastFailure]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-ready-teardown-deadline
+    from: Ready
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Failed ------------------------------------------------------------
+  - id: T-failed-corrective
+    from: Failed
+    event: spec.revision
+    guard: no pod of the Instance remains, so the Create pass re-materializes it, and no RetryBlock denies the corrective revision
+    to: Create/CreatePods
+    effects: [Phase Creating with a Create CreatePods operation pinned to the corrective revision]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-failed-corrective-surge
+    from: Failed
+    event: spec.revision
+    guard: strategy SurgeThenDrain and the corrective revision is a different RetryBlock subject than the held one
+    to: Update/Surge
+    effects: [the surge re-commits to the current target so the held revision is superseded]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+  - id: T-failed-held-returns-to-its-revision
+    from: Failed
+    event: pod.deleted
+    variant: target
+    guard: the roll's partition holds the Instance, the row carries no operation, its recorded target is neither the revision it runs nor the roll target, a pod of the revision it runs stands and no pod of another revision is left
+    to: Ready
+    effects: [Phase Ready on the running revision with the target revision and the operation cleared, SurgeAbandoned recorded on the owner]
+    decided_in: pkg/controller/v1beta1/workload/ops/update.go
+  - id: T-failed-corrective-recreate
+    from: Failed
+    event: spec.revision
+    guard: a recreate-resolved strategy and the corrective revision is a different RetryBlock subject than the held one
+    to: Update/Drain
+    effects: [Incarnation bumped, Phase Updating with the Drain step at the corrective revision]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-failed-corrective-inplace
+    from: Failed
+    event: spec.revision
+    guard: an in-place-resolved strategy and the corrective revision is a different RetryBlock subject than the held one
+    to: Update/InPlace
+    effects: [Phase Updating with the InPlace step at the corrective revision]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_inplace.go
+  - id: T-failed-retry
+    from: Failed
+    event: timer.retryAt
+    guard: the Backoff RetryBlock for the same revision is due, no authorized attempt is in flight, and no pod of the Instance remains
+    to: Create/CreatePods
+    effects: [Phase Creating with a Create CreatePods operation, the block flipped to RetryInProgress when the attempt starts]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-failed-retry-surge
+    from: Failed
+    event: timer.retryAt
+    guard: the Backoff RetryBlock for the same target is due and strategy SurgeThenDrain re-drives the Instance
+    to: Update/Surge
+    effects: [Phase Updating with the Surge step, the block flipped to RetryInProgress when the attempt starts, the replacement the previous attempt failed on deleted so the attempt builds its own]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+  - id: T-failed-retry-recreate
+    from: Failed
+    event: timer.retryAt
+    guard: the Backoff RetryBlock for the same target is due and a recreate-resolved strategy re-drives the Instance
+    to: Update/Drain
+    effects: [Incarnation bumped, Phase Updating with the Drain step, the block flipped to RetryInProgress]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-failed-retry-inplace
+    from: Failed
+    event: timer.retryAt
+    guard: the Backoff RetryBlock for the same target is due and an in-place-resolved strategy re-drives the Instance
+    to: Update/InPlace
+    effects: [Phase Updating with the InPlace step, the block flipped to RetryInProgress]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_inplace.go
+  - id: T-failed-rebuild-recreate
+    from: Failed
+    event: pod.unschedulable
+    variant: source
+    guard: no operation is kept, the row runs the revision the spec names, and a live pod of its set at that revision is refused by the scheduler
+    to: Update/Drain
+    effects: [Phase Updating with the Drain step at the same revision and a new attempt number; the refused set is deleted and rebuilt under the budget slot the row's outage holds, and the new attempt waits its own placement grace]
+    decided_in: pkg/controller/v1beta1/workload/ops/update.go
+  - id: T-failed-adopt-revision
+    from: Failed
+    event: pod.containersReady
+    variant: source
+    guard: RunningRevision is empty, every pod carries the target revision's hash and is ContainersReady, so the update trigger selects the AdoptRevision backfill instead of a roll
+    to: Ready
+    effects: [Phase Ready on the target revision with the operation cleared and that revision's RetryBlock pruned]
+    decided_in: pkg/controller/v1beta1/workload/ops/update.go
+  - id: T-failed-held-reproved
+    from: Failed
+    event: pod.ready
+    variant: source
+    guard: the roll's partition holds the Instance, the row carries no operation, every pod of its set carries the hash of the revision the row records and is Ready behind the serving gate the Create pass wrote on ContainersReady, and no RetryBlock denies that revision
+    to: Ready
+    effects: [Phase Ready on the revision the row records with ReadySince reset, the roll target and the failure record untouched; the roll takes the Instance only when the hold ends]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-failed-recycle-resurge
+    from: Failed
+    event: pod.deleted
+    variant: target
+    guard: a single-pod surge target that failed with CreateContainerError on a node the disposition excluded has been recycled, or one the placement grace ended and the scheduler still refused has been retired on the grace a retired replacement is given, leaving the surge slot empty, and no RetryBlock denies the target because the reason is not workload-caused
+    to: Update/Surge
+    effects: [Phase Updating with the Surge step restamped at the same target, a fresh replacement pod created away from the excluded node, or wherever the cluster has room]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+  - id: T-failed-restart
+    from: Failed
+    event: pod.deleted
+    variant: source
+    guard: policy RecreateInstanceOnPodRestart, a multi-pod Instance with at least one surviving member below the desired count and terminal-phase pods counted as lost rather than live, no preserved Update or Migrate operation, no RetryBlock denying the rebuild, and the revision the rebuild would land on still the roll target (a Failed row off the target re-enters through its corrective roll instead); a Restart parked at Failed is a spent attempt rather than an owner, so the gang may re-arm as a whole under a fresh deadline
+    to: Restart/Drain
+    effects: [Incarnation bumped, Phase Restarting with the gang-member-lost reason recorded, a gang that never ran a revision carrying the interrupted attempt's Operation.TargetRevision onto the rebuild so the per-revision Service selects the new pods]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-failed-reset
+    from: Failed
+    event: spec.resetInstances
+    guard: the operator named this Instance, no pod of it is still in the serving rotation, and the preserved operation is one the reset owns - none, a Create, or a Restart
+    to: Failed
+    effects: [every live-listed pod deleted with the expectation recorded before each delete, the preserved operation cleared through the MutateInstance seam, Phase and LastFailure untouched so the row is left in the fresh-start shape the Create pass rebuilds, InstancesReset event, the annotation consumed only after those effects commit]
+    decided_in: pkg/controller/v1beta1/inferencereplica/reset_instances.go
+    lane: adapter
+    why: the operator reset mailbox is the spec.resetInstances annotation, which the adapter consumes outside workload.Reconcile
+  - id: T-failed-recycle-rebuild
+    from: Failed
+    event: pod.phaseTerminal
+    guard: no operation is preserved - a Restart the restart pass closed for having no live pod left included - and the Instance's remaining pods are in a terminal phase, so the missing-pod diff reads their names as free and the Create pass claims the row as a fresh start
+    to: Create/CreatePods
+    effects: [the dead occupants deleted with expectations recorded first and a TerminalPodRecycled warning, the targets recreated on a later pass under a fresh Create CreatePods operation]
+    decided_in: pkg/controller/v1beta1/workload/ops/terminal_pod_replacement.go
+  - id: T-failed-scaledown
+    from: Failed
+    event: spec.replicasDown
+    guard: the index is beyond the new desired set and the scale-down wave admits it
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-failed-teardown
+    from: Failed
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-failed-teardown-deadline
+    from: Failed
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Create/CreatePods -------------------------------------------------
+  - id: T-create-ready
+    from: Create/CreatePods
+    event: pod.ready
+    variant: source
+    guard: the pod set is complete and every pod is PodReady past its minReadySeconds window; the serving gate was written on the pass that saw ContainersReady, and kubelet folds it into PodReady before the promotion commits
+    to: Ready
+    effects: [Phase Ready with ReadySince stamped, operation cleared, RunningRevision set when the pods carry the target revision hash, that revision's RetryBlock pruned]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-create-deadline
+    from: Create/CreatePods
+    event: timer.operationDeadline
+    guard: the operation deadline elapsed and no pod of the attempt is held by an admission scheduling gate
+    to: Failed
+    effects: [the disposition classifies the attempt and records a RetryBlock or a relocation directive, then clears the operation and stamps Failed in one write]
+    decided_in: pkg/controller/v1beta1/workload/escalation/deadline_decision.go
+  - id: T-create-stuck
+    from: Create/CreatePods
+    event: pod.waiting
+    guard: a pod held a terminal waiting reason past the stuck-pod grace and the pod set is not fully serving
+    to: Failed
+    effects: [the disposition classifies the attempt and clears the operation, stamping the waiting reason on LastFailure]
+    decided_in: pkg/controller/v1beta1/workload/escalation/deadline_decision.go
+  - id: T-create-retire-superseded
+    from: Create/CreatePods
+    event: spec.revision
+    guard: the attempt's pinned revision is not the roll target, or an unpinned attempt's pod label proves it belongs to another revision; and the attempt is a first materialization, a promoted Instance's rebuild at a roll target, or a promoted Instance's rebuild of its whole set at the revision it served with no live pod runtime-ready, while the Component is not paused, the Instance is off the roll's held side and the pushed revision carries no retry record (ops/create.go createAttemptRetargetable, refillTakesTheTarget)
+    to: Create/CreatePods
+    effects: [the half-built attempt retired and replaced by a fresh Create CreatePods operation pinned to the current target, with no Failed phase, no failure event and no RetryBlock, because a superseded spec is not a failure of the retired revision; the pods of the retired attempt are cleaned up under the new operation, whether or not the Instance served before]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-create-gang-restart
+    from: Create/CreatePods
+    event: pod.deleted
+    variant: source
+    guard: policy RecreateInstanceOnPodRestart, a multi-pod Instance whose Create step is committed, at least one member alive but fewer than expected, no RetryBlock denying the rebuild, and the attempt's pinned revision still the roll target (a superseded attempt is retired at the new target instead, T-create-retire-superseded)
+    to: Restart/Drain
+    effects: [the restart pass runs ahead of Create and takes ownership, Incarnation bumped, Phase Restarting with the gang-member-lost reason recorded]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-create-recycle-terminal
+    from: Create/CreatePods
+    event: pod.phaseTerminal
+    guard: a pod in a terminal phase occupies one of the attempt's target names, the attempt's own deadline has not elapsed, and its outstanding expectations are satisfied
+    to: Create/CreatePods
+    effects: [the dead occupant deleted with the expectation recorded before the delete, the recycle counted on the operation and paced by the same-target retry ladder, the dead pod's diagnostics captured onto LastFailure, TerminalPodRecycled warning, the target recreated on a later pass once the delete is observed]
+    decided_in: pkg/controller/v1beta1/workload/ops/terminal_pod_replacement.go
+  - id: T-create-recycle-evicted
+    from: Create/CreatePods
+    event: pod.evicted
+    guard: an evicted pod, terminal, occupies one of the attempt's target names, the attempt's own deadline has not elapsed, and its outstanding expectations are satisfied
+    to: Create/CreatePods
+    effects: [the dead occupant deleted with the expectation recorded before the delete, the recycle counted on the operation and paced by the same-target retry ladder, the kubelet's eviction message captured onto LastFailure, TerminalPodRecycled warning, the target recreated on a later pass once the delete is observed]
+    decided_in: pkg/controller/v1beta1/workload/ops/terminal_pod_replacement.go
+  - id: T-create-scaledown
+    from: Create/CreatePods
+    event: spec.replicasDown
+    guard: an in-flight Create pins nothing in the plan, so the index falls out when replicas drop and the scale-down wave admits it
+    to: Delete/Drain
+    effects: [the Create operation replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-create-teardown
+    from: Create/CreatePods
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-create-stuckgrace
+    from: Create/CreatePods
+    event: timer.stuckPodGrace
+    guard: the grace elapsed on a pod of the attempt that holds a terminal waiting reason, and the pod set is not fully serving
+    to: Failed
+    effects: [the disposition classifies the attempt and clears the operation, stamping the waiting reason on LastFailure]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-create-teardown-deadline
+    from: Create/CreatePods
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Update/Surge ------------------------------------------------------
+  - id: T-surge-target-ready
+    from: Update/Surge
+    event: pod.ready
+    variant: target
+    guard: every replacement pod is serving, PodReady, and has stayed Ready for the minReadySeconds window while the source is still in rotation
+    to: Update/SurgeDrain
+    effects: [step advanced to SurgeDrain, source serving gate off under the surge-drain writer key]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+  - id: T-surge-source-lost-promote
+    from: Update/Surge
+    event: pod.deleted
+    variant: source
+    guard: the source pods are gone while the replacement is PodReady past its minReadySeconds window, so the whole drain block is skipped and the promote is reached directly
+    to: Ready
+    effects: [replacement marked serving, ActiveOrdinal advanced to the replacement slot, Phase Ready on the pinned revision with the operation cleared; losing the source skips the drain block, never the promote bar]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+  - id: T-surge-abandon-superseded
+    from: Update/Surge
+    event: spec.revision
+    guard: the in-flight surge is pinned to a revision the desired state has withdrawn, its source still stands or its replacement is not yet runtime-ready, and the pairing drain gate does not hold a replacement in rotation
+    to: Ready
+    effects: [a replacement in rotation leaves it a pass ahead of its deletion, replacement pods deleted (on the abandoned-replacement grace when they never carried the serving gate), source reset to Ready on its running revision so the next pass re-enters through the gates]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+  - id: T-surge-deadline
+    from: Update/Surge
+    event: timer.operationDeadline
+    guard: the operation deadline elapsed and no pod of the attempt is held by an admission scheduling gate
+    to: Failed
+    effects: [a single-pod surge is disposed and its operation cleared; a gang surge keeps the operation, with no deadline on it, so the abandon path can consume it]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-surge-stuck
+    from: Update/Surge
+    event: pod.waiting
+    guard: a replacement pod held a terminal waiting reason past the stuck-pod grace and the pod set is not fully serving
+    to: Failed
+    effects: [the replacement's waiting reason is recorded on LastFailure and counts toward the revision's updateRetry.maxAttempts whatever its cause, a scheduler hold excepted]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-surge-force-clock
+    from: Update/Surge
+    event: timer.forceDelete
+    guard: a force-delete policy is configured and a Terminating pod of the Instance is past its deletion deadline plus the overdue slack while its node is gone or has been unreachable past the threshold (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period); the sweep runs at the top of the update pass, ahead of every mode and its expectations gate, because the unobserved delete is exactly what those expectations are blocked on
+    to: Update/Surge
+    effects: [pod force-deleted with grace zero under a UID precondition, Warning event and a ledger row recorded, the step left to progress on the resulting absence]
+    decided_in: pkg/controller/v1beta1/workload/ops/force_delete.go
+  - id: T-surge-scaledown
+    from: Update/Surge
+    event: spec.replicasDown
+    guard: a single-pod surge source carries no SurgeIndex and is not protected as a pair, but the plan keeps a source whose replacement is coming up on a sound revision ahead of every steady row, so it falls out of the plan only when the count drops below the number of such sources or its target revision is held; a gang source and its target stay protected
+    to: Delete/Drain
+    effects: [the Update operation replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-surge-teardown
+    from: Update/Surge
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-surge-stuckgrace
+    from: Update/Surge
+    event: timer.stuckPodGrace
+    guard: the grace elapsed on a replacement pod that holds a terminal waiting reason, and the pod set is not fully serving
+    to: Failed
+    effects: [the replacement waiting reason is recorded on LastFailure and counts toward the revision's updateRetry.maxAttempts whatever its cause, a scheduler hold excepted]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-surge-teardown-deadline
+    from: Update/Surge
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Update/SurgeDrain -------------------------------------------------
+  - id: T-surgedrain-promote
+    from: Update/SurgeDrain
+    event: pod.deleted
+    variant: source
+    guard: the drain converged and the delete was issued, so the single-pod source's pods are gone
+    to: Ready
+    effects: [ActiveOrdinal advanced to the replacement slot, Phase Ready on the pinned revision, operation cleared, that revision's RetryBlock pruned]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+  - id: T-surgedrain-gang-complete
+    from: Update/SurgeDrain
+    event: pod.deleted
+    variant: source
+    guard: a gang source whose pods are gone and whose replacement index has been promoted Ready on the pinned revision
+    to: Empty
+    effects: [source resources finalized and its status row removed, the replacement index becomes the Instance]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-surgedrain-deadline
+    from: Update/SurgeDrain
+    event: timer.operationDeadline
+    guard: the operation deadline elapsed and no pod of the attempt is held by an admission scheduling gate
+    to: Failed
+    effects: [a single-pod source carries no SurgeIndex so the attempt is disposable, the disposition records a RetryBlock or relocation directive and clears the operation, with a source still standing returned to rotation before that write; a gang source keeps the operation, with no deadline on it, for the abandon path]
+    decided_in: pkg/controller/v1beta1/workload/escalation/deadline_decision.go
+  - id: T-surgedrain-stuck
+    from: Update/SurgeDrain
+    event: pod.waiting
+    guard: a pod of the attempt held a terminal waiting reason past the stuck-pod grace; the source is already out of rotation, so the fully-serving guard cannot suppress the escalation
+    to: Failed
+    effects: [a single-pod source carries no SurgeIndex so the attempt is disposed and its operation cleared, the source returned to rotation before that write; a gang source keeps the operation for the abandon path]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-surgedrain-force-clock
+    from: Update/SurgeDrain
+    event: timer.forceDelete
+    guard: a force-delete policy is configured and a Terminating pod of the Instance is past its deletion deadline plus the overdue slack while its node is gone or has been unreachable past the threshold (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period); the sweep runs at the top of the update pass, ahead of every mode and its expectations gate
+    to: Update/SurgeDrain
+    effects: [the wedged source pod force-deleted with grace zero under a UID precondition, Warning event and a ledger row recorded, the promote left to complete on the resulting absence]
+    decided_in: pkg/controller/v1beta1/workload/ops/force_delete.go
+  - id: T-surgedrain-scaledown
+    from: Update/SurgeDrain
+    event: spec.replicasDown
+    guard: a single-pod source carries no SurgeIndex and is not protected as a pair, but the plan keeps a source whose replacement is serving and whose old pod drains on a sound revision ahead of every steady row, so it falls out of the plan only when the count drops below the number of such sources or its target revision is held; a gang source and its target stay protected
+    to: Delete/Drain
+    effects: [the Update operation replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-surgedrain-teardown
+    from: Update/SurgeDrain
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-surgedrain-stuckgrace
+    from: Update/SurgeDrain
+    event: timer.stuckPodGrace
+    guard: the grace elapsed on a pod of the attempt that holds a terminal waiting reason; the source is already out of rotation, so the fully-serving guard cannot suppress the escalation
+    to: Failed
+    effects: [a single-pod source carries no SurgeIndex so the attempt is disposed and its operation cleared, the source returned to rotation before that write; a gang source keeps the operation for the abandon path]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-surgedrain-teardown-deadline
+    from: Update/SurgeDrain
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+  - id: T-surgedrain-gang-replacement-lost
+    from: Update/SurgeDrain
+    event: pod.deleted
+    variant: target
+    guard: a gang source past the hand-over whose replacement gang lost members since the pod count last published, with neither row of the pair held by an external wait
+    to: Failed
+    effects: [the attempt closed, Phase Failed with the surge kept, its deadline cleared and the loss on LastFailure; the loss counted once on the pinned revision's ladder; a ladder that holds at this wave ends the pair in the same pass, the marker removed and the source left Failed with no attempt]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+
+  # table shape: Update/SurgeDrain/pod.deleted[target] is the defer row of the replacement rebuilt in place; this arrow is the loss after the roll target left the revision the attempt recorded; walked by gang-surgedrain-rollback-then-replacement-lost (tick 5)
+  - id: T-surgedrain-gang-withdrawn
+    from: Update/SurgeDrain
+    event: pod.deleted
+    variant: target
+    guard: a gang source past the hand-over whose replacement gang is short of a member while the roll target has moved off the pinned revision
+    to: Ready
+    effects: [the replacement is rebuilt for no revision the roll has withdrawn - its leftovers go, the marker is removed and the source is reset in one transaction, its drain hold lifted so it returns to rotation on its running revision, or the fresh-start Failed shape on that revision when no source pod stands; no RetryBlock is written]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  # table shape: Update/SurgeDrain/pod.deleted[target] is the defer row of the replacement rebuilt in place; this arrow is the loss after the roll target left the revision the attempt recorded; walked by surgedrain-corrective-then-replacement-lost (tick 6)
+  - id: T-surgedrain-withdrawn
+    from: Update/SurgeDrain
+    event: pod.deleted
+    variant: target
+    guard: a single-pod source past the hand-over whose replacement is gone while the roll target has moved off the pinned revision, by a template edit or a rollback pin
+    to: Ready
+    effects: [the replacement is not rebuilt at a revision the roll has withdrawn - the hold the drain put on the source (the mark that keeps it out of rotation) is lifted so it serves again and the row is reset Ready on its running revision, or to the fresh-start Failed shape on that revision when no source pod stands, which the Create pass rebuilds at the target; no RetryBlock is written; SurgeAbandoned event]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+
+  # --- Update/GangSurgeTarget --------------------------------------------
+  - id: T-gangtarget-ready
+    from: Update/GangSurgeTarget
+    event: pod.deleted
+    variant: source
+    guard: the paired source is on the SurgeDrain step with its pods gone, and this marker still matches the claim for the pinned revision
+    to: Ready
+    effects: [Phase Ready on the pinned revision with the marker operation cleared, that revision's RetryBlock pruned]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-gangtarget-cleanup-failed
+    from: Update/GangSurgeTarget
+    event: timer.operationDeadline
+    guard: the paired source escalated to Failed on this surge before the replacement was promoted
+    to: Update/GangSurgeTargetCleanup
+    effects: [the marker's step advanced to the cleanup claim so it keeps ownership of its pods and PodGroup]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-gangtarget-cleanup-superseded
+    from: Update/GangSurgeTarget
+    event: spec.revision
+    guard: the source's pinned surge revision is superseded while the replacement gang is incomplete or not runtime-ready
+    to: Update/GangSurgeTargetCleanup
+    effects: [the marker's step advanced to the cleanup claim; no RetryBlock is recorded because a spec change is not a failure]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-gangtarget-deadline
+    from: Update/GangSurgeTarget
+    event: timer.operationDeadline
+    guard: the marker's own operation deadline elapsed with phase Creating and no pod admission-gated; a gang surge step is never disposable, so the stamp preserves the operation
+    to: Failed
+    effects: [Phase Failed on the marker with the operation preserved and no deadline on it, LastFailure carrying the blamed pod's workload-caused waiting reason when one exists and the DeadlineExceeded diagnostic otherwise, so the cause survives the teardown that deletes the pod; the source's claim predicates match on revision and step, never phase, so the surge machine keeps driving]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-gangtarget-stuck-failed
+    from: Update/GangSurgeTarget
+    event: pod.waiting
+    guard: a replacement pod held a terminal waiting reason past the stuck-pod grace, the replacement set is not fully serving, and a gang step is never disposable
+    to: Failed
+    effects: [Phase Failed on the marker with the waiting reason on LastFailure and the operation preserved with no deadline on it; the claim predicates ignore phase, so this is diagnostic]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-gangtarget-teardown
+    from: Update/GangSurgeTarget
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-gangtarget-stuckgrace
+    from: Update/GangSurgeTarget
+    event: timer.stuckPodGrace
+    guard: the grace elapsed on a replacement pod that holds a terminal waiting reason, the replacement set is not fully serving, and a gang step is never disposable
+    to: Failed
+    effects: [Phase Failed on the marker with the waiting reason on LastFailure and the operation preserved with no deadline on it; the claim predicates ignore phase, so this is diagnostic]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-gangtarget-teardown-deadline
+    from: Update/GangSurgeTarget
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Update/GangSurgeTargetCleanup -------------------------------------
+  - id: T-gangcleanup-done
+    from: Update/GangSurgeTargetCleanup
+    event: pod.deleted
+    variant: target
+    guard: every pod of the retired replacement is gone and its instance resources are finalized
+    to: Empty
+    effects: [the marker row removed and the source reset in one transaction - Ready on its running revision, or the fresh-start Failed shape with its failure record kept when it never ran one - expectations forgotten, the RetryBlock recorded when the retirement was a failure and charged toward Held only when the source's LastFailure reason is workload-caused, otherwise paced at the current rung with AttemptsStarted unchanged]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-gangcleanup-deadline
+    from: Update/GangSurgeTargetCleanup
+    event: timer.operationDeadline
+    guard: the marker's own operation deadline elapsed with phase Creating and no pod admission-gated; a gang surge step is never disposable, so the stamp preserves the operation
+    to: Failed
+    effects: [Phase Failed on the marker with the operation preserved and no deadline on it, LastFailure carrying the blamed pod's workload-caused waiting reason when one exists and the DeadlineExceeded diagnostic otherwise, so the abandon tail charges the ladder on the real cause; the cleanup claim matches on revision and step, never phase, so the retirement still completes]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-gangcleanup-stuck-failed
+    from: Update/GangSurgeTargetCleanup
+    event: pod.waiting
+    guard: a retired replacement pod held a terminal waiting reason past the stuck-pod grace while carrying no deletionTimestamp, the set is not fully serving, and a gang step is never disposable
+    to: Failed
+    effects: [Phase Failed on the marker with the waiting reason on LastFailure and the operation preserved with no deadline on it; the cleanup claim ignores phase, so this is diagnostic]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-gangcleanup-teardown
+    from: Update/GangSurgeTargetCleanup
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-gangcleanup-stuckgrace
+    from: Update/GangSurgeTargetCleanup
+    event: timer.stuckPodGrace
+    guard: the grace elapsed on a retired replacement pod that holds a terminal waiting reason, the set is not fully serving, and a gang step is never disposable
+    to: Failed
+    effects: [Phase Failed on the marker with the waiting reason on LastFailure and the operation preserved with no deadline on it; the cleanup claim ignores phase, so this is diagnostic]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-gangcleanup-teardown-deadline
+    from: Update/GangSurgeTargetCleanup
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Update/InPlace ----------------------------------------------------
+  - id: T-inplace-ready
+    from: Update/InPlace
+    event: pod.containersReady
+    variant: source
+    guard: every changed container is confirmed at runtime (the kubelet reports the target image for it, or has replaced it since the patch the transition marker recorded), serving is back on, the pod is PodReady, and the minReadySeconds window has elapsed
+    to: Ready
+    effects: [serving gate restored on the live pod, Phase Ready on the target revision with the operation cleared, the transition marker cleared after the stamp]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_inplace.go
+  - id: T-inplace-fallback
+    from: Update/InPlace
+    event: spec.revision
+    guard: the mode is re-resolved every pass and the new diff against the running revision is no longer image-only under InPlaceIfPossible
+    to: Update/Drain
+    effects: [Incarnation bumped and the operation restamped with the Drain step, which is what makes recreate's idempotency check fall through]
+    decided_in: pkg/controller/v1beta1/workload/ops/update.go
+  - id: T-inplace-retarget
+    from: Update/InPlace
+    event: spec.revision
+    guard: the new diff is still image-only, so the mode re-resolves to in-place and the stamp falls through its idempotency guard on the changed target revision
+    to: Update/InPlace
+    effects: [operation restamped at the new target with a fresh deadline, the image-transition marker rewritten to the new expected images]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_inplace.go
+  - id: T-inplace-podlost-recreate
+    from: Update/InPlace
+    event: pod.deleted
+    variant: source
+    guard: the roll's only pod is gone, so there is nothing left to patch and the mode re-resolves to recreate on the same pass
+    to: Update/Drain
+    effects: [the operation restamped with the Drain step at the same target revision, deadline and operation identity, the replacement rendered at the target revision]
+    decided_in: pkg/controller/v1beta1/workload/ops/update.go
+
+  - id: T-inplace-deadline
+    from: Update/InPlace
+    event: timer.operationDeadline
+    guard: the operation deadline elapsed and no pod is held by an admission scheduling gate
+    to: Failed
+    effects: [the disposition classifies the attempt; the operation is kept parked while the patched pod is alive and cleared once it is gone]
+    decided_in: pkg/controller/v1beta1/workload/escalation/deadline_decision.go
+  - id: T-inplace-stuck
+    from: Update/InPlace
+    event: pod.waiting
+    guard: the patched pod held a terminal waiting reason past the stuck-pod grace and the pod set is not fully serving
+    to: Failed
+    effects: [the disposition classifies the attempt; a workload-caused reason holds the target revision; the operation is kept parked while the patched pod is alive]
+    decided_in: pkg/controller/v1beta1/workload/escalation/deadline_decision.go
+  - id: T-inplace-force-clock
+    from: Update/InPlace
+    event: timer.forceDelete
+    guard: a force-delete policy is configured and the patched pod, deleted from outside since an in-place roll issues no deletes of its own, is past its deletion deadline plus the overdue slack while its node is gone or has been unreachable past the threshold (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period)
+    to: Update/InPlace
+    effects: [the wedged pod force-deleted with grace zero under a UID precondition, Warning event and a ledger row recorded, the resulting empty pod set re-resolving the roll to recreate]
+    decided_in: pkg/controller/v1beta1/workload/ops/force_delete.go
+  - id: T-inplace-scaledown
+    from: Update/InPlace
+    event: spec.replicasDown
+    guard: the plan keeps an Instance whose patch is coming up on a sound revision ahead of every row but a serving one on the roll's target, so the index falls out only when the count drops below the number of such Instances or its target revision is held, and the scale-down wave admits it
+    to: Delete/Drain
+    effects: [the Update operation replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-inplace-teardown
+    from: Update/InPlace
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-inplace-stuckgrace
+    from: Update/InPlace
+    event: timer.stuckPodGrace
+    guard: the grace elapsed on the patched pod while it holds a terminal waiting reason, and the pod set is not fully serving
+    to: Failed
+    effects: [the disposition classifies the attempt; a workload-caused reason holds the target revision; the operation is kept parked while the patched pod is alive]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-inplace-teardown-deadline
+    from: Update/InPlace
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Update/Drain ------------------------------------------------------
+  - id: T-drain-ready
+    from: Update/Drain
+    event: pod.ready
+    variant: source
+    guard: old-incarnation pods are gone, the bumped-incarnation set is complete and serving, every pod is PodReady, and any minReadySeconds window has elapsed
+    to: Ready
+    effects: [OME records the Instance as Ready on the revision it rebuilt and clears the operation, that revision's RetryBlock pruned]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-drain-retarget
+    from: Update/Drain
+    event: spec.revision
+    guard: the target changes, except when both versions name different pairing protocols and the single pod built by this attempt serves its protocol
+    to: Update/Drain
+    effects: [Incarnation bumped again and the operation restamped at the new target, so the drain and delete phase restarts against the previous incarnation]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-drain-deadline
+    from: Update/Drain
+    event: timer.operationDeadline
+    guard: the operation deadline elapsed and no pod is held by an admission scheduling gate
+    to: Failed
+    effects: [the recreate is disposed, single-pod or gang; with a retry ladder configured the wave counts on the target revision's RetryBlock and the operation is kept parked while a pod of the attempt's revision is alive, cleared otherwise; a set parked before the attempt's own promote wrote the serving gate never reads as serving, so the row keeps Failed until a later attempt promotes its pods]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-drain-stuck
+    from: Update/Drain
+    event: pod.waiting
+    guard: a pod held a terminal waiting reason past the stuck-pod grace and the pod set is not fully serving
+    to: Failed
+    effects: [the stuck pod's termination is recorded on LastFailure; the operation is kept parked while a pod of the attempt's revision is alive; a set parked before the attempt's own promote wrote the serving gate never reads as serving, so the row keeps Failed until a later attempt promotes its pods]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-drain-force-clock
+    from: Update/Drain
+    event: timer.forceDelete
+    guard: a force-delete policy is configured and an old-incarnation pod Phase A deleted is past its deletion deadline plus the overdue slack while its node is gone or has been unreachable past the threshold (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period); the sweep runs at the top of the update pass, ahead of every mode and its expectations gate
+    to: Update/Drain
+    effects: [the wedged pod force-deleted with grace zero under a UID precondition, Warning event and a ledger row recorded, Phase A left to complete on the resulting absence so the stable name frees up for Phase B]
+    decided_in: pkg/controller/v1beta1/workload/ops/force_delete.go
+  - id: T-drain-scaledown
+    from: Update/Drain
+    event: spec.replicasDown
+    guard: the plan keeps an Instance whose rebuild is coming up on a sound revision ahead of every row but a serving one on the roll's target, so the index falls out only when the count drops below the number of such Instances or its target revision is held, and the scale-down wave admits it
+    to: Delete/Drain
+    effects: [the Update operation replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-drain-teardown
+    from: Update/Drain
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-drain-stuckgrace
+    from: Update/Drain
+    event: timer.stuckPodGrace
+    guard: the grace elapsed on a pod that holds a terminal waiting reason, and the pod set is not fully serving
+    to: Failed
+    effects: [the stuck pod termination is recorded on LastFailure; the operation is kept parked while a pod of the attempt's revision is alive; a set parked before the attempt's own promote wrote the serving gate never reads as serving, so the row keeps Failed until a later attempt promotes its pods]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-drain-teardown-deadline
+    from: Update/Drain
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Update/Parked -----------------------------------------------------
+  - id: T-parked-down
+    from: Update/Parked
+    event: pod.runningNotReady
+    variant: source
+    guard: the parked attempt's own set serves nothing - no routed member in rotation, and every live one unready past the stuck-pod grace or parked in a terminal waiting reason; a runner restarting in place inside the grace moves nothing
+    to: Failed
+    effects: [Phase Failed with the parked operation kept as it was]
+    decided_in: pkg/controller/v1beta1/workload/escalation/stopped_attempt.go
+  - id: T-parked-backoff
+    from: Update/Parked
+    event: pod.waiting
+    guard: the routed member of the parked attempt's own set is parked in a terminal waiting reason, the kubelet's back-off included, and no routed member serves - out of service at once, with no grace to run
+    to: Failed
+    effects: [Phase Failed with the parked operation kept as it was; the escalation neither ends the attempt a second time nor charges a second wave]
+    decided_in: pkg/controller/v1beta1/workload/escalation/stopped_attempt.go
+  - id: T-parked-gone
+    from: Update/Parked
+    event: pod.deleted
+    variant: source
+    guard: no live pod of the parked attempt's own set is left, or the set lost the member it serves through, and no repair takes the loss
+    to: Failed
+    effects: [Phase Failed with the parked operation kept; the Create pass rebuilds the row as a fresh start once no pod is left and its ladder admits]
+    decided_in: pkg/controller/v1beta1/workload/escalation/stopped_attempt.go
+  - id: T-parked-leaving
+    from: Update/Parked
+    event: pod.terminating
+    variant: source
+    guard: the member the parked attempt's own set serves through - a gang's leader, or the single pod - carries a deletionTimestamp, so it is out of its Service at once and not live to the parked reading; a terminating worker beside a serving leader moves nothing until the set reads short
+    to: Failed
+    effects: [Phase Failed with the parked operation kept, as T-parked-gone leaves it; the Create pass rebuilds the row as a fresh start once no pod is left and its ladder admits]
+    decided_in: pkg/controller/v1beta1/workload/escalation/stopped_attempt.go
+  - id: T-parked-terminal
+    from: Update/Parked
+    event: pod.phaseTerminal
+    guard: the dead pod is the member the parked attempt's own set serves through - a gang's leader, or the single pod - so the set serves nothing; a dead worker beside a serving leader moves nothing until the set reads short
+    to: Failed
+    effects: [Phase Failed with the parked operation kept, as T-parked-gone leaves it; the Create pass recycles the dead occupant and rebuilds the row as a fresh start once its ladder admits]
+    decided_in: pkg/controller/v1beta1/workload/escalation/stopped_attempt.go
+  - id: T-parked-refused
+    from: Update/Parked
+    event: pod.admissionRejected
+    guard: the refused pod, phase Failed, is the member the parked attempt's own set serves through - a gang's leader, or the single pod - so the set serves nothing; a refused worker beside a serving leader moves nothing until the set reads short
+    to: Failed
+    effects: [Phase Failed with the parked operation kept, as T-parked-gone leaves it; the Create pass recycles the refused occupant and rebuilds the row as a fresh start once its ladder admits]
+    decided_in: pkg/controller/v1beta1/workload/escalation/stopped_attempt.go
+  - id: T-parked-evicted
+    from: Update/Parked
+    event: pod.evicted
+    guard: the evicted pod, terminal, is the member the parked attempt's own set serves through - a gang's leader, or the single pod - so the set serves nothing; an evicted worker beside a serving leader moves nothing until the set reads short
+    to: Failed
+    effects: [Phase Failed with the parked operation kept, as T-parked-gone leaves it; the Create pass recycles the evicted occupant and rebuilds the row as a fresh start once its ladder admits]
+    decided_in: pkg/controller/v1beta1/workload/escalation/stopped_attempt.go
+  - id: T-held-attempt-create
+    from: Update/Parked
+    event: pod.deleted
+    variant: source
+    guard: no pod of the attempt's own set is left and the roll's partition holds the Instance on the revision it runs; the Create pass runs ahead of the reading that follows the set, so the row leaves from the serving phase in the pass of the loss
+    to: Create/CreatePods
+    effects: [Phase Creating with a Create CreatePods operation at the running revision replacing the kept one, the target's RetryBlock untouched; the rebuilt set promotes the row Ready on the revision it ran, where the roll takes it once the hold is released]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-parked-member-lost
+    from: Update/Parked
+    event: pod.deleted
+    variant: source
+    guard: RecreateInstanceOnPodRestart, a multi-pod Instance with at least one survivor, no RetryBlock denying the rebuild, and the roll may not take the row - it is paused or the target is held
+    to: Restart/Drain
+    effects: [Phase Restarting with a Restart operation replacing the parked one, Incarnation bumped, the survivors drained]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-parked-retry
+    from: Update/Parked
+    event: timer.retryAt
+    guard: the target's Backoff RetryBlock is due, the budget and the gate admit the fresh start, and the mode resolves to recreate
+    to: Update/Drain
+    effects: [Incarnation bumped and a fresh recreate attempt with its own identity and deadline replaces the parked one, so the parked set becomes the one the drain phase replaces; the block flipped to RetryInProgress]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-parked-retry-inplace
+    from: Update/Parked
+    event: timer.retryAt
+    guard: the target's Backoff RetryBlock is due, the budget and the gate admit the fresh start, and the mode resolves to in-place
+    to: Update/InPlace
+    effects: [a fresh in-place attempt with its own identity and deadline replaces the parked one, the block flipped to RetryInProgress]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_inplace.go
+  - id: T-parked-corrective
+    from: Update/Parked
+    event: spec.revision
+    guard: the corrective revision is a different RetryBlock subject than the parked attempt's, the budget and the gate admit the fresh start, and the mode resolves to recreate
+    to: Update/Drain
+    effects: [Incarnation bumped and a fresh recreate attempt at the corrective revision replaces the parked one, so the parked set becomes the one the drain phase replaces]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-parked-corrective-inplace
+    from: Update/Parked
+    event: spec.revision
+    guard: the corrective revision is a different RetryBlock subject than the parked attempt's, the budget and the gate admit the fresh start, and the mode resolves to in-place
+    to: Update/InPlace
+    effects: [a fresh in-place attempt at the corrective revision replaces the parked one]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_inplace.go
+  - id: T-parked-scaledown
+    from: Update/Parked
+    event: spec.replicasDown
+    guard: the index is beyond the new desired set and the scale-down wave admits it
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-parked-reset
+    from: Update/Parked
+    event: spec.resetInstances
+    guard: the operator named this Instance, or all, and no pod of it is still in the serving rotation - its runner restarting in place inside the stuck-pod grace, or the set gone
+    to: Failed
+    effects: [every live-listed pod deleted with the expectation recorded before each delete, the parked operation cleared through the MutateInstance seam and the Phase written Failed for the set the reset removed, LastFailure untouched so the row is left in the fresh-start shape the Create pass rebuilds, InstancesReset event, the annotation consumed only after those effects commit]
+    decided_in: pkg/controller/v1beta1/inferencereplica/reset_instances.go
+    lane: adapter
+    why: the operator reset mailbox is the spec.resetInstances annotation, which the adapter consumes outside workload.Reconcile
+  - id: T-parked-teardown
+    from: Update/Parked
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-parked-teardown-deadline
+    from: Update/Parked
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Restart/Drain -----------------------------------------------------
+  - id: T-restart-ready
+    from: Restart/Drain
+    event: pod.containersReady
+    variant: source
+    guard: old-incarnation pods are gone on a live read, the bumped-incarnation set is complete, and every pod is PodReady past its minReadySeconds window
+    to: Ready
+    effects: [serving gate written on the fresh pods, Phase Ready with ReadySince restamped and the operation cleared]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-restart-deadline
+    from: Restart/Drain
+    event: timer.operationDeadline
+    guard: the operation deadline elapsed and no pod is held by an admission scheduling gate
+    to: Failed
+    effects: [Phase Failed with the operation preserved and no deadline on it, since a Restart attempt is never disposed and no pass reads a Failed row's clock, and LastFailure carrying the blamed pod's workload-caused waiting reason when one exists and the DeadlineExceeded diagnostic otherwise]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-restart-stuck
+    from: Restart/Drain
+    event: pod.waiting
+    guard: a recreated pod held a terminal waiting reason past the stuck-pod grace and the pod set is not fully serving
+    to: Failed
+    effects: [Phase Failed with the waiting reason on LastFailure and the operation preserved with no deadline on it, since no pass reads a Failed row's clock]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-restart-rebuilt-pod-off-a-lost-node
+    from: Restart/Drain
+    event: pod.nodeLost
+    guard: a pod of the rebuilt set that never ran a container sits on a node that has read unreachable or NotReady for at least the configured force-delete policy's nodeUnreachableThreshold, and the pod is not on its way out
+    to: Restart/Drain
+    effects: [the pod removed with grace zero under its UID, a PodForceDeleted warning that says it never ran a container and what the node reads, the audit row written, the name created again on the next pass on a node the scheduler still admits]
+    decided_in: pkg/controller/v1beta1/workload/ops/force_delete.go
+  - id: T-restart-recycle-terminal
+    from: Restart/Drain
+    event: pod.phaseTerminal
+    guard: a bumped-incarnation pod reached a terminal phase on one of the rebuild's target names, the attempt's own deadline has not elapsed, and its outstanding expectations are satisfied
+    to: Restart/Drain
+    effects: [the dead occupant deleted with the expectation recorded before the delete, the recycle counted on the operation and paced by the same-target retry ladder, the dead pod's diagnostics captured onto LastFailure, TerminalPodRecycled warning, the name recreated on a later pass once the delete is observed]
+    decided_in: pkg/controller/v1beta1/workload/ops/terminal_pod_replacement.go
+  - id: T-restart-scaledown
+    from: Restart/Drain
+    event: spec.replicasDown
+    guard: a restart pins nothing in the plan, so the index falls out when replicas drop and the scale-down wave admits it
+    to: Delete/Drain
+    effects: [the Restart operation replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-restart-teardown
+    from: Restart/Drain
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-restart-stuckgrace
+    from: Restart/Drain
+    event: timer.stuckPodGrace
+    guard: the grace elapsed on a recreated pod that holds a terminal waiting reason, and the pod set is not fully serving
+    to: Failed
+    effects: [Phase Failed with the waiting reason on LastFailure and the operation preserved with no deadline on it, since no pass reads a Failed row's clock]
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+  - id: T-restart-revision-held
+    from: Restart/Drain
+    event: gate.deny
+    variant: Held
+    guard: the retry record of the revision the row runs is Held by a failure that landed once the repair had started, the rebuild does not follow the roll target, and no pod of the rebuilt set is live when the repair reaches its first create
+    to: Failed
+    effects: [Phase Failed with the operation cleared and LastFailure kept from the failure that opened the repair, the InstanceFailed warning emitted once, naming the held revision and its spent attempts, no pod created]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-restart-teardown-deadline
+    from: Restart/Drain
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Migrate/CreateSurge -----------------------------------------------
+  - id: T-migrate-complete
+    from: Migrate/CreateSurge
+    event: pod.deleted
+    variant: source
+    guard: the surge is promoted Ready on the revision the pair recorded (the roll's target, else the source's running revision) and the source's pods and resources are gone
+    to: Empty
+    effects: [source status row removed under the ownership guard, Completed ledger row persisted, record stamped Completed last so a crash re-runs the tail]
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate.go
+  - id: T-migrate-deadline
+    from: Migrate/CreateSurge
+    event: timer.migrationDeadline
+    guard: the migration record passed its deadline and the source's live pods are not all runtime-ready
+    to: Failed
+    effects: [Migrate pin cleared, source-drain hold released on every source pod, Phase Failed with a migration-expired LastFailure, record closed]
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate_expire.go
+  - id: T-migrate-deadline-restore
+    from: Migrate/CreateSurge
+    event: timer.migrationDeadline
+    guard: the migration record passed its deadline and every live source pod is runtime-ready
+    to: Ready
+    effects: [Migrate pin cleared, source-drain hold released so the source returns to rotation, RunningRevision untouched, record closed, a source with a pod on a cordoned node then ranks below the unpinned surge and the scale-down retires it in the surge's place]
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate_expire.go
+  - id: T-migrate-surge-terminal
+    from: Migrate/CreateSurge
+    event: pod.waiting
+    guard: a surge pod holds a terminal waiting reason past the stuck-pod grace, which the record consumes as early failure evidence
+    to: Ready
+    effects: [the record closed Failed, the surge index torn down, the source restored to Ready on its untouched RunningRevision with the source-drain hold released; the source is never stamped directly and the record deadline remains the backstop]
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate.go
+
+  - id: T-migrate-teardown
+    from: Migrate/CreateSurge
+    event: spec.teardown
+    guard: teardown deletes a mid-migration pair like everything else, so the migration exclusion does not apply
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-migrate-force-delete
+    from: Migrate/CreateSurge
+    event: timer.forceDelete
+    guard: a force-delete policy is configured and a source pod is past its deletion deadline plus the overdue slack while its node is gone or has been unreachable past the threshold (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period); without that switch both clocks are required and whichever lands last is the trigger
+    to: Migrate/CreateSurge
+    effects: [source pod force-deleted with grace zero under a UID precondition, Warning event and a ledger row recorded, the migration drain left to complete on the resulting absence]
+    decided_in: pkg/controller/v1beta1/workload/ops/force_delete.go
+  - id: T-migrate-teardown-deadline
+    from: Migrate/CreateSurge
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Migrate/SurgeTarget -----------------------------------------------
+  - id: T-migratetarget-promote
+    from: Migrate/SurgeTarget
+    event: pod.deleted
+    variant: source
+    guard: the surge passed its rotation and availability gates and the source's pods are drained and deleted
+    to: Ready
+    effects: [Phase Ready on the revision the pair recorded (the roll's target, else the source's running revision) with the Migrate pin cleared]
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate.go
+  - id: T-migratetarget-expired
+    from: Migrate/SurgeTarget
+    event: timer.migrationDeadline
+    guard: the migration record passed its deadline, so the pin is dropped and the unpinned index leaves the plan - unless the restored source has a pod on a cordoned node, which then ranks below this index and leaves in its place
+    to: Delete/Drain
+    effects: [Migrate pin cleared, the index becomes a scale-down extra and the next wave commits Phase Deleting with a Delete Drain operation]
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate_expire.go
+  - id: T-migratetarget-terminal
+    from: Migrate/SurgeTarget
+    event: pod.waiting
+    guard: a pod of this surge holds a terminal waiting reason past the stuck-pod grace, which the record consumes as early failure evidence
+    to: Delete/Drain
+    effects: [the record closed Failed and the pin cleared, so the unpinned index leaves the plan and the scale-down pipeline tears it down; the paired source is restored through the record rather than stamped here, unless the source has a pod on a cordoned node; then the source ranks below the unpinned index and leaves in its place]
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate.go
+
+  - id: T-migratetarget-teardown
+    from: Migrate/SurgeTarget
+    event: spec.teardown
+    guard: teardown deletes a mid-migration pair like everything else, so the migration exclusion does not apply
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-migratetarget-teardown-deadline
+    from: Migrate/SurgeTarget
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Delete/Drain ------------------------------------------------------
+  - id: T-delete-done
+    from: Delete/Drain
+    event: pod.deleted
+    variant: source
+    guard: every pod of the index is gone and its instance resources are finalized, with the wave's completion guard still matching
+    to: Empty
+    effects: [status row removed, expectations forgotten, scale-down duration recorded]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-delete-force
+    from: Delete/Drain
+    event: pod.stuckTerminating
+    guard: a force-delete policy is configured, the pod is past its grace plus slack, carries no foreign finalizer, and its node is gone or has been unreachable longer than the threshold (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period)
+    to: Delete/Drain
+    effects: [pod force-deleted with grace zero and a ledger row recorded]
+    decided_in: pkg/controller/v1beta1/workload/ops/force_delete.go
+  - id: T-delete-force-clock
+    from: Delete/Drain
+    event: timer.forceDelete
+    guard: a force-delete policy is configured and the pod is past its deletion deadline plus the overdue slack while its node is gone or has been unreachable past the threshold (with skipGracePeriodOnUnreachableNode set, a node whose kubelet has stopped reporting for the threshold is enough, even inside the pod's grace period); without that switch both clocks are required and whichever lands last is the trigger, and the wake is scheduled for exactly that boundary
+    to: Delete/Drain
+    effects: [pod force-deleted with grace zero under a UID precondition, Warning event and a ledger row recorded, the wave left to complete on the resulting absence]
+    decided_in: pkg/controller/v1beta1/workload/ops/force_delete.go
+  - id: T-delete-teardown-deadline
+    from: Delete/Drain
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Failed/Parked (planned) -------------------------------------------
+  - id: T-failedparked-serves
+    from: Failed/Parked
+    event: pod.containersReady
+    variant: source
+    guard: the parked attempt's own live pod set is complete and fully serving - every pod ContainersReady and carrying the serving gate, which only the attempt's own promote wrote
+    to: Update/Parked
+    effects: [Phase Updating with the parked operation kept as it was; nothing opens]
+    decided_in: pkg/controller/v1beta1/workload/escalation/stopped_attempt.go
+  - id: T-failedparked-retry
+    from: Failed/Parked
+    event: timer.retryAt
+    guard: the target's Backoff RetryBlock is due or is gone (released by the operator, or removed when a sibling promoted on that revision, which the next pass finds), a live pod of the parked set remains, the budget and the gate admit the fresh start, and the mode resolves to recreate
+    to: Update/Drain
+    effects: [Incarnation bumped and a fresh recreate attempt with its own identity and deadline replaces the parked one, so the parked set is the one the drain phase replaces; the block flipped to RetryInProgress]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-failedparked-retry-inplace
+    from: Failed/Parked
+    event: timer.retryAt
+    guard: the target's Backoff RetryBlock is due, the parked pod is alive, the budget and the gate admit the fresh start, and the mode resolves to in-place
+    to: Update/InPlace
+    effects: [a fresh in-place attempt with its own identity and deadline replaces the parked one, the block flipped to RetryInProgress]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_inplace.go
+  - id: T-failedparked-retry-create
+    from: Failed/Parked
+    event: timer.retryAt
+    guard: no pod of the attempt's own set is left, the roll's partition does not hold the Instance, the Backoff RetryBlock for the revision the attempt would pin is due, and no authorized attempt at it is in flight
+    to: Create/CreatePods
+    effects: [Phase Creating with a Create CreatePods operation replacing the parked one, the block flipped to RetryInProgress when the attempt starts]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-failedparked-corrective
+    from: Failed/Parked
+    event: spec.revision
+    guard: the corrective revision is a different RetryBlock subject than the parked attempt's target, a live pod of the parked set remains, the budget and the gate admit the fresh start, and the mode resolves to recreate
+    to: Update/Drain
+    effects: [Incarnation bumped and a fresh recreate attempt at the corrective revision replaces the parked one, so the parked set is the one the drain phase replaces]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-failedparked-corrective-inplace
+    from: Failed/Parked
+    event: spec.revision
+    guard: the corrective revision is a different RetryBlock subject than the parked attempt's target, the parked pod is alive, the budget and the gate admit the fresh start, and the mode resolves to in-place
+    to: Update/InPlace
+    effects: [a fresh in-place attempt at the corrective revision replaces the parked one]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_inplace.go
+  - id: T-failedparked-corrective-create
+    from: Failed/Parked
+    event: spec.revision
+    guard: no pod of the parked set is left and no RetryBlock denies the corrective revision
+    to: Create/CreatePods
+    effects: [Phase Creating with a Create CreatePods operation pinned to the corrective revision replacing the parked one]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-failedparked-held-create
+    from: Failed/Parked
+    event: pod.deleted
+    variant: source
+    guard: no pod of the attempt's own set is left and the roll's partition holds the Instance on the revision it runs, so the roll may not take the row; the target's RetryBlock paces attempts at the target and not this rebuild, which only the running revision's block could deny
+    to: Create/CreatePods
+    effects: [Phase Creating with a Create CreatePods operation at the running revision replacing the kept one, the target's RetryBlock untouched; the rebuilt set promotes the row Ready on the revision it ran, where the roll takes it once the hold is released]
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+  - id: T-failedparked-member-lost
+    from: Failed/Parked
+    event: pod.deleted
+    variant: source
+    guard: policy RecreateInstanceOnPodRestart, a multi-pod Instance with at least one survivor once terminal-phase pods are excluded, no RetryBlock denying the rebuild, and the rebuild uses the rollout target or the rollout cannot take this instance because it is paused, its target is held, or its partition keeps the running version
+    to: Restart/Drain
+    effects: [Incarnation bumped, Phase Restarting with a Restart operation replacing the parked one and the gang-member-lost reason recorded, the survivors drained]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  # table shape: Failed/Parked/pod.phaseTerminal is the ignore row of a pod in a terminal phase beside a live member or a block not yet due; this arrow is the whole set dead while the roll may not take the row; walked by parked-down-held-by-partition-set-exits-recycles (tick 8)
+  - id: T-failedparked-recycle-rebuild
+    from: Failed/Parked
+    event: pod.phaseTerminal
+    guard: every remaining pod of the parked set is in a terminal phase, so the missing-pod diff reads their names as free and the Create pass claims the row as a fresh start; reached only when the roll may not take the row, since the update pass runs ahead of the Create pass and re-opens a parked row by its running revision, dead pods or not, whenever its ladder, budget and gate admit (T-failedparked-retry)
+    to: Create/CreatePods
+    effects: [the dead occupants deleted with expectations recorded first and a TerminalPodRecycled warning, the targets recreated on a later pass under a fresh Create CreatePods operation that replaces the parked one]
+    decided_in: pkg/controller/v1beta1/workload/ops/terminal_pod_replacement.go
+  - id: T-failedparked-reset
+    from: Failed/Parked
+    event: spec.resetInstances
+    guard: the operator named this Instance, or all, and no pod of it is still in the serving rotation
+    to: Failed
+    effects: [every live-listed pod deleted with the expectation recorded before each delete, the parked operation cleared through the MutateInstance seam, Phase Failed and LastFailure kept so the row is left in the fresh-start shape the Create pass rebuilds, InstancesReset event, the annotation consumed only after those effects commit]
+    decided_in: pkg/controller/v1beta1/inferencereplica/reset_instances.go
+    lane: adapter
+    why: the operator reset mailbox is the spec.resetInstances annotation, which the adapter consumes outside workload.Reconcile
+  - id: T-failedparked-scaledown
+    from: Failed/Parked
+    event: spec.replicasDown
+    guard: the index is beyond the new desired set and the scale-down wave admits it
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-failedparked-teardown
+    from: Failed/Parked
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-failedparked-teardown-deadline
+    from: Failed/Parked
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Failed/Repair (planned) -------------------------------------------
+  - id: T-failedrepair-resume
+    from: Failed/Repair
+    event: pod.containersReady
+    variant: source
+    guard: the live pod set is complete, every pod at the row's incarnation and ContainersReady, whatever the restart policy says and whether or not a retry ladder is configured
+    to: Ready
+    effects: [the serving gate written on the rebuilt pods, then once they clear the shared promote bar Phase Ready with the spent operation cleared and RunningRevision untouched, RestartCompleted event]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-failedrepair-rearm
+    from: Failed/Repair
+    event: timer.repairRetry
+    guard: the live pod set is complete but not one the resume takes, or empty because the apiserver refused the rebuild create; the recorded failure is not a cause the kubelet retries in place, lifecycle.updateRetry is configured, its delay for the next attempt has elapsed since the recorded failure, the attempts are not spent, and the running revision's RetryBlock is not Held (a block in Backoff paces the push's attempts, not the repair of an Instance that served the revision)
+    to: Restart/Drain
+    effects: [Incarnation bumped, Phase Restarting with a fresh Restart whose RetryCount continues the spent one's, RestartTriggered event, the wedged set drained and rebuilt under a fresh deadline]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-failedrepair-member-lost
+    from: Failed/Repair
+    event: pod.deleted
+    variant: source
+    guard: policy RecreateInstanceOnPodRestart, a multi-pod Instance with at least one survivor once terminal-phase pods are excluded, no RetryBlock denying the rebuild, the revision the rebuild would land on still the roll target, and the repair not waiting on a refused rebuild create, which its own schedule retries
+    to: Restart/Drain
+    effects: [Incarnation bumped, Phase Restarting with the gang-member-lost reason recorded and the RetryCount continued, the survivors drained and the gang rebuilt as a whole]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-failedrepair-member-evicted
+    from: Failed/Repair
+    event: pod.evicted
+    guard: policy RecreateInstanceOnPodRestart, a multi-pod Instance with at least one survivor once the evicted member is excluded as terminal, no RetryBlock denying the rebuild, the revision the rebuild would land on still the roll target, and the repair not waiting on a refused rebuild create, which its own schedule retries
+    to: Restart/Drain
+    effects: [Incarnation bumped, Phase Restarting with the gang-member-lost reason recorded and the RetryCount continued, the survivors drained and the evicted pod deleted with them, the gang rebuilt as a whole]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-failedrepair-close
+    from: Failed/Repair
+    event: pod.deleted
+    variant: source
+    guard: no live pod is left - every pod of the set gone or in a terminal phase, a pod still terminating counted as live - and the repair is not waiting on a refused rebuild create, which made no pod and is retried on the repair's schedule
+    to: Failed
+    effects: [the spent operation cleared with Phase, Incarnation and LastFailure kept, RepairClosed event; the Create pass rebuilds the row as a fresh start on the pass after]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-failedrepair-close-terminal
+    from: Failed/Repair
+    event: pod.phaseTerminal
+    guard: every remaining pod of the set is in a terminal phase, which the repair's exits read as no live pod left, and the repair is not waiting on a refused rebuild create
+    to: Failed
+    effects: [the spent operation cleared with Phase, Incarnation and LastFailure kept, RepairClosed event; the Create pass recycles the dead occupants and rebuilds the row on the pass after]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-failedrepair-close-evicted
+    from: Failed/Repair
+    event: pod.evicted
+    guard: every remaining pod of the set is evicted or otherwise terminal, which the repair's exits read as no live pod left, and the repair is not waiting on a refused rebuild create
+    to: Failed
+    effects: [the spent operation cleared with Phase, Incarnation and LastFailure kept, RepairClosed event; the Create pass recycles the dead occupants and rebuilds the row on the pass after]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-failedrepair-corrective
+    from: Failed/Repair
+    event: spec.revision
+    guard: the instance is off the target revision and the update recreates it in place. The plan and unavailability budget allow the start. An instance still serving also needs group capacity
+    to: Update/Drain
+    effects: [Incarnation bumped, Phase Updating with the Drain step at the corrective revision, the spent Restart replaced by the roll's operation]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-failedrepair-corrective-surge
+    from: Failed/Repair
+    event: spec.revision
+    guard: the instance is off the target revision under SurgeThenDrain. The plan allows the start, the placement policy allows extra pods, and the component and group each have a surge slot. An instance still serving also waits its turn in the group
+    to: Update/Surge
+    effects: [Phase Updating with the Surge step pinned to the corrective revision, replacement pod or gang created, the spent Restart replaced by the roll's operation]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+  - id: T-failedrepair-corrective-inplace
+    from: Failed/Repair
+    event: spec.revision
+    guard: the row's running revision is not the roll target, a single-pod Instance under an in-place strategy whose diff is regular-container images only, with the budget and the gate admitting
+    to: Update/InPlace
+    effects: [Phase Updating with the InPlace step at the corrective revision, the spent Restart replaced by the roll's operation]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_inplace.go
+  - id: T-failedrepair-retry
+    from: Failed/Repair
+    event: timer.retryAt
+    guard: the row's running revision is not the roll target and the target's Backoff RetryBlock is due, a recreate-resolved strategy with the budget and the gate admitting
+    to: Update/Drain
+    effects: [Incarnation bumped, Phase Updating with the Drain step, the block flipped to RetryInProgress, the spent Restart replaced]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-failedrepair-retry-surge
+    from: Failed/Repair
+    event: timer.retryAt
+    guard: the row's running revision is not the roll target and the target's Backoff RetryBlock is due, strategy SurgeThenDrain with the gate and the surge budget admitting
+    to: Update/Surge
+    effects: [Phase Updating with the Surge step, the block flipped to RetryInProgress, the spent Restart replaced]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+  - id: T-failedrepair-retry-inplace
+    from: Failed/Repair
+    event: timer.retryAt
+    guard: the row's running revision is not the roll target and the target's Backoff RetryBlock is due, an in-place-resolved strategy with the budget and the gate admitting
+    to: Update/InPlace
+    effects: [Phase Updating with the InPlace step, the block flipped to RetryInProgress, the spent Restart replaced]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_inplace.go
+  - id: T-failedrepair-reset
+    from: Failed/Repair
+    event: spec.resetInstances
+    guard: the operator named this Instance, or all, and no pod of it is still in the serving rotation
+    to: Failed
+    effects: [every live-listed pod deleted with the expectation recorded before each delete, the spent Restart cleared through the MutateInstance seam, Phase and LastFailure untouched so the row is left in the fresh-start shape the Create pass rebuilds, InstancesReset event, the annotation consumed only after those effects commit]
+    decided_in: pkg/controller/v1beta1/inferencereplica/reset_instances.go
+    lane: adapter
+    why: the operator reset mailbox is the spec.resetInstances annotation, which the adapter consumes outside workload.Reconcile
+  - id: T-failedrepair-scaledown
+    from: Failed/Repair
+    event: spec.replicasDown
+    guard: the index is beyond the new desired set and the scale-down wave admits it
+    to: Delete/Drain
+    effects: [the spent Restart replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-failedrepair-teardown
+    from: Failed/Repair
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-failedrepair-teardown-deadline
+    from: Failed/Repair
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Failed/GangSurge (planned) ----------------------------------------
+  - id: T-failedgangsurge-reset
+    from: Failed/GangSurge
+    event: pod.deleted
+    variant: target
+    guard: the replacement's pods are all gone and the cleanup marker is claimed by this source
+    to: Ready
+    effects: [replacement index finalized and its row removed, source reset to Ready on its running revision, the pinned revision's RetryBlock charged toward Held only when the source's LastFailure reason is workload-caused and otherwise entered into Backoff at the current rung, GangSurgeAbandoned warning event]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-failedgangsurge-scaledown
+    from: Failed/GangSurge
+    event: spec.replicasDown
+    guard: a failed source pins nothing, so the pair is ranked as one unit in the scale-down order, and that unit falls beyond the new desired set
+    to: Delete/Drain
+    effects: [the kept Update operation replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction; the marker it referenced is an extra of the same wave]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-failedgangsurge-teardown
+    from: Failed/GangSurge
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-failedgangsurge-teardown-deadline
+    from: Failed/GangSurge
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Failed/GangSurgeDrain (planned) -----------------------------------
+  - id: T-failedgangsurgedrain-complete
+    from: Failed/GangSurgeDrain
+    event: pod.deleted
+    variant: source
+    guard: the replacement gang is complete and runtime-ready, the source's pods are drained and gone, and the replacement has been promoted Ready on the pinned revision
+    to: Empty
+    effects: [source resources finalized and its status row removed, the replacement index becomes the Instance]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-failedgangsurgedrain-scaledown
+    from: Failed/GangSurgeDrain
+    event: spec.replicasDown
+    guard: a failed source pins nothing, so the pair is ranked as one unit in the scale-down order, and that unit falls beyond the new desired set
+    to: Delete/Drain
+    effects: [the kept Update operation replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-failedgangsurgedrain-teardown
+    from: Failed/GangSurgeDrain
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-failedgangsurgedrain-teardown-deadline
+    from: Failed/GangSurgeDrain
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+  - id: T-failedgangsurgedrain-rearm
+    from: Failed/GangSurgeDrain
+    event: ctrl.resync
+    guard: the replacement gang is short of a member, the pinned revision is still the roll target and its ladder has not held it; the first pass after the loss, with no wait on the ladder's backoff
+    to: Update/SurgeDrain
+    effects: [the missing members created at once at the pinned revision and, once they are, Phase Updating at the drain step, the retry counted on the operation, a fresh deadline from now and the ladder's Backoff made the attempt in progress; members missing with no drop against the published count are the same rebuild, created and charged nothing]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-failedgangsurgedrain-withdrawn
+    from: Failed/GangSurgeDrain
+    event: spec.revision
+    guard: the replacement gang is short of a member and the roll target has moved off the pinned revision, by a template edit or a rollback pin
+    to: Ready
+    effects: [the pair ends instead of re-arming at the withdrawn revision - the replacement's leftovers go, the marker is removed and the source is reset in one transaction, its drain hold lifted so it returns to rotation on its running revision, or the fresh-start Failed shape on that revision when no source pod stands, which the Create pass rebuilds at the target; the ladder of the withdrawn revision is left as the loss wrote it]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  # table shape: Failed/GangSurgeDrain/pod.deleted[target] is the defer row of the member rebuilt at once; this arrow is the loss under a held retry record; walked by gang-draindeadline-replacement-member-lost-held (tick 10)
+  - id: T-failedgangsurgedrain-held
+    from: Failed/GangSurgeDrain
+    event: pod.deleted
+    variant: target
+    guard: the replacement gang is short of a member and the pinned revision's ladder holds, at this loss or before it
+    to: Failed
+    effects: [the surviving members unrouted and deleted, the marker claimed for cleanup and removed, the source's standing members returned to rotation, the source left Failed with no operation and the hold on LastFailure, on the revision it ran]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+
+  # --- Failed/GangSurgeTarget (planned) ----------------------------------
+  - id: T-failedgangtarget-ready
+    from: Failed/GangSurgeTarget
+    event: pod.deleted
+    variant: source
+    guard: the paired source is on the SurgeDrain step with its pods gone and this marker still matches the claim for the pinned revision, which reads revision and step and never phase
+    to: Ready
+    effects: [Phase Ready on the pinned revision with the marker operation cleared, that revision's RetryBlock pruned]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-failedgangtarget-cleanup-failed
+    from: Failed/GangSurgeTarget
+    event: timer.operationDeadline
+    guard: the paired source failed on this surge before the replacement was promoted, so its abandon claims the cleanup marker
+    to: Failed/GangSurgeTargetCleanup
+    effects: [the marker's step advanced to the cleanup claim so it keeps ownership of its pods and PodGroup, the phase left as it is]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-failedgangtarget-cleanup-superseded
+    from: Failed/GangSurgeTarget
+    event: spec.revision
+    guard: the source's pinned surge revision is superseded while the replacement gang is incomplete or not runtime-ready
+    to: Failed/GangSurgeTargetCleanup
+    effects: [the marker's step advanced to the cleanup claim; no RetryBlock is recorded because a spec change is not a failure]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-failedgangtarget-scaledown
+    from: Failed/GangSurgeTarget
+    event: spec.replicasDown
+    guard: the paired source has failed as well, so the pair pins nothing and is ranked as one unit in the scale-down order, and that unit falls beyond the new desired set
+    to: Delete/Drain
+    effects: [the marker operation replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-failedgangtarget-teardown
+    from: Failed/GangSurgeTarget
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-failedgangtarget-teardown-deadline
+    from: Failed/GangSurgeTarget
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Failed/GangSurgeTargetCleanup (planned) ---------------------------
+  - id: T-failedgangcleanup-done
+    from: Failed/GangSurgeTargetCleanup
+    event: pod.deleted
+    variant: target
+    guard: every pod of the retired replacement is gone and its instance resources are finalized
+    to: Empty
+    effects: [the marker row removed and the source reset in one transaction - Ready on its running revision, or the fresh-start Failed shape with its failure record kept when it never ran one - expectations forgotten, the RetryBlock recorded when the retirement was a failure]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+  - id: T-failedgangcleanup-scaledown
+    from: Failed/GangSurgeTargetCleanup
+    event: spec.replicasDown
+    guard: the paired source has failed as well, so the pair pins nothing and is ranked as one unit in the scale-down order, and that unit falls beyond the new desired set; an unreferenced marker is an extra on its own
+    to: Delete/Drain
+    effects: [the cleanup claim replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-failedgangcleanup-teardown
+    from: Failed/GangSurgeTargetCleanup
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-failedgangcleanup-teardown-deadline
+    from: Failed/GangSurgeTargetCleanup
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Failed/Create (planned) -------------------------------------------
+  - id: T-failedcreate-member-lost
+    from: Failed/Create
+    event: pod.deleted
+    variant: source
+    guard: policy RecreateInstanceOnPodRestart, the Create step committed, at least one member alive but fewer than expected once terminal-phase pods are excluded, no RetryBlock denying the rebuild, and the attempt's pinned revision still the roll target
+    to: Restart/Drain
+    effects: [Incarnation bumped, Phase Restarting with the gang-member-lost reason recorded and the pinned revision carried onto the rebuild, the survivors drained]
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+  - id: T-failedcreate-corrective
+    from: Failed/Create
+    event: spec.revision
+    guard: the roll target is a revision other than the one the kept Create pinned and no RetryBlock denies it, whatever the pod set says; an Instance that never ran a revision has no serving source for a surge to keep, so it re-enters as a recreate under every strategy
+    to: Update/Drain
+    effects: [Incarnation bumped, Phase Updating with the Drain step at the corrective revision, the kept Create operation replaced, the ended attempt's members the set Phase A drains]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-failedcreate-reset
+    from: Failed/Create
+    event: spec.resetInstances
+    guard: the operator named this Instance, or all, and no pod of it is still in the serving rotation
+    to: Failed
+    effects: [every live-listed pod deleted with the expectation recorded before each delete, the kept Create operation cleared through the MutateInstance seam, Phase and LastFailure untouched so the row is left in the fresh-start shape the Create pass rebuilds, InstancesReset event, the annotation consumed only after those effects commit]
+    decided_in: pkg/controller/v1beta1/inferencereplica/reset_instances.go
+    lane: adapter
+    why: the operator reset mailbox is the spec.resetInstances annotation, which the adapter consumes outside workload.Reconcile
+  - id: T-failedcreate-scaledown
+    from: Failed/Create
+    event: spec.replicasDown
+    guard: an in-flight Create pins nothing in the plan, so the index falls out when replicas drop and the scale-down wave admits it
+    to: Delete/Drain
+    effects: [the kept Create operation replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-failedcreate-teardown
+    from: Failed/Create
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-failedcreate-teardown-deadline
+    from: Failed/Create
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Failed/Drain (planned) --------------------------------------------
+  - id: T-faileddrain-corrective
+    from: Failed/Drain
+    event: spec.revision
+    guard: the roll target is a revision other than the one the ended recreate pinned, the running revision included, so the update pass selects the continuation again, exempt from the budget, the ladder and the gate
+    to: Update/Drain
+    effects: [Incarnation bumped and a fresh recreate attempt at the new target with its own identity and deadline restamped over the kept one, so the pods of the ended attempt are the set the drain phase replaces]
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+  - id: T-faileddrain-reset
+    from: Failed/Drain
+    event: spec.resetInstances
+    guard: the operator named this Instance, or all, and no pod of it is still in the serving rotation
+    to: Failed
+    effects: [every live-listed pod deleted with the expectation recorded before each delete, the kept Update operation cleared through the MutateInstance seam, Phase and LastFailure untouched so the row is left in the fresh-start shape the roll rebuilds at the target, InstancesReset event, the annotation consumed only after those effects commit]
+    decided_in: pkg/controller/v1beta1/inferencereplica/reset_instances.go
+    lane: adapter
+    why: the operator reset mailbox is the spec.resetInstances annotation, which the adapter consumes outside workload.Reconcile
+  - id: T-faileddrain-scaledown
+    from: Failed/Drain
+    event: spec.replicasDown
+    guard: a recreate roll pins nothing in the plan, so the index falls out when replicas drop and the scale-down wave admits it
+    to: Delete/Drain
+    effects: [the kept Update operation replaced by a Delete Drain operation and Phase Deleting, committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+  - id: T-faileddrain-teardown
+    from: Failed/Drain
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-faileddrain-teardown-deadline
+    from: Failed/Drain
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Failed/MigrateTarget (planned) ------------------------------------
+  - id: T-failedmigratetarget-expired
+    from: Failed/MigrateTarget
+    event: timer.migrationDeadline
+    guard: the migration record passed its deadline, so the pin is dropped and the unpinned index leaves the plan - unless the restored source has a pod on a cordoned node, which then ranks below this index and leaves in its place
+    to: Delete/Drain
+    effects: [Migrate pin cleared with the Failed phase kept, the source restored through the record, the index becomes a scale-down extra and the next wave commits Phase Deleting with a Delete Drain operation]
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate_expire.go
+  - id: T-failedmigratetarget-placed
+    from: Failed/MigrateTarget
+    event: pod.scheduled
+    variant: target
+    guard: the replacement has at least one pod and the scheduler has assigned each of its pods to a node
+    to: Migrate/SurgeTarget
+    effects: [OME restores Creating and keeps the operation and failure history, the move continues under its original deadline, OME clears the placement hold on the next pass]
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate.go
+  - id: T-failedmigratetarget-teardown
+    from: Failed/MigrateTarget
+    event: spec.teardown
+    guard: teardown deletes a mid-migration pair like everything else, so the migration exclusion does not apply
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-failedmigratetarget-teardown-deadline
+    from: Failed/MigrateTarget
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile
+
+  # --- Creating (planned) ------------------------------------------------
+  - id: T-creating-reap
+    from: Creating
+    event: ctrl.resync
+    guard: the index is beyond the desired set and no pin keeps it in the plan, so the scale-down scan reads it as an extra and the wave admits it
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction, the leftover pods drained and deleted by the wave]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-creating-teardown
+    from: Creating
+    event: spec.teardown
+    guard: the owner carries a deletionTimestamp so every observed index is treated as a scale-down extra
+    to: Delete/Drain
+    effects: [Phase Deleting and the Delete Drain operation committed in one status transaction]
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+  - id: T-creating-teardown-deadline
+    from: Creating
+    event: timer.teardownDeadline
+    guard: the owner is Terminating, the configured teardown deadline has passed since its deletionTimestamp, and the teardown finalizer is still held
+    to: Empty
+    effects: [TeardownDeadlineExceeded warning, the teardown finalizer released so the owner object and every InstanceStatus row it carried are purged in one delete, surviving pods and their owner references left to background GC]
+    decided_in: pkg/controller/v1beta1/inferencereplica/teardown.go
+    lane: adapter
+    why: the owner's teardown deadline and the finalizer release are the adapter's teardown pass, which runs outside workload.Reconcile

@@ -1,0 +1,247 @@
+# One state per persisted group phase, plus the Sequential soak window,
+# which the engine persists as Phase Idle with the composite phase
+# Sequential.AwaitingNextComponent, and the group's absence before its first
+# observation. Draining and RollingBack are declared by the API enum but the
+# transition function never produces them, so every event is n/a there.
+#
+# The policy (BlueGreen, RollingUpdate, Independent, Sequential) and the
+# pacing (PerComponent, RatioBalanced) are guards, not states: a cell whose
+# outcome differs by policy names the dominant outcome and says which policy
+# takes the other.
+states:
+  - id: Unobserved
+    phase: ""
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/reconciler.go
+    note: the group has no entry under status.rolloutCoordination.groups yet; the first pass that resolves it writes one at whatever phase the member facts compute, stamps lastTransitionTime, and snapshots the ratio anchor once every member reports a replica count
+    not_applicable:
+      member.targetChanged: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      member.surgePodCreated: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      member.readyOnTarget: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      member.capacityLost: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      member.oldPodsGone: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      member.converged: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      member.staged: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      member.rollback: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      member.failed: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      member.recovered: no entry exists that could read Failed
+      member.surgeFailed: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      member.held: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      member.dark: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      ratio.met: no anchor exists before the first write, so no skew can be computed
+      ratio.lost: no anchor exists before the first write, so no skew can be computed
+      ratio.anchorMissing: the missing anchor is the condition of this state, not an arriving event; the first write snapshots it
+      ratio.batchWait: no run is pinned before the first observation, and the plan gate holds every start ahead of the batch step
+      pairing.drainHeld: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes the phase the member facts compute
+      budget.surgeExhausted: no run is open before the first observation, and the plan gate holds every start ahead of the budget
+      budget.unavailableExhausted: no run is open before the first observation, and the plan gate holds every start ahead of the budget
+      seq.nextTurn: a handoff presupposes a recorded active member
+      timer.soak: no transition time exists before the first write
+      spec.pause: the group has no entry until a pass observes it; that first observation is ctrl.resync and writes Paused when the annotation is set
+      spec.unpause: no entry reads Paused
+      spec.groupEdited: an edit to a group nobody has observed is part of what the first observation reads
+      spec.replicas: a replica change on a group nobody has observed is part of what the first observation reads
+      spec.partition: a partition on a group nobody has observed is part of what the first observation reads
+      spec.memberBudget: a budget edit on a group nobody has observed is part of what the first observation reads; the step is read from the spec at the first consult
+      ir.missing: a member with no replica is part of what the first observation reads, as a zero observation
+      ir.readError: a read error fails the pass before any entry is written, which leaves the group where it was
+      ir.stale: a trailing replica is part of what the first observation reads
+      ctrl.staleRead: no entry has been flushed that a cached copy could trail
+      flush.staleOverwrite: no entry has been flushed that a stale desired copy could overwrite
+      api.serviceWriteFailed: the pass fails before the group entry is written, which leaves the group where it was
+      api.conflict: the first write is rebased like any other and the entry lands from the pass's copy
+  - id: Idle
+    phase: Idle
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+    note: no member rolls (every member's target revision equals its current one, or the member has no replica); the composite phase reads Idle, or for Sequential the group is complete or awaiting its first bump; RolloutCoordinationReady reads True
+    not_applicable:
+      member.targetChanged[later]: no member rolls, so every bumped member is the first rolling one in Order
+      member.oldPodsGone: no revision is old while no member rolls
+      member.rollback: no roll is in flight to roll back; a converged member re-targeted to its prior revision is a new bump
+      member.recovered: no Instance row reads Failed
+      member.surgeFailed: no member rolls, so no surge is in flight to fail
+      member.held: no member rolls; a record left Held on a member whose roll is done is the crash record of a promoted set, whose Failed rows the group reads through member.failed
+      ratio.met: no start is asked while no member rolls, and the first start of a push is read with the push that opens the roll
+      ratio.lost: no start is asked while no member rolls, and the first start of a push is read with the push that opens the roll
+      ratio.batchWait: no member rolls, so no member has a batch to open or to wait on
+      pairing.drainHeld: no member rolls, so no replacement serves beside an old pod and no surge attempt moves to a revision the roll target has left behind; nothing is asked of the drain gate
+      budget.surgeExhausted: no member rolls, so no surge is in flight and none is asked for
+      budget.unavailableExhausted: no member rolls, so no Instance is taken out of rotation for a roll and none is asked for
+      seq.nextTurn: a handoff presupposes a member done for handoff and a later one rolling
+      timer.soak: the soak window is the Sequential awaiting state, not Idle
+      spec.unpause: the group is not paused
+  - id: SeqAwaiting
+    phase: Idle
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+    note: a Sequential group between members; the base phase is Idle and the composite phase Sequential.AwaitingNextComponent, with currentComponent naming the next member in Order and previousComponent the one that completed; the group waits for the next member's bump, and for the configured soak since the previous completion when one is set, measured from memberFinished, the instant the group first read the previous member done, which it records once and keeps while that member reads done; while that member's Ready condition is False or absent the group names it in memberNotReady and the next member waits for its readiness too. An Unknown Ready condition gives the next member no time to measure from. It waits for the group to record the finish before starting the configured wait.
+    not_applicable:
+      member.targetChanged[later]: no member rolls, so every bumped member is the first rolling one in Order
+      member.oldPodsGone: no revision is old while no member rolls
+      member.rollback: no roll is in flight to roll back; a completed member re-targeted to its prior revision is a new bump
+      member.recovered: no Instance row reads Failed
+      member.surgeFailed: no member rolls between members, so no surge is in flight to fail
+      member.held: no attempt runs between members, so no record turns Held or is released here; a record left Held on the completed member stands beside its Failed rows, which the group reads through member.failed
+      ratio.met: Sequential rejects RatioBalanced pacing, so no skew is ever computed
+      ratio.lost: Sequential rejects RatioBalanced pacing, so no skew is ever computed
+      ratio.anchorMissing: Sequential rejects RatioBalanced pacing, so the anchor is never read
+      ratio.batchWait: a Sequential group rolls one member at a time and is never paced in batches
+      pairing.drainHeld: admission refuses a pairing-protocol change unless one rollout group lists both engine and decoder, and a Sequential group lists one member per group, so no Sequential group runs the transition the drain gate paces
+      budget.surgeExhausted: "no surge is in flight while the previous member's wait after readiness runs: the finished member's pairs are closed and the next member has not started, so nothing fills the budget"
+      budget.unavailableExhausted: "no drain-first start is asked while the previous member's wait after readiness runs: the finished member is whole and the next member has not started"
+      spec.unpause: the group is not paused
+      seq.nextTurn: "the next member's turn is decided in the pass the previous member finishes and lands there, from Shifting or ScalingDown; the Awaiting phase is written only under a configured wait, so what releases the next member here is the window (timer.soak), the finished member's readiness returning once the window has elapsed (read with timer.soak), or a plan the run reads again in which no wait holds it (spec.groupEdited[policyChanged])"
+  - id: Surging
+    phase: Surging
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+    note: at least one rolling member has no new-revision pod yet (BlueGreen requires every member to have one before it moves on); for Sequential the composite phase names the active member; RatioBalanced pacing computes the surge budget and the skew signal here
+    not_applicable:
+      member.recovered: no Instance row reads Failed
+      seq.nextTurn: a member done for handoff cannot be the one reading Surging, and the handoff is judged when the active member completes
+      timer.soak: no soak runs while a member rolls
+      spec.unpause: the group is not paused
+  - id: Waiting
+    phase: Waiting
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+    note: every rolling member has a new-revision pod and at least one of them is not Ready yet; RatioBalanced pacing computes the surge budget and the skew signal here
+    not_applicable:
+      member.recovered: no Instance row reads Failed
+      seq.nextTurn: the handoff is judged when the active member completes, not while its pods come up
+      timer.soak: no soak runs while a member rolls
+      spec.unpause: the group is not paused
+  - id: Shifting
+    phase: Shifting
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+    note: "every new-revision pod is Ready and old-revision pods still exist; the pod-proportional traffic writer moves weight as pods come and go, and the replica drains the old pods; under BlueGreen a surge pair between two steps reads here, its new pods Ready beside the old ones, and a member's next start meets the ratio gate or the batch step; Independent reports every in-flight roll here; under RollingUpdate this phase is instead the step with no old-revision pod left and every Instance on the target Ready, read until the replica promotes its current revision, while the step with old pods still serving reads ScalingDown"
+    not_applicable:
+      member.recovered: no Instance row reads Failed
+      pairing.drainHeld[noPartner]: the phase counts the Instances promoted onto the roll target with a Ready pod, and every member has one here, so a serving pod of the other side runs the target's protocol and a drain traded for it pairs; a drain traded for a middle protocol a second change left behind is reached only once the replacement kept on that protocol has a partner on the other side, so it pairs too
+      pairing.drainHeld[lastPair]: every member has an Instance promoted onto the roll target with a Ready pod in rotation, so the target's pods of the two sides pair with each other after any drain and no kept pod is the last pair
+      timer.soak: no soak runs while a member rolls
+      spec.unpause: the group is not paused
+  - id: ScalingDown
+    phase: ScalingDown
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+    note: under BlueGreen every new-revision pod is Ready and no old-revision pod remains, but the replica has not yet promoted its current revision, so the roll still reads in flight; under RollingUpdate every Instance on the target is Ready and old-revision pods still serve beside them, the step between two batches of a prefill/decode roll, where the batch step holds the next batch and a member's next start meets the ratio gate
+    not_applicable:
+      member.recovered: no Instance row reads Failed
+      pairing.drainHeld[noPartner]: under blueGreen no old pod remains here, so nothing is asked of the drain gate; under rollingUpdate the phase reads between two batches, every member with a Ready pod on the roll target, so a serving pod of the other side runs the target's protocol and a drain traded for it pairs; a drain traded for a middle protocol a second change left behind is reached only once the replacement kept on that protocol has a partner on the other side, so it pairs too
+      pairing.drainHeld[lastPair]: under blueGreen no old pod remains here, so nothing is asked of the drain gate; under rollingUpdate every member has a Ready pod on the roll target in rotation, so the target's pods of the two sides pair with each other after any drain and no kept pod is the last pair
+      timer.soak: no soak runs while a member rolls
+      spec.unpause: the group is not paused
+  - id: Staged
+    phase: Staged
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+    note: every rolling member reached its desired staged shape and at least one holds old-revision Instances under a non-zero partition; a terminal resting phase that reads ready, distinct from Idle. A Sequential group never rests here, because its staged member is skipped for handoff and the group reads Awaiting or the next member's phase
+    not_applicable:
+      member.recovered: no Instance row reads Failed
+      member.surgeFailed: a group resting under a non-zero partition has no surge in flight to fail
+      member.held: a group at rest under its partition runs no attempt whose failure could spend a retry record, and a member whose attempt toward its target failed has an Instance short of the staged shape, so no Held record stands beside Staged
+      ratio.met: a group resting under a non-zero partition asks no start; the first start a lowered partition admits is read with the partition change, which moves the group off this state in the same pass
+      ratio.lost: a group resting under a non-zero partition asks no start; the first start a lowered partition admits is read with the partition change, which moves the group off this state in the same pass
+      ratio.batchWait: a group resting under a non-zero partition opens no drain; the held Instances keep their revision by design
+      pairing.drainHeld: a group at rest under its partition has no surge in flight, so nothing is asked of the drain gate
+      budget.surgeExhausted: a group resting under a non-zero partition opens no surge; the held Instances keep their revision by design
+      budget.unavailableExhausted: a group resting under a non-zero partition takes no Instance out of rotation; the held Instances keep their revision by design
+      seq.nextTurn: a Sequential group never rests Staged
+      timer.soak: a Sequential group never rests Staged
+      spec.unpause: the group is not paused
+  - id: Failed
+    phase: Failed
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+    note: "an Instance row of a member reads Failed; the phase is a rollup with no group-level latch, so it exits on the pass that finds no Failed row; a member's Held retry record never enters the phase (its replica's hold reports it); the other Instances' starts are still asked of the gates, which read the failed Instance as serving nothing and, under lifecycle.prefillDecodeRoll.firstSide, read a wait on a Held named side under the Held gate. For Sequential the composite phase reads Sequential.Failed with currentComponent naming the failed member, and the members after it in Order stay held"
+    not_applicable:
+      seq.nextTurn: a Failed member blocks the chain; no handoff is judged
+      timer.soak: no soak runs while a member is Failed
+      spec.unpause: the group is not paused
+  - id: Paused
+    phase: Paused
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+    note: the pause annotation is set on the InferenceService, in either accepted value; the pause is checked before any member fact and outranks Failed; member facts are read again when it is removed
+    not_applicable:
+      member.recovered: a Failed row is not read while paused, so there is nothing to recover from at the group level
+      ratio.met: "the only starts a paused member asks about are the ones that finish the batch its group had begun, which the batch step paces, so the serving band is never consulted under a pause"
+      ratio.lost: "the only starts a paused member asks about are the ones that finish the batch its group had begun, which the batch step paces, so the serving band is never consulted under a pause"
+      pairing.drainHeld[noPartner]: a paused Component starts no step, and the drain of a surge's old pod is the step after its replacement serves, so no old pod is asked about until the pause ends and the replacement waits at the promote bar with the old pod still serving; the one pod the gate is asked about under a pause is a replacement the roll target has moved past, whose own cohort is the one it is traded for, so the no-partner reason cannot name it
+      budget.surgeExhausted: "a paused member asks only about the surges that finish the batch its group had begun; the step a batch is sized by is the smaller of the member's and the group's surge budget, and a surge's old pod leaving is no new slot, so the surges of that half fit the budget and none is held by it"
+      seq.nextTurn: no handoff is judged while paused
+  - id: Draining
+    phase: Draining
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+    note: declared by the CoordinationPhase enum and never produced by the transition function; the drain of old-revision pods is the replica's and the group reads Shifting while it runs
+    not_applicable:
+      member.targetChanged: the transition function never produces this phase
+      member.surgePodCreated: the transition function never produces this phase
+      member.readyOnTarget: the transition function never produces this phase
+      member.capacityLost: the transition function never produces this phase
+      member.oldPodsGone: the transition function never produces this phase
+      member.converged: the transition function never produces this phase
+      member.staged: the transition function never produces this phase
+      member.rollback: the transition function never produces this phase
+      member.failed: the transition function never produces this phase
+      member.recovered: the transition function never produces this phase
+      member.surgeFailed: the transition function never produces this phase
+      member.held: the transition function never produces this phase
+      member.dark: the transition function never produces this phase
+      ratio.met: the transition function never produces this phase
+      ratio.lost: the transition function never produces this phase
+      ratio.anchorMissing: the transition function never produces this phase
+      ratio.batchWait: the transition function never produces this phase
+      pairing.drainHeld: the transition function never produces this phase
+      budget.surgeExhausted: the transition function never produces this phase
+      budget.unavailableExhausted: the transition function never produces this phase
+      seq.nextTurn: the transition function never produces this phase
+      timer.soak: the transition function never produces this phase
+      spec.pause: the transition function never produces this phase
+      spec.unpause: the transition function never produces this phase
+      spec.groupEdited: the transition function never produces this phase
+      spec.replicas: the transition function never produces this phase
+      spec.partition: the transition function never produces this phase
+      spec.memberBudget: the transition function never produces this phase
+      ir.missing: the transition function never produces this phase
+      ir.readError: the transition function never produces this phase
+      ir.stale: the transition function never produces this phase
+      ctrl.staleRead: the transition function never produces this phase
+      flush.staleOverwrite: the transition function never produces this phase
+      ctrl.resync: the transition function never produces this phase
+      api.serviceWriteFailed: the transition function never produces this phase
+      api.conflict: the transition function never produces this phase
+  - id: RollingBack
+    phase: RollingBack
+    decided_in: pkg/controller/v1beta1/inferenceservice/reconcilers/omenative/coordination/state.go
+    note: declared by the CoordinationPhase enum and never produced by the transition function; a revert reads as the roll ending (Idle) while the replica drains the abandoned revision
+    not_applicable:
+      member.targetChanged: the transition function never produces this phase
+      member.surgePodCreated: the transition function never produces this phase
+      member.readyOnTarget: the transition function never produces this phase
+      member.capacityLost: the transition function never produces this phase
+      member.oldPodsGone: the transition function never produces this phase
+      member.converged: the transition function never produces this phase
+      member.staged: the transition function never produces this phase
+      member.rollback: the transition function never produces this phase
+      member.failed: the transition function never produces this phase
+      member.recovered: the transition function never produces this phase
+      member.surgeFailed: the transition function never produces this phase
+      member.held: the transition function never produces this phase
+      member.dark: the transition function never produces this phase
+      ratio.met: the transition function never produces this phase
+      ratio.lost: the transition function never produces this phase
+      ratio.anchorMissing: the transition function never produces this phase
+      ratio.batchWait: the transition function never produces this phase
+      pairing.drainHeld: the transition function never produces this phase
+      budget.surgeExhausted: the transition function never produces this phase
+      budget.unavailableExhausted: the transition function never produces this phase
+      seq.nextTurn: the transition function never produces this phase
+      timer.soak: the transition function never produces this phase
+      spec.pause: the transition function never produces this phase
+      spec.unpause: the transition function never produces this phase
+      spec.groupEdited: the transition function never produces this phase
+      spec.replicas: the transition function never produces this phase
+      spec.partition: the transition function never produces this phase
+      spec.memberBudget: the transition function never produces this phase
+      ir.missing: the transition function never produces this phase
+      ir.readError: the transition function never produces this phase
+      ir.stale: the transition function never produces this phase
+      ctrl.staleRead: the transition function never produces this phase
+      flush.staleOverwrite: the transition function never produces this phase
+      ctrl.resync: the transition function never produces this phase
+      api.serviceWriteFailed: the transition function never produces this phase
+      api.conflict: the transition function never produces this phase

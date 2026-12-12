@@ -1,0 +1,139 @@
+scenario: prefill-decode-canary-resume-continues-at-the-stopped-step
+cells:
+  - canary/Failed/verb.resume[ownAhead]/before
+intentional: >-
+  24 prefill and 8 decode Instances roll version 2 under a 10/30/60/100
+  canary with a manual gate on every step but the last. The operator
+  promotes through the first two steps; the third step is staging with the
+  engine at its staged count of 15 and the decoder at 3 of its 5 when the
+  operator pauses the rollout and comes back after the ready timeout. The
+  pause stopped the capacity wait's clock, so the decoder's two Instances
+  have a whole ready timeout from the unpause; they never come up and the
+  unit stops Failed with CapacityTimeout. The operator resumes: the unit
+  continues at the third step, the step the stop interrupted, with the
+  capacity wait clocked again, and both splits stand at the 30 percent the
+  fleet already served until the decoder's staged Instances come up and the
+  step writes its own 60 percent. No split sends the first step's 90
+  percent back to the version 1 Instances
+initial:
+  service:
+    components:
+      engine: {replicas: 24, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {}}
+            - {capacity: "30%", traffic: 30, pause: {}}
+            - {capacity: "60%", traffic: 60, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the canary starts at step 0 and stages 3 engines and 1 decoder
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready; the split serves at 10 percent on both members under the manual gate
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the operator promotes; the record moves to step 1
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: the partition of step 1 lands on both replicas (8 engines and 3 decoders staged) and the promote is removed after the flush
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 7
+    note: the record lets go of the applied promote; the step still waits for its capacity
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 8
+    note: the staged Instances are Ready; the split serves at 30 percent under the manual gate
+    events:
+      - clock.advance: 1m
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 9
+    note: the operator promotes; the record moves to step 2
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 10
+    note: the partition of step 2 lands on both replicas (15 engines and 5 decoders staged) and the wait is clocked
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 11
+    note: the record lets go of the applied promote; both splits stand at 30 percent while the step waits
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 12
+    note: the engine's 15 are Ready while the decoder stands at 3 of 5; the step still waits on the decoder
+    events:
+      - clock.advance: 1m
+      - capacity.reached: {component: engine}
+  - tick: 13
+    note: The operator pauses the rollout. OME reports the pause and holds the canary step.
+    events:
+      - clock.advance: 1m
+      - spec.pause
+  - tick: 14
+    note: the pause runs past the ready timeout; the paused pass observes only and clears the capacity wait, so no paused time counts toward the ready timeout
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 15
+    note: the operator ends the pause; the pass projects the unpaused partition and writes nothing on the record
+    events:
+      - clock.advance: 1m
+      - spec.unpause
+  - tick: 16
+    note: the first pass after the pause still finds the decoder at 3 of its 5 and clocks the capacity wait again from now; the pods have the whole ready timeout from the unpause
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 17
+    note: a whole ready timeout after the unpause the decoder is still short; the unit stops Failed with CapacityTimeout and both splits stand at 30 percent
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 18
+    note: a whole ready timeout later the stop stands; its partition, each member's whole count, has landed on both replicas
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 19
+    note: the operator resumes; the unit continues at step 2, the step the stop interrupted, and the event names it
+    events:
+      - clock.advance: 1m
+      - verb.resume: {component: engine}
+  - tick: 20
+    note: the first pass from the resumed record projects the step's partition again (15 engines and 5 decoders staged) and waits for the decoder's two staged Instances; both splits stand at 30 percent
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 21
+    note: the next pass clocks the capacity wait again from now, so the ready timeout runs whole from the resume; both splits still stand at 30 percent
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 22
+    note: the decoder's staged Instances are Ready; the step serves its 60 percent on both members under the manual gate
+    events:
+      - clock.advance: 10s
+      - capacity.reached: {component: decoder}

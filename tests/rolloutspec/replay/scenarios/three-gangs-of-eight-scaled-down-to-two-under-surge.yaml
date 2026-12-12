@@ -1,0 +1,101 @@
+scenario: three-gangs-of-eight-scaled-down-to-two-under-surge
+cells:
+  - instance/Ready/spec.replicasDown/boundary@T-ready-scaledown
+intentional: >-
+  Three gangs of one leader and seven workers, eight pods each, serve version
+  1 under SurgeThenDrain with maxSurge 1 and maxUnavailable 0. Nothing rolls.
+  The operator lowers the gang count from three to two. The engine removes the
+  gang at index 2 whole: it takes the gang out of rotation and deletes its
+  eight pods at once. The other two gangs keep every pod and serve throughout.
+  The update strategy rebuilds nothing during a scale. The walk keeps the pace
+  of a cluster: a pod is placed 5 s after it is created and reports Ready 15 s
+  after it is created, and a deleted pod is gone 5 s later.
+initial:
+  spec:
+    replicas: 3
+    workers: 7
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-0-2}
+    - {index: 0, runner: worker, ordinal: 2, ready: true, serving: true, node: node-0-3}
+    - {index: 0, runner: worker, ordinal: 3, ready: true, serving: true, node: node-0-4}
+    - {index: 0, runner: worker, ordinal: 4, ready: true, serving: true, node: node-0-5}
+    - {index: 0, runner: worker, ordinal: 5, ready: true, serving: true, node: node-0-6}
+    - {index: 0, runner: worker, ordinal: 6, ready: true, serving: true, node: node-0-7}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 1, runner: worker, ordinal: 1, ready: true, serving: true, node: node-1-2}
+    - {index: 1, runner: worker, ordinal: 2, ready: true, serving: true, node: node-1-3}
+    - {index: 1, runner: worker, ordinal: 3, ready: true, serving: true, node: node-1-4}
+    - {index: 1, runner: worker, ordinal: 4, ready: true, serving: true, node: node-1-5}
+    - {index: 1, runner: worker, ordinal: 5, ready: true, serving: true, node: node-1-6}
+    - {index: 1, runner: worker, ordinal: 6, ready: true, serving: true, node: node-1-7}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+    - {index: 2, runner: worker, ordinal: 1, ready: true, serving: true, node: node-2-2}
+    - {index: 2, runner: worker, ordinal: 2, ready: true, serving: true, node: node-2-3}
+    - {index: 2, runner: worker, ordinal: 3, ready: true, serving: true, node: node-2-4}
+    - {index: 2, runner: worker, ordinal: 4, ready: true, serving: true, node: node-2-5}
+    - {index: 2, runner: worker, ordinal: 5, ready: true, serving: true, node: node-2-6}
+    - {index: 2, runner: worker, ordinal: 6, ready: true, serving: true, node: node-2-7}
+timeline:
+  - tick: 1
+    note: "Three gangs of one leader and seven workers serve version 1, and nothing rolls."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The operator lowers the gang count from three to two. The engine starts to remove gang 2."
+    events:
+      - clock.advance: 5s
+      - spec.replicasDown: {to: 2}
+  - tick: 3
+    note: "The engine takes gang 2 out of the serving gate."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The leader of gang 2 leaves rotation. The engine deletes all eight pods of gang 2."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 5
+    note: "All eight pods of gang 2 are gone. The engine drops the record of index 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 3}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 4}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 5}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 6}}
+  - tick: 6
+    note: "Nothing changes."
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "A last pass changes nothing: two gangs serve version 1 and no operation is open."
+    events:
+      - clock.advance: 5s

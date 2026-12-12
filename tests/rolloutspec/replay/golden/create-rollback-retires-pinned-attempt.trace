@@ -1,0 +1,70 @@
+tick=1 note the index is planned and no row exists, so the Create pass opens the attempt
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the pod reports Ready and enters rotation, so the Instance promotes
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=2 pass result=none
+tick=3 note the template moves to a second revision, so the Instance is recreated and its pod drained
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=3 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=3 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the pod leaves rotation, which is the drain the recreate waits on, so it is deleted
+tick=4 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the old pod is gone, so the recreate materializes the pod on the second revision
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod create name=svc-a-engine-0-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the recreated pod reports Ready and enters rotation, so the Instance is Ready on the second revision
+tick=6 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=6 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil precondition=ok
+tick=6 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=6 hold cleared
+tick=6 pass result=requeue
+tick=7 note the operator asks for a second Instance, which is created pinned to the second revision
+tick=7 apply spec.replicasUp replicas=2 generation=2 now=t+0s
+tick=7 hold cleared
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Create step=CreatePods target=svc-a-engine-6f8b1e6c started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=7 event Normal InstanceCreated OMENative component=engine instance=1 materialized; 1 pod(s) requested
+tick=7 pod create name=svc-a-engine-1-default-0 revision=6f8b1e6c incarnation=1 ordinal=0
+tick=7 pass result=after:5s
+tick=8 note the roll is pinned back to the first revision while the second Instance is still Creating; its attempt is retired and restarted at the pinned revision in one write, and the Ready Instance is taken back by the roll
+tick=8 apply spec.rollbackTarget[set] rollbackTo=registry.example.com/runtime:v1 generation=3 now=t+0s
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=8 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-6f8b1e6c targetRevision=svc-a-engine-882059bb readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-882059bb reason=revision svc-a-engine-6f8b1e6c -> svc-a-engine-882059bb strategy=RecreatePod started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=8 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-6f8b1e6c -> svc-a-engine-882059bb, incarnation=3)
+tick=8 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=8 hold cleared
+tick=8 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=8 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#4{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=8 event Normal CreateAttemptSuperseded OMENative component=engine instance=1 retired the Create attempt pinned to svc-a-engine-6f8b1e6c and restarted it at svc-a-engine-882059bb
+tick=8 pass result=after:5s
+tick=9 note the retired attempt's pod is gone, so the restarted attempt materializes its pod at the pinned revision
+tick=9 apply pod.deleted[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 row=1 write no-op precondition=no-change
+tick=9 pod create name=svc-a-engine-1-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=9 pass result=after:5s

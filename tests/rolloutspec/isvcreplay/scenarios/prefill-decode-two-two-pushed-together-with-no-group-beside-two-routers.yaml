@@ -1,0 +1,76 @@
+scenario: prefill-decode-two-two-pushed-together-with-no-group-beside-two-routers
+cells:
+  - revision/Settled/write.coordReady/before
+  - revision/Settled/write.coordRolledOut/before
+intentional: >-
+  two engines and two decoders with no rollout group, and two routers
+  beside them, are pushed to version 2 together: each side rolls on its own
+  by surge one Instance at a time and converges, the pass says that two
+  OMENative Components roll with no group (ConsiderCoordinationGroup), and
+  no group event is recorded because there is no group to record one
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; two engines, two decoders and two routers serve version 1 and no group is declared
+  - tick: 2
+    note: version 2 is pushed on the engine and the decoder together; the routers are not pushed
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the pass reads the push with no group to coordinate it
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the first surge on each side; every old pod keeps serving beside its replacement
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: the first replacements are Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 6
+    note: the first old pods leave; Instance 0 of each side runs version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 7
+    note: the second surge on each side
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 8
+    note: the second replacements are Ready
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 9
+    note: the last old pods leave; every Instance of both sides runs version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 10
+    note: both sides converge with no group to read it
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 11
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

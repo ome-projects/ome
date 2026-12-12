@@ -1,0 +1,272 @@
+scenario: node-fault-twelve-instances-recreate-ten-percent-rebuilt-whole-newest-new-pod-refused-node-affinity-while-the-roll-is-held
+cells:
+  - instance/Failed/pod.phaseTerminal[Failed]/before
+  - instance/Failed/timer.retryAt/before
+  - instance/Ready/spec.revision/before
+  - instance/Update/Drain/pod.runningNotReady[source]/before
+  - instance/Update/Drain/timer.operationDeadline/before
+intentional: >-
+  12 single-pod Instances drain-first at maxUnavailable 10%; restart policy
+  RecreateInstanceOnPodRestart, so a lost or broken pod has its whole Instance
+  rebuilt; the node under the newest pod of the pushed version refuses it (the
+  kubelet reports the pod Failed for its node affinity) once the roll is held
+  on a first batch whose readiness probe never passes; the loss is answered under
+  the hold, the retry tries the held attempts once more, and the fix push to
+  version 3 then lands on every Instance: every Instance ends on version 3
+  serving with no row held; the set never runs more Instances than its ceiling
+  and the lane's serving minimum nets out the Instances the loss took
+initial:
+  spec:
+    replicas: 12
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "10%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 4, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 5, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 6, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 8, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 9, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 10, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 11, ready: true, serving: true, routed: true, node: node-5}
+timeline:
+  - tick: 1
+    note: 12 Instances serve version 1; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: version 2 is pushed; the engine takes Instances 0 and 1 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the pods of Instances 0 and 1 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 4
+    note: the pods of Instances 0 and 1 the engine deleted are gone; the engine creates pods for Instances 0 and 1
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 5
+    note: "the version 2 pods of Instances 0 and 1 start and the readiness probe never passes: the pods stay Running and not Ready past the 60s grace a pod gets to come up, so the attempt fails and the row reads Failed with the readiness wait as its reason"
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-r0}
+      - pod.runningNotReady[source]: {pod: {index: 0}, slack: 1s}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-r1}
+      - pod.runningNotReady[source]: {pod: {index: 1}, slack: 1s}
+  - tick: 6
+    note: "the ready timeout lands on the first batch: the attempts fail, each row reads Failed with the readiness wait as its reason, and the roll holds on its first batch with the status saying why; the engine marks Instances 0 and 1 Failed"
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 7
+    note: "the node under the version 2 pod of Instance 1 refuses it for its node affinity: the kubelet reports the pod Failed, which the engine reads as a terminal pod, and the object stays, holding the Instance's pod name; the roll holds (RetryBlock: update to svc-a-engine-c500c9bc in backoff after 1 failed attempt(s): ContainersNotReady)"
+    events:
+      - clock.advance: 5s
+      - pod.phaseTerminal[Failed]: {pod: {index: 1}}
+  - tick: 8
+    note: "the first retry delay the configuration names (1m) elapses: the held attempts try version 2 again"
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 9
+    note: the pods of Instances 0 and 1 the engine deleted are gone; the engine creates pods for Instances 0 and 1
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 10
+    note: "the fix push lands: version 3 drops the readiness probe that never passed, so the held attempts retarget and every Instance is to end on version 3; the version 2 pods of Instances 0 and 1 start and the readiness probe never passes: the pods stay Running and not Ready past the 60s grace a pod gets to come up, so the attempt fails and the row reads Failed with the readiness wait as its reason"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-r0}
+      - pod.runningNotReady[source]: {pod: {index: 0}, slack: 1s}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-r1}
+      - pod.runningNotReady[source]: {pod: {index: 1}, slack: 1s}
+  - tick: 11
+    note: the pods of Instances 0 and 1 the engine deleted are gone; the engine creates pods for Instances 0 and 1
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 12
+    note: the new pods of Instances 0 and 1 are bound, report Ready and enter rotation; the engine marks Instances 0 and 1 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-r0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-r1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 13
+    note: the engine takes Instances 2 and 3 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: the pods of Instances 2 and 3 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 15
+    note: the pods of Instances 2 and 3 the engine deleted are gone; the engine creates pods for Instances 2 and 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 16
+    note: the new pods of Instances 2 and 3 are bound, report Ready and enter rotation; the engine marks Instances 2 and 3 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-r2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-r3}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 17
+    note: the engine takes Instances 4 and 5 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: the pods of Instances 4 and 5 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 19
+    note: the pods of Instances 4 and 5 the engine deleted are gone; the engine creates pods for Instances 4 and 5
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4}}
+      - pod.deleted[source]: {pod: {index: 5}}
+  - tick: 20
+    note: the new pods of Instances 4 and 5 are bound, report Ready and enter rotation; the engine marks Instances 4 and 5 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 4}, message: node-r4}
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - pod.scheduled[source]: {pod: {index: 5}, message: node-r5}
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 21
+    note: the engine takes Instances 6 and 7 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    note: the pods of Instances 6 and 7 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 23
+    note: the pods of Instances 6 and 7 the engine deleted are gone; the engine creates pods for Instances 6 and 7
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6}}
+      - pod.deleted[source]: {pod: {index: 7}}
+  - tick: 24
+    note: the new pods of Instances 6 and 7 are bound, report Ready and enter rotation; the engine marks Instances 6 and 7 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 6}, message: node-r6}
+      - pod.ready[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+      - pod.scheduled[source]: {pod: {index: 7}, message: node-r7}
+      - pod.ready[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+  - tick: 25
+    note: the engine takes Instances 8 and 9 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 26
+    note: the pods of Instances 8 and 9 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 8}}
+      - endpoint.rotationOut[source]: {pod: {index: 9}}
+  - tick: 27
+    note: the pods of Instances 8 and 9 the engine deleted are gone; the engine creates pods for Instances 8 and 9
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 8}}
+      - pod.deleted[source]: {pod: {index: 9}}
+  - tick: 28
+    note: the new pods of Instances 8 and 9 are bound, report Ready and enter rotation; the engine marks Instances 8 and 9 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 8}, message: node-r8}
+      - pod.ready[source]: {pod: {index: 8}}
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+      - pod.scheduled[source]: {pod: {index: 9}, message: node-r9}
+      - pod.ready[source]: {pod: {index: 9}}
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+  - tick: 29
+    note: the engine takes Instances 10 and 11 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 30
+    note: the pods of Instances 10 and 11 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 10}}
+      - endpoint.rotationOut[source]: {pod: {index: 11}}
+  - tick: 31
+    note: the pods of Instances 10 and 11 the engine deleted are gone; the engine creates pods for Instances 10 and 11
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 10}}
+      - pod.deleted[source]: {pod: {index: 11}}
+  - tick: 32
+    note: the new pods of Instances 10 and 11 are bound, report Ready and enter rotation; the engine marks Instances 10 and 11 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 10}, message: node-r10}
+      - pod.ready[source]: {pod: {index: 10}}
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+      - pod.scheduled[source]: {pod: {index: 11}, message: node-r11}
+      - pod.ready[source]: {pod: {index: 11}}
+      - endpoint.rotationIn[source]: {pod: {index: 11}}
+  - tick: 33
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 34
+    note: a quiet pass; every Instance serves version 3, the Instance the loss took whole again, and nothing is held
+    events:
+      - clock.advance: 5s

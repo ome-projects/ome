@@ -1,0 +1,113 @@
+tick=1 now=t+0s
+tick=1 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving]
+tick=1 engine replica current=3ba3fa8f update=3ba3fa8f replicas=1 ready=1 serving=1 updated=1
+tick=1 decoder pods 3ba3fa8f=[svc-a-decoder-0-default-0:Ready/serving]
+tick=1 decoder replica current=3ba3fa8f update=3ba3fa8f replicas=1 ready=1 serving=1 updated=1
+tick=1 group phase=Idle anchor=nil run=unpinned
+tick=1 gate engine in-place-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate engine in-place-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate decoder surge-start surges-already-open=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 gate decoder surge-start surges-already-open=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=1 in-rotation engine=1 decoder=1 partnered engine=1 decoder=1
+tick=2 now=t+5s
+tick=2 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving]
+tick=2 engine replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=2 decoder pods 3ba3fa8f=[svc-a-decoder-0-default-0:Ready/serving]
+tick=2 decoder replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=2 group phase=Surging anchor=nil run=unpinned
+tick=2 gate engine in-place-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate engine in-place-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate decoder surge-start surges-already-open=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 gate decoder surge-start surges-already-open=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=2 in-rotation engine=1 decoder=1 partnered engine=1 decoder=1
+tick=3 now=t+10s
+tick=3 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving]
+tick=3 engine replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=3 decoder pods 3ba3fa8f=[svc-a-decoder-0-default-0:Ready/serving]
+tick=3 decoder replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=3 group phase=Surging anchor=nil run=pinned
+tick=3 gate engine in-place-start pods-already-out=0 deny gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating the serving engine of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair, and the decoder surges, keeping its pod in rotation while its replacement comes up; holding until a serving decoder runs cohort \"pair-v2\""
+tick=3 gate engine in-place-start pods-already-out=1 deny gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating the serving engine of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair, and the decoder surges, keeping its pod in rotation while its replacement comes up; holding until a serving decoder runs cohort \"pair-v2\""
+tick=3 gate decoder surge-start surges-already-open=0 allow reason=""
+tick=3 gate decoder surge-start surges-already-open=1 deny gate=Budget reason="surge budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=3 in-rotation engine=1 decoder=1 partnered engine=1 decoder=1
+tick=4 now=t+15s
+tick=4 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving]
+tick=4 engine replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=4 decoder pods 3ba3fa8f=[svc-a-decoder-0-default-0:Ready/serving] b4811621=[svc-a-decoder-0-default-1:notReady/notServing]
+tick=4 decoder replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=4 group phase=Surging anchor=nil run=pinned
+tick=4 gate engine in-place-start pods-already-out=0 deny gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating the serving engine of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair, and the decoder surges, keeping its pod in rotation while its replacement comes up; holding until a serving decoder runs cohort \"pair-v2\""
+tick=4 gate engine in-place-start pods-already-out=1 deny gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating the serving engine of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair, and the decoder surges, keeping its pod in rotation while its replacement comes up; holding until a serving decoder runs cohort \"pair-v2\""
+tick=4 gate decoder surge-start surges-already-open=0 deny gate=Budget reason="surge budget 1 exhausted (current 1, in-flight 0, would become 2)"
+tick=4 gate decoder surge-start surges-already-open=1 deny gate=Budget reason="surge budget 1 exhausted (current 1, in-flight 1, would become 3)"
+tick=4 in-rotation engine=1 decoder=1 partnered engine=1 decoder=1
+tick=5 now=t+32s
+tick=5 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving]
+tick=5 engine replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=5 decoder pods 3ba3fa8f=[svc-a-decoder-0-default-0:Ready/serving] b4811621=[svc-a-decoder-0-default-1:Ready/serving]
+tick=5 decoder replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=5 group phase=Surging anchor=nil run=pinned
+tick=5 gate engine in-place-start pods-already-out=0 allow reason=""
+tick=5 gate engine in-place-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=5 gate decoder surge-start surges-already-open=0 deny gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving decoder of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair; holding until cohort \"pair-v2\" serves on both Components"
+tick=5 gate decoder surge-start surges-already-open=1 deny gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving decoder of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair; holding until cohort \"pair-v2\" serves on both Components"
+tick=5 drain decoder instance=0 source=svc-a-decoder-0-default-0 deny gate=Pairing reason="pairing protocol transition to \"pair-v2\": the replacement decoder cannot pair because no serving engine runs cohort \"pair-v2\" yet; holding the drain of the serving decoder of cohort \"pair-v1\" until one does"
+tick=5 in-rotation engine=1 decoder=1 partnered engine=1 decoder=1
+tick=6 now=t+35s
+tick=6 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving] b4811621=[svc-a-engine-0-default-1:notReady/notServing]
+tick=6 engine replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=6 decoder pods 3ba3fa8f=[svc-a-decoder-0-default-0:Ready/serving] b4811621=[svc-a-decoder-0-default-1:Ready/serving]
+tick=6 decoder replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=6 group phase=Surging anchor=nil run=pinned
+tick=6 gate engine in-place-start pods-already-out=0 allow reason=""
+tick=6 gate engine in-place-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=6 gate decoder surge-start surges-already-open=0 deny gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving decoder of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair; holding until cohort \"pair-v2\" serves on both Components"
+tick=6 gate decoder surge-start surges-already-open=1 deny gate=Pairing reason="pairing protocol transition to \"pair-v2\": updating a serving decoder of cohort \"pair-v1\" would leave no pairable serving engine+decoder pair; holding until cohort \"pair-v2\" serves on both Components"
+tick=6 drain decoder instance=0 source=svc-a-decoder-0-default-0 deny gate=Pairing reason="pairing protocol transition to \"pair-v2\": the replacement decoder cannot pair because no serving engine runs cohort \"pair-v2\" yet; holding the drain of the serving decoder of cohort \"pair-v1\" until one does"
+tick=6 in-rotation engine=0 decoder=1 partnered engine=0 decoder=0
+tick=7 now=t+39s
+tick=7 engine pods 3ba3fa8f=[svc-a-engine-0-default-0:Ready/serving] b4811621=[svc-a-engine-0-default-1:Ready/serving]
+tick=7 engine replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=7 decoder pods 3ba3fa8f=[svc-a-decoder-0-default-0:Ready/serving] b4811621=[svc-a-decoder-0-default-1:Ready/serving]
+tick=7 decoder replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=0
+tick=7 group phase=Surging anchor=nil run=pinned
+tick=7 gate engine in-place-start pods-already-out=0 allow reason=""
+tick=7 gate engine in-place-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=7 gate decoder surge-start surges-already-open=0 deny gate=Budget reason="surge budget 1 exhausted (current 1, in-flight 0, would become 2)"
+tick=7 gate decoder surge-start surges-already-open=1 deny gate=Budget reason="surge budget 1 exhausted (current 1, in-flight 1, would become 3)"
+tick=7 drain decoder instance=0 source=svc-a-decoder-0-default-0 allow reason=""
+tick=7 in-rotation engine=1 decoder=1 partnered engine=1 decoder=1
+tick=8 now=t+40s
+tick=8 engine pods b4811621=[svc-a-engine-0-default-1:Ready/serving]
+tick=8 engine replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=1
+tick=8 decoder pods b4811621=[svc-a-decoder-0-default-1:Ready/serving]
+tick=8 decoder replica current=3ba3fa8f update=b4811621 replicas=1 ready=1 serving=1 updated=1
+tick=8 group phase=ScalingDown anchor=nil run=pinned
+tick=8 gate engine in-place-start pods-already-out=0 allow reason=""
+tick=8 gate engine in-place-start pods-already-out=1 deny gate=Budget reason="unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=8 gate decoder surge-start surges-already-open=0 allow reason=""
+tick=8 gate decoder surge-start surges-already-open=1 deny gate=Budget reason="surge budget 1 exhausted (current 0, in-flight 1, would become 2)"
+tick=8 in-rotation engine=1 decoder=1 partnered engine=1 decoder=1
+tick=9 now=t+45s
+tick=9 engine pods b4811621=[svc-a-engine-0-default-1:Ready/serving]
+tick=9 engine replica current=b4811621 update=b4811621 replicas=1 ready=1 serving=1 updated=1
+tick=9 decoder pods b4811621=[svc-a-decoder-0-default-1:Ready/serving]
+tick=9 decoder replica current=b4811621 update=b4811621 replicas=1 ready=1 serving=1 updated=1
+tick=9 group phase=Idle anchor=nil run=unpinned
+tick=9 gate engine in-place-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 gate engine in-place-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 gate decoder surge-start surges-already-open=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 gate decoder surge-start surges-already-open=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=9 in-rotation engine=1 decoder=1 partnered engine=1 decoder=1
+tick=10 now=t+50s
+tick=10 engine pods b4811621=[svc-a-engine-0-default-1:Ready/serving]
+tick=10 engine replica current=b4811621 update=b4811621 replicas=1 ready=1 serving=1 updated=1
+tick=10 decoder pods b4811621=[svc-a-decoder-0-default-1:Ready/serving]
+tick=10 decoder replica current=b4811621 update=b4811621 replicas=1 ready=1 serving=1 updated=1
+tick=10 group phase=Idle anchor=nil run=unpinned
+tick=10 gate engine in-place-start pods-already-out=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=10 gate engine in-place-start pods-already-out=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=10 gate decoder surge-start surges-already-open=0 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=10 gate decoder surge-start surges-already-open=1 deny gate=Plan reason="rollout plan not pinned: no active run for this rollout group (run opening, or parked on an unresolvable plan)"
+tick=10 in-rotation engine=1 decoder=1 partnered engine=1 decoder=1

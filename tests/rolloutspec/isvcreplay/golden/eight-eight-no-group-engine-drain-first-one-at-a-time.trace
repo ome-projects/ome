@@ -1,0 +1,258 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=0 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-f332566b observedGeneration=1 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=0 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@0fe9d3c2 1:Ready@0fe9d3c2]
+tick=1 note a settled service; eight prefill, eight decode and two routers serve version 1; no group is declared
+tick=1 pass cache=live generation=1
+tick=1 event Normal ConsiderCoordinationGroup InferenceService has 3 OMENative Components ([engine decoder router]) but no spec.rollout.coordination block declared; consider adding a coord group to define rollout behavior across them
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2 stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note version 2 is pushed on the engine alone; the decoder and the routers are not pushed
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+5s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=8 ready=8 serving=8 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=2 pass cache=live generation=2
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 ir patch name=svc-a-decoder stage=project parentGen=1→2
+tick=2 ir patch name=svc-a-router stage=project parentGen=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=2 flush which=final result=written statusWrites=1 run=same groups=none
+tick=2 pass result=none
+tick=3 note the pass reads the push with no group to coordinate it; no run opens
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=8 serving=8 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note the engine drains Instance 0, one at a time under maxUnavailable 10 percent of 8: the old pod is gone and a replacement is created
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply member.capacityLost[oldRevision] component=engine instance=0 revision=registry.example.com/runtime:v1 pods=1 gone now=t+15s
+tick=4 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+15s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=7 serving=7 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=4 pass cache=live generation=2
+tick=4 service create name=svc-a-engine-rev-46e64ada stage=coordination
+tick=4 service create name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note the replacement of engine Instance 0 reports Ready on version 2 and the Instance serves again
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 apply member.readyOnTarget component=engine pods=1 now=t+20s
+tick=5 apply member.oldPodsGone component=engine instance=0 removed=0 now=t+20s
+tick=5 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=8 serving=8 updated=1 updatedReady=1 rows=[0:Ready@46e64ada 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=5 pass cache=live generation=2
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=5 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=5 flush which=final result=written statusWrites=1 run=same groups=none
+tick=5 pass result=none
+tick=6 note the engine drains Instance 1, one at a time under maxUnavailable 10 percent of 8: the old pod is gone and a replacement is created
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 apply member.capacityLost[oldRevision] component=engine instance=1 revision=registry.example.com/runtime:v1 pods=1 gone now=t+25s
+tick=6 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+25s
+tick=6 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=7 serving=7 updated=1 updatedReady=1 rows=[0:Ready@46e64ada 1:Updating@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=6 pass cache=live generation=2
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=6 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=6 flush which=final result=written statusWrites=1 run=same groups=none
+tick=6 pass result=none
+tick=7 note the replacement of engine Instance 1 reports Ready on version 2 and the Instance serves again
+tick=7 apply clock.advance by=5s now=t+30s
+tick=7 apply member.readyOnTarget component=engine pods=1 now=t+30s
+tick=7 apply member.oldPodsGone component=engine instance=1 removed=0 now=t+30s
+tick=7 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=8 serving=8 updated=2 updatedReady=2 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=7 pass cache=live generation=2
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=7 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=7 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=7 flush which=final result=written statusWrites=1 run=same groups=none
+tick=7 pass result=none
+tick=8 note the engine drains Instance 2, one at a time under maxUnavailable 10 percent of 8: the old pod is gone and a replacement is created
+tick=8 apply clock.advance by=5s now=t+35s
+tick=8 apply member.capacityLost[oldRevision] component=engine instance=2 revision=registry.example.com/runtime:v1 pods=1 gone now=t+35s
+tick=8 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+35s
+tick=8 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=7 serving=7 updated=2 updatedReady=2 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Updating@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=8 pass cache=live generation=2
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=8 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=8 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=8 flush which=final result=written statusWrites=1 run=same groups=none
+tick=8 pass result=none
+tick=9 note the replacement of engine Instance 2 reports Ready on version 2 and the Instance serves again
+tick=9 apply clock.advance by=5s now=t+40s
+tick=9 apply member.readyOnTarget component=engine pods=1 now=t+40s
+tick=9 apply member.oldPodsGone component=engine instance=2 removed=0 now=t+40s
+tick=9 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=8 serving=8 updated=3 updatedReady=3 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=9 pass cache=live generation=2
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=9 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=9 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=9 flush which=final result=written statusWrites=1 run=same groups=none
+tick=9 pass result=none
+tick=10 note the engine drains Instance 3, one at a time under maxUnavailable 10 percent of 8: the old pod is gone and a replacement is created
+tick=10 apply clock.advance by=5s now=t+45s
+tick=10 apply member.capacityLost[oldRevision] component=engine instance=3 revision=registry.example.com/runtime:v1 pods=1 gone now=t+45s
+tick=10 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+45s
+tick=10 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=7 serving=7 updated=3 updatedReady=3 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Updating@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=10 pass cache=live generation=2
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=10 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=10 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=10 flush which=final result=written statusWrites=1 run=same groups=none
+tick=10 pass result=none
+tick=11 note the replacement of engine Instance 3 reports Ready on version 2 and the Instance serves again
+tick=11 apply clock.advance by=5s now=t+50s
+tick=11 apply member.readyOnTarget component=engine pods=1 now=t+50s
+tick=11 apply member.oldPodsGone component=engine instance=3 removed=0 now=t+50s
+tick=11 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=8 serving=8 updated=4 updatedReady=4 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=11 pass cache=live generation=2
+tick=11 coordination conditions RolloutCoordinationReady=absent
+tick=11 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=11 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=11 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=11 flush which=final result=written statusWrites=1 run=same groups=none
+tick=11 pass result=none
+tick=12 note the engine drains Instance 4, one at a time under maxUnavailable 10 percent of 8: the old pod is gone and a replacement is created
+tick=12 apply clock.advance by=5s now=t+55s
+tick=12 apply member.capacityLost[oldRevision] component=engine instance=4 revision=registry.example.com/runtime:v1 pods=1 gone now=t+55s
+tick=12 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+55s
+tick=12 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=7 serving=7 updated=4 updatedReady=4 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Updating@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=12 pass cache=live generation=2
+tick=12 coordination conditions RolloutCoordinationReady=absent
+tick=12 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=12 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=12 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=12 flush which=final result=written statusWrites=1 run=same groups=none
+tick=12 pass result=none
+tick=13 note the replacement of engine Instance 4 reports Ready on version 2 and the Instance serves again
+tick=13 apply clock.advance by=5s now=t+1m0s
+tick=13 apply member.readyOnTarget component=engine pods=1 now=t+1m0s
+tick=13 apply member.oldPodsGone component=engine instance=4 removed=0 now=t+1m0s
+tick=13 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=8 serving=8 updated=5 updatedReady=5 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=13 pass cache=live generation=2
+tick=13 coordination conditions RolloutCoordinationReady=absent
+tick=13 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=13 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=13 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=13 flush which=final result=written statusWrites=1 run=same groups=none
+tick=13 pass result=none
+tick=14 note the engine drains Instance 5, one at a time under maxUnavailable 10 percent of 8: the old pod is gone and a replacement is created
+tick=14 apply clock.advance by=5s now=t+1m5s
+tick=14 apply member.capacityLost[oldRevision] component=engine instance=5 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m5s
+tick=14 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+1m5s
+tick=14 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=7 serving=7 updated=5 updatedReady=5 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Updating@f332566b 6:Ready@f332566b 7:Ready@f332566b]
+tick=14 pass cache=live generation=2
+tick=14 coordination conditions RolloutCoordinationReady=absent
+tick=14 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=14 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=14 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=14 flush which=final result=written statusWrites=1 run=same groups=none
+tick=14 pass result=none
+tick=15 note the replacement of engine Instance 5 reports Ready on version 2 and the Instance serves again
+tick=15 apply clock.advance by=5s now=t+1m10s
+tick=15 apply member.readyOnTarget component=engine pods=1 now=t+1m10s
+tick=15 apply member.oldPodsGone component=engine instance=5 removed=0 now=t+1m10s
+tick=15 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=8 serving=8 updated=6 updatedReady=6 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@f332566b 7:Ready@f332566b]
+tick=15 pass cache=live generation=2
+tick=15 coordination conditions RolloutCoordinationReady=absent
+tick=15 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=15 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=15 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=15 flush which=final result=written statusWrites=1 run=same groups=none
+tick=15 pass result=none
+tick=16 note the engine drains Instance 6, one at a time under maxUnavailable 10 percent of 8: the old pod is gone and a replacement is created
+tick=16 apply clock.advance by=5s now=t+1m15s
+tick=16 apply member.capacityLost[oldRevision] component=engine instance=6 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m15s
+tick=16 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+1m15s
+tick=16 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=7 serving=7 updated=6 updatedReady=6 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Updating@f332566b 7:Ready@f332566b]
+tick=16 pass cache=live generation=2
+tick=16 coordination conditions RolloutCoordinationReady=absent
+tick=16 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=16 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=16 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=16 flush which=final result=written statusWrites=1 run=same groups=none
+tick=16 pass result=none
+tick=17 note the replacement of engine Instance 6 reports Ready on version 2 and the Instance serves again
+tick=17 apply clock.advance by=5s now=t+1m20s
+tick=17 apply member.readyOnTarget component=engine pods=1 now=t+1m20s
+tick=17 apply member.oldPodsGone component=engine instance=6 removed=0 now=t+1m20s
+tick=17 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=8 serving=8 updated=7 updatedReady=7 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@f332566b]
+tick=17 pass cache=live generation=2
+tick=17 coordination conditions RolloutCoordinationReady=absent
+tick=17 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=17 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=17 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=17 flush which=final result=written statusWrites=1 run=same groups=none
+tick=17 pass result=none
+tick=18 note the engine drains Instance 7, one at a time under maxUnavailable 10 percent of 8: the old pod is gone and a replacement is created
+tick=18 apply clock.advance by=5s now=t+1m25s
+tick=18 apply member.capacityLost[oldRevision] component=engine instance=7 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m25s
+tick=18 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+1m25s
+tick=18 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=7 serving=7 updated=7 updatedReady=7 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Updating@f332566b]
+tick=18 pass cache=live generation=2
+tick=18 service delete name=svc-a-engine-rev-f332566b stage=coordination
+tick=18 service delete name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=18 coordination conditions RolloutCoordinationReady=absent
+tick=18 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=18 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=18 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=18 flush which=final result=written statusWrites=1 run=same groups=none
+tick=18 pass result=none
+tick=19 note the replacement of engine Instance 7 reports Ready on version 2 and the Instance serves again
+tick=19 apply clock.advance by=5s now=t+1m30s
+tick=19 apply member.readyOnTarget component=engine pods=1 now=t+1m30s
+tick=19 apply member.oldPodsGone component=engine instance=7 removed=0 now=t+1m30s
+tick=19 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada]
+tick=19 pass cache=live generation=2
+tick=19 coordination conditions RolloutCoordinationReady=absent
+tick=19 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=19 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=19 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=19 flush which=final result=written statusWrites=1 run=same groups=none
+tick=19 pass result=none
+tick=20 note the engine converges; the decoder and the routers never moved
+tick=20 apply clock.advance by=5s now=t+1m35s
+tick=20 apply member.converged component=engine revision=registry.example.com/runtime:v2 now=t+1m35s
+tick=20 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=2 replicas=8 ready=8 serving=8 updated=8 updatedReady=8 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada]
+tick=20 pass cache=live generation=2
+tick=20 coordination conditions RolloutCoordinationReady=absent
+tick=20 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=20 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=20 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=20 flush which=final result=short-circuit
+tick=20 pass result=none
+tick=21 note a quiet pass on the settled service
+tick=21 apply clock.advance by=5s now=t+1m40s
+tick=21 pass cache=live generation=2
+tick=21 coordination conditions RolloutCoordinationReady=absent
+tick=21 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=21 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=21 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=21 flush which=final result=short-circuit
+tick=21 pass result=none

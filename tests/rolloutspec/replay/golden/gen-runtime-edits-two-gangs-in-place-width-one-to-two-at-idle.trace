@@ -1,0 +1,117 @@
+tick=1 note The gangs were created 15 s ago and have just reported Ready on version 1. Nothing rolls.
+tick=1 apply clock.advance by=15s now=t+15s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The fleet has been Ready for 5 s when the fault lands. The operator edits the runtime the gangs inherit: the worker count goes from 1 to 2, which is version 2.
+tick=2 apply clock.advance by=5s now=t+20s
+tick=2 apply spec.gangWidth[grow] workers=2 generation=1 now=t+20s
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-f857497c readySince=t+15s op=op#1{type=Update step=Drain target=svc-a-engine-f857497c reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-f857497c strategy=InPlaceIfPossible started=t+20s lastProgressAt=t+20s deadline=t+30m20s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-6aa62e83 -> svc-a-engine-f857497c, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note The version 1 leader of gang 0 leaves the endpoints. The engine deletes the version 1 pods of gang 0.
+tick=3 apply clock.advance by=1s now=t+21s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-leader-0 now=t+21s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=3 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note The version 1 pods of gang 0 are gone. The engine creates the version 2 pods of gang 0 at the new width.
+tick=4 apply clock.advance by=2s now=t+23s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+23s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+23s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-leader-0 revision=f857497c incarnation=2 ordinal=0
+tick=4 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-f857497c readySince=t+15s op=op#1{type=Update step=Drain target=svc-a-engine-f857497c reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-f857497c strategy=InPlaceIfPossible started=t+20s lastProgressAt=t+20s deadline=t+30m20s} announced=[GangSplitRisk@#2] precondition=ok
+tick=4 event Warning GangSplitRisk OMENative component=engine is a multi-node gang but its worker pods have no co-location podAffinity: the gang may be scheduled across separate network/NVLink/TPU topology domains, breaking the tightly-coupled collectives a multi-node runtime needs (NCCL/RCCL/NIXL all-reduce, multi-host TPU sessions). Set engine.topologyKey to the node label that identifies the required topology domain, or declare a worker podAffinity.
+tick=4 pod create name=svc-a-engine-0-worker-0 revision=f857497c incarnation=2 ordinal=0
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-worker-1 revision=f857497c incarnation=2 ordinal=1
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note The scheduler binds the three version 2 members of gang 0 to their nodes.
+tick=5 apply clock.advance by=1s now=t+24s
+tick=5 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0-2 now=t+24s
+tick=5 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-0-3 now=t+24s
+tick=5 apply pod.scheduled[source] pod=svc-a-engine-0-worker-1 node=node-0-4 now=t+24s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note The three version 2 members of gang 0 report Ready and the leader enters the endpoints. Gang 0 now runs version 2 at 1 leader and 2 workers.
+tick=6 apply clock.advance by=15s now=t+39s
+tick=6 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+39s
+tick=6 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+39s
+tick=6 apply pod.ready[source] pod=svc-a-engine-0-worker-1 now=t+39s
+tick=6 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+39s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=6 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=6 pod status-patch name=svc-a-engine-0-worker-1 serving=absent→True
+tick=6 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-f857497c readySince=t+39s op=nil announced=[GangSplitRisk@#2] precondition=ok
+tick=6 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-f857497c complete
+tick=6 hold cleared
+tick=6 pass result=after:3s
+tick=7 note The engine's own writes bring its next pass 1 s later. The engine starts gang 1 toward version 2.
+tick=7 apply clock.advance by=1s now=t+40s
+tick=7 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=7 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-f857497c readySince=t+15s op=op#2{type=Update step=Drain target=svc-a-engine-f857497c reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-f857497c strategy=InPlaceIfPossible started=t+40s lastProgressAt=t+40s deadline=t+30m40s} precondition=ok
+tick=7 event Normal RecreateUpdateStarted OMENative component=engine instance=1 recreate (revision svc-a-engine-6aa62e83 -> svc-a-engine-f857497c, incarnation=2)
+tick=7 pod status-patch name=svc-a-engine-1-leader-0 serving=True→False
+tick=7 pod status-patch name=svc-a-engine-1-worker-0 serving=True→False
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note The version 1 leader of gang 1 leaves the endpoints. The engine deletes the version 1 pods of gang 1.
+tick=8 apply clock.advance by=1s now=t+41s
+tick=8 apply endpoint.rotationOut[source] pod=svc-a-engine-1-leader-0 now=t+41s
+tick=8 row=1 write no-op precondition=no-change
+tick=8 pod delete name=svc-a-engine-1-leader-0 grace=default
+tick=8 pod delete name=svc-a-engine-1-worker-0 grace=default
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note The version 1 pods of gang 1 are gone. The engine creates the version 2 pods of gang 1 at the new width.
+tick=9 apply clock.advance by=2s now=t+43s
+tick=9 apply pod.deleted[source] pod=svc-a-engine-1-leader-0 now=t+43s
+tick=9 apply pod.deleted[source] pod=svc-a-engine-1-worker-0 now=t+43s
+tick=9 row=1 write no-op precondition=no-change
+tick=9 pod create name=svc-a-engine-1-leader-0 revision=f857497c incarnation=2 ordinal=0
+tick=9 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-6aa62e83 targetRevision=svc-a-engine-f857497c readySince=t+15s op=op#2{type=Update step=Drain target=svc-a-engine-f857497c reason=revision svc-a-engine-6aa62e83 -> svc-a-engine-f857497c strategy=InPlaceIfPossible started=t+40s lastProgressAt=t+40s deadline=t+30m40s} announced=[GangSplitRisk@#2] precondition=ok
+tick=9 event Warning GangSplitRisk OMENative component=engine is a multi-node gang but its worker pods have no co-location podAffinity: the gang may be scheduled across separate network/NVLink/TPU topology domains, breaking the tightly-coupled collectives a multi-node runtime needs (NCCL/RCCL/NIXL all-reduce, multi-host TPU sessions). Set engine.topologyKey to the node label that identifies the required topology domain, or declare a worker podAffinity.
+tick=9 pod create name=svc-a-engine-1-worker-0 revision=f857497c incarnation=2 ordinal=0
+tick=9 row=1 write no-op precondition=no-change
+tick=9 pod create name=svc-a-engine-1-worker-1 revision=f857497c incarnation=2 ordinal=1
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note The scheduler binds the three version 2 members of gang 1 to their nodes.
+tick=10 apply clock.advance by=1s now=t+44s
+tick=10 apply pod.scheduled[source] pod=svc-a-engine-1-leader-0 node=node-1-2 now=t+44s
+tick=10 apply pod.scheduled[source] pod=svc-a-engine-1-worker-0 node=node-1-3 now=t+44s
+tick=10 apply pod.scheduled[source] pod=svc-a-engine-1-worker-1 node=node-1-4 now=t+44s
+tick=10 row=1 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note The three version 2 members of gang 1 report Ready and the leader enters the endpoints. Gang 1 now runs version 2 at 1 leader and 2 workers.
+tick=11 apply clock.advance by=15s now=t+59s
+tick=11 apply pod.ready[source] pod=svc-a-engine-1-leader-0 now=t+59s
+tick=11 apply pod.ready[source] pod=svc-a-engine-1-worker-0 now=t+59s
+tick=11 apply pod.ready[source] pod=svc-a-engine-1-worker-1 now=t+59s
+tick=11 apply endpoint.rotationIn[source] pod=svc-a-engine-1-leader-0 now=t+59s
+tick=11 row=1 write no-op precondition=no-change
+tick=11 pod status-patch name=svc-a-engine-1-leader-0 serving=absent→True
+tick=11 pod status-patch name=svc-a-engine-1-worker-0 serving=absent→True
+tick=11 pod status-patch name=svc-a-engine-1-worker-1 serving=absent→True
+tick=11 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-f857497c readySince=t+59s op=nil announced=[GangSplitRisk@#2] precondition=ok
+tick=11 event Normal RecreateUpdateCompleted OMENative component=engine instance=1 recreate to revision svc-a-engine-f857497c complete
+tick=11 hold cleared
+tick=11 pass result=requeue
+tick=12 note A last pass on the settled Component changes nothing.
+tick=12 apply clock.advance by=5s now=t+1m4s
+tick=12 hold cleared
+tick=12 row=0 write no-op precondition=no-change
+tick=12 row=1 write no-op precondition=no-change
+tick=12 pass result=none

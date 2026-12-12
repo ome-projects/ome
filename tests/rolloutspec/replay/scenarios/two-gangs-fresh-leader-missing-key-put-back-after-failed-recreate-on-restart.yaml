@@ -1,0 +1,110 @@
+scenario: two-gangs-fresh-leader-missing-key-put-back-after-failed-recreate-on-restart
+cells:
+  - instance/Ready/timer.retryAt/boundary@T-ready-crashloop-restart
+  - instance/Restart/Drain/timer.stuckPodGrace/before
+  - instance/Failed/Repair/pod.ready[source]/boundary@T-failedrepair-resume
+intentional: >-
+  Two gangs serve version 1 under restart policy RecreateInstanceOnPodRestart.
+  Each gang is one leader and one worker, and only the leader reads the key.
+  They turned Ready five seconds ago when the ConfigMap key the runner of the
+  leader pod of gang 1 reads is removed and the runner restarted, so it waits in
+  CreateContainerConfigError. OME reads a restart so soon after Ready as a
+  failed start of this version. It counts one failed attempt on the version's
+  retry record and sets the rebuild one minute out. The retry record is the
+  count of failed starts OME keeps per version. At the retry time the repair
+  rebuilds gang 1 and the new set waits on the same key until its grace runs
+  out. The row reads Failed with its Restart kept. The key is put back once the
+  row reads Failed. The kubelet starts the runner, the kept Restart completes
+  and gang 1 is Ready again.
+  OME keeps the retry record until the rebuilt gang 1 has served for one
+  minute. Five seconds into that minute, OME schedules the check in 55 seconds.
+  At that check OME removes the record.
+  The other gang keeps its
+  pods, no new revision appears and nothing surges.
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+    migrationMode: Auto
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "Two gangs serve version 1 under restart policy RecreateInstanceOnPodRestart. Their pods are fifteen seconds old and have just turned Ready. Nothing rolls. The Component gives a Restart ninety seconds."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The ConfigMap key the runner of the leader pod of gang 1 reads is removed and the runner is restarted. Its next start waits in CreateContainerConfigError and the pod leaves the endpoints. Gang 1 turned Ready five seconds ago, so OME reads the restart as a failed start of this version. OME counts one failed attempt on this version's retry record and sets the next attempt one minute out. The retry record is the count of failed starts OME keeps per version. Nothing is rebuilt yet."
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 1, runner: leader}, message: "couldn't find key value in ConfigMap"}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: "The key stays away. At the retry time, one minute after the restart, the repair opens a Restart on gang 1 and deletes both pods of the gang."
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 4
+    note: "Both pods of the gang are gone and the repair creates them again. The key is still away."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 5
+    note: "The rebuilt leader's runner waits in CreateContainerConfigError too."
+    events:
+      - clock.advance: 5s
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 1, runner: leader}, message: "couldn't find key value in ConfigMap"}
+  - tick: 6
+    note: "Ten seconds on, the rebuilt worker passes readiness, fifteen seconds after it was created. It reads no key. The gang still waits for its leader."
+    events:
+      - clock.advance: 10s
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+  - tick: 7
+    note: "The key stays away. One minute after the rebuilt leader was created its grace runs out, well inside the ninety seconds the Restart has. The attempt stops with CreateContainerConfigError recorded and the row of gang 1 reads Failed. The Restart stays on the row."
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 8
+    note: "Five seconds on, the key is put back, once the row reads Failed. The leader has not started yet. The pass records in an event that the repair waits for the workload's configuration."
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "Twenty seconds on, the kubelet's own retry has started the runner and the rebuilt leader passes readiness. The Restart kept on the Failed row completes and gang 1 serves again."
+    events:
+      - clock.advance: 20s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 10
+    note: "Five seconds after recovery, OME clears the hold and schedules a check in 55 seconds. The retry record still lists one attempt."
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "At the scheduled check, gang 1 has served for one minute. OME removes the retry record."
+    events:
+      - clock.advance: 55s
+  - tick: 12
+    note: "A pass that writes nothing. Two gangs serve version 1 and nothing is held."
+    events:
+      - clock.advance: 5s

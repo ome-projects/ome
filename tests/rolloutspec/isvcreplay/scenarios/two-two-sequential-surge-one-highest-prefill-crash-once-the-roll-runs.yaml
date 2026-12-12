@@ -1,0 +1,133 @@
+scenario: two-two-sequential-surge-one-highest-prefill-crash-once-the-roll-runs
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.capacityLost[oldRevision]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.oldPodsGone/boundary@T-surging-shifting
+  - coordination/Shifting/member.surgePodCreated/before
+  - coordination/Shifting/member.readyOnTarget/before
+  - coordination/Shifting/member.oldPodsGone/before
+  - coordination/Surging/member.converged/before
+  - coordination/Idle/member.converged/before
+intentional: >-
+  two prefill and two decode single-pod Instances beside two routers; both
+  sides are pushed to version 2 under a Sequential chain of two groups, the
+  engine's first and the decoder's second, with the two routers outside it;
+  each pushed side rolls by surge one Instance at a time (maxSurge 1,
+  maxUnavailable 0), each replacement serving before its old pod leaves; the
+  roll opens on prefill Instance 0; one pass later, with that first
+  replacement still starting, the pod of prefill Instance 1, the one the roll
+  would reach last, is broken on version 1 and serves nothing from that
+  moment; the broken Instance is off the pushed revision, so the roll owns it:
+  the engine rebuilds it on version 2 next, within its side's own budget of
+  one, and it lands second of two, after the Instance the roll had already
+  taken: with one peer its place is the break's timing, not the roll's order;
+  the chain holds the decoder until every prefill Instance serves version 2,
+  then rolls the decoder at the same pace; the gate probe asks the engine's
+  own update gate about each member on every tick, and the record shows the
+  decoder held on the engine until the engine's last Instance landed; every
+  pushed Instance ends on version 2 serving, the run closes and the chain
+  returns to Idle, the live pods of each side never exceed its ceiling and the
+  routers never move
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+      - components: [decoder]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service; two prefill and two decode single-pod Instances beside two routers serve version 1"
+  - tick: 2
+    note: "version 2 is pushed on both members"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens and records the plan; no replacement starts before the record; the chain admits the engine's first start and holds the decoder until the engine has finished"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "the engine surges a replacement for Instance 0"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "the pod of prefill Instance 1 is broken on version 1 and serves nothing; the roll's first replacement is still starting"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1}
+  - tick: 6
+    note: "the engine's replacement of Instance 0 reports Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 7
+    note: "the old pod of engine Instance 0 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 8
+    note: "the engine surges a replacement for Instance 1: the broken Instance is the only one still on version 1"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 9
+    note: "the engine's replacement of Instance 1 reports Ready on version 2; the broken Instance serves again"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 10
+    note: "the old pod of engine Instance 1 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 11
+    note: "the engine converges: every Instance serves version 2; the decoder surges a replacement for Instance 0"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 12
+    note: "the decoder's replacement of Instance 0 reports Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+  - tick: 13
+    note: "the old pod of decoder Instance 0 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 14
+    note: "the decoder surges a replacement for Instance 1"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 15
+    note: "the decoder's replacement of Instance 1 reports Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+  - tick: 16
+    note: "the old pod of decoder Instance 1 leaves"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 17
+    note: "the decoder converges: every Instance serves version 2"
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: decoder}
+  - tick: 18
+    note: "a quiet pass on the settled service"
+    events:
+      - clock.advance: 5s

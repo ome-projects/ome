@@ -12,6 +12,8 @@ import (
 
 // A decoder that runs first must serve its batch before prefill can start.
 // When both sides start together, a failed decoder also holds fresh prefills.
+//
+// Cells: coordination/Surging/member.held[set]/before, coordination/Failed/ratio.batchWait[firstSide]/before
 func TestEvaluateUpdateGate_HeldNamedSideSettlesItsBatchesByServedInstancesOnly(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent

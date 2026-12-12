@@ -1,0 +1,72 @@
+scenario: eight-engines-manual-canary-pushed-again-while-serving-then-rolled-back-to-the-original-stable
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/target.new[runOpen]/before
+  - run/Open/spec.revision[new]/before
+  - canary/Serving/Manual/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  eight engines under a two-step manual canary: version 2 serves its first
+  split when version 3 is pushed; the run toward version 2 closes, a fresh
+  run opens toward version 3 with version 1 carried as the stable, and
+  version 3 serves its first split; the operator then rolls back and every
+  Instance returns to version 1, the stable that was recorded when the first
+  canary opened, with no Instance left on version 2 or 3
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds four engine Instances on the stable revision and stages four
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready; the split serves at 50 percent under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: version 3 is pushed while version 2 serves its split; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: the run toward version 2 closes and a fresh run opens toward version 3 with version 1 as the stable; the record is reset to step 0 toward version 3 and the version 2 Instances are no longer the canary
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the staged Instances are Ready on version 3; the split serves at 50 percent under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: the operator rolls back; the rejection is recorded, traffic returns to the version 1 Instances and every pod off version 1 drains
+    events:
+      - clock.advance: 1m
+      - verb.rollback[stableServes]
+  - tick: 9
+    note: the rejected pods are gone and the rows stand on version 1; the dispatch still reads the revert draining
+    events:
+      - pod.rejectedGone: {component: engine}
+  - tick: 10
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the run closes RolledBack; the rejected revision is held out
+    events:
+      - ctrl.resync

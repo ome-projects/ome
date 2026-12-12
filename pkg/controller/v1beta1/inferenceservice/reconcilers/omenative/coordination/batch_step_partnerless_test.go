@@ -108,6 +108,8 @@ func drivePartnerlessPrefill(t *testing.T, group batchGroupFixture, defaults Gro
 // the run did not move is not a lost partner: in an engine-only change the
 // decoder's one revision serves both prefill versions and the batch pacing
 // stands.
+//
+// Cells: coordination/Surging/ratio.batchWait[previousBatch]/before, coordination/ScalingDown/ratio.batchWait[previousBatch]/before, coordination/Surging/budget.surgeExhausted/before, coordination/ScalingDown/budget.surgeExhausted/before
 func TestEvaluateUpdateGate_PartnerlessSideRollsAtItsOwnBudgetWhenNoToleranceIsConfigured(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
@@ -177,6 +179,8 @@ func TestEvaluateUpdateGate_PartnerlessSideRollsAtItsOwnBudgetWhenNoToleranceIsC
 // tolerance of 100 written on the group or configured as the default. A
 // prefill start beside an open one waits for the prefill's own previous
 // batch to serve, and the five old prefill roll one per batch.
+//
+// Cells: coordination/Surging/ratio.batchWait[previousBatch]/before, coordination/ScalingDown/ratio.batchWait[previousBatch]/before
 func TestEvaluateUpdateGate_PartnerlessSideKeepsTheBatchPacingUnderAConfiguredTolerance(t *testing.T) {
 	t.Parallel()
 	eng := v1beta1.EngineComponent

@@ -1,0 +1,74 @@
+scenario: in-place-rollback-at-the-last-instance-replaces-the-run
+cells:
+  - run/Open/spec.revision[new]/before
+intentional: >-
+  four engines in a rollingUpdate group roll in place to a second version
+  one Instance at a time; with three on the second version and the last
+  one mid-roll the operator re-applies the starting version; the run that
+  targeted the second version closes as replaced by a new target, a fresh
+  run brings every Instance back to the starting version, and it closes
+  Completed once the replica settles there
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; no run is open
+  - tick: 2
+    note: the second version is pushed; the projection catches up one pass behind the edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replica pair is fresh and diverged, so the run opens toward the second version
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the first Instance is rolled and serves the second version
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 5
+    note: the second Instance is rolled and serves the second version
+    events:
+      - clock.advance: 30s
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 6
+    note: the third Instance is rolled and serves the second version
+    events:
+      - clock.advance: 30s
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 7
+    note: the last Instance starts its roll; its new pod is not Ready yet
+    events:
+      - clock.advance: 30s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 8
+    note: the operator re-applies the starting version with the last Instance mid-roll; the projection catches up one pass behind the edit
+    events:
+      - clock.advance: 10s
+      - member.rollback: {component: engine}
+  - tick: 9
+    note: the replica now targets the starting version, so the run that targeted the second version closes as replaced by a new target and a fresh run opens toward the starting version
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 10
+    note: every Instance is back on the starting version and serving; the fresh run closes Completed
+    events:
+      - clock.advance: 1m
+      - ir.converged: {component: engine}
+  - tick: 11
+    note: a later pass finds no run open and nothing diverged
+    events:
+      - clock.advance: 10s
+      - ctrl.resync

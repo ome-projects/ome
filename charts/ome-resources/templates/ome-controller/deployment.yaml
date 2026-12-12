@@ -54,6 +54,10 @@ spec:
       imagePullSecrets:
         {{- toYaml $imagePullSecrets | nindent 8 }}
       {{- end }}
+      {{- with .Values.ome.controller.extraInitContainers }}
+      initContainers:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
       - command:
         - /manager

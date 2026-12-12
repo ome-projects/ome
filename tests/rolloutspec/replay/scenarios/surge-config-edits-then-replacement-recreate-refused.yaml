@@ -1,0 +1,75 @@
+# A surge whose replacement is bound and not yet ready. Five
+# operator-configuration edits land and the replacement runs without
+# readiness past the grace, none of which moves the row. The replacement is
+# then deleted by hand while a validating refusal is set up for the next pod
+# create, so the attempt's rebuild of its replacement is refused as invalid
+# and the attempt is ended.
+scenario: surge-config-edits-then-replacement-recreate-refused
+arrows:
+  - T-ready-surge
+cells:
+  - instance/Update/Surge/config.changed[updateRetry]/before
+  - instance/Update/Surge/config.changed[forceDelete]/before
+  - instance/Update/Surge/config.changed[teardownDeadline]/before
+  - instance/Update/Surge/config.changed[scaleDownInterval]/before
+  - instance/Update/Surge/config.changed[autoMigrateBudget]/before
+  - instance/Update/Surge/pod.runningNotReady[target]/before
+  - instance/Update/Surge/api.invalid/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the source becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: the pod template changes, so the rollout surges a replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement is bound to node-1 and not yet ready
+    events:
+      - pod.scheduled[target]: {pod: {index: 0, ordinal: 1}, message: node-1}
+  - tick: 5
+    note: the retry schedule is re-tuned; the attempt reads it only when it fails
+    events:
+      - config.changed[updateRetry]: {config: {updateRetry: {maxAttempts: 3, initialDelay: 5m, maxDelay: 10m, multiplier: 2}}}
+  - tick: 6
+    note: force delete is switched on; no pod of the attempt is Terminating
+    events:
+      - config.changed[forceDelete]: {config: {forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}}}
+  - tick: 7
+    note: the teardown deadline is re-tuned, which no update attempt reads
+    events:
+      - config.changed[teardownDeadline]: {config: {teardownDeadline: 10m}}
+  - tick: 8
+    note: the scale-down cadence is re-tuned, which no update attempt reads
+    events:
+      - config.changed[scaleDownInterval]: {config: {scaleDownRequeueInterval: 1m}}
+  - tick: 9
+    note: the relocation budget is re-tuned, which only a deadline decision reads
+    events:
+      - config.changed[autoMigrateBudget]: {config: {autoMigrateBudget: 2}}
+  - tick: 10
+    note: the replacement runs without readiness past the grace; a running pod is not a terminal waiting reason, so the deadline stays the backstop
+    events:
+      - pod.runningNotReady[target]: {pod: {index: 0, ordinal: 1}, slack: 1s}
+  - tick: 11
+    note: the replacement is deleted by hand while a validating refusal is set up for the next pod create, so the rebuild of the replacement is refused as invalid and the attempt is ended
+    events:
+      - api.invalid: {}
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 12
+    note: the pass after the write reads the failed attempt

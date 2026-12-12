@@ -1,0 +1,100 @@
+# Two gangs roll by recreate at once and neither rebuilt set comes up in
+# time, so both attempts stop at the deadline with their rows Failed; then
+# both sets come to serve, so each row reads as the roll in progress with
+# its attempt still stopped. The replica count then drops to one: the wave
+# retires the second row and deletes its members once its leader has left
+# rotation, and the members keep standing past the time the controller
+# waits to see the deletes land. When that wait runs out the controller
+# stops counting on them and reads the live pods afresh. The lapsed wait is
+# the retirement's alone: the first row's stopped attempt has no create or
+# delete outstanding, so the clock moves nothing on it, and it is still
+# there, serving with its attempt stopped, once the retired set is gone.
+scenario: stopped-attempt-serving-while-a-retired-siblings-delete-goes-unobserved
+arrows:
+  - T-empty-create
+  - T-ready-recreate
+  - T-drain-deadline
+  - T-delete-done
+cells:
+  - instance/Update/Parked/timer.expectationsTTL/before
+intentional: >-
+  a stopped attempt whose set serves has no pod create or delete
+  outstanding, so the controller's wait for a sibling's retirement deletes
+  to land, and the end of that wait, move nothing on it
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxUnavailable: "2"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    scaleDownRequeueInterval: 30s
+    updateRetry: {maxAttempts: 3, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+timeline:
+  - tick: 1
+    note: both gangs' PodGroups are written before their first members, and the Create pass materializes both
+  - tick: 2
+    note: every member reports Ready and both leaders enter rotation, so both Instances promote
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: the pod template changes, and the budget lets both gangs drain for a recreate at once
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: both leaders leave rotation and the drained members are deleted, so the roll recreates them at the new revision
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 5
+    note: both rebuilt leaders report ContainersReady while the workers are still booting, so neither set serves in full
+    events:
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: the deadline elapses on both live sets; the retry schedule counts the wave and both attempts stop with their rows Failed
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 7
+    note: both workers come up and every member carries the serving gate, so both rows read as the roll in progress with their attempts still stopped
+    events:
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+      - pod.servingOn[source]: {pod: {index: 0, runner: worker}}
+      - pod.servingOn[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 1, runner: worker}}
+      - pod.servingOn[source]: {pod: {index: 1, runner: worker}}
+      - pod.servingOn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 8
+    note: the replica count drops to one, so the second row leaves the plan and the wave writes Deleting over its stopped operation
+    events:
+      - spec.replicasDown: {to: 1}
+  - tick: 9
+    note: the retired leader leaves rotation, so the wave deletes both retired members, and they keep standing
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 10
+    note: the controller stops waiting for the retired members' deletes to land and reads the live pods afresh; they are still Terminating, so the wave issues nothing new, and the first row's stopped attempt, with no create or delete of its own outstanding, is left as it was
+    events:
+      - timer.expectationsTTL: {slack: 1s}
+  - tick: 11
+    note: the retired set is gone, so its row is removed and the first row keeps its stopped attempt, serving
+    events:
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}

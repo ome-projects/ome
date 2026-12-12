@@ -1,0 +1,46 @@
+# A surge resumed from persisted status at its drain step: the replacement
+# serves, the drained source is out of rotation, and the node under the
+# source stops reporting once its deletion is issued. The overdue clock
+# lands in the same instant the kubelet finishes that deletion, so the
+# sweep at the top of the update pass finds nothing left to force. The
+# clock writes nothing to the row; the promote completes on the absence.
+scenario: surgedrain-force-clock-source-gone-at-the-sweep
+arrows:
+  - T-surgedrain-promote
+cells:
+  - instance/Update/SurgeDrain/timer.forceDelete[overdueSlack]/boundary@T-surgedrain-promote
+initial:
+  currentRevision: registry.example.com/runtime:v1
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v2
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}
+  rows:
+    - index: 0
+      phase: Updating
+      runningRevision: registry.example.com/runtime:v1
+      targetRevision: current
+      readySince: 0s
+      operation: {type: Update, step: SurgeDrain, strategy: SurgeThenDrain}
+  pods:
+    - {index: 0, ordinal: 0, previousImage: registry.example.com/runtime:v1, node: node-0, ready: true, serving: false}
+    - {index: 0, ordinal: 1, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: the resumed pass finds the source out of rotation, so the drain has converged and the source is deleted
+  - tick: 2
+    note: node-0's kubelet stops acknowledging the deletion, so the source the promote is waiting on stays with nothing holding it
+    events:
+      - pod.stuckTerminating: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: the overdue clock lands in the instant the kubelet finishes the deletion; the sweep finds nothing to force, the clock writes nothing to the row, and the promote completes on the absence
+    events:
+      - timer.forceDelete[overdueSlack]: {slack: 1s}
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 4
+    note: a Ready row has nothing Terminating left, so the next pass writes nothing

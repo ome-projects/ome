@@ -1,0 +1,117 @@
+# Two gangs of a leader and a worker roll under a partition of one, the hold
+# a canary step projects: the lowest gang is the step's stable side and keeps
+# its revision while the other moves to the new one. The held gang's leader
+# then dies at start and the kubelet restarts it in place. The roll cannot
+# take a gang its partition holds, so leaving the repair to the roll would
+# keep the gang unserving for the length of the hold, a manual gate included:
+# under RecreateInstanceOnPodRestart the repair opens instead and rebuilds
+# the gang on the revision it runs. Once the step releases the gang, the
+# roll takes it onto the new revision and the Component settles.
+scenario: held-gang-crash-at-start-repaired-then-rolled
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+  - T-surge-target-ready
+  - T-surgedrain-gang-complete
+  - T-gangtarget-ready
+  - T-ready-restart-crash
+  - T-restart-ready
+cells:
+  - instance/Ready/spec.partition/before
+  - instance/Ready/pod.containerRestart/before
+intentional: >-
+  a gang the roll's partition holds on its revision is repaired there, on the
+  revision it runs, rather than left to a roll that may not take it; the
+  roll takes the gang once the partition releases it
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    partition: 1
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-3}
+timeline:
+  - tick: 1
+    note: both gangs are steady on their serving members
+  - tick: 2
+    note: a minute of steady serving, so the restart that follows is unambiguously after Ready
+    events:
+      - clock.advance: 1m
+  - tick: 3
+    note: the template moves to a new revision under a partition of one; the lowest gang is held on its revision as the step's stable side, and the other claims a replacement gang at a free index
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement gang's PodGroup is announced before its first member, and both members are created at the new revision
+  - tick: 5
+    note: the replacement gang reports Ready and its leader enters rotation, so the rolling gang's source advances to its drain and leaves serving
+    events:
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 6
+    note: the source leader leaves rotation, so the drain deletes both source members
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 7
+    note: the source members are gone, so the replacement is promoted as the Instance; one gang is on the new revision and the partition still holds the other
+    events:
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 8
+    note: the held gang's leader dies at start and the kubelet restarts it in place; the roll's partition keeps the gang on its revision, so the repair is not left to a roll that cannot take it, and the policy opens a Restart that takes the gang out of serving
+    events:
+      - pod.containerRestart: {pod: {index: 0, runner: leader}, message: Error}
+  - tick: 9
+    note: the held gang's leader leaves rotation, so the drain deletes both old members
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 10
+    note: the old members are gone, so the rebuild lands both members at the bumped incarnation on the revision the gang runs, with that revision's image and label, not the roll target
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 11
+    note: both rebuilt members report Ready and the leader enters rotation, so the held gang promotes on its own revision while the partition still holds it
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 12
+    note: the step releases the gang; the partition drops to zero and the roll claims a replacement gang for it at a free index
+    events:
+      - spec.partition: {to: 0}
+  - tick: 13
+    note: the replacement gang's PodGroup is announced before its first member, and both members are created at the new revision
+  - tick: 14
+    note: the replacement gang reports Ready and its leader enters rotation, so the source advances to its drain and leaves serving
+    events:
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+  - tick: 15
+    note: the source leader leaves rotation, so the drain deletes both source members
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 16
+    note: the source members are gone, so the replacement is promoted and every gang is on the new revision
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}

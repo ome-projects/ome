@@ -1,0 +1,38 @@
+scenario: stale-copies-clear-and-restore-the-first-record
+cells:
+  - revision/Settled/read.staleCopy[coordinationOwnedEmpty]/before
+  - revision/Empty/read.staleCopy[coordinationOwned]/before
+intentional: >-
+  nothing guards a coordination-owned record at the flush: a pass that reads the
+  copy of the service from before the Component's first record write, on a pass
+  with no Ready pod to derive the record from again, writes the copy's empty
+  revision fields over the live record and clears it; the pass after reads the
+  copy the clearing pass found, which still carries the record, and writes it
+  back while the pods are still not Ready; the pods coming Ready derive the same
+  record again, so the operator sees the rolled-out revision blink off for one
+  pass and come back with nothing moved to previous
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service records its one revision and no run
+  - tick: 2
+    note: the pass reads the copy from before that first record write while both pods have dropped out of readiness; coordination has no Ready pod to derive the record from again and the flush writes the copy's empty fields over the live record
+    events:
+      - read.staleCopy[coordinationOwnedEmpty]
+      - member.capacityLost: {component: engine}
+  - tick: 3
+    note: the next pass reads the copy the clearing pass found, which still carries the record, while the pods are still not Ready; the flush writes the record back and the fleet still runs the revision it names
+    events:
+      - read.staleCopy[coordinationOwned]
+  - tick: 4
+    note: the pods are Ready again on the one revision the fleet runs; coordination derives the same record again and nothing changes
+    events:
+      - member.readyOnTarget: {component: engine}
+      - ctrl.resync

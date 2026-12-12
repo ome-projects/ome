@@ -1,0 +1,97 @@
+scenario: push-then-a-copy-building-opens-one-run
+cells:
+  - run/Open/ir.converged/before
+  - run/Closed/ctrl.resync/before
+  - run/Closed/ir.straggling/before
+intentional: >-
+  Two prefills and two decoders finish version 2. The operator pushes
+  version 3. The first prefill and decoder reach version 3. That prefill
+  moves to a new node while the second pair catches up. The push finishes
+  once.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service records no run and an idle group
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.templateAnnotations: {annotations: {engine: {release: "v2"}, decoder: {release: "v2"}}}
+  - tick: 3
+    note: the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: every Instance stands Ready on version 2 and the old pods are gone
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.surgePodCreated: {component: decoder}
+      - member.readyOnTarget: {component: engine}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: engine}
+      - member.oldPodsGone: {component: decoder}
+  - tick: 5
+    note: both replicas publish their current version and the rollout completes
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 6
+    note: a resync after the close changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator pushes version 3 to both sides
+    events:
+      - clock.advance: 1m
+      - spec.templateAnnotations: {annotations: {engine: {release: "v3"}, decoder: {release: "v3"}}}
+  - tick: 8
+    note: the replica versions reach the new service generation and the run opens
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the first prefill and decoder reach version 3 while the second pair serves version 2
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 10
+    note: the version 3 prefill starts a move while the push remains open
+    events:
+      - member.moveCopyCreated: {component: engine, index: 0, replacement: 2, uid: 00000000-0000-4000-8000-000000000001}
+  - tick: 11
+    note: the Service lists the available version 3 replacement
+    events:
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 12
+    note: the source leaves after the copy can receive requests
+    events:
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 13
+    note: the second pair reaches version 3
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 14
+    note: both replicas publish version 3 and the run completes
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 15
+    note: the completed run stays closed
+    events:
+      - ctrl.resync

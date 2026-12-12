@@ -1,0 +1,92 @@
+# A repair held at Failed by its own deadline, with a retry schedule
+# configured, is written to from outside while it waits for that schedule. The
+# rebuilt pod running without readiness past the grace is a set that has
+# not come up, a move request against the row is deferred naming the held
+# repair, a partition edit and a restart-policy edit change nothing the
+# repair's exits read, a re-tuned grace for pods that never start writes
+# nothing, and a shed write set up while the repair is held waits for the
+# rebuild the schedule's next attempt opens.
+scenario: restart-held-repair-edits-and-requests
+arrows:
+  - T-ready-restart
+  - T-restart-deadline
+  - T-failedrepair-rearm
+cells:
+  - instance/Failed/Repair/pod.runningNotReady[source]/before
+  - instance/Failed/Repair/spec.migrateRequest/before
+  - instance/Failed/Repair/spec.partition/before
+  - instance/Failed/Repair/spec.policyTuning[restartPolicy]/before
+  - instance/Failed/Repair/config.changed[stuckPodGrace]/before
+  - instance/Failed/Repair/api.throttled[TooManyRequests]/before
+  - instance/Restart/Drain/api.throttled[TooManyRequests]/after@T-restart-deadline
+intentional: >-
+  a held repair issues no write of its own, so every edit and refusal
+  staged while it waits is answered by the next exit the retry schedule
+  admits: the next attempt drains the set that never came up under a fresh
+  deadline and its rebuild meets the shed write
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+    migrationMode: Auto
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 2m, maxDelay: 10m, multiplier: 2}
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+timeline:
+  - tick: 1
+    note: the Ready row is steady on its one serving pod
+  - tick: 2
+    note: the pod is deleted out from under the Instance, so the repair opens a Restart and rebuilds it
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 3
+    note: the rebuilt pod is bound but never comes up, and the repair's deadline elapses, so the repair is held at Failed with its spent operation kept
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-1}
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 4
+    note: the rebuilt pod runs without readiness past the grace; a set that has not come up is left to the retry schedule and nothing is written
+    events:
+      - pod.runningNotReady[source]: {pod: {index: 0}, slack: 1s}
+  - tick: 5
+    note: the operator asks the Instance off node-1; a Failed row with a repair held on it is not steady, so the request is deferred naming the held repair and the record stays Accepted
+    events:
+      - spec.migrateRequest: {instance: 0, fromNode: node-1, reason: NodeDrain}
+  - tick: 6
+    note: a partition is set over the Instance; the repair's exits are not partitioned and nothing is written
+    events:
+      - spec.partition: {to: 1}
+  - tick: 7
+    note: the restart policy is switched to None; the retry schedule's next attempt runs whatever the policy says, so nothing is written
+    events:
+      - spec.policyTuning[restartPolicy]: {value: None}
+  - tick: 8
+    note: the grace for pods that never start is re-tuned; the retry schedule and the grace are read afresh on every pass and the edit writes nothing
+    events:
+      - config.changed[stuckPodGrace]: {config: {stuckPodGrace: 2m}}
+  - tick: 9
+    note: a shed write is set up for the next pod create; a held repair creates nothing, so it is not consumed
+    events:
+      - api.throttled[TooManyRequests]: {retryAfter: 30s}
+  - tick: 10
+    note: the retry schedule's delay since the recorded failure elapses, so the repair opens again over the spent attempt and drains the pod that never came up under a fresh deadline
+    events:
+      - timer.repairRetry: {slack: 1s}
+  - tick: 11
+    note: the old pod is gone, so the repair's create is issued and shed, which paces the pass on the server's delay
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 12
+    note: the next pass creates the rebuilt pod
+    events:
+      - clock.advance: 30s

@@ -1,0 +1,92 @@
+scenario: prefill-decode-canary-decoder-canary-pod-keeps-dying-during-the-timed-pause
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/pass.resync/before
+  - canary/Serving/Timed/pod.canaryCrashed[secondary]/before
+  - canary/Failed/pass.resync/before
+  - run/Open/canary.failed/before
+intentional: >-
+  Four engines and four decoders roll out in two steps. The first step sends 10 percent of traffic to version 2 and waits five minutes.
+  The decoder pod exits, restarts and becomes ready again. It exits a second time 110 seconds after the traffic split began.
+  OME reports CrashLoop at step 0 and returns both members' traffic to version 1.
+  The next pass holds every Instance on its current revision. The rollout stays open.
+initial:
+  service:
+    containerName: ome-container
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {duration: 5m}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of four engines and four decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the bind writes the record at step 0, which holds three Instances of each member on version 1 and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: The decoder runner on Instance 3 starts and waits for its readiness probe.
+    events:
+      - capacity.reached: {component: decoder}
+      - capacity.dropped: {component: decoder, index: 3}
+  - tick: 5
+    note: The runner passes its readiness probe after 15 seconds.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: decoder, index: 3}
+  - tick: 6
+    note: the engine's staged Instance is Ready; the split serves at 10 percent on both members and the five-minute timed pause starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 7
+    note: a minute into the timed pause nothing has changed; the timed step holds and the timed pause counts from its anchor
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: The runner exits after serving for 75 seconds. The kubelet restarts it at once on the same pod.
+    events:
+      - clock.advance: 15s
+      - pod.canaryRestarted[secondary]: {component: decoder, index: 3, ready: false}
+  - tick: 9
+    note: Ten seconds into its next run, the runner still waits for its readiness probe.
+    events:
+      - clock.advance: 10s
+  - tick: 10
+    note: The restarted runner passes its readiness probe after 15 seconds.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+  - tick: 11
+    note: The decoder pod crashes again 110 seconds after the split began. OME reports CrashLoop at step 0 and returns both members to version 1.
+    events:
+      - clock.advance: 20s
+      - pod.canaryCrashed[secondary]: {component: decoder, index: 3}
+  - tick: 12
+    note: the stop holds the roll where it stands; the pass projects each member's whole count as its partition and the dispatch waits for the replicas' status to follow that write
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: both replicas' status is fresh again; the stop stands at the cadence of a stopped unit, the crash-looping pod still named by its Instance row, and the run stays open
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 14
+    note: five minutes later nothing has changed; the stop stands and no run closes
+    events:
+      - clock.advance: 5m
+      - ctrl.resync

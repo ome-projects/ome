@@ -1,0 +1,92 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+classes:
+  - class: "I1/below-floor[Create/CreatePods]"
+    means: "Instances created for the first time, or rebuilt from nothing after a loss, serve nothing until their pods come up"
+    scenarios:
+      - four-instances-scaled-up-to-five-admission-unreachable-as-the-scale-lands-restored-after-the-hold-window
+      - four-instances-scaled-up-to-five-admission-unreachable-as-the-scale-lands-restored-once-the-hold-is-recorded
+      - two-gangs-scaled-up-to-three-admission-unreachable-as-the-scale-lands-restored-after-the-hold-window
+      - two-gangs-scaled-up-to-three-admission-unreachable-as-the-scale-lands-restored-once-the-hold-is-recorded
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    means: "the create pass made or replaced the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-scaled-up-to-five-admission-unreachable-as-the-scale-lands-restored-after-the-hold-window
+      - four-instances-scaled-up-to-five-admission-unreachable-as-the-scale-lands-restored-once-the-hold-is-recorded
+      - idle-creating-admission-unreachable-then-restored
+      - two-gangs-scaled-up-to-three-admission-unreachable-as-the-scale-lands-restored-after-the-hold-window
+      - two-gangs-scaled-up-to-three-admission-unreachable-as-the-scale-lands-restored-once-the-hold-is-recorded
+  - class: "I4/podcount-differs[Migrate/SurgeTarget]"
+    means: "the migration created its surge pod this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-one-moved-off-its-node-admission-unreachable-as-the-move-is-accepted-restored-after-the-hold-window
+      - four-instances-one-moved-off-its-node-admission-unreachable-as-the-move-is-accepted-restored-once-the-hold-is-recorded
+      - idle-creating-admission-unreachable-then-restored
+      - two-gangs-one-moved-off-its-node-admission-unreachable-as-the-move-is-accepted-restored-after-the-hold-window
+      - two-gangs-one-moved-off-its-node-admission-unreachable-as-the-move-is-accepted-restored-once-the-hold-is-recorded
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-recreate-push-admission-unreachable-as-the-first-old-pod-goes-restored-after-the-hold-window
+      - four-instances-recreate-push-admission-unreachable-as-the-first-old-pod-goes-restored-once-the-hold-is-recorded
+      - four-instances-recreate-push-admission-unreachable-as-the-push-lands-restored-after-the-hold-window
+      - four-instances-recreate-push-admission-unreachable-as-the-push-lands-restored-once-the-hold-is-recorded
+      - four-instances-recreate-push-admission-unreachable-at-the-first-new-pod-restored-after-the-hold-window
+      - four-instances-recreate-push-admission-unreachable-at-the-first-new-pod-restored-once-the-hold-is-recorded
+      - four-instances-surge-push-switched-to-recreate-at-the-first-new-pod-admission-unreachable-as-the-edit-lands-restored-after-the-hold-window
+      - four-instances-surge-push-switched-to-recreate-at-the-first-new-pod-admission-unreachable-as-the-edit-lands-restored-once-the-hold-is-recorded
+      - two-gangs-recreate-push-admission-unreachable-as-the-first-old-pod-goes-restored-after-the-hold-window
+      - two-gangs-recreate-push-admission-unreachable-as-the-first-old-pod-goes-restored-once-the-hold-is-recorded
+      - two-gangs-recreate-push-admission-unreachable-as-the-push-lands-restored-after-the-hold-window
+      - two-gangs-recreate-push-admission-unreachable-as-the-push-lands-restored-once-the-hold-is-recorded
+      - two-gangs-recreate-push-admission-unreachable-at-the-first-new-pod-restored-after-the-hold-window
+      - two-gangs-recreate-push-admission-unreachable-at-the-first-new-pod-restored-once-the-hold-is-recorded
+      - two-gangs-surge-push-switched-to-recreate-at-the-first-new-pod-admission-unreachable-as-the-edit-lands-restored-after-the-hold-window
+      - two-gangs-surge-push-switched-to-recreate-at-the-first-new-pod-admission-unreachable-as-the-edit-lands-restored-once-the-hold-is-recorded
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - two-gangs-runtime-edit-surge-admission-unreachable-as-the-edit-lands-restored-after-the-hold-window
+      - two-gangs-runtime-edit-surge-admission-unreachable-as-the-edit-lands-restored-once-the-hold-is-recorded
+      - two-gangs-surge-push-admission-unreachable-as-the-first-old-pod-goes-restored-after-the-hold-window
+      - two-gangs-surge-push-admission-unreachable-as-the-first-old-pod-goes-restored-once-the-hold-is-recorded
+      - two-gangs-surge-push-admission-unreachable-as-the-push-lands-restored-after-the-hold-window
+      - two-gangs-surge-push-admission-unreachable-as-the-push-lands-restored-once-the-hold-is-recorded
+      - two-gangs-surge-push-admission-unreachable-at-the-first-new-pod-restored-after-the-hold-window
+      - two-gangs-surge-push-admission-unreachable-at-the-first-new-pod-restored-once-the-hold-is-recorded
+      - two-gangs-surge-push-reverted-at-the-first-new-pod-admission-unreachable-as-the-revert-lands-restored-after-the-hold-window
+      - two-gangs-surge-push-reverted-at-the-first-new-pod-admission-unreachable-as-the-revert-lands-restored-once-the-hold-is-recorded
+      - two-gangs-surge-push-switched-to-recreate-at-the-first-new-pod-admission-unreachable-as-the-edit-lands-restored-after-the-hold-window
+      - two-gangs-surge-push-switched-to-recreate-at-the-first-new-pod-admission-unreachable-as-the-edit-lands-restored-once-the-hold-is-recorded
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - four-instances-runtime-edit-surge-admission-unreachable-as-the-edit-lands-restored-after-the-hold-window
+      - four-instances-runtime-edit-surge-admission-unreachable-as-the-edit-lands-restored-once-the-hold-is-recorded
+      - four-instances-surge-push-admission-unreachable-as-the-first-old-pod-goes-restored-after-the-hold-window
+      - four-instances-surge-push-admission-unreachable-as-the-first-old-pod-goes-restored-once-the-hold-is-recorded
+      - four-instances-surge-push-admission-unreachable-as-the-push-lands-restored-after-the-hold-window
+      - four-instances-surge-push-admission-unreachable-as-the-push-lands-restored-once-the-hold-is-recorded
+      - four-instances-surge-push-admission-unreachable-at-the-first-new-pod-restored-after-the-hold-window
+      - four-instances-surge-push-admission-unreachable-at-the-first-new-pod-restored-once-the-hold-is-recorded
+      - four-instances-surge-push-reverted-at-the-first-new-pod-admission-unreachable-as-the-revert-lands-restored-after-the-hold-window
+      - four-instances-surge-push-reverted-at-the-first-new-pod-admission-unreachable-as-the-revert-lands-restored-once-the-hold-is-recorded
+      - four-instances-surge-push-switched-to-recreate-at-the-first-new-pod-admission-unreachable-as-the-edit-lands-restored-after-the-hold-window
+      - four-instances-surge-push-switched-to-recreate-at-the-first-new-pod-admission-unreachable-as-the-edit-lands-restored-once-the-hold-is-recorded

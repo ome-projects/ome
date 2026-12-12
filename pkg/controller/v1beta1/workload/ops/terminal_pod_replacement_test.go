@@ -49,6 +49,8 @@ func sitePodGone(t *testing.T, c client.Client, pod *corev1.Pod) bool {
 // TestQueryPodAdmissionRejected pins the reason family: the kubelet's
 // catch-all plus every OutOf<resource> refusal, and nothing else. A pod
 // that merely reached a terminal phase is not an admission rejection.
+//
+// Cells: instance/Create/CreatePods/pod.admissionRejected[UnexpectedAdmissionError]/before, instance/Create/CreatePods/pod.admissionRejected[OutOfResource]/before
 func TestQueryPodAdmissionRejected(t *testing.T) {
 	rejected := []string{"UnexpectedAdmissionError", "OutOfcpu", "OutOfmemory", "OutOfpods", "OutOfnvidia.com/gpu"}
 	for _, reason := range rejected {
@@ -82,6 +84,8 @@ func TestQueryPodAdmissionRejected(t *testing.T) {
 // replacement is refused at admission. The step must delete it and
 // rebuild the name instead of waiting out the operation deadline, and
 // the kubelet's reason must survive on the evidence.
+//
+// Cells: instance/Update/Surge/pod.admissionRejected[UnexpectedAdmissionError]/before
 func TestSurgeCreate_AdmissionRejectedTargetIsRecycled(t *testing.T) {
 	fixture.ResetExpectations(t)
 	isvc, ir := surgeISVCReady("llama-70b", "prod", 1)
@@ -123,6 +127,8 @@ func TestSurgeCreate_AdmissionRejectedTargetIsRecycled(t *testing.T) {
 // TestRecreatePhaseB_AdmissionRejectedTargetIsRecycled: the recreate's
 // replacement is refused at admission. Phase B recycles the name rather
 // than polling the readiness gate to the deadline.
+//
+// Cells: instance/Update/Drain/pod.admissionRejected[OutOfResource]/before
 func TestRecreatePhaseB_AdmissionRejectedTargetIsRecycled(t *testing.T) {
 	fixture.ResetExpectations(t)
 	isvc, ir := fixture.ServiceWithReadyInstance("llama-70b", "prod", 1)
@@ -278,6 +284,8 @@ func newGangDeadMemberFixture(t *testing.T, dead func(*corev1.Pod) *corev1.Pod) 
 // the replacement gang is refused at admission. The recycle runs under
 // the SURGE index (where the pods and their expectations live) while the
 // bookkeeping lands on the SOURCE row, which owns the operation.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.admissionRejected[OutOfResource]/before
 func TestGangSurgeCreate_AdmissionRejectedTargetIsRecycled(t *testing.T) {
 	fixture.ResetExpectations(t)
 	f := newGangRejectionFixture(t, "OutOfmemory")
@@ -306,6 +314,8 @@ func TestGangSurgeCreate_AdmissionRejectedTargetIsRecycled(t *testing.T) {
 // occupied by a dead object and the request can only expire at its
 // record deadline; the recycle frees it so the surge is placed again
 // inside the window, with the kubelet's reason on the source's evidence.
+//
+// Cells: instance/Migrate/CreateSurge/pod.admissionRejected[UnexpectedAdmissionError]/before, instance/Migrate/SurgeTarget/pod.admissionRejected[UnexpectedAdmissionError]/before
 func TestMigrateSurge_AdmissionRejectedTargetIsRecycled(t *testing.T) {
 	f := newSinglePodMigFixture(t)
 	const uuid = "mig-surge-admission-rejected"
@@ -351,6 +361,8 @@ func TestMigrateSurge_AdmissionRejectedTargetIsRecycled(t *testing.T) {
 // where the pods actually are — gating on the source would let the
 // recycle re-issue a delete the watch has not reported yet and drive a
 // second, duplicate teardown.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.admissionRejected[OutOfResource]/before
 func TestGangSurgeCreate_RecycleWaitsOnTheSurgeBucketExpectations(t *testing.T) {
 	fixture.ResetExpectations(t)
 	f := newGangRejectionFixture(t, "OutOfmemory")
@@ -429,6 +441,8 @@ var terminalShapes = []struct {
 // frees its name at once instead of polling it to the operation deadline.
 // The step stays InPlace with the cause on LastFailure; the empty set
 // re-resolves the roll to recreate on the pass that finds the pod gone.
+//
+// Cells: instance/Update/InPlace/pod.phaseTerminal[Failed]/before, instance/Update/InPlace/pod.phaseTerminal[Succeeded]/before, instance/Update/InPlace/pod.evicted/before, instance/Update/InPlace/pod.admissionRejected[OutOfResource]/before
 func TestUpdateInPlace_TerminalPodIsRecycled(t *testing.T) {
 	for _, tc := range terminalShapes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -473,6 +487,8 @@ func TestUpdateInPlace_TerminalPodIsRecycled(t *testing.T) {
 // never clear the promote bar once it is dead, so Phase B frees its name at
 // once instead of polling it to the operation deadline, with the cause on
 // LastFailure and the step left on the rebuild.
+//
+// Cells: instance/Update/Drain/pod.phaseTerminal[Failed]/before, instance/Update/Drain/pod.phaseTerminal[Succeeded]/before, instance/Update/Drain/pod.evicted/before
 func TestRecreatePhaseB_TerminalPodIsRecycled(t *testing.T) {
 	for _, tc := range terminalShapes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -519,6 +535,8 @@ func TestRecreatePhaseB_TerminalPodIsRecycled(t *testing.T) {
 // operation deadline. The source is untouched: it keeps serving at the
 // Surge step and stays out of rotation at the drain, and the step does not
 // move.
+//
+// Cells: instance/Update/Surge/pod.phaseTerminal[Failed]/before, instance/Update/Surge/pod.phaseTerminal[Succeeded]/before, instance/Update/Surge/pod.evicted/before, instance/Update/SurgeDrain/pod.phaseTerminal[Failed]/before, instance/Update/SurgeDrain/pod.phaseTerminal[Succeeded]/before, instance/Update/SurgeDrain/pod.evicted/before, instance/Update/SurgeDrain/pod.admissionRejected[OutOfResource]/before
 func TestSurge_TerminalReplacementIsRecycled(t *testing.T) {
 	for _, step := range []struct {
 		name          string
@@ -576,6 +594,8 @@ func TestSurge_TerminalReplacementIsRecycled(t *testing.T) {
 // frees its name at once instead of holding the surge to the operation
 // deadline. The delete runs under the surge index, where the pods live; the
 // cause lands on the source, which owns the operation and stays in flight.
+//
+// Cells: instance/Update/GangSurgeTarget/pod.phaseTerminal[Failed]/before, instance/Update/GangSurgeTarget/pod.phaseTerminal[Succeeded]/before, instance/Update/GangSurgeTarget/pod.evicted/before
 func TestGangSurgeCreate_TerminalMemberIsRecycled(t *testing.T) {
 	for _, tc := range terminalShapes {
 		t.Run(tc.name, func(t *testing.T) {
@@ -722,6 +742,8 @@ func TestUpdateAttempt_TerminalPodReobservedKeepsPhaseAndStep(t *testing.T) {
 // recycle and leave LastFailure empty; the roll reads the pod's last
 // conditions and holds. A pod already Terminating on a dead node is the
 // force-delete sweep's to clear, not the attempt's.
+//
+// Cells: instance/Update/InPlace/pod.phaseTerminal[Unknown]/before, instance/Update/Drain/pod.phaseTerminal[Unknown]/before, instance/Update/SurgeDrain/pod.phaseTerminal[Unknown]/before
 func TestUpdateAttempt_UnknownPhasePodIsNotRecycled(t *testing.T) {
 	unreported := func(pod *corev1.Pod) {
 		pod.Spec.NodeName = "node-0"

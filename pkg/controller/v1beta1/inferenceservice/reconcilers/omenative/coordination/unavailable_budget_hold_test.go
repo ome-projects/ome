@@ -30,6 +30,7 @@ func scaledUpPrefill(published bool) *v1beta1.InferenceReplica {
 }
 
 // Twelve engines still starting leave the next drain open. A hold names a failed serving engine.
+// Cells: coordination/ScalingDown/spec.replicas[up]/before, coordination/ScalingDown/budget.unavailableExhausted/before
 func TestCheckUnavailability_AScaleUpsInstancesAreNeitherCountedNorNamed(t *testing.T) {
 	t.Parallel()
 	isvc := batchService(batchGroupFixture{tolerance: ptr.To(int32(20))}, nil)
@@ -68,6 +69,8 @@ func TestCheckUnavailability_AScaleUpsInstancesAreNeitherCountedNorNamed(t *test
 // text a hold had when nothing is down: 4 engine gangs under a budget of
 // one, the first drain of the pass taken and the second asked. Every
 // Instance serves, so the hold carries the numbers alone, as it did.
+//
+// Cells: coordination/Surging/budget.unavailableExhausted/before
 func TestCheckUnavailability_HoldSpentByThisPassNamesNoInstance(t *testing.T) {
 	t.Parallel()
 	const want = "unavailable budget 1 exhausted (current 0, in-flight 1, would become 2)"

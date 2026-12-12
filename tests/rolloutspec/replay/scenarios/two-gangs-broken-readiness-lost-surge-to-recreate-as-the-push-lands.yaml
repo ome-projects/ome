@@ -1,0 +1,133 @@
+scenario: two-gangs-broken-readiness-lost-surge-to-recreate-as-the-push-lands
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Ready/spec.strategy/before
+  - instance/Ready/pod.containersNotReady[source]/before
+intentional: >-
+  two gangs of a leader and one worker serve version 1 under SurgeThenDrain
+  with maxSurge 1 and maxUnavailable 1; on the settled service the leader of
+  gang 1 is broken: it stops passing its readiness probe while it keeps
+  running, so it leaves rotation serving nothing; the status reacts and
+  version 2 is pushed; the operator switches the strategy to RecreatePod right
+  after the push lands; the switch lives in the pod it was set in, so that pod
+  never passes readiness again and only the push's pod of the Instance serves.
+  The roll completes under RecreatePod: every Instance ends Ready and serving
+  on version 2, the broken one among them with no repair opened for it after
+  the push, the live pods never exceed the ceiling of the count plus one, and
+  nothing is held or left mid-operation. The broken gang surges with no pod in
+  rotation, so it counts as the one Instance maxUnavailable allows out: the
+  other gang stays in rotation until the replacement gang serves, and at least
+  one of the two gangs serves from the break to the end of the roll.
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    ports: [{name: http, containerPort: 8080, protocol: TCP}]
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "both gangs serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the leader of gang 1 stops passing its readiness probe while it keeps running, so it leaves rotation serving nothing; the status reacts before any push"
+    events:
+      - clock.advance: 5s
+      - pod.containersNotReady[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: "version 2 is pushed over the broken fleet; the roll takes gang 1 first and surges a replacement gang at index 2 beside the pod that fails readiness"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the replacement's PodGroup and both its members are created at index 2"
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: "The scheduler assigns the new pods to their nodes. The operator switches to RecreatePod with one instance allowed offline."
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {strategy: RecreatePod}
+      - pod.scheduled[target]: {pod: {index: 2, runner: leader}, message: node-2-0}
+      - pod.scheduled[target]: {pod: {index: 2, runner: worker}, message: node-2-1}
+  - tick: 6
+    note: "The containers pass their probes. OME opens the serving gates."
+    events:
+      - pod.containersReady[target]: {pod: {index: 2, runner: leader}}
+      - pod.containersReady[target]: {pod: {index: 2, runner: worker}}
+  - tick: 7
+    note: "The kubelet reports both pods of gang 2 Ready. The routing Service has yet to list the leader."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+  - tick: 8
+    note: "The routing Service lists the leader of gang 2. OME starts recreating gang 0."
+    events:
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 9
+    note: "the source pods of gang 1 are gone, so gang 1 promotes onto version 2 at index 2 and the source row is removed"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 10
+    note: "the leader of gang 0 leaves rotation, so both members are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 11
+    note: "both members of gang 0 are gone, so the gang is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 12
+    note: "The scheduler assigns the new pods to their nodes."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0-1}
+  - tick: 13
+    note: "The containers pass their probes. OME opens the serving gates."
+    events:
+      - pod.containersReady[source]: {pod: {index: 0, runner: leader}}
+      - pod.containersReady[source]: {pod: {index: 0, runner: worker}}
+  - tick: 14
+    note: "The kubelet reports both pods of gang 0 Ready. The routing Service has yet to list the leader."
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+  - tick: 15
+    note: "The routing Service lists the leader of gang 0."
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 16
+    note: "a quiet pass; every Instance serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

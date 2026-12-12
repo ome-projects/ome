@@ -1,0 +1,68 @@
+# Four engines serve and one may be down. The first engine can update while a fifth starts.
+scenario: ready-scale-up-starting-spends-no-budget
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/gate.allow/before
+  - instance/Creating/spec.revision/before
+intentional: >-
+  Four engines serve and one may be down. The first update can start while a fifth engine boots.
+  Once the fifth serves, its outage costs the same allowance as any other engine.
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: cold start on v1 materializes four Instances
+  - tick: 2
+    note: every pod becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 3
+    note: the operator raises the count to 5 and the fifth Instance is created on v1
+    events:
+      - spec.replicasUp: {to: 5}
+  - tick: 4
+    note: The operator requests version 2 while engine 4 starts. Engine 0 drains, leaving three serving. The budget holds the next drain.
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: Engine 0 leaves rotation. OME can now remove its old pod and rebuild the fifth engine on version 2.
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 6
+    note: The two old pods are gone. OME creates engines 0 and 4 on version 2.
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 4}}
+  - tick: 7
+    note: Engine 4 serves version 2 for the first time. Engine 0 still spends the one allowed outage.
+    events:
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+  - tick: 8
+    note: The replacement for engine 0 serves version 2.
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 9
+    note: All five engines serve. The next update can start.

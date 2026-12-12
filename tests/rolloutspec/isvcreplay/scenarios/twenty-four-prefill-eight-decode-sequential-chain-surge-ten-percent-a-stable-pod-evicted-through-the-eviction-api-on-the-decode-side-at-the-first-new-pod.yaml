@@ -1,0 +1,276 @@
+scenario: twenty-four-prefill-eight-decode-sequential-chain-surge-ten-percent-a-stable-pod-evicted-through-the-eviction-api-on-the-decode-side-at-the-first-new-pod
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Shifting/member.capacityLost[oldRevision]/before
+intentional: >-
+  24 prefill and 8 decode single-pod Instances, both sides SurgeThenDrain at
+  maxSurge 10 percent; the prefill and decode sides form a Sequential chain,
+  two single-member blueGreen groups in turn, so the decode side starts
+  nothing until the prefill side is done; version 2 is pushed on both
+  templates; at the first pod of version 2 a serving decode pod of version 1
+  is evicted through the Eviction API; the Instance serves nothing, so the
+  roll rebuilds it on version 2 at once without consulting the group gate,
+  which already counts it as unavailable, and the batches that follow line up
+  around it; every Instance of both sides ends on version 2 serving, the run
+  closes Completed once and no hold is left standing.
+  The old pod keeps serving while its replacement starts. Either serving pod
+  counts once for the instance.
+initial:
+  service:
+    components:
+      engine: {replicas: 24, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: "10%"}}}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: "10%"}}}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+      - components: [decoder]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    engine: {nodeName: node-b}
+    decoder: {nodeName: node-b}
+timeline:
+  - tick: 1
+    note: a settled service; 24 prefill, 8 decode pods serve version 1 and the group is first observed Idle; the group reads Idle
+  - tick: 2
+    note: version 2 is pushed on the prefill and decode templates; the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: a pass with nothing new to stage; the run opens and records the plan; the group reads Surging
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "prefill Instances 0, 1 and 2 get their replacement pods beside the old ones; the decode side waits: Sequential: Sequential waiting on engine; the group reads Surging"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 5
+    note: "the new pods of prefill Instances 0, 1 and 2 are Ready and the old ones are gone; each stands on the new revision; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 6
+    note: the pod of decode Instance 7 is evicted through the Eviction API; the Instance serves nothing; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 7, gone: true}
+  - tick: 7
+    note: "decode Instance 7 gets its pod on the pushed revision without a consult, since it serves nothing; prefill Instances 3, 4 and 5 get their replacement pods beside the old ones; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 7}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 8
+    note: the new pods of prefill Instances 3, 4 and 5 are Ready and the old ones are gone; each stands on the new revision; the new pod of decode Instance 7 is Ready and its old one is gone; it stands on the new revision; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 9
+    note: "prefill Instances 6, 7 and 8 get their replacement pods beside the old ones; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.surgePodCreated: {component: engine, index: 8}
+  - tick: 10
+    note: "the new pods of prefill Instances 6, 7 and 8 are Ready and the old ones are gone; each stands on the new revision; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 8}
+  - tick: 11
+    note: "prefill Instances 9, 10 and 11 get their replacement pods beside the old ones; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 9}
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 12
+    note: "the new pods of prefill Instances 9, 10 and 11 are Ready and the old ones are gone; each stands on the new revision; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 13
+    note: "prefill Instances 12, 13 and 14 get their replacement pods beside the old ones; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 12}
+      - member.surgePodCreated: {component: engine, index: 13}
+      - member.surgePodCreated: {component: engine, index: 14}
+  - tick: 14
+    note: "the new pods of prefill Instances 12, 13 and 14 are Ready and the old ones are gone; each stands on the new revision; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 12}
+      - member.readyOnTarget: {component: engine, index: 13}
+      - member.oldPodsGone: {component: engine, index: 13}
+      - member.readyOnTarget: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 14}
+  - tick: 15
+    note: "prefill Instances 15, 16 and 17 get their replacement pods beside the old ones; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 15}
+      - member.surgePodCreated: {component: engine, index: 16}
+      - member.surgePodCreated: {component: engine, index: 17}
+  - tick: 16
+    note: "the new pods of prefill Instances 15, 16 and 17 are Ready and the old ones are gone; each stands on the new revision; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 15}
+      - member.oldPodsGone: {component: engine, index: 15}
+      - member.readyOnTarget: {component: engine, index: 16}
+      - member.oldPodsGone: {component: engine, index: 16}
+      - member.readyOnTarget: {component: engine, index: 17}
+      - member.oldPodsGone: {component: engine, index: 17}
+  - tick: 17
+    note: "prefill Instances 18, 19 and 20 get their replacement pods beside the old ones; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 18}
+      - member.surgePodCreated: {component: engine, index: 19}
+      - member.surgePodCreated: {component: engine, index: 20}
+  - tick: 18
+    note: "the new pods of prefill Instances 18, 19 and 20 are Ready and the old ones are gone; each stands on the new revision; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 18}
+      - member.oldPodsGone: {component: engine, index: 18}
+      - member.readyOnTarget: {component: engine, index: 19}
+      - member.oldPodsGone: {component: engine, index: 19}
+      - member.readyOnTarget: {component: engine, index: 20}
+      - member.oldPodsGone: {component: engine, index: 20}
+  - tick: 19
+    note: "prefill Instances 21, 22 and 23 get their replacement pods beside the old ones; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 21}
+      - member.surgePodCreated: {component: engine, index: 22}
+      - member.surgePodCreated: {component: engine, index: 23}
+  - tick: 20
+    note: "the new pods of prefill Instances 21, 22 and 23 are Ready and the old ones are gone; each stands on the new revision; the decode side waits: Sequential: Sequential waiting on engine; the group reads Shifting"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 21}
+      - member.oldPodsGone: {component: engine, index: 21}
+      - member.readyOnTarget: {component: engine, index: 22}
+      - member.oldPodsGone: {component: engine, index: 22}
+      - member.readyOnTarget: {component: engine, index: 23}
+      - member.oldPodsGone: {component: engine, index: 23}
+  - tick: 21
+    note: decode Instance 0 gets its replacement pod beside its old one; every prefill Instance is on the new revision and the prefill side converges; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.converged: {component: engine}
+  - tick: 22
+    note: the new pod of decode Instance 0 is Ready and its old one is gone; it stands on the new revision; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 23
+    note: decode Instance 1 gets its replacement pod beside its old one; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 24
+    note: the new pod of decode Instance 1 is Ready and its old one is gone; it stands on the new revision; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 25
+    note: decode Instance 2 gets its replacement pod beside its old one; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 26
+    note: the new pod of decode Instance 2 is Ready and its old one is gone; it stands on the new revision; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 27
+    note: decode Instance 3 gets its replacement pod beside its old one; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 28
+    note: the new pod of decode Instance 3 is Ready and its old one is gone; it stands on the new revision; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 29
+    note: decode Instance 4 gets its replacement pod beside its old one; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 30
+    note: the new pod of decode Instance 4 is Ready and its old one is gone; it stands on the new revision; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 31
+    note: decode Instance 5 gets its replacement pod beside its old one; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 32
+    note: the new pod of decode Instance 5 is Ready and its old one is gone; it stands on the new revision; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 33
+    note: decode Instance 6 gets its replacement pod beside its old one; the group reads Shifting
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 34
+    note: the new pod of decode Instance 6 is Ready and its old one is gone; it stands on the new revision; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 35
+    note: every decode Instance is on the new revision and the decode side converges; the run closes Completed; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: decoder}
+  - tick: 36
+    note: a quiet pass on the settled service; the group reads Idle
+    events:
+      - clock.advance: 5s

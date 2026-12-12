@@ -30,64 +30,128 @@ func validateImageRestart(ev TimelineEvent) error {
 	return nil
 }
 
+// rememberImagePatch records the runner image a write patched into a
+// pod under an in-place image transition. The restart event reads the
+// record, so a write under a different transition empties it first.
 func (d *driver) rememberImagePatch(before, after *corev1.Pod) {
 	if d.imagePatches == nil {
 		return
 	}
-	key := constants.InferenceServiceInPlaceImageTransitionAnnotationKey
-	if d.imagePatches[after.UID] != "" && after.Annotations[key] != before.Annotations[key] {
-		d.imagePatches[after.UID] = ""
-	}
-	if after.Annotations[key] == "" {
-		return
-	}
-	runner := d.containerName()
-	if image := podImage(after, runner); image != "" && image != podImage(before, runner) {
+	d.emptyImagePatchForChangedTransition(before, after)
+	if image := d.changedRunnerImage(before, after); image != "" {
 		d.imagePatches[after.UID] = image
 	}
 }
 
-func applyImageRestarted(ctx context.Context, d *driver, ev TimelineEvent) (string, error) {
-	ref, err := requirePod(ev)
-	if err != nil {
-		return "", err
+// emptyImagePatchForChangedTransition empties a remembered image when
+// the write moved the pod to a different transition. The entry itself
+// stays, as it does after a restart.
+func (d *driver) emptyImagePatchForChangedTransition(before, after *corev1.Pod) {
+	remembered := d.imagePatches[after.UID]
+	if remembered != "" && imageTransition(after) != imageTransition(before) {
+		d.imagePatches[after.UID] = ""
 	}
-	pod, err := d.getPod(ctx, d.podName(ref))
-	if err != nil {
-		return "", err
-	}
-	if ev.Args.UID != "" && ev.Args.UID != string(pod.UID) {
-		return "", fmt.Errorf("replay: %s has UID %s, expected %s", pod.Name, pod.UID, ev.Args.UID)
+}
+
+// changedRunnerImage returns the runner image a write changed under a
+// transition, or empty when the write changed no runner image there.
+func (d *driver) changedRunnerImage(before, after *corev1.Pod) string {
+	if imageTransition(after) == "" {
+		return ""
 	}
 	runner := d.containerName()
+	image := podImage(after, runner)
+	if image == "" || image == podImage(before, runner) {
+		return ""
+	}
+	return image
+}
+
+func imageTransition(pod *corev1.Pod) string {
+	return pod.Annotations[constants.InferenceServiceInPlaceImageTransitionAnnotationKey]
+}
+
+// A restart consumes the remembered image after the status write succeeds.
+// The kubelet can report a different image from the one in the pod spec.
+func applyImageRestarted(requestContext context.Context, d *driver, event TimelineEvent) (string, error) {
+	pod, err := readMatchingRestartPod(requestContext, d, event)
+	if err != nil {
+		return "", err
+	}
+	runner := d.containerName()
+	image, err := d.patchedImageForRestart(event, pod, runner)
+	if err != nil {
+		return "", err
+	}
+	if !liveBoundRunningPod(pod) {
+		return "", fmt.Errorf("replay: %s needs a live, bound, running pod", event.ID)
+	}
+	status := runningContainerStatus(pod, runner)
+	if status == nil {
+		return "", fmt.Errorf("replay: %s needs a running container %s on pod %s", event.ID, runner, pod.Name)
+	}
+	detail := recordPodImageRestart(pod, status, event.Args.Image, image, metav1.NewTime(d.clock.Now()))
+	if err := d.staging(func() error { return d.cli.Status().Update(requestContext, pod) }); err != nil {
+		return "", err
+	}
+	d.imagePatches[pod.UID] = ""
+	return detail, nil
+}
+
+func readMatchingRestartPod(requestContext context.Context, d *driver, event TimelineEvent) (*corev1.Pod, error) {
+	podReference, err := requirePod(event)
+	if err != nil {
+		return nil, err
+	}
+	pod, err := d.getPod(requestContext, d.podName(podReference))
+	if err != nil {
+		return nil, err
+	}
+	if event.Args.UID != "" && event.Args.UID != string(pod.UID) {
+		return nil, fmt.Errorf("replay: %s has UID %s, expected %s", pod.Name, pod.UID, event.Args.UID)
+	}
+	return pod, nil
+}
+
+// patchedImageForRestart returns the image remembered for a pod when
+// the pod still carries it under a transition. A restart before that
+// patch has nothing to restart onto, so it fails the event.
+func (d *driver) patchedImageForRestart(event TimelineEvent, pod *corev1.Pod, runner string) (string, error) {
 	image := d.imagePatches[pod.UID]
-	if image == "" || image != podImage(pod, runner) || pod.Annotations[constants.InferenceServiceInPlaceImageTransitionAnnotationKey] == "" {
-		return "", fmt.Errorf("replay: %s needs the replica to patch the image on pod %s first", ev.ID, pod.Name)
+	patched := image != "" && image == podImage(pod, runner) && imageTransition(pod) != ""
+	if !patched {
+		return "", fmt.Errorf("replay: %s needs the replica to patch the image on pod %s first", event.ID, pod.Name)
 	}
-	if pod.DeletionTimestamp != nil || pod.Spec.NodeName == "" || pod.Status.Phase != corev1.PodRunning {
-		return "", fmt.Errorf("replay: %s needs a live, bound, running pod", ev.ID)
-	}
-	for i := range pod.Status.ContainerStatuses {
-		cs := &pod.Status.ContainerStatuses[i]
-		if cs.Name != runner || cs.State.Running == nil {
-			continue
+	return image, nil
+}
+
+func liveBoundRunningPod(pod *corev1.Pod) bool {
+	return pod.DeletionTimestamp == nil && pod.Spec.NodeName != "" && pod.Status.Phase == corev1.PodRunning
+}
+
+// runningContainerStatus returns the first status of the named
+// container that reports it running, or nil when none does.
+func runningContainerStatus(pod *corev1.Pod, runner string) *corev1.ContainerStatus {
+	for index := range pod.Status.ContainerStatuses {
+		status := &pod.Status.ContainerStatuses[index]
+		if status.Name == runner && status.State.Running != nil {
+			return status
 		}
-		now := metav1.NewTime(d.clock.Now())
-		cs.LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
-			StartedAt: cs.State.Running.StartedAt, FinishedAt: now,
-		}}
-		cs.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: now}}
-		cs.Image, cs.Ready = cmp.Or(ev.Args.Image, image), false
-		cs.RestartCount++
-		reportImageRestartReadiness(pod, now)
-		detail := fmt.Sprintf("pod=%s image=%s restarts=%d", pod.Name, cs.Image, cs.RestartCount)
-		if err := d.staging(func() error { return d.cli.Status().Update(ctx, pod) }); err != nil {
-			return "", err
-		}
-		d.imagePatches[pod.UID] = ""
-		return detail, nil
 	}
-	return "", fmt.Errorf("replay: %s needs a running container %s on pod %s", ev.ID, runner, pod.Name)
+	return nil
+}
+
+// The old run ends when the new run starts. The status update carries
+// both the runner's restart and the resulting loss of readiness.
+func recordPodImageRestart(pod *corev1.Pod, status *corev1.ContainerStatus, reported, patched string, now metav1.Time) string {
+	status.LastTerminationState = corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+		StartedAt: status.State.Running.StartedAt, FinishedAt: now,
+	}}
+	status.State = corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: now}}
+	status.Image, status.Ready = cmp.Or(reported, patched), false
+	status.RestartCount++
+	reportImageRestartReadiness(pod, now)
+	return fmt.Sprintf("pod=%s image=%s restarts=%d", pod.Name, status.Image, status.RestartCount)
 }
 
 func reportImageRestartReadiness(pod *corev1.Pod, now metav1.Time) {

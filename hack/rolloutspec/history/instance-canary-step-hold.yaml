@@ -1,0 +1,39 @@
+# Rule for the instance-machine cells below: how an Instance the canary
+# step holds is rebuilt from nothing. The step's
+# projected partition names the stable side of the split, and a stable
+# Instance that lost every pod, or whose open repair has created no pod
+# yet, comes back on the revision it ran rather than on the roll target:
+# rebuilding it at the target would grow the canary by one Instance beyond
+# the step the operator set, and promoting Instances is the step machine's
+# alone. An Instance that has run no revision, built while the step holds
+# the Component (a scale-up's new index, or an attempt that failed before
+# the Instance ever ran a revision), joins the step's stable side too: built on the target it would
+# put more of the fleet on the canary revision than the step stages, so it
+# is built on the revision the status reports as current and the step's
+# roll moves it onto the target in its turn; a committed attempt whose
+# target is that revision is finished, not retired, while the step holds. The user's
+# own rollingUpdate partition holds a rebuild the same way
+# (instance-roll-hold.yaml) and leaves a first materialization at the target.
+#
+# Selectors match the cells files exactly: an empty variants, windows or
+# transition matches all of them.
+history:
+  # --- cells-noop.yaml ---
+  - {state: Pending, event: spec.revision, variants: [], windows: [], transition: "", decision: "canary step hold rule: a stable Instance rebuilt from nothing keeps the revision it ran"}
+  - {state: Pending, event: spec.partition, variants: [], windows: [], transition: "", decision: "canary step hold rule: a stable Instance rebuilt from nothing keeps the revision it ran"}
+
+  # --- cells-failed.yaml ---
+  - {state: Failed, event: spec.partition, variants: [], windows: [], transition: "", decision: "canary step hold rule: a stable Instance rebuilt from nothing keeps the revision it ran"}
+  - {state: Failed, event: spec.partition, variants: [], windows: [], transition: "", decision: "an attempt that failed before the Instance ever ran a revision joins the step's stable side while the step holds"}
+
+  # --- cells-noop.yaml, the Empty state ---
+  - {state: Empty, event: spec.partition, variants: [], windows: [], transition: "", decision: "an Instance that has run no revision, built while the step holds, joins the step's stable side"}
+  - {state: Empty, event: spec.replicasUp, variants: [], windows: [], transition: T-empty-create, decision: "an index a scale-up adds while the step holds is built on the step's stable side, so the share of the fleet on the canary revision stays what the step stages"}
+
+  # --- cells-create.yaml ---
+  - {state: Create/CreatePods, event: spec.partition, variants: [], windows: [], transition: "", decision: "an attempt whose target is the step's stable revision is finished while the step holds and retired toward the roll target once the step releases the Component"}
+  - {state: Create/CreatePods, event: spec.revision, variants: [], windows: [before], transition: "", decision: "an attempt whose target is the step's stable revision is not retired toward the roll target while the step holds"}
+
+  # --- cells-restart.yaml ---
+  - {state: Restart/Drain, event: spec.revision, variants: [], windows: [], transition: "", decision: "canary step hold rule: an open repair that has created no pod yet keeps the revision its row records while the step holds the Instance"}
+  - {state: Restart/Drain, event: spec.partition, variants: [], windows: [], transition: "", decision: "canary step hold rule: an open repair that has created no pod yet keeps the revision its row records while the step holds the Instance"}

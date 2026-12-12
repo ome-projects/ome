@@ -1,0 +1,119 @@
+# A Ready Instance under RecreateInstanceOnPodRestart, idle on its own
+# revision, with neither minReadySeconds nor the unready-pod grace
+# configured, so the proven window is zero. Its runner exits twenty
+# seconds after it entered Ready. The policy rebuilds the set at once, the
+# one free rebuild it promises, and records the exit on the row. The
+# rebuilt set dies the same way twenty seconds after it entered Ready.
+# With no window configured nothing proves a rebuilt set by time, so its
+# death is the revision's own failure: the retry record counts one
+# failed attempt, the rebuild waits for the backoff, and the next two
+# rebuilt sets die and count the same way. At the third counted death
+# the record holds with a RetryHeld warning; the kubelet's in-place restart keeps the
+# pod serving, so the row stays Ready and names the crash loop on its
+# record, and with no window to prove the set the note stays for as long
+# as the hold does. The clock then runs on with no further rebuild and the
+# Held hold named on every pass.
+scenario: ready-restart-no-window-rebuilt-set-deaths-count
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-restart-crash
+  - T-restart-ready
+cells:
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/timer.retryAt/before
+  - instance/Ready/gate.deny[Held]/before
+intentional: >-
+  with neither readiness knob configured no span proves a rebuilt set, so
+  the retry record counts every death of a rebuilt set and holds after
+  the schedule is spent, instead of the policy rebuilding the set again
+  on every death with nothing counted, no hold set and no event naming
+  the loop
+initial:
+  spec:
+    replicas: 1
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start opens the attempt on the Component's current revision and creates the pod
+  - tick: 2
+    note: the pod reports Ready, so the Instance promotes and ReadySince is written
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 3
+    note: twenty seconds of steady serving
+    events:
+      - clock.advance: 20s
+  - tick: 4
+    note: the runner dies and the kubelet starts it again; the first death after Ready is the policy's free rebuild, and the row records the exit
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 5
+    note: the drained pod is gone, so the rebuild creates the set anew
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 6
+    note: the rebuilt pod reports Ready, so the repair completes and ReadySince is written again
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 7
+    note: twenty seconds of steady serving on the rebuilt set
+    events:
+      - clock.advance: 20s
+  - tick: 8
+    note: the rebuilt runner dies; with no window configured the set built after the recorded exit answers it however long it served, so the retry record counts one failed attempt, the row remembers the crash, and no rebuild opens
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 9
+    note: the backoff comes due, so the record admits the rebuild and the attempt opens, draining the crashed pod
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 10
+    note: the drained pod is gone, so the attempt's rebuild creates the set
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 11
+    note: the rebuilt pod reports Ready, so the attempt completes and the Instance is Ready on its revision again
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 12
+    note: twenty seconds of steady serving on the third set
+    events:
+      - clock.advance: 20s
+  - tick: 13
+    note: the third set's runner dies; the retry record counts the second failed attempt and the rebuild waits for the longer backoff
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 14
+    note: the backoff comes due, so the record admits the rebuild and the attempt opens
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 15
+    note: the drained pod is gone, so the attempt's rebuild creates the set
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 16
+    note: the rebuilt pod reports Ready, so the attempt completes
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 17
+    note: twenty seconds of steady serving on the fourth set
+    events:
+      - clock.advance: 20s
+  - tick: 18
+    note: the fourth set's runner dies; the retry record counts the third failed attempt and holds with a RetryHeld warning, and the row, Ready while the kubelet's restart keeps the pod serving, names the crash loop on its record
+    events:
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+  - tick: 19
+    note: five minutes pass under the hold; nothing rebuilds the set, the note stays since no window proves the set, and the pass names the held revision
+    events:
+      - clock.advance: 5m

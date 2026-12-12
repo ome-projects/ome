@@ -21,6 +21,7 @@ import (
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/placement/plan"
 	ometesting "sigs.k8s.io/ome/pkg/utils/testing"
+	"sigs.k8s.io/ome/tests/integration/util"
 )
 
 func TestPlanStorageCompatibility(t *testing.T) {
@@ -95,7 +96,8 @@ func TestPlanStorageCompatibility(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := cl.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}); err != nil {
+			setup := util.Fixtures{Client: cl}
+			if err := setup.Create(t.Context(), &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}}); err != nil {
 				t.Fatal(err)
 			}
 			store := plan.Store{Client: cl, Reader: cl}
@@ -112,7 +114,7 @@ func TestPlanStorageCompatibility(t *testing.T) {
 							source.Spec.Placement.Mode = v1beta1.PlacementModeSingle
 						}
 					}
-					if err := cl.Create(t.Context(), source); err != nil {
+					if err := setup.Create(t.Context(), source); err != nil {
 						t.Fatal(err)
 					}
 					before := source.DeepCopy()

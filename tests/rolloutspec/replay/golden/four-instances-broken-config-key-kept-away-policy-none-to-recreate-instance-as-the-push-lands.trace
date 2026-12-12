@@ -1,0 +1,62 @@
+tick=1 note every Instance serves version 1 and is 20 seconds old; nothing rolls
+tick=1 apply clock.advance by=20s now=t+20s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the ConfigMap key the runner of the pod of Instance 3 reads is removed and the runner restarted: its next start waits in CreateContainerConfigError, out of rotation and serving nothing
+tick=2 apply clock.advance by=5s now=t+25s
+tick=2 apply pod.containerRestart pod=svc-a-engine-3-default-0 container=ome-container reason=Error now=t+25s
+tick=2 apply pod.waiting[CreateContainerConfigError] pod=svc-a-engine-3-default-0 reason=CreateContainerConfigError now=t+25s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+25s
+tick=2 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+0s op=nil lastFailure={pod=svc-a-engine-3-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=2 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 0 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving; no source leaves rotation
+tick=2 pass result=after:5s
+tick=3 note version 2 is pushed five seconds after the break showed
+tick=3 apply clock.advance by=5s now=t+30s
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+30s
+tick=3 row=3 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+30s lastProgressAt=t+30s deadline=t+2m0s} lastFailure={pod=svc-a-engine-3-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=3 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=3 pod create name=svc-a-engine-3-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the operator sets the restart policy from None to RecreateInstanceOnPodRestart right after the push
+tick=4 apply clock.advance by=5s now=t+35s
+tick=4 apply spec.policyTuning[restartPolicy] restartPolicy=RecreateInstanceOnPodRestart generation=2 now=t+35s
+tick=4 row=3 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc waiting=SourceUnrouted strategy=SurgeThenDrain started=t+30s lastProgressAt=t+30s deadline=t+2m0s} lastFailure={pod=svc-a-engine-3-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=4 row=3 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the first pod of version 2 waits in CreateContainerConfigError too: the key is still away
+tick=5 apply clock.advance by=5s now=t+40s
+tick=5 apply pod.waiting[CreateContainerConfigError] pod=svc-a-engine-3-default-1 reason=CreateContainerConfigError now=t+40s
+tick=5 row=3 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note a minute later the grace of the first pod of version 2 has ended with the pod still waiting on the key
+tick=6 apply clock.advance by=1m0s now=t+1m40s
+tick=6 row=3 write no-op precondition=no-change
+tick=6 row=3 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 row=3 write no-op precondition=no-change
+tick=6 retryblock target=svc-a-engine-c500c9bc persist nil→{state=Backoff attempts=1 nextRetryAt=t+2m40s reason=CreateContainerConfigError}
+tick=6 row=3 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=nil lastFailure={pod=svc-a-engine-3-default-1 reason=CreateContainerConfigError container=ome-container message=couldn't find key value in ConfigMap} precondition=ok
+tick=6 warn instanceFailed index=3 pod=svc-a-engine-3-default-1 reason=CreateContainerConfigError: workload-caused failure; revision svc-a-engine-c500c9bc held for retry — fix the image/config and publish a corrected revision
+tick=6 pass result=after:5s
+tick=7 note a pass under the retry record: nothing starts
+tick=7 apply clock.advance by=5s now=t+1m45s
+tick=7 hold gate=RetryBlock target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc in backoff after 1 failed attempt(s): CreateContainerConfigError
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 pass result=after:5s
+tick=8 note a quiet pass; the hold stands
+tick=8 apply clock.advance by=5s now=t+1m50s
+tick=8 hold gate=RetryBlock target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc in backoff after 1 failed attempt(s): CreateContainerConfigError
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 pass result=after:5s

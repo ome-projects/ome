@@ -1,0 +1,70 @@
+scenario: two-gangs-of-two-on-the-recreate-strategy-settled-leader-deleted-by-hand-under-restart-policy-none-while-paused-put-back-at-the-unpause
+cells:
+  - instance/Ready/spec.pauseTrue/before
+  - instance/Ready/pod.deleted[source]/before
+  - instance/Ready/spec.unpause/before
+intentional: >-
+  two gangs of a leader and one worker settled on version 1 under the
+  drain-first strategy, which a repair never consults; the leader of gang 0 is
+  deleted by hand under a plain pause; the Create pass that would put it back
+  is held by the pause, so the service runs short through the hold and nothing
+  is created; once the pause is cleared exactly the one pod is put back and
+  nothing else moves
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ordinal: 0, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ordinal: 0, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: two gangs of a leader and one worker serve version 1 on the drain-first strategy with nothing rolling; two minutes pass and no pass has anything to do
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: the operator pauses the Component; a plain pause holds back new fleet changes and leaves the restart policy its repairs
+    events:
+      - clock.advance: 5s
+      - spec.pauseTrue: {}
+  - tick: 3
+    note: the leader of gang 0 is deleted by hand; under a plain pause the Create pass does not run, so nothing is put back and the gang stays short one member, its row Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 4
+    note: two minutes on, the pause still stands and no pod has been created
+    events:
+      - clock.advance: 2m
+  - tick: 5
+    note: the pause is cleared; the Create pass runs again and creates the missing pod
+    events:
+      - spec.unpause: {}
+  - tick: 6
+    note: the new pod reports Ready and enters rotation; gang 0 is whole again on version 1
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 7
+    note: "a quiet pass: every gang serves version 1, no operation is open and no further pod is created or deleted"
+    events:
+      - clock.advance: 5s

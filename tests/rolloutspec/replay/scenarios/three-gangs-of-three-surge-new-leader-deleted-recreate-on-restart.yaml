@@ -1,0 +1,190 @@
+scenario: three-gangs-of-three-surge-new-leader-deleted-recreate-on-restart
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/GangSurgeTarget/pod.deleted[target]/before
+  - instance/Update/Surge/pod.deleted[target]/before
+intentional: >-
+  three gangs of a leader and two workers serve version 1 under SurgeThenDrain
+  with maxSurge 1 and maxUnavailable 0 and restart policy
+  RecreateInstanceOnPodRestart. Version 2 is pushed and the engine creates a
+  replacement gang at index 3 beside gang 0. Five seconds after its pods are
+  created, the leader of the replacement gang is deleted by hand. Intent: the
+  replacement gang belongs to the roll, so the engine creates the missing pod
+  again at once and the surge goes on. The gang never served, so the restart
+  policy has nothing to rebuild and no restart is recorded. The row of the
+  replacement gang never counts every pod as serving while a member is
+  missing. The deletion takes no serving pod, so all three gangs serve at
+  every moment. The live pods never exceed four gangs' worth. All three gangs
+  end Ready on version 2 with every pod serving and nothing held.
+initial:
+  spec:
+    replicas: 3
+    workers: 2
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true, node: node-0-2}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+    - {index: 1, runner: worker, ordinal: 1, ready: true, serving: true, node: node-1-2}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true, node: node-2-0}
+    - {index: 2, runner: worker, ready: true, serving: true, node: node-2-1}
+    - {index: 2, runner: worker, ordinal: 1, ready: true, serving: true, node: node-2-2}
+timeline:
+  - tick: 1
+    note: "Three gangs of a leader and two workers serve version 1 and nothing rolls. The engine writes nothing."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "Version 2 is pushed. The engine opens a surge for gang 0 with a replacement gang at index 3."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The engine creates all three members of the replacement gang at index 3 on version 2."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The members of the replacement gang at index 3 are placed on their nodes. The leader of the replacement gang at index 3 is deleted by hand before it ever served. The engine creates the leader of the replacement gang at index 3 again."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 3, runner: leader}, message: node-3-0}
+      - pod.scheduled[target]: {pod: {index: 3, runner: worker}, message: node-3-1}
+      - pod.scheduled[target]: {pod: {index: 3, runner: worker, ordinal: 1}, message: node-3-2}
+      - pod.deleted[target]: {pod: {index: 3, runner: leader}}
+  - tick: 5
+    note: "The new leader of the replacement gang at index 3 is placed on its node. Both workers of the replacement gang at index 3 are still starting. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 3, runner: leader}, message: node-3-0}
+  - tick: 6
+    note: "Both workers of the replacement gang at index 3 report Ready. The new leader of the replacement gang at index 3 is still starting. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 3, runner: worker}}
+      - pod.ready[target]: {pod: {index: 3, runner: worker, ordinal: 1}}
+  - tick: 7
+    note: "The new leader of the replacement gang at index 3 reports Ready and enters rotation. The engine takes all three members of gang 0 out of service."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 3, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, runner: leader}}
+  - tick: 8
+    note: "The leader of gang 0 leaves rotation. The engine deletes all three members of gang 0."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 9
+    note: "Every member of gang 0 is gone. The engine marks the replacement gang at index 3 Ready on version 2, in place of gang 0. The engine removes the row of gang 0."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}
+  - tick: 10
+    note: "The engine opens a surge for gang 1 with a replacement gang at index 0."
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "The engine creates all three members of the replacement gang at index 0 on version 2."
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "The members of the replacement gang at index 0 are placed on their nodes. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 0, runner: leader}, message: node-0-0}
+      - pod.scheduled[target]: {pod: {index: 0, runner: worker}, message: node-0-1}
+      - pod.scheduled[target]: {pod: {index: 0, runner: worker, ordinal: 1}, message: node-0-2}
+  - tick: 13
+    note: "The members of the replacement gang at index 0 are still starting. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "Every member of the replacement gang at index 0 reports Ready and its leader enters rotation. The engine takes all three members of gang 1 out of service."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, runner: leader}}
+      - pod.ready[target]: {pod: {index: 0, runner: worker}}
+      - pod.ready[target]: {pod: {index: 0, runner: worker, ordinal: 1}}
+  - tick: 15
+    note: "The leader of gang 1 leaves rotation. The engine deletes all three members of gang 1."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 16
+    note: "Every member of gang 1 is gone. The engine marks the replacement gang at index 0 Ready on version 2, in place of gang 1. The engine removes the row of gang 1."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker, ordinal: 1}}
+  - tick: 17
+    note: "The engine opens a surge for gang 2 with a replacement gang at index 1."
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: "The engine creates all three members of the replacement gang at index 1 on version 2."
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: "The members of the replacement gang at index 1 are placed on their nodes. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[target]: {pod: {index: 1, runner: leader}, message: node-1-0}
+      - pod.scheduled[target]: {pod: {index: 1, runner: worker}, message: node-1-1}
+      - pod.scheduled[target]: {pod: {index: 1, runner: worker, ordinal: 1}, message: node-1-2}
+  - tick: 20
+    note: "The members of the replacement gang at index 1 are still starting. The engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: "Every member of the replacement gang at index 1 reports Ready and its leader enters rotation. The engine takes all three members of gang 2 out of service."
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, runner: leader}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker}}
+      - pod.ready[target]: {pod: {index: 1, runner: worker, ordinal: 1}}
+  - tick: 22
+    note: "The leader of gang 2 leaves rotation. The engine deletes all three members of gang 2."
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, runner: leader}}
+  - tick: 23
+    note: "Every member of gang 2 is gone. The engine marks the replacement gang at index 1 Ready on version 2, in place of gang 2. The engine removes the row of gang 2."
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker, ordinal: 1}}
+  - tick: 24
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: "A quiet pass: nothing changes and the engine writes nothing."
+    events:
+      - clock.advance: 5s

@@ -1,0 +1,37 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I4/podcount-differs[Update/Surge]"
+    scenarios:
+      - pairing-four-grouped-decoder-protocol-change
+      - pairing-four-grouped-engine-protocol-change
+      - pairing-four-grouped-instances-one-revision
+      - pairing-one-grouped-decoder-protocol-change
+      - pairing-one-grouped-decoder-slow-protocol-change
+      - pairing-one-grouped-engine-protocol-change
+      - pairing-one-grouped-engine-slow-protocol-change
+      - pairing-one-grouped-instances-one-revision
+      - pairing-one-grouped-slow-instances-one-revision
+      - pairing-two-grouped-decoder-protocol-change
+      - pairing-two-grouped-engine-protocol-change
+      - pairing-two-grouped-instances-one-revision
+      - pairing-two-ungrouped-decoder-protocol-adopt
+      - pairing-two-ungrouped-decoder-protocol-clear
+      - pairing-two-ungrouped-engine-protocol-adopt
+      - pairing-two-ungrouped-engine-protocol-change
+      - pairing-two-ungrouped-engine-protocol-clear
+      - pairing-two-ungrouped-instances-one-revision

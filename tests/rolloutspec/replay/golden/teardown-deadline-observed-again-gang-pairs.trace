@@ -1,0 +1,19 @@
+tick=1 note the owner was deleted and its teardown deadline has elapsed before this pass observes either, so the release runs ahead of any pass and both rows of every pair go with the owner
+tick=1 apply spec.teardown[deleted] teardown=true now=t+0s
+tick=1 apply timer.teardownDeadline to=t+10m1s now=t+10m1s
+tick=1 event Warning TeardownDeadlineExceeded teardown deadline 10m exceeded (16 owned pod(s) observed; selector: parent="svc-a", component="engine"); releasing the teardown finalizer to background GC
+tick=1 row=0 remove incarnation=1 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-032e263c readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-032e263c strategy=SurgeThenDrain surgeIndex=4 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=1 remove incarnation=1 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-4925ac8e readySince=t+0s op=op#2{type=Update step=Surge target=svc-a-engine-4925ac8e strategy=SurgeThenDrain surgeIndex=5 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=2 remove incarnation=1 phase=Failed runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-032e263c readySince=t+0s op=op#3{type=Update step=SurgeDrain target=svc-a-engine-032e263c strategy=SurgeThenDrain surgeIndex=6 started=t+0s lastProgressAt=t+0s deadline=nil} precondition=ok
+tick=1 row=3 remove incarnation=1 phase=Failed runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-032e263c readySince=t+0s op=op#4{type=Update step=Surge target=svc-a-engine-032e263c strategy=SurgeThenDrain surgeIndex=7 started=t+0s lastProgressAt=t+0s deadline=nil} precondition=ok
+tick=1 row=4 remove incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-032e263c readySince=nil op=op#5{type=Update step=GangSurgeTarget target=svc-a-engine-032e263c started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=5 remove incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-4925ac8e readySince=nil op=op#6{type=Update step=GangSurgeTargetCleanup target=svc-a-engine-4925ac8e started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=6 remove incarnation=1 phase=Failed runningRevision=nil targetRevision=svc-a-engine-032e263c readySince=nil op=op#7{type=Update step=GangSurgeTarget target=svc-a-engine-032e263c started=t+0s lastProgressAt=t+0s deadline=nil} precondition=ok
+tick=1 row=7 remove incarnation=1 phase=Failed runningRevision=nil targetRevision=svc-a-engine-032e263c readySince=nil op=op#8{type=Update step=GangSurgeTargetCleanup target=svc-a-engine-032e263c started=t+0s lastProgressAt=t+0s deadline=nil} precondition=ok
+tick=1 owner deleted rows=8
+tick=1 pass result=none
+tick=2 note the deadline is observed again on an owner that is gone as a retired replacement member leaves late; the finalizer was removed once, no slot holds a row, and nothing reconciles
+tick=2 apply timer.teardownDeadline to=t+10m1s now=t+10m1s
+tick=2 apply pod.deleted[target] pod=svc-a-engine-5-leader-0 now=t+10m1s
+tick=2 owner gone; nothing reconciles
+tick=2 pass result=none

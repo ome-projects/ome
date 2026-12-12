@@ -1,0 +1,66 @@
+tick=1 note two pods serve version 1 and nothing rolls
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator asks Instance 0 off node-0; the move is admitted and its replacement, Instance 2, is created on version 1
+tick=2 apply spec.migrateRequest uuid=uid#3 instance=0 fromNode=node-0 now=t+0s
+tick=2 condition type=MigrationPolicyUnconfigured status=False reason=MigrationCapacityConfigured message=Migration capacity policy is configured
+tick=2 migration uuid=uid#3 write phase=Accepted→SurgePending surge=nil→2 message=nil→surge allocated; waiting for surge pods allocatedAt=nil→t+0s
+tick=2 row=0 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Migrate step=CreateSurge surgeIndex=2 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Migrate step=CreateSurge surgeIndex=0 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Normal MigrationRequestAccepted OMENative component=engine instance=0 migration accepted (uuid=uid#3, source-node=node-0, surge-index=2)
+tick=2 pod create name=svc-a-engine-2-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note the replacement binds off node-0, reports Ready and enters rotation, so the drive writes its serving gate and waits on its published availability
+tick=3 apply pod.scheduled[target] pod=svc-a-engine-2-default-0 node=node-2 now=t+0s
+tick=3 apply pod.ready[target] pod=svc-a-engine-2-default-0 now=t+0s
+tick=3 apply endpoint.rotationIn[target] pod=svc-a-engine-2-default-0 now=t+0s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=2 write no-op precondition=no-change
+tick=3 pod status-patch name=svc-a-engine-2-default-0 serving=absent→True
+tick=3 migration uuid=uid#3 write message=surge allocated; waiting for surge pods→0 of 1 replacement pods Available; waiting for all 1 replacement pods to be Available
+tick=3 pass result=after:5s
+tick=4 note the pass reads the replacement available, so the record advances to Draining and Instance 0 leaves the serving gate
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 row=0 write no-op precondition=no-change
+tick=4 migration uuid=uid#3 write phase=SurgePending→SurgeReady message=0 of 1 replacement pods Available; waiting for all 1 replacement pods to be Available→surge in rotation and available
+tick=4 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=4 migration uuid=uid#3 write phase=SurgeReady→Draining message=surge in rotation and available→source draining
+tick=4 pass result=after:5s
+tick=5 note Instance 0's pod leaves rotation, so the drain deletes it
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=0 write no-op precondition=no-change
+tick=5 migration uuid=uid#3 no-op
+tick=5 migration uuid=uid#3 no-op
+tick=5 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=5 pass result=after:5s
+tick=6 note the kubelet behind Instance 0's pod stops acknowledging the deletion; the pod stays Terminating
+tick=6 apply pod.stuckTerminating pod=svc-a-engine-0-default-0 deletionDeadline=t+0s now=t+0s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=0 write no-op precondition=no-change
+tick=6 migration uuid=uid#3 no-op
+tick=6 migration uuid=uid#3 no-op
+tick=6 pass result=after:5s
+tick=7 note two minutes on the pod is past its own deletion deadline; with no force-delete policy the record waits on the source teardown and names the kubelet or an operator as the way out, while the replacement's row still reads Creating with no running revision beside a pod that is Ready and in rotation
+tick=7 apply clock.advance by=2m0s now=t+2m0s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=0 write no-op precondition=no-change
+tick=7 migration uuid=uid#3 no-op
+tick=7 migration uuid=uid#3 no-op
+tick=7 migration uuid=uid#3 write message=source draining→parked on source teardown: pod svc-a-engine-0-default-0 is Terminating past its own deletion deadline; no forceDelete policy is configured, so only its kubelet or an operator can remove it
+tick=7 event Warning MigrationParked OMENative migration uuid=uid#3 parked on source teardown: pod svc-a-engine-0-default-0 is Terminating past its own deletion deadline; no forceDelete policy is configured, so only its kubelet or an operator can remove it; later migration requests for component=engine instance=0 dispatch ahead of it
+tick=7 hold cleared
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pass result=after:5s
+tick=8 note ten minutes later nothing has changed; the record waits, the replacement serves, and its row still reads Creating
+tick=8 apply clock.advance by=10m0s now=t+12m0s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=0 write no-op precondition=no-change
+tick=8 migration uuid=uid#3 no-op
+tick=8 migration uuid=uid#3 no-op
+tick=8 hold cleared
+tick=8 row=1 write no-op precondition=no-change
+tick=8 pass result=after:5s

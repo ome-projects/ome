@@ -1,0 +1,163 @@
+# Eight single-pod Instances roll by surge at a budget of twenty five percent; every Instance ends on version 2 within the budget.
+scenario: eight-instances-plain-push-surge-twenty-five-percent
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+initial:
+  spec:
+    replicas: 8
+    strategy: SurgeThenDrain
+    maxSurge: "25%"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "all eight Instances serve version 1; nothing rolls"
+    events:
+      - clock.advance: 5s
+  - tick: 2
+    note: "version 2 is pushed; the budget admits Instance 0 and Instance 1 to surge a replacement and holds the rest"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the replacements of Instance 0 and Instance 1 report ContainersReady but not Ready; the surge waits for Ready"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.containersReady[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 4
+    note: "the replacements of Instance 0 and Instance 1 report Ready and enter rotation, so the sources leave the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 5
+    note: "the sources of Instance 0 and Instance 1 leave rotation, so the drain has converged and the sources are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 6
+    note: "the sources of Instance 0 and Instance 1 are gone, so Instance 0 and Instance 1 promote onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 7
+    note: "the budget is free again, so Instance 2 and Instance 3 surge a replacement"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "the replacements of Instance 2 and Instance 3 report ContainersReady but not Ready; the surge waits for Ready"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 2, ordinal: 1}}
+      - pod.containersReady[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 9
+    note: "the replacements of Instance 2 and Instance 3 report Ready and enter rotation, so the sources leave the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 10
+    note: "the sources of Instance 2 and Instance 3 leave rotation, so the drain has converged and the sources are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 11
+    note: "the sources of Instance 2 and Instance 3 are gone, so Instance 2 and Instance 3 promote onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 12
+    note: "the budget is free again, so Instance 4 and Instance 5 surge a replacement"
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: "the replacements of Instance 4 and Instance 5 report ContainersReady but not Ready; the surge waits for Ready"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 4, ordinal: 1}}
+      - pod.containersReady[target]: {pod: {index: 5, ordinal: 1}}
+  - tick: 14
+    note: "the replacements of Instance 4 and Instance 5 report Ready and enter rotation, so the sources leave the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 4, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 5, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 4, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 5, ordinal: 1}}
+  - tick: 15
+    note: "the sources of Instance 4 and Instance 5 leave rotation, so the drain has converged and the sources are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 16
+    note: "the sources of Instance 4 and Instance 5 are gone, so Instance 4 and Instance 5 promote onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 5, ordinal: 0}}
+  - tick: 17
+    note: "the budget is free again, so Instance 6 and Instance 7 surge a replacement"
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: "the replacements of Instance 6 and Instance 7 report ContainersReady but not Ready; the surge waits for Ready"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 6, ordinal: 1}}
+      - pod.containersReady[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 19
+    note: "the replacements of Instance 6 and Instance 7 report Ready and enter rotation, so the sources leave the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 6, ordinal: 1}}
+      - pod.ready[target]: {pod: {index: 7, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 6, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 7, ordinal: 1}}
+  - tick: 20
+    note: "the sources of Instance 6 and Instance 7 leave rotation, so the drain has converged and the sources are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6, ordinal: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 21
+    note: "the sources of Instance 6 and Instance 7 are gone, so Instance 6 and Instance 7 promote onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6, ordinal: 0}}
+      - pod.deleted[source]: {pod: {index: 7, ordinal: 0}}
+  - tick: 22
+    note: "a quiet pass; every Instance serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

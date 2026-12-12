@@ -1,0 +1,211 @@
+tick=1 note cold start materializes four Instances on the starting revision
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=3 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#4{type=Create step=CreatePods target=svc-a-engine-882059bb started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 event Normal InstanceCreated OMENative component=engine instance=1 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-1-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 event Normal InstanceCreated OMENative component=engine instance=2 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-2-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 event Normal InstanceCreated OMENative component=engine instance=3 materialized; 1 pod(s) requested
+tick=1 pod create name=svc-a-engine-3-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note every pod becomes Ready and enters rotation
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+0s
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-2-default-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-3-default-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (1 pod(s) serving)
+tick=2 event Normal InstanceReady OMENative component=engine instance=1 is Ready (1 pod(s) serving)
+tick=2 event Normal InstanceReady OMENative component=engine instance=2 is Ready (1 pod(s) serving)
+tick=2 event Normal InstanceReady OMENative component=engine instance=3 is Ready (1 pod(s) serving)
+tick=2 pass result=none
+tick=3 note a revision that crashes at start is pushed, an annotation bump with a runner image override; the diff is patchable, so the budget admits the first Instance in place and holds the other three
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 annotations=[release:two] generation=1 now=t+0s
+tick=3 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-57a288e8 readySince=t+0s op=op#5{type=Update step=InPlace target=svc-a-engine-57a288e8 strategy=InPlaceIfPossible started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-57a288e8
+tick=3 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the first pod leaves rotation and two minutes pass, which is longer than the grace
+tick=4 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=4 apply clock.advance by=2m0s now=t+2m0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod patch name=svc-a-engine-0-default-0 annotations=[internal.ome.io/in-place-image-transition:nil→{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}]
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the image patch lands and the revision label is restamped
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod patch name=svc-a-engine-0-default-0 images=main=registry.example.com/runtime:v1→main=registry.example.com/runtime:v2 labels=[ome.io/revision-hash:882059bb→57a288e8] annotations=[release:nil→two]
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the new image crashes on every start, so the pod parks in CrashLoopBackOff on the pushed revision
+tick=6 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+2m0s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the crash loop has held past the grace, so the attempt is disposed and the first wave counts on the revision's ladder
+tick=7 apply timer.stuckPodGrace to=t+3m1s now=t+3m1s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 retryblock target=svc-a-engine-57a288e8 persist nil→{state=Backoff attempts=1 nextRetryAt=t+5m1s reason=CrashLoopBackOff}
+tick=7 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-57a288e8 readySince=t+0s op=op#5{type=Update step=Parked target=svc-a-engine-57a288e8 waiting=RetryBlock strategy=InPlaceIfPossible started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=7 warn instanceFailed index=0 pod=nil reason=CrashLoopBackOff: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=7 pass result=after:5s
+tick=8 note the block comes due and the roll re-drives the first Instance in place at the same target
+tick=8 apply timer.retryAt to=t+5m2s now=t+5m2s
+tick=8 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-57a288e8 readySince=t+0s op=op#6{type=Update step=InPlace target=svc-a-engine-57a288e8 strategy=InPlaceIfPossible started=t+5m2s lastProgressAt=t+5m2s deadline=t+35m2s} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=8 retryblock target=svc-a-engine-57a288e8 persist {state=Backoff attempts=1 nextRetryAt=t+5m1s reason=CrashLoopBackOff}→{state=RetryInProgress attempts=1 nextRetryAt=t+5m1s reason=CrashLoopBackOff}
+tick=8 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-57a288e8
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the pod is still crash-looping, so the second wave is disposed and the block backs off again
+tick=9 apply clock.advance by=5m0s now=t+10m2s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 row=0 write no-op precondition=no-change
+tick=9 retryblock target=svc-a-engine-57a288e8 persist {state=RetryInProgress attempts=1 nextRetryAt=t+5m1s reason=CrashLoopBackOff}→{state=Backoff attempts=2 nextRetryAt=t+14m2s reason=CrashLoopBackOff}
+tick=9 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-57a288e8 readySince=t+0s op=op#6{type=Update step=Parked target=svc-a-engine-57a288e8 waiting=RetryBlock strategy=InPlaceIfPossible started=t+5m2s lastProgressAt=t+5m2s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=9 pass result=after:5s
+tick=10 note the block comes due again and the roll re-drives the first Instance once more
+tick=10 apply timer.retryAt to=t+14m3s now=t+14m3s
+tick=10 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-57a288e8 readySince=t+0s op=op#7{type=Update step=InPlace target=svc-a-engine-57a288e8 strategy=InPlaceIfPossible started=t+14m3s lastProgressAt=t+14m3s deadline=t+44m3s} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=10 retryblock target=svc-a-engine-57a288e8 persist {state=Backoff attempts=2 nextRetryAt=t+14m2s reason=CrashLoopBackOff}→{state=RetryInProgress attempts=2 nextRetryAt=t+14m2s reason=CrashLoopBackOff}
+tick=10 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-57a288e8
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note the third wave is disposed on the same crash loop and the bound Holds the revision while three Instances keep serving
+tick=11 apply clock.advance by=5m0s now=t+19m3s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 hold cleared
+tick=11 row=0 write no-op precondition=no-change
+tick=11 retryblock target=svc-a-engine-57a288e8 persist {state=RetryInProgress attempts=2 nextRetryAt=t+14m2s reason=CrashLoopBackOff}→{state=Held attempts=3 reason=CrashLoopBackOff}
+tick=11 warn retryHeld target=svc-a-engine-57a288e8 attempts=3 reason=CrashLoopBackOff
+tick=11 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-57a288e8 readySince=t+0s op=op#7{type=Update step=Parked target=svc-a-engine-57a288e8 waiting=Held strategy=InPlaceIfPossible started=t+14m3s lastProgressAt=t+14m3s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=11 pass result=after:5s
+tick=12 note nothing re-drives a Held revision
+tick=12 apply clock.advance by=1m0s now=t+20m3s
+tick=12 hold gate=Held target=svc-a-engine-57a288e8 reason=update to svc-a-engine-57a288e8 held after 3 failed attempt(s): CrashLoopBackOff
+tick=12 row=1 write no-op precondition=no-change
+tick=12 row=2 write no-op precondition=no-change
+tick=12 row=3 write no-op precondition=no-change
+tick=12 pass result=after:5s
+tick=13 note the fix bumps the annotation and drops the override; the Failed Instance re-enters in place toward it and the held block of the crashing revision is removed
+tick=13 apply spec.revision image=registry.example.com/runtime:v1 annotations=[release:three] generation=2 now=t+20m3s
+tick=13 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-07e3450d readySince=t+0s op=op#8{type=Update step=InPlace target=svc-a-engine-07e3450d strategy=InPlaceIfPossible started=t+20m3s lastProgressAt=t+20m3s deadline=t+50m3s} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=13 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-07e3450d
+tick=13 pod patch name=svc-a-engine-0-default-0 annotations=[internal.ome.io/in-place-image-transition:{"targetImages":{"main":"registry.example.com/runtime:v2"},"restartCounts":{"main":0}}→{"targetImages":{"main":"registry.example.com/runtime:v1"},"restartCounts":{"main":0}}]
+tick=13 hold cleared
+tick=13 retryblock target=svc-a-engine-57a288e8 remove {state=Held attempts=3 reason=CrashLoopBackOff}→nil
+tick=13 pass result=after:5s
+tick=14 note the pod is patched back to the running revision's image with the new annotation and its revision label is restamped, before the kubelet has acted on the patch
+tick=14 row=0 write no-op precondition=no-change
+tick=14 pod patch name=svc-a-engine-0-default-0 images=main=registry.example.com/runtime:v2→main=registry.example.com/runtime:v1 labels=[ome.io/revision-hash:57a288e8→07e3450d] annotations=[release:two→three]
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 note a pass runs between the restamp and the kubelet's roll; the crash loop it reads is the replaced container's, inside the attempt's grace, so the fix is charged with nothing
+tick=15 apply clock.advance by=5s now=t+20m8s
+tick=15 row=0 write no-op precondition=no-change
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 note the kubelet has rolled the container back to the restored image and it passes readiness, so the first Instance promotes onto the fix
+tick=16 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+20m8s
+tick=16 row=0 write no-op precondition=no-change
+tick=16 pod status-patch name=svc-a-engine-0-default-0 serving=False→True
+tick=16 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-07e3450d readySince=t+20m8s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=16 event Normal InPlaceUpdateCompleted OMENative component=engine instance=0 in-place update to revision svc-a-engine-07e3450d complete
+tick=16 pod patch name=svc-a-engine-0-default-0 annotations=[internal.ome.io/in-place-image-transition:{"targetImages":{"main":"registry.example.com/runtime:v1"},"restartCounts":{"main":0}}→nil]
+tick=16 hold cleared
+tick=16 pass result=after:3s
+tick=17 note the first Instance is back in rotation on the fix, so the budget admits the second Instance in place
+tick=17 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+20m8s
+tick=17 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=17 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-07e3450d readySince=t+0s op=op#9{type=Update step=InPlace target=svc-a-engine-07e3450d strategy=InPlaceIfPossible started=t+20m8s lastProgressAt=t+20m8s deadline=t+50m8s} precondition=ok
+tick=17 event Normal InPlaceUpdateStarted OMENative component=engine instance=1 in-place update to revision svc-a-engine-07e3450d
+tick=17 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note Instance 1 leaves rotation, and the annotation patch and the restamp land on it in the same pass since no container changes
+tick=18 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+20m8s
+tick=18 row=1 write no-op precondition=no-change
+tick=18 pod patch name=svc-a-engine-1-default-0 labels=[ome.io/revision-hash:882059bb→07e3450d] annotations=[release:nil→three]
+tick=18 hold cleared
+tick=18 pass result=after:5s
+tick=19 note Instance 1 serves the fix and promotes
+tick=19 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+20m8s
+tick=19 row=1 write no-op precondition=no-change
+tick=19 pod status-patch name=svc-a-engine-1-default-0 serving=False→True
+tick=19 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-07e3450d readySince=t+20m8s op=nil precondition=ok
+tick=19 event Normal InPlaceUpdateCompleted OMENative component=engine instance=1 in-place update to revision svc-a-engine-07e3450d complete
+tick=19 hold cleared
+tick=19 pass result=after:3s
+tick=20 note Instance 1 is back in rotation on the fix, so the budget admits Instance 2
+tick=20 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+20m8s
+tick=20 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=20 row=2 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-07e3450d readySince=t+0s op=op#10{type=Update step=InPlace target=svc-a-engine-07e3450d strategy=InPlaceIfPossible started=t+20m8s lastProgressAt=t+20m8s deadline=t+50m8s} precondition=ok
+tick=20 event Normal InPlaceUpdateStarted OMENative component=engine instance=2 in-place update to revision svc-a-engine-07e3450d
+tick=20 pod status-patch name=svc-a-engine-2-default-0 serving=True→False
+tick=20 hold cleared
+tick=20 pass result=after:5s
+tick=21 note Instance 2 leaves rotation, and the annotation patch and the restamp land on it in the same pass since no container changes
+tick=21 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+20m8s
+tick=21 row=2 write no-op precondition=no-change
+tick=21 pod patch name=svc-a-engine-2-default-0 labels=[ome.io/revision-hash:882059bb→07e3450d] annotations=[release:nil→three]
+tick=21 hold cleared
+tick=21 pass result=after:5s
+tick=22 note Instance 2 serves the fix and promotes
+tick=22 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+20m8s
+tick=22 row=2 write no-op precondition=no-change
+tick=22 pod status-patch name=svc-a-engine-2-default-0 serving=False→True
+tick=22 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-07e3450d readySince=t+20m8s op=nil precondition=ok
+tick=22 event Normal InPlaceUpdateCompleted OMENative component=engine instance=2 in-place update to revision svc-a-engine-07e3450d complete
+tick=22 hold cleared
+tick=22 pass result=after:3s
+tick=23 note Instance 2 is back in rotation on the fix, so the budget admits Instance 3
+tick=23 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+20m8s
+tick=23 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=23 row=3 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-07e3450d readySince=t+0s op=op#11{type=Update step=InPlace target=svc-a-engine-07e3450d strategy=InPlaceIfPossible started=t+20m8s lastProgressAt=t+20m8s deadline=t+50m8s} precondition=ok
+tick=23 event Normal InPlaceUpdateStarted OMENative component=engine instance=3 in-place update to revision svc-a-engine-07e3450d
+tick=23 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=23 hold cleared
+tick=23 pass result=after:5s
+tick=24 note Instance 3 leaves rotation, and the annotation patch and the restamp land on it in the same pass since no container changes
+tick=24 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+20m8s
+tick=24 row=3 write no-op precondition=no-change
+tick=24 pod patch name=svc-a-engine-3-default-0 labels=[ome.io/revision-hash:882059bb→07e3450d] annotations=[release:nil→three]
+tick=24 hold cleared
+tick=24 pass result=after:5s
+tick=25 note Instance 3 serves the fix and promotes
+tick=25 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+20m8s
+tick=25 row=3 write no-op precondition=no-change
+tick=25 pod status-patch name=svc-a-engine-3-default-0 serving=False→True
+tick=25 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-07e3450d readySince=t+20m8s op=nil precondition=ok
+tick=25 event Normal InPlaceUpdateCompleted OMENative component=engine instance=3 in-place update to revision svc-a-engine-07e3450d complete
+tick=25 hold cleared
+tick=25 pass result=requeue
+tick=26 note the last Instance is back in rotation and every Instance serves the fix
+tick=26 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+20m8s
+tick=26 hold cleared
+tick=26 row=0 write no-op precondition=no-change
+tick=26 row=1 write no-op precondition=no-change
+tick=26 row=2 write no-op precondition=no-change
+tick=26 row=3 write no-op precondition=no-change
+tick=26 pass result=none

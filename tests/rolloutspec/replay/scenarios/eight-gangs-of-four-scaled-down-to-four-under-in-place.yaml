@@ -1,0 +1,108 @@
+# Eight gangs of a leader and three workers under InPlaceIfPossible scaled to four at idle: gangs 4 to
+# 7 are drained and deleted whole in one wave; the update strategy plays no part in a scale.
+scenario: eight-gangs-of-four-scaled-down-to-four-under-in-place
+arrows:
+  - T-ready-scaledown
+  - T-delete-done
+cells:
+  - instance/Ready/spec.replicasDown/boundary@T-ready-scaledown
+  - instance/Delete/Drain/pod.deleted[source]/boundary@T-delete-done
+  - instance/Ready/spec.replicasDown/before
+initial:
+  spec:
+    replicas: 8
+    workers: 3
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 0, runner: worker, ready: true, serving: true}
+    - {index: 0, runner: worker, ordinal: 1, ready: true, serving: true}
+    - {index: 0, runner: worker, ordinal: 2, ready: true, serving: true}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 1, runner: worker, ready: true, serving: true}
+    - {index: 1, runner: worker, ordinal: 1, ready: true, serving: true}
+    - {index: 1, runner: worker, ordinal: 2, ready: true, serving: true}
+    - {index: 2, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 2, runner: worker, ready: true, serving: true}
+    - {index: 2, runner: worker, ordinal: 1, ready: true, serving: true}
+    - {index: 2, runner: worker, ordinal: 2, ready: true, serving: true}
+    - {index: 3, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 3, runner: worker, ready: true, serving: true}
+    - {index: 3, runner: worker, ordinal: 1, ready: true, serving: true}
+    - {index: 3, runner: worker, ordinal: 2, ready: true, serving: true}
+    - {index: 4, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 4, runner: worker, ready: true, serving: true}
+    - {index: 4, runner: worker, ordinal: 1, ready: true, serving: true}
+    - {index: 4, runner: worker, ordinal: 2, ready: true, serving: true}
+    - {index: 5, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 5, runner: worker, ready: true, serving: true}
+    - {index: 5, runner: worker, ordinal: 1, ready: true, serving: true}
+    - {index: 5, runner: worker, ordinal: 2, ready: true, serving: true}
+    - {index: 6, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 6, runner: worker, ready: true, serving: true}
+    - {index: 6, runner: worker, ordinal: 1, ready: true, serving: true}
+    - {index: 6, runner: worker, ordinal: 2, ready: true, serving: true}
+    - {index: 7, runner: leader, ready: true, serving: true, routed: true}
+    - {index: 7, runner: worker, ready: true, serving: true}
+    - {index: 7, runner: worker, ordinal: 1, ready: true, serving: true}
+    - {index: 7, runner: worker, ordinal: 2, ready: true, serving: true}
+timeline:
+  - tick: 1
+    note: all eight gangs serve version 1; nothing moves
+  - tick: 2
+    note: the operator lowers the count from 8 to 4; gangs 4, 5, 6 and 7 leave the desired set and are admitted into a Delete in one pass, while gangs 0, 1, 2 and 3 are untouched
+    events:
+      - clock.advance: 5s
+      - spec.replicasDown: {to: 4}
+  - tick: 3
+    note: the leaders of the retired gangs 4, 5, 6 and 7 leave rotation, so every member of each retired gang is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 5, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 6, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 7, runner: leader}}
+  - tick: 4
+    note: every member of the retired gangs 4, 5, 6 and 7 is gone, so their rows leave the owner's status
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 4, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 4, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 4, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 5, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 5, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 5, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 5, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 6, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 6, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 6, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 6, runner: worker, ordinal: 2}}
+      - pod.deleted[source]: {pod: {index: 7, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 7, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 7, runner: worker, ordinal: 1}}
+      - pod.deleted[source]: {pod: {index: 7, runner: worker, ordinal: 2}}
+  - tick: 5
+    note: the wave completes; gangs 0, 1, 2 and 3 keep the pods they started with and nothing is held
+    events:
+      - clock.advance: 5s

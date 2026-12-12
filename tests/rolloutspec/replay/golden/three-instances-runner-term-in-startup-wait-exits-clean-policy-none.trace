@@ -1,0 +1,32 @@
+tick=1 note Three pods serve version 1 after fifteen seconds of startup.
+tick=1 apply clock.advance by=15s now=t+15s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note TERM ends the serving runner on Instance 2. Its next run starts on the same pod and awaits readiness.
+tick=2 apply clock.advance by=5s now=t+20s
+tick=2 apply pod.containerRestart pod=svc-a-engine-2-default-0 container=ome-container reason=Completed now=t+20s
+tick=2 apply pod.containersNotReady pod=svc-a-engine-2-default-0 now=t+20s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+20s
+tick=2 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 2 on revision svc-a-engine-8aa14b8b not serving
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=3 note Five seconds into startup, the shell traps TERM and exits with code 0. The kubelet reports backoff.
+tick=3 apply clock.advance by=5s now=t+25s
+tick=3 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-2-default-0 reason=CrashLoopBackOff now=t+25s
+tick=3 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+15s op=nil lastFailure={pod=svc-a-engine-2-default-0 reason=CrashLoopBackOff container=ome-container message=back-off restarting failed container} precondition=ok
+tick=3 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 2 on revision svc-a-engine-8aa14b8b not serving
+tick=3 pass result=after:5s
+tick=4 note The kubelet starts the runner after ten seconds of backoff. Its probe passes fifteen seconds later.
+tick=4 apply clock.advance by=25s now=t+50s
+tick=4 apply pod.containersReady pod=svc-a-engine-2-default-0 now=t+50s
+tick=4 apply pod.ready pod=svc-a-engine-2-default-0 now=t+50s
+tick=4 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+50s
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=2 write no-op precondition=no-change
+tick=4 pass result=after:1m0s

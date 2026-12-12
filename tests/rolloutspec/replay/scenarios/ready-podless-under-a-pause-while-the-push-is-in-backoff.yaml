@@ -1,0 +1,110 @@
+# Three Instances roll by recreate one at a time under the chart's retry
+# schedule. The operator shortens the ready timeout to five minutes and pushes
+# version 2; the first Instance's rebuilt pod never comes up, so the attempt
+# stops on its deadline with the pod still running and the record waits one
+# minute in backoff. The operator pauses the roll; the third Instance then loses its
+# only pod, and the truth pass writes it Pending with its revision kept. The
+# pause clears while the record is still in backoff: the stopped attempt waits
+# on the record, and the Create pass rebuilds the podless Instance at once on
+# version 1, the revision it ran, because the roll is held on version 2 by its
+# record. The Instance serves again on version 1, and the record's attempt
+# restarts the stopped Instance's recreate once it does.
+scenario: ready-podless-under-a-pause-while-the-push-is-in-backoff
+arrows:
+  - T-ready-recreate
+  - T-drain-deadline
+  - T-pending-create
+  - T-create-ready
+cells:
+  - instance/Pending/gate.deny[RetryBlock]/boundary@T-pending-create
+  - instance/Pending/spec.unpause/boundary@T-pending-create
+  - instance/Create/CreatePods/gate.deny[Budget]/before
+  - instance/Ready/spec.pauseTrue/before
+  - instance/Ready/spec.unpause/before
+intentional: >-
+  a podless Instance under a roll held on its target by its retry schedule
+  is rebuilt on the revision it ran rather than on the held target
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2.0}
+timeline:
+  - tick: 1
+    note: "cold start materializes the three Instances on the starting revision"
+  - tick: 2
+    note: "every pod is bound, becomes Ready and enters rotation"
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 3
+    note: "the operator shortens the ready timeout to five minutes and pushes version 2, so the first Instance's pod leaves the serving gate ahead of its rebuild"
+    events:
+      - clock.advance: 5s
+      - spec.policyTuning[instanceReadyTimeout]: {value: 5m}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the first Instance's old pod leaves rotation, so it is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the old pod is gone, so the first Instance is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "the rebuilt pod has not come up when the attempt's deadline elapses, so the attempt stops with the pod still running and the record counts one failed attempt, due again in a minute"
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 7
+    note: "the operator pauses the roll"
+    events:
+      - clock.advance: 5s
+      - spec.pauseTrue: {}
+  - tick: 8
+    note: "the third Instance's only pod is deleted by hand; the pause holds the Create pass and the policy rebuilds nothing, so the truth pass writes the row Pending with its revision kept"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 9
+    note: "the operator clears the pause while the record is still in backoff: the stopped attempt waits on the record and the hold names it, while the Create pass rebuilds the third Instance on version 1, the revision it ran, because the roll is held on version 2"
+    events:
+      - clock.advance: 5s
+      - spec.unpause: {}
+  - tick: 10
+    note: "the third Instance's rebuilt pod is still coming up; the stopped attempt still waits on the record, which the hold names"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the record's backoff comes due while the third Instance's rebuild is still coming up, so the budget of one holds the stopped attempt's restart and names the budget"
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 12
+    note: "the third Instance's rebuilt pod reports Ready and enters rotation, so it promotes on version 1 while the roll stays on its record"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 13
+    note: "the budget is free once the third Instance serves, so the record's attempt restarts the stopped Instance's recreate"
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: "a further pass"
+    events:
+      - clock.advance: 5s

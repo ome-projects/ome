@@ -1,0 +1,70 @@
+scenario: two-engines-manual-canary-paused-while-rolling-back-finishes-the-drain-after-the-pause-is-removed
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Manual/verb.rollback[stableServes]/before
+  - canary/RollingBack/verb.pause/before
+  - canary/RollingBack/verb.unpause/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - canary/RolledBack/pass.resync/before
+  - run/Open/canary.rolledBack[settled]/before
+intentional: >-
+  two engines under a two-step manual canary roll back from their first
+  split: the operator pauses the rollout while the rejected pod drains and
+  removes the pause thirty seconds later; under the pause the pass echoes
+  the rollback and writes nothing else, the revert is re-read as it stands
+  once the pause is gone, the rejected pod finishes draining and the run
+  closes RolledBack
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds one engine Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready; the split serves at 50 percent under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator rolls back; the rejection is recorded, traffic returns to the stable Instances and the rejected pods start draining
+    events:
+      - clock.advance: 1m
+      - verb.rollback[stableServes]
+  - tick: 6
+    note: the operator pauses the rollout while the rejected pod drains; the pass echoes the rollback and writes nothing else
+    events:
+      - clock.advance: 5s
+      - spec.pause
+  - tick: 7
+    note: thirty seconds later the operator removes the pause; the revert is re-read as it stands
+    events:
+      - clock.advance: 30s
+      - spec.unpause
+  - tick: 8
+    note: the rejected pods are gone and the rows stand on version 1; the dispatch still reads the revert draining
+    events:
+      - pod.rejectedGone: {component: engine}
+  - tick: 9
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the run closes RolledBack; the rejected revision is held out
+    events:
+      - ctrl.resync

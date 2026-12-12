@@ -636,6 +636,12 @@ func TestNewOmeAgentConfig(t *testing.T) {
 	}
 }
 
+func TestNullIngressConfig(t *testing.T) {
+	cm := &v1.ConfigMap{Data: map[string]string{IngressConfigKeyName: "null"}}
+	_, err := ParseIngressConfig(cm)
+	require.ErrorContains(t, err, "ingress config must be a JSON object")
+}
+
 func TestNewIngressConfig(t *testing.T) {
 	tests := []struct {
 		name           string

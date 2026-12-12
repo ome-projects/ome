@@ -1,0 +1,49 @@
+# Three prefills keep serving while the decoder holds the rollout. The
+# operator requests a fourth prefill, then releases the decoder's stop.
+scenario: scale-up-waits-while-the-roll-is-held
+arrows:
+  - T-empty-create
+  - T-ready-surge
+cells:
+  - instance/Ready/gate.deny[Held]/before
+  - instance/Empty/spec.replicasUp/before
+  - instance/Empty/gate.deny[Held]/before
+  - instance/Empty/gate.allow/boundary@T-empty-create
+initial:
+  spec:
+    replicas: 3
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+timeline:
+  - tick: 1
+    note: three prefill pods serve version 1
+  - tick: 2
+    note: the decoder exhausts its retries on version 2 and holds the prefill rollout
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+      - gate.deny[Held]: {message: "The decoder stopped after 3 failed image pulls."}
+  - tick: 3
+    note: the operator requests a fourth prefill and its hold names the empty slot
+    events:
+      - spec.replicasUp: {to: 4}
+  - tick: 4
+    note: the slot stays empty while the decoder holds the rollout
+  - tick: 5
+    note: the operator releases the decoder and the fourth prefill starts on version 2
+    events:
+      - gate.allow: {}

@@ -561,6 +561,8 @@ func TestCountAvailablePods_MinReadySecondsWindow(t *testing.T) {
 // reads the row alone, because the running revision the demotion keeps is
 // what each policy's rebuild path keys on. A row an operation owns, and a
 // row in any other phase, is not the truth pass's to move.
+//
+// Cells: instance/Ready/pod.deleted[source]/boundary@T-ready-demote
 func TestDemotableReady(t *testing.T) {
 	tests := []struct {
 		name string

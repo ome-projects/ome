@@ -1,0 +1,47 @@
+tick=1 note the operator asks the Instance off node-0; the request is admitted, the pair is established and the replacement is created at the next index
+tick=1 apply spec.migrateRequest uuid=uid#2 instance=0 fromNode=node-0 now=t+0s
+tick=1 condition type=MigrationPolicyUnconfigured status=False reason=MigrationCapacityConfigured message=Migration capacity policy is configured
+tick=1 migration uuid=uid#2 write phase=Accepted→SurgePending surge=nil→1 message=nil→surge allocated; waiting for surge pods allocatedAt=nil→t+0s
+tick=1 row=0 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Migrate step=CreateSurge surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Migrate step=CreateSurge surgeIndex=0 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal MigrationRequestAccepted OMENative component=engine instance=0 migration accepted (uuid=uid#2, source-node=node-0, surge-index=1)
+tick=1 pod create name=svc-a-engine-1-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note the manager restarts while the replacement is still coming up; the new manager waits 60s for the leader Lease, reads the pair back and creates no second replacement
+tick=2 apply ctrl.crash expectations=dropped leaseWait=1m0s now=t+1m0s
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 migration uuid=uid#2 write message=surge allocated; waiting for surge pods→0 of 1 replacement pods Available; waiting on pod svc-a-engine-1-default-0 to be Ready
+tick=2 pass result=after:5s
+tick=3 note the replacement is bound off node-0, becomes Ready and enters rotation; the pass writes its serving gate and the publication carries it to the next pass
+tick=3 apply pod.scheduled[target] pod=svc-a-engine-1-default-0 node=node-1 now=t+1m0s
+tick=3 apply pod.ready[target] pod=svc-a-engine-1-default-0 now=t+1m0s
+tick=3 apply endpoint.rotationIn[target] pod=svc-a-engine-1-default-0 now=t+1m0s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=3 migration uuid=uid#2 write message=0 of 1 replacement pods Available; waiting on pod svc-a-engine-1-default-0 to be Ready→0 of 1 replacement pods Available; waiting for all 1 replacement pods to be Available
+tick=3 pass result=after:5s
+tick=4 note the replacement reads available, so the source leaves the serving gate; it has left rotation already, so it is deleted in the same pass
+tick=4 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+1m0s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=0 write no-op precondition=no-change
+tick=4 migration uuid=uid#2 write phase=SurgePending→SurgeReady message=0 of 1 replacement pods Available; waiting for all 1 replacement pods to be Available→surge in rotation and available
+tick=4 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=4 migration uuid=uid#2 write phase=SurgeReady→Draining message=surge in rotation and available→source draining
+tick=4 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=4 pass result=after:5s
+tick=5 note the source is gone, so the move completes: the replacement is promoted at its own index and the record closes
+tick=5 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+1m0s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+1m0s op=nil precondition=ok
+tick=5 row=0 remove incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Migrate step=CreateSurge surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=5 row=0 write no-op precondition=no-change
+tick=5 migration uuid=uid#2 write phase=Draining→Completed message=source draining→migrated to instance=1 completedAt=nil→t+1m0s
+tick=5 event Normal MigrationCompleted OMENative migration uuid=uid#2 complete: component=engine instance=0 -> instance=1 (revision=svc-a-engine-882059bb)
+tick=5 pass result=requeue
+tick=6 note a later pass finds one Ready Instance off node-0 and nothing to do
+tick=6 hold cleared
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pass result=none

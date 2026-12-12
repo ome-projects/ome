@@ -1,0 +1,147 @@
+tick=0 publish component=engine current=svc-a-engine-b1d086a9 update=svc-a-engine-b1d086a9 observedGeneration=1 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@b1d086a9 1:Ready@b1d086a9]
+tick=1 note A settled service: 2 engine gangs serve version 1 and nothing rolls.
+tick=1 pass cache=live generation=1
+tick=1 service create name=svc-a-engine-rev-b1d086a9 stage=coordination
+tick=1 service create name=svc-a-engine-rev-b1d086a9-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=b1d086a9 latest=b1d086a9 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note The operator pushes version 2 by pod annotation on the engine template alone; the replica spec moves.
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.templateAnnotations components=engine generation=2 now=t+5s
+tick=2 pass cache=live generation=2
+tick=2 ir patch name=svc-a-engine stage=project parentGen=1→2 generation=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=b1d086a9 latest=b1d086a9 previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note With no rollout group the run layer opens nothing and records nothing; the replica rolls under its own budget and the service only publishes what it reports.
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 publish component=engine current=svc-a-engine-b1d086a9 update=svc-a-engine-86fb0dce observedGeneration=2 replicas=2 ready=2 serving=2 updated=0 updatedReady=0 rows=[0:Ready@b1d086a9 1:Ready@b1d086a9]
+tick=3 pass cache=live generation=2
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=b1d086a9 latest=b1d086a9 previous=nil phase=nil
+tick=3 flush which=final result=written statusWrites=1 run=same groups=none
+tick=3 pass result=none
+tick=4 note OME begins draining gang 0. Its old pods leave service.
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply member.recreateStarted component=engine index=0 revision=registry.example.com/runtime:v1 now=t+15s
+tick=4 publish component=engine current=svc-a-engine-b1d086a9 update=svc-a-engine-86fb0dce observedGeneration=2 replicas=2 ready=2 serving=1 updated=0 updatedReady=0 rows=[0:Updating@b1d086a9 1:Ready@b1d086a9]
+tick=4 pass cache=live generation=2
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=b1d086a9 latest=b1d086a9 previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note The old pods of gang 0 disappear after OME requests their deletion.
+tick=5 apply clock.advance by=2s now=t+17s
+tick=5 apply member.capacityLost[oldRevision] component=engine instance=0 revision=registry.example.com/runtime:v1 pods=2 gone now=t+17s
+tick=5 publish component=engine current=svc-a-engine-b1d086a9 update=svc-a-engine-86fb0dce observedGeneration=2 replicas=2 ready=1 serving=1 updated=0 updatedReady=0 rows=[0:Updating@b1d086a9 1:Ready@b1d086a9]
+tick=5 pass cache=live generation=2
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=b1d086a9 latest=b1d086a9 previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none
+tick=6 note The competitor holds the freed room. The scheduler refuses gang 0.
+tick=6 apply clock.advance by=1s now=t+18s
+tick=6 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 waiting=Unschedulable now=t+18s
+tick=6 publish component=engine current=svc-a-engine-b1d086a9 update=svc-a-engine-86fb0dce observedGeneration=2 replicas=2 ready=1 serving=1 updated=0 updatedReady=0 rows=[0:Updating@b1d086a9 1:Ready@b1d086a9]
+tick=6 pass cache=live generation=2
+tick=6 service create name=svc-a-engine-rev-86fb0dce stage=coordination
+tick=6 service create name=svc-a-engine-rev-86fb0dce-headless stage=coordination
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=b1d086a9 latest=b1d086a9 previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none
+tick=7 note 15 s later the wait stands with its reason and the other gang still serves. The engine takes no other gang down.
+tick=7 apply clock.advance by=15s now=t+33s
+tick=7 pass cache=live generation=2
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=b1d086a9 latest=b1d086a9 previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none
+tick=8 note After 20 seconds the competitor leaves and the scheduler binds gang 0 and its containers start.
+tick=8 apply clock.advance by=5s now=t+38s
+tick=8 pod update name=svc-a-engine-0-leader-0
+tick=8 apply pod.scheduled pod=svc-a-engine-0-leader-0 node=node-a now=t+38s
+tick=8 pod update name=svc-a-engine-0-worker-0
+tick=8 apply pod.scheduled pod=svc-a-engine-0-worker-0 node=node-a now=t+38s
+tick=8 publish component=engine current=svc-a-engine-b1d086a9 update=svc-a-engine-86fb0dce observedGeneration=2 replicas=2 ready=1 serving=1 updated=0 updatedReady=0 rows=[0:Updating@b1d086a9 1:Ready@b1d086a9]
+tick=8 pass cache=live generation=2
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=b1d086a9 latest=b1d086a9 previous=nil phase=nil
+tick=8 flush which=final result=short-circuit
+tick=8 pass result=none
+tick=9 note After startup the pods of gang 0 pass their probes and serve version 2.
+tick=9 apply clock.advance by=16s now=t+54s
+tick=9 apply member.readyOnTarget component=engine pods=2 now=t+54s
+tick=9 apply member.oldPodsGone component=engine instance=0 removed=0 now=t+54s
+tick=9 publish component=engine current=svc-a-engine-b1d086a9 update=svc-a-engine-86fb0dce observedGeneration=2 replicas=2 ready=2 serving=2 updated=1 updatedReady=1 rows=[0:Ready@86fb0dce 1:Ready@b1d086a9]
+tick=9 pass cache=live generation=2
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=86fb0dce latest=b1d086a9 previous=nil phase=nil
+tick=9 flush which=final result=written statusWrites=1 run=same groups=none
+tick=9 pass result=none
+tick=10 note OME begins draining gang 1. Its old pods leave service.
+tick=10 apply clock.advance by=5s now=t+59s
+tick=10 apply member.recreateStarted component=engine index=1 revision=registry.example.com/runtime:v1 now=t+59s
+tick=10 publish component=engine current=svc-a-engine-b1d086a9 update=svc-a-engine-86fb0dce observedGeneration=2 replicas=2 ready=2 serving=1 updated=1 updatedReady=1 rows=[0:Ready@86fb0dce 1:Updating@b1d086a9]
+tick=10 pass cache=live generation=2
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 revisions component=engine ready=86fb0dce latest=b1d086a9 previous=nil phase=nil
+tick=10 flush which=final result=written statusWrites=1 run=same groups=none
+tick=10 pass result=none
+tick=11 note The old pods of gang 1 disappear after OME requests their deletion.
+tick=11 apply clock.advance by=2s now=t+1m1s
+tick=11 apply member.capacityLost[oldRevision] component=engine instance=1 revision=registry.example.com/runtime:v1 pods=2 gone now=t+1m1s
+tick=11 publish component=engine current=svc-a-engine-b1d086a9 update=svc-a-engine-86fb0dce observedGeneration=2 replicas=2 ready=1 serving=1 updated=1 updatedReady=1 rows=[0:Ready@86fb0dce 1:Updating@b1d086a9]
+tick=11 pass cache=live generation=2
+tick=11 service delete name=svc-a-engine-rev-b1d086a9 stage=coordination
+tick=11 service delete name=svc-a-engine-rev-b1d086a9-headless stage=coordination
+tick=11 coordination conditions RolloutCoordinationReady=absent
+tick=11 revisions component=engine ready=86fb0dce latest=b1d086a9 previous=nil phase=nil
+tick=11 flush which=final result=short-circuit
+tick=11 pass result=none
+tick=12 note The replacement pods of gang 1 start.
+tick=12 apply clock.advance by=1s now=t+1m2s
+tick=12 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+1m2s
+tick=12 publish component=engine current=svc-a-engine-b1d086a9 update=svc-a-engine-86fb0dce observedGeneration=2 replicas=2 ready=1 serving=1 updated=1 updatedReady=1 rows=[0:Ready@86fb0dce 1:Updating@b1d086a9]
+tick=12 pass cache=live generation=2
+tick=12 coordination conditions RolloutCoordinationReady=absent
+tick=12 revisions component=engine ready=86fb0dce latest=b1d086a9 previous=nil phase=nil
+tick=12 flush which=final result=short-circuit
+tick=12 pass result=none
+tick=13 note 16 s later the rebuilt gang 1 reports Ready and serves version 2, past the 15 s startup wait.
+tick=13 apply clock.advance by=16s now=t+1m18s
+tick=13 apply member.readyOnTarget component=engine pods=2 now=t+1m18s
+tick=13 apply member.oldPodsGone component=engine instance=1 removed=0 now=t+1m18s
+tick=13 publish component=engine current=svc-a-engine-b1d086a9 update=svc-a-engine-86fb0dce observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@86fb0dce 1:Ready@86fb0dce]
+tick=13 pass cache=live generation=2
+tick=13 coordination conditions RolloutCoordinationReady=absent
+tick=13 revisions component=engine ready=86fb0dce latest=86fb0dce previous=b1d086a9 phase=nil
+tick=13 flush which=final result=written statusWrites=1 run=same groups=none
+tick=13 pass result=none
+tick=14 note The engine replica promotes version 2. Nothing is held.
+tick=14 apply clock.advance by=5s now=t+1m23s
+tick=14 apply member.converged component=engine revision=registry.example.com/runtime:v1 now=t+1m23s
+tick=14 publish component=engine current=svc-a-engine-86fb0dce update=svc-a-engine-86fb0dce observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@86fb0dce 1:Ready@86fb0dce]
+tick=14 pass cache=live generation=2
+tick=14 coordination conditions RolloutCoordinationReady=absent
+tick=14 revisions component=engine ready=86fb0dce latest=86fb0dce previous=b1d086a9 phase=nil
+tick=14 flush which=final result=short-circuit
+tick=14 pass result=none
+tick=15 note A quiet pass after the promotion changes nothing.
+tick=15 apply clock.advance by=5s now=t+1m28s
+tick=15 pass cache=live generation=2
+tick=15 coordination conditions RolloutCoordinationReady=absent
+tick=15 revisions component=engine ready=86fb0dce latest=86fb0dce previous=b1d086a9 phase=nil
+tick=15 flush which=final result=short-circuit
+tick=15 pass result=none
+tick=16 note A resync finds every replica settled on version 2; the run layer records nothing without a group.
+tick=16 apply clock.advance by=5s now=t+1m33s
+tick=16 apply ctrl.resync now=t+1m33s
+tick=16 pass cache=live generation=2
+tick=16 coordination conditions RolloutCoordinationReady=absent
+tick=16 revisions component=engine ready=86fb0dce latest=86fb0dce previous=b1d086a9 phase=nil
+tick=16 flush which=final result=short-circuit
+tick=16 pass result=none

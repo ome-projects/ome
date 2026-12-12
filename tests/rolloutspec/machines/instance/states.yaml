@@ -1,0 +1,476 @@
+# One state per distinct persisted (Phase, Operation.Type, Operation.Step)
+# an InstanceStatus row can carry. A row whose id names a role rather than
+# the step literal (Migrate/SurgeTarget) says so in its note.
+states:
+  - id: Empty
+    phase: ""
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/plan_decision.go
+    note: no status row exists for the index, or the row is the fresh-empty slot the status writer's append path hands out
+    not_applicable:
+      timer.repairRetry: a parked repair's re-arm is measured from a Restart parking at Failed, and this row holds no parked repair
+      pod.scheduled: no pod is attributed to an index with no status row
+      pod.containersReady: no pod is attributed to an index with no status row
+      pod.ready: no pod is attributed to an index with no status row
+      pod.servingOn: no pod is attributed to an index with no status row
+      pod.servingOff: no pod is attributed to an index with no status row
+      pod.deleted: no pod is attributed to an index with no status row
+      pod.waiting: no pod is attributed to an index with no status row
+      pod.admissionRejected: no pod is attributed to an index with no status row
+      pod.runningNotReady: no pod is attributed to an index with no status row
+      pod.containerRestart: no pod is attributed to an index with no status row
+      pod.uidRotated: no pod is attributed to an index with no status row
+      pod.stuckTerminating: no pod is attributed to an index with no status row
+      pod.nodeLost: no pod is attributed to an index with no status row
+      pod.nodeCordoned: no pod is attributed to an index with no status row
+      pod.schedulingGated: no pod is attributed to an index with no status row
+      pod.evicted: no pod is attributed to an index with no status row
+      pod.terminating: no pod is attributed to an index with no status row
+      pod.unschedulable: no pod is attributed to an index with no status row
+      pod.containersNotReady: no pod is attributed to an index with no status row
+      pod.phaseTerminal: no pod is attributed to an index with no status row
+      pod.admitted: no pod is attributed to an index with no status row
+      pod.causeRemoved: no pod is attributed to an index with no status row
+      endpoint.rotationIn: no pod is attributed to an index with no status row
+      endpoint.rotationOut: no pod is attributed to an index with no status row
+      timer.stuckPodGrace: no pod is attributed to an index with no status row
+      timer.forceDelete: no pod is attributed to an index with no status row
+      timer.operationDeadline: no operation is in flight
+      timer.minReady: no pod has become Ready
+      timer.expectationsTTL: no expectation has been seeded for an index that was never created
+      spec.resetInstances: the reset verb addresses an Instance through its status row, and an index with no row is answered as no such instance
+      timer.migrationDeadline: no operation pins this index to a migration record
+  - id: Pending
+    phase: Pending
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/reconcile.go
+    note: status-only demotion of a Ready row with no live pods and no operation, written by the paused truth pass and by the status publication at the end of every pass; the running revision is kept for the pass that rebuilds the row
+    not_applicable:
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      timer.operationDeadline: no operation is in flight
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  - id: Ready
+    phase: Ready
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+    note: every pod runtime-ready and serving with the operation cleared; ReadySince anchors the post-Ready restart evidence and the minReadySeconds window may still be open
+    not_applicable:
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  - id: Failed
+    phase: Failed
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/escalation/escalation.go
+    note: the escalation pass stamped the failure; a disposed Create attempt, and a disposed recreate or in-place Update attempt whose own pods are gone, also had its operation cleared, while a gang surge keeps its operation for the abandon path to consume. A disposed recreate or in-place attempt whose own pod set is still alive keeps its operation on the parked step (Update/Parked) - Operation.Waiting names the wait the next attempt stands behind and the deadline is parked - and the row reads this state while that set is gone, parked in the kubelet's back-off or unready past the stuck-pod grace, and Update/Parked once it serves, a restart in place inside the grace moving nothing; the roll re-opens the row as a fresh start once the wait ends, and the Create pass does once the set is gone. A kept Restart operation records a parked repair, which keeps two exits of its own - the restart pass resumes its promote when the rebuilt set comes up, and re-arms it on the operator's retry ladder while the set stays wedged - besides the gang-member-loss trigger that re-arms over it and the operator reset mailbox that clears it outright. A row of this state that still runs a revision and records an attempt at another - with no operation once the attempt is spent, or keeping the surge attempt it failed at while the replacement gang is retired - is published as Ready while the pods on the revision it runs serve at the desired count (workload/observation.go TakeInlineV1Publication) - the replacement failed, the Instance did not - with the failure kept on the record; the engine reads the published row as Failed (v1beta1convert.InstanceStatusToWorkload), so every exit above is unchanged
+    not_applicable:
+  - id: Create/CreatePods
+    phase: Creating
+    op: {type: Create, step: CreatePods}
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/ops/create.go
+    note: write-ahead marker committed before any pod create; the attempt pins its target revision so a failure is charged to the right RetryBlock subject
+    not_applicable:
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      gate.allow: the Create pass does not consult the coordination update gate
+      gate.deny[RetryBlock]: a backoff still running and a live one-at-a-time authorization both govern the opening of an attempt, and this row is the attempt they authorized
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  - id: Update/Surge
+    phase: Updating
+    op: {type: Update, step: Surge}
+    applies: {strategies: [SurgeThenDrain], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/ops/update_surge.go
+    note: the source while its replacement is created; a single-pod source surges into the alternate ordinal slot, a gang source carries SurgeIndex pointing at the replacement index and keeps Step=Surge so the surge budget counts it
+    not_applicable:
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      spec.releaseHeldRevision: the retry gate is consulted before an attempt starts, never during one, so a released block cannot reach a row with an operation in flight
+      gate.deny[Plan]: the coordination update gate is consulted before a fresh Update dispatch, not mid-operation
+      gate.deny[Ratio]: the coordination update gate is consulted before a fresh Update dispatch, not mid-operation
+      gate.deny[Sequential]: the coordination update gate is consulted before a fresh Update dispatch, not mid-operation
+      gate.deny[RetryBlock]: the retry gate is consulted before an attempt starts, never during one
+      gate.deny[Held]: the retry gate is consulted before an attempt starts, never during one
+  - id: Update/SurgeDrain
+    phase: Updating
+    op: {type: Update, step: SurgeDrain}
+    applies: {strategies: [SurgeThenDrain], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/status/decision.go
+    note: the replacement is Ready and in rotation; the source's serving gate is off and its pods are draining out of the per-revision routed Service
+    not_applicable:
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      spec.releaseHeldRevision: the retry gate is consulted before an attempt starts, never during one, so a released block cannot reach a row with an operation in flight
+      gate.allow: the coordination update gate is consulted before a fresh Update dispatch, not mid-operation
+      gate.deny: the coordination update gate is consulted before a fresh Update dispatch and the pairing drain gate at Step=Surge, for the source's drain and for a replacement a superseded surge would withdraw; once the source is out of rotation neither is consulted
+  - id: Update/GangSurgeTarget
+    phase: Creating
+    op: {type: Update, step: GangSurgeTarget}
+    applies: {strategies: [SurgeThenDrain], shape: [gang]}
+    decided_in: pkg/controller/v1beta1/workload/status/decision.go
+    note: the replacement gang's own index; the marker pins the index in the plan so its PodGroup is created and scale-down leaves it alone, and its whole lifecycle is driven by the source's gang surge
+    not_applicable:
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      spec.releaseHeldRevision: the retry gate is consulted before an attempt starts, never during one, so a released block cannot reach a row with an operation in flight
+      gate.allow: the update trigger skips a gang surge-target marker, so the coordination gate is never consulted for it
+      gate.deny: the update trigger skips a gang surge-target marker, so the coordination gate is never consulted for it
+  - id: Update/GangSurgeTargetCleanup
+    phase: Creating
+    op: {type: Update, step: GangSurgeTargetCleanup}
+    applies: {strategies: [SurgeThenDrain], shape: [gang]}
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+    note: a retired replacement gang; the marker keeps ownership of its pods and PodGroup until they are gone and the row is removed together with the source's reset
+    not_applicable:
+      timer.repairRetry: a parked repair's re-arm is measured from a Restart parking at Failed, and this row holds no parked repair
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      spec.releaseHeldRevision: the retry gate is consulted before an attempt starts, never during one, so a released block cannot reach a row with an operation in flight
+      timer.retryAt: the retry gate is consulted before an attempt starts, never during one
+      timer.minReady: no pod of a retired replacement is expected to become Ready
+      gate.allow: the update trigger skips a gang surge-target marker, so the coordination gate is never consulted for it
+      gate.deny: the update trigger skips a gang surge-target marker, so the coordination gate is never consulted for it
+  - id: Update/InPlace
+    phase: Updating
+    op: {type: Update, step: InPlace}
+    applies: {strategies: [InPlaceIfPossible, InPlaceOnly], shape: [single]}
+    decided_in: pkg/controller/v1beta1/workload/ops/update_inplace.go
+    note: container images patched on the live pod at the same Incarnation and UID; completion is proven from container status images, not from Ready alone
+    not_applicable:
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      spec.releaseHeldRevision: the retry gate is consulted before an attempt starts, never during one, so a released block cannot reach a row with an operation in flight
+      gate.allow: the coordination update gate is consulted before a fresh Update dispatch, not mid-operation
+      gate.deny: the coordination update gate is consulted before a fresh Update dispatch, not mid-operation
+      gang.podGroup: a single-pod Instance has no PodGroup
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  - id: Update/Drain
+    phase: Updating
+    op: {type: Update, step: Drain}
+    applies: {strategies: [RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/ops/update_recreate.go
+    note: the recreate roll; one step spans drain plus delete of the old incarnation, recreate at the bumped incarnation, and the serving flip before promotion, so those three are guards on this state
+    not_applicable:
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      spec.releaseHeldRevision: the retry gate is consulted before an attempt starts, never during one, so a released block cannot reach a row with an operation in flight
+      gate.allow: the coordination update gate is consulted before a fresh Update dispatch, not mid-operation
+      gate.deny: the coordination update gate is consulted before a fresh Update dispatch, not mid-operation
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  - id: Update/Parked
+    phase: Updating
+    op: {type: Update, step: Parked}
+    applies: {strategies: [RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/escalation/stopped_attempt.go
+    note: a recreate or in-place attempt parked after its disposition, read while its own pod set serves. The disposition kept the operation with Operation.Waiting naming the wait the next attempt stands behind and the deadline parked; the ladder was charged as for a cleared attempt. Nobody owns the row and it claims no verb, so it is gated and re-opened as the Failed row it stands for - the roll opens a fresh attempt over it when the ladder, the budget and the gate admit, the Create pass does once its pods are gone - and its phase is its pod set's, read every pass whether or not the Component is paused - Failed once the set is gone, parked in the kubelet's back-off or unready past the stuck-pod grace, unchanged while a runner restarts in place inside the grace (escalation/stopped_attempt.go)
+    not_applicable:
+      timer.migrationDeadline: no operation pins this index to a migration record
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  - id: Restart/Drain
+    phase: Restarting
+    op: {type: Restart, step: Drain}
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+    note: repair under RecreateInstanceOnPodRestart at the Instance's running revision; one step spans drain plus delete of the old incarnation, recreate at the bumped incarnation, and the serving flip before promotion
+    not_applicable:
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      spec.releaseHeldRevision: the release rewrites the Component's RetryBlock and never touches a row; a repair reads the record once more before the first create of its rebuilt set, and a released record admits that create as a record that never held, so the release changes nothing on the row itself
+      gate.allow: the restart pass does not consult the coordination update gate; the retry record it reads before the first create of its rebuilt set answers with a hold or with nothing, never with an admission the trace shows
+      gate.deny[Plan]: the restart pass does not consult the coordination update gate
+      gate.deny[Pairing]: the restart pass does not consult the coordination update gate
+      gate.deny[Ratio]: the restart pass does not consult the coordination update gate
+      gate.deny[Sequential]: the restart pass does not consult the coordination update gate
+      gate.deny[Budget]: the restart pass does not consult the coordination update gate
+      gate.deny[RetryBlock]: a record in backoff paces the push's fresh starts and its stopped attempts; a repair rebuilds a revision the Instance already served, which the record denies only once it is Held
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  - id: Migrate/CreateSurge
+    phase: Migrating
+    op: {type: Migrate, step: CreateSurge}
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate.go
+    note: the migration source for the whole migration; the operation is a pin that never changes step, so the record's phase (SurgePending, SurgeReady, Draining) is a guard on this state rather than a state of its own
+    not_applicable:
+      timer.repairRetry: a parked repair's re-arm is measured from a Restart parking at Failed, and this row holds no parked repair
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      spec.releaseHeldRevision: the retry gate governs revision rollouts, not placement moves
+      gate.allow: the update trigger skips a Migrate-owned row, so the coordination gate is never consulted for it
+      gate.deny: the update trigger skips a Migrate-owned row, so the coordination gate is never consulted for it
+  - id: Migrate/SurgeTarget
+    phase: Creating
+    op: {type: Migrate, step: CreateSurge}
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate.go
+    note: the migration replacement at a fresh index, running the revision its operation names (the roll's target, for a move admitted while the roll could take the source) or else the source's revision, with the anti-affinity overlay; it carries the same step literal as the source and is told apart by its phase and by the sibling pointer on the pin
+    not_applicable:
+      timer.repairRetry: a parked repair's re-arm is measured from a Restart parking at Failed, and this row holds no parked repair
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      spec.releaseHeldRevision: the retry gate governs revision rollouts, not placement moves
+      gate.allow: the update trigger skips a Migrate-owned row, so the coordination gate is never consulted for it
+      gate.deny: the update trigger skips a Migrate-owned row, so the coordination gate is never consulted for it
+  - id: Delete/Drain
+    phase: Deleting
+    op: {type: Delete, step: Drain}
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    decided_in: pkg/controller/v1beta1/workload/ops/delete_batch.go
+    note: a scale-down or teardown wave admitted this index; phase and operation are committed in one transaction and the row is removed once its pods and resources are gone
+    not_applicable:
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      spec.releaseHeldRevision: the retry gate governs attempts to create, not to delete
+      timer.retryAt: the retry gate governs attempts to create, not to delete
+      timer.minReady: no pod of a draining index will become Ready
+      gate.allow: the scale-down pass does not consult the coordination update gate
+      gate.deny: the scale-down pass does not consult the coordination update gate
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  # Planned states. Each is a persisted (Phase, Operation.Type, Operation.Step)
+  # the engine writes and reads apart, and resolves to its parent state until
+  # the ownership table answers for it; the parent's arrows into the shape
+  # stay on the parent, and the arrows below are the shape's own exits.
+  - id: Failed/Parked
+    phase: Failed
+    op: {type: Update, step: Parked}
+    applies: {strategies: [RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    planned: true
+    decided_in: pkg/controller/v1beta1/workload/escalation/stopped_attempt.go
+    note: a recreate or in-place attempt parked after its disposition, read while its own pod set is down - gone, parked in the kubelet's back-off, or unready past the stuck-pod grace. The same row serving is Update/Parked, and the engine resolves this shape to Failed. Nobody owns it, it claims no verb and holds no budget slot; its Operation.Waiting names the wait the next attempt stands behind and its deadline is parked. The roll re-opens it as a fresh start when that wait ends, the Create pass does once no pod is left, a lost gang member re-arms the repair over it, and the reset mailbox clears it
+    not_applicable:
+      timer.repairRetry: a parked repair's re-arm is measured from a Restart parking at Failed, and this row holds a parked roll attempt, not a repair
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  - id: Failed/Repair
+    phase: Failed
+    op: {type: Restart, step: Drain}
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    planned: true
+    decided_in: pkg/controller/v1beta1/workload/ops/restart.go
+    note: a repair parked at Failed - a Restart whose deadline elapsed, whose rebuilt pod wedged past the stuck-pod grace, whose gang name belongs to another controller, or whose rebuild create the apiserver refused at the revision the Instance ran - with the spent operation kept so its RetryCount indexes the operator's retry ladder and an operator sees what was in flight; the kept operation carries no deadline, whichever path stopped the repair, since no pass reads a Failed row's clock. The engine resolves this shape to Failed. No pass owns it and it holds no budget slot, but the restart pass keeps its exits - the rebuilt set coming up resumes the promote, a set that stays wedged is rebuilt again on the ladder, a lost member re-arms the gang at once, and a set entirely gone closes the operation so the Create pass rebuilds the row as a fresh start, unless the repair waits on a refused rebuild create, which made no pod and is issued again on the schedule - and the roll replaces it outright once its revision is not the target
+    not_applicable:
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  - id: Failed/GangSurge
+    phase: Failed
+    op: {type: Update, step: Surge}
+    applies: {strategies: [SurgeThenDrain], shape: [gang]}
+    planned: true
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+    note: a gang-surge source failed before its replacement was promoted, the operation kept with its SurgeIndex so the abandon path can consume it. The engine resolves this shape to Failed. The row still claims the update verb, so the update pass re-drives it as a continuation - under a pause too, never budget-charged or gated - and the abandon retires the replacement, charges the pinned revision's ladder by the recorded cause, and resets the source to Ready on its running revision, or to the fresh-start Failed shape when it never ran one; a promoted source's own pods keep serving throughout. A failed pair pins nothing in the plan and competes for the steady budget as one unit
+    not_applicable:
+  - id: Failed/GangSurgeDrain
+    phase: Failed
+    op: {type: Update, step: SurgeDrain}
+    applies: {strategies: [SurgeThenDrain], shape: [gang]}
+    planned: true
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+    note: a gang-surge source failed after its replacement cleared the promote bar and the drain claim landed - the deadline elapsed or a pod wedged while the source left rotation. The engine resolves this shape to Failed. The abandon path is reachable only from the Surge step, so the continuation finishes the handoff instead - source drained and deleted, replacement promoted on the pinned revision, source row removed - while a replacement that dies first closes the attempt - counted once on the pinned revision's ladder and rebuilt at once on the next pass as the next attempt, or, when the ladder holds, ended with the source Failed and no attempt
+    not_applicable:
+      timer.repairRetry: a parked repair's re-arm is measured from a Restart parking at Failed, and this row holds no parked repair
+      timer.migrationDeadline: no operation pins this index to a migration record
+  - id: Failed/GangSurgeTarget
+    phase: Failed
+    op: {type: Update, step: GangSurgeTarget}
+    applies: {strategies: [SurgeThenDrain], shape: [gang]}
+    planned: true
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+    note: the replacement gang's marker stamped Failed by the escalation pass - its own deadline, a wedged member past the stuck-pod grace, a foreign PodGroup name or the scheduler grace - with the marker operation kept, and with no deadline on it when the grace on a waiting member wrote the row. The engine resolves this shape to Failed. The source's gang surge keeps driving it on claim predicates that match revision and step and never phase, so it is still built, promoted or retired exactly as the live marker is; the phase is diagnostic. "target" is a pod of this replacement gang, "source" a pod of the paired source gang
+    not_applicable:
+      timer.repairRetry: a parked repair's re-arm is measured from a Restart parking at Failed, and this row holds no parked repair
+      spec.releaseHeldRevision: the retry gate is consulted before an attempt starts, never during one, and a marker is never an attempt the gate admits
+      gate.allow: the update trigger skips a gang surge-target marker, so the coordination gate is never consulted for it
+      gate.deny: the update trigger skips a gang surge-target marker, so the coordination gate is never consulted for it
+  - id: Failed/GangSurgeTargetCleanup
+    phase: Failed
+    op: {type: Update, step: GangSurgeTargetCleanup}
+    applies: {strategies: [SurgeThenDrain], shape: [gang]}
+    planned: true
+    decided_in: pkg/controller/v1beta1/workload/ops/update_gang.go
+    note: a retired replacement gang's cleanup marker stamped Failed by the escalation pass - its deadline or a wedged member - with the cleanup claim kept, and with no deadline on it when the grace on a waiting member wrote the row. The engine resolves this shape to Failed. The retirement reads the claim and never the phase, so it finishes as the live cleanup marker does, the row removed together with the source's reset once every retired pod is gone
+    not_applicable:
+      spec.releaseHeldRevision: the retry gate is consulted before an attempt starts, never during one, and a retired marker is never an attempt the gate admits
+      timer.retryAt: the retry gate is consulted before an attempt starts, never during one
+      timer.minReady: no pod of a retired replacement is read for readiness
+      gate.allow: the update trigger skips a gang surge-target marker, so the coordination gate is never consulted for it
+      gate.deny: the update trigger skips a gang surge-target marker, so the coordination gate is never consulted for it
+  - id: Failed/Create
+    phase: Failed
+    op: {type: Create, step: CreatePods}
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [gang]}
+    planned: true
+    decided_in: pkg/controller/v1beta1/workload/escalation/gang.go
+    note: a Create attempt ended by the gang verdict - its PodGroup name belongs to another controller - with the committed Create operation kept, since the verdict's stamp keeps every operation; every other way a Create attempt ends clears it. The engine resolves this shape to Failed. The row claims the create verb, so it is no fresh start for the ladder to gate, and no pass re-drives the attempt the verdict ended - not a tick, not the name freeing, not a strategy edit, not its members coming up - since nothing this controller does frees a name another controller holds. It leaves through the reset mailbox, which clears the operation, a corrective revision, which rolls it as an Instance that never ran a revision, or a lost member, which re-arms the gang under RecreateInstanceOnPodRestart
+    not_applicable:
+      timer.repairRetry: a parked repair's re-arm is measured from a Restart parking at Failed, and this row holds no parked repair
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  - id: Failed/Drain
+    phase: Failed
+    op: {type: Update, step: Drain}
+    applies: {strategies: [RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [gang]}
+    planned: true
+    decided_in: pkg/controller/v1beta1/workload/escalation/gang.go
+    note: a recreate attempt on a gang ended by the gang verdict - its PodGroup name belongs to another controller - with the Update operation kept rather than parked, since the verdict's stamp keeps every operation. The engine resolves this shape to Failed. The row still claims the update verb and holds its slot of the unavailability budget, but no pass re-drives it at the revision the ended attempt pinned - not a tick, not the name freeing, not a strategy edit - since nothing this controller does frees a name another controller holds. It leaves through a revision other than the pinned one, which restamps a fresh recreate over it as a continuation, or the reset mailbox, which clears the operation
+    not_applicable:
+      timer.repairRetry: a parked repair's re-arm is measured from a Restart parking at Failed, and this row holds no parked repair
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair
+  - id: Failed/MigrateTarget
+    phase: Failed
+    op: {type: Migrate, step: CreateSurge}
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    planned: true
+    decided_in: pkg/controller/v1beta1/workload/escalation/scheduler.go
+    note: The replacement waited beyond the configured placement grace period. The move keeps its index and deadline. Once its pods have nodes, OME restores Creating and keeps the failure history. If the move expires first, OME releases the replacement and restores the source according to its live pods.
+    not_applicable:
+      timer.repairRetry: a parked repair's re-arm is measured from a Restart parking at Failed, and this row holds no parked repair
+      spec.releaseHeldRevision: the retry gate governs revision rollouts, not placement moves
+      timer.retryAt: the retry gate governs revision rollouts, not placement moves
+      gate.allow: the update trigger skips a Migrate-owned row, so the coordination gate is never consulted for it
+      gate.deny: the update trigger skips a Migrate-owned row, so the coordination gate is never consulted for it
+  - id: Creating
+    phase: Creating
+    applies: {strategies: [SurgeThenDrain, RecreatePod, InPlaceIfPossible, InPlaceOnly], shape: [single, gang]}
+    planned: true
+    decided_in: pkg/controller/v1beta1/workload/ops/migrate_expire.go
+    note: a row left in phase Creating with no operation - a migration surge whose pin the record's expiry or terminal evidence cleared while its status slot stayed, or a status write applied in part. The engine resolves this shape to no state at all, so no pass owns it; the Create pass reads it as a slot of its own. It ranks behind every other row (plan.go scaleDownRank), so it fills the count only when no other row can and the scale-down pipeline tears it down ahead of any Instance whose pod still runs; inside the desired set it waits with no deadline and holds no slot of the unavailability budget, since it never served, so the roll's retry goes on beside it (idle-creating-inside-the-count-when-a-retry-comes-due)
+    not_applicable:
+      timer.repairRetry: a parked repair's re-arm is measured from a Restart parking at Failed, and this row holds no parked repair
+      timer.operationDeadline: no operation is in flight
+      timer.migrationDeadline: no operation pins this index to a migration record
+      spec.resetInstances: the reset verb addresses Failed Instances only, so a row in any other phase is skipped before anything about it is read
+      gate.allow: the update trigger declines below Ready, so the coordination gate is never consulted for this row
+      gate.deny[Plan]: the update trigger declines below Ready, so the coordination gate is never consulted for this row
+      gate.deny[Pairing]: the update trigger declines below Ready, so the coordination gate is never consulted for this row
+      gate.deny[Ratio]: the update trigger declines below Ready, so the coordination gate is never consulted for this row
+      gate.deny[Sequential]: the update trigger declines below Ready, so the coordination gate is never consulted for this row
+      gate.deny[Budget]: the update trigger declines below Ready, so the coordination gate is never consulted for this row
+      gate.deny[RetryBlock]: a row that is no fresh start is not asked the ladder's one-at-a-time question
+      pod.ready[target]: no replacement generation exists outside a surge or migration pair
+      pod.scheduled[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOn[target]: no replacement generation exists outside a surge or migration pair
+      pod.servingOff[target]: no replacement generation exists outside a surge or migration pair
+      pod.deleted[target]: no replacement generation exists outside a surge or migration pair
+      pod.terminating[target]: no replacement generation exists outside a surge or migration pair
+      pod.unschedulable[target]: no replacement generation exists outside a surge or migration pair
+      pod.containersNotReady[target]: no replacement generation exists outside a surge or migration pair
+      pod.runningNotReady[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationIn[target]: no replacement generation exists outside a surge or migration pair
+      endpoint.rotationOut[target]: no replacement generation exists outside a surge or migration pair

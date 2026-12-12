@@ -1,0 +1,65 @@
+tick=1 note The fleet was created 15 s ago and has just reported Ready on version 1. Nothing rolls.
+tick=1 apply clock.advance by=15s now=t+15s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The fault points the pod of Instance 3 at an image with no shell. The kubelet cannot start the runner and backs the pod off into CrashLoopBackOff. The pod leaves the endpoints. The engine writes nothing on this pass.
+tick=2 apply clock.advance by=5s now=t+20s
+tick=2 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-3-default-0 reason=CrashLoopBackOff now=t+20s
+tick=2 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+20s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 pass result=after:5s
+tick=3 note The engine passes on its own timer every 5 s and changes nothing for 40 s. Now the pod of the broken Instance is 60 s old. The engine opens a repair of the Instance.
+tick=3 apply clock.advance by=40s now=t+1m0s
+tick=3 row=3 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-8aa14b8b readySince=t+15s op=op#1{type=Restart step=Drain reason=pod svc-a-engine-3-default-0 wedged in CrashLoopBackOff past the stuck-pod grace started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} lastFailure={pod=svc-a-engine-3-default-0 reason=CrashLoopBackOff container=ome-container message=back-off restarting failed container} precondition=ok
+tick=3 event Warning RestartTriggered OMENative component=engine instance=3 restart triggered: pod svc-a-engine-3-default-0 wedged in CrashLoopBackOff past the stuck-pod grace (incarnation=2)
+tick=3 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=3 pod delete name=svc-a-engine-3-default-0 grace=default uidPrecondition=set
+tick=3 pass result=after:5s
+tick=4 note The status says no other Instance may go down: the broken Instance is not serving, which uses the unavailability budget of 1.
+tick=4 apply clock.advance by=1s now=t+1m1s
+tick=4 row=3 write no-op precondition=no-change
+tick=4 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving
+tick=4 pass result=after:5s
+tick=5 note The version 1 pod of Instance 3 is gone. The engine creates the version 1 pod of Instance 3.
+tick=5 apply clock.advance by=1s now=t+1m2s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-3-default-0 now=t+1m2s
+tick=5 row=3 write no-op precondition=no-change
+tick=5 pod create name=svc-a-engine-3-default-0 revision=8aa14b8b incarnation=2 ordinal=0
+tick=5 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving
+tick=5 pass result=after:5s
+tick=6 note The scheduler binds the replacement pod of Instance 3 to a node.
+tick=6 apply clock.advance by=1s now=t+1m3s
+tick=6 apply pod.scheduled[source] pod=svc-a-engine-3-default-0 node=node-3-new now=t+1m3s
+tick=6 row=3 write no-op precondition=no-change
+tick=6 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving
+tick=6 pass result=after:5s
+tick=7 note The version 1 pod of Instance 3 reports Ready and enters the endpoints. The repair is complete.
+tick=7 apply clock.advance by=15s now=t+1m18s
+tick=7 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+1m18s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+1m18s
+tick=7 row=3 write no-op precondition=no-change
+tick=7 pod status-patch name=svc-a-engine-3-default-0 serving=absent→True
+tick=7 row=3 write incarnation=2 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+1m18s op=nil lastFailure={pod=svc-a-engine-3-default-0 reason=CrashLoopBackOff container=ome-container message=back-off restarting failed container} precondition=ok
+tick=7 event Normal RestartCompleted OMENative component=engine instance=3 restart complete (incarnation=2)
+tick=7 hold gate=Budget target=svc-a-engine-8aa14b8b reason=per-Component unavailability budget 1 exhausted; Instance 3 on revision svc-a-engine-8aa14b8b not serving
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 event Normal InstanceReady OMENative component=engine instance=3 is Ready (1 pod(s) serving)
+tick=7 pass result=after:1m0s
+tick=8 note A last pass on the settled Component changes nothing.
+tick=8 apply clock.advance by=5s now=t+1m23s
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 row=3 write no-op precondition=no-change
+tick=8 pass result=after:55s

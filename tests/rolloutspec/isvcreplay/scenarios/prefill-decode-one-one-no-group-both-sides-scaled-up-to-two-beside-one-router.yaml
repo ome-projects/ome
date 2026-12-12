@@ -1,0 +1,49 @@
+scenario: prefill-decode-one-one-no-group-both-sides-scaled-up-to-two-beside-one-router
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  one prefill, one decode and one router single-pod Instances serve version 1
+  with no rollout group; the operator raises both sides' count from 1 to 2
+  with no change of revision while the router keeps its one; no revision
+  changes and no group stands in front of the sides, so no run opens and a
+  resync finds nothing to do; the new Instances come up on the running
+  revision; the router never moves
+initial:
+  service:
+    components:
+      engine: {replicas: 1, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+      router: {replicas: 1, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service; one prefill, one decode and one router single-pod Instances serve version 1; no rollout group stands in front of them"
+  - tick: 2
+    note: "the operator scales the prefill side and the decode side to 2 with no change of revision; the router keeps its one; the replicas publish the new counts"
+    events:
+      - clock.advance: 5s
+      - spec.replicas[up]: {component: engine, to: 2}
+      - spec.replicas[up]: {component: decoder, to: 2}
+  - tick: 3
+    note: "the next pass reads the new counts; nothing differs from the target revision, so no run opens, and with no group none could; the new Instance of each side gets its pod on the running revision"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 4
+    note: "the new pods are Ready on the running revision and both new Instances promote; two prefill and two decode serve beside the one router"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 5
+    note: "a resync a pass later finds the same picture; nothing opens"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 6
+    note: "a quiet pass changes nothing"
+    events:
+      - clock.advance: 5s

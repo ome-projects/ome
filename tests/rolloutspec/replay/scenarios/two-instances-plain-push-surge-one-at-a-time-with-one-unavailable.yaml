@@ -1,0 +1,95 @@
+# Two single-pod Instances roll by SurgeThenDrain with maxSurge 1 and
+# maxUnavailable 1. OME starts a new pod beside the old one and removes the
+# old one once the new one serves.
+# Version 2 is pushed and nothing else happens. The two Instances move one
+# after the other.
+# Every Instance ends on version 2. At most 3 pods stand at once, and all 2
+# Instances serve on every tick.
+scenario: two-instances-plain-push-surge-one-at-a-time-with-one-unavailable
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-promote
+cells:
+  - instance/Ready/spec.revision/before
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/pod.containersReady[target]/before
+  - instance/Update/Surge/endpoint.rotationIn[target]/boundary@T-surge-target-ready
+  - instance/Update/Surge/pod.ready[target]/boundary@T-surge-target-ready
+  - instance/Update/SurgeDrain/endpoint.rotationOut[source]/before
+  - instance/Update/SurgeDrain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 2
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "Both Instances serve version 1 and nothing rolls"
+  - tick: 2
+    note: "Version 2 is pushed. OME starts a version 2 pod beside Instance 0"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The containers of the version 2 pod of Instance 0 are ready. OME opens it for traffic"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 4
+    note: "The version 2 pod of Instance 0 is Ready and takes traffic. OME stops the traffic to the version 1 pod of Instance 0"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 5
+    note: "The version 1 pod of Instance 0 takes no more traffic. OME deletes it"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "The version 1 pod of Instance 0 is gone. Instance 0 is done on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "Nothing new happens in the cluster. OME starts a version 2 pod beside Instance 1"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "The containers of the version 2 pod of Instance 1 are ready. OME opens it for traffic"
+    events:
+      - clock.advance: 5s
+      - pod.containersReady[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 9
+    note: "The version 2 pod of Instance 1 is Ready and takes traffic. OME stops the traffic to the version 1 pod of Instance 1"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 10
+    note: "The version 1 pod of Instance 1 takes no more traffic. OME deletes it"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 11
+    note: "The version 1 pod of Instance 1 is gone. Instance 1 is done on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 12
+    note: "Nothing new happens. Every Instance serves version 2 on one pod and no version 1 pod is left"
+    events:
+      - clock.advance: 5s

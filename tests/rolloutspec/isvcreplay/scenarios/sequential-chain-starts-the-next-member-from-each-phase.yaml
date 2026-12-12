@@ -1,0 +1,220 @@
+scenario: sequential-chain-starts-the-next-member-from-each-phase
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/ctrl.resync/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Waiting/member.converged/before
+  - coordination/SeqAwaiting/member.surgePodCreated/before
+  - coordination/SeqAwaiting/timer.soak/before
+  - coordination/Waiting/member.readyOnTarget/before
+  - coordination/Shifting/member.converged/before
+  - coordination/SeqAwaiting/member.readyOnTarget/before
+  - coordination/Shifting/member.capacityLost[newRevision]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/SeqAwaiting/member.failed/before
+  - coordination/Failed/member.recovered/before
+  - coordination/SeqAwaiting/spec.pause/before
+  - coordination/Paused/spec.unpause/before
+  - coordination/SeqAwaiting/spec.groupEdited[groupRemoved]/before
+  - coordination/Surging/member.converged/before
+  - coordination/SeqAwaiting/member.converged/before
+  - coordination/Idle/ctrl.resync/before
+  - revision/Behind/run.open[stableFromSettledCurrent]/before
+  - coordination/SeqAwaiting/spec.groupEdited[groupRemoved]/boundary@T-await-removed
+intentional: >-
+  a Sequential chain of two single-Component groups with a one-minute wait
+  after the first: both templates are edited at once, so the engine's edit is
+  observed and deferred, and the pass that finds the decoder done, read in
+  Waiting, Shifting or Surging, or already Awaiting once its last Instance
+  stood Ready on the target, holds the engine Awaiting under the wait; the engine's pods coming up under the window
+  leave the group Awaiting and the engine enters at Waiting or Shifting
+  when the wait elapses; the wait is measured once, from the decoder's
+  Ready transition, so no step of the engine's own roll opens it again; a
+  new engine pod that leaves readiness returns the engine to Waiting; a
+  Failed row of the awaited engine blocks the chain and its recovery
+  returns the group to Awaiting, a pause does the same and the deadline
+  keeps; a group edited away under the wait is pruned at once and the run
+  closes once it reads the empty plan, and the chain declared again measures the wait
+  from the decoder's readiness, which its replica still records; and an
+  engine that completes under the window closes the chain Idle
+initial:
+  service:
+    components:
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [decoder]
+        soak: 1m
+      - components: [engine]
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the two single-Component groups collapse into one Sequential group, first observed Idle
+  - tick: 2
+    note: both templates are edited at once; the decoder rolls first and the engine's edit is deferred
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens; nothing changes for the group
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: decoder Instance 1 is rebuilt on the new revision with its pod not Ready while Instance 0 serves the old one; the group reads decoder.Waiting
+    events:
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 5
+    note: the decoder's new pod is Ready and the decoder converges; the engine is next and the wait after the decoder holds the group Awaiting
+    events:
+      - member.readyOnTarget: {component: decoder}
+      - ir.converged: {component: decoder}
+  - tick: 6
+    note: half a minute into the wait engine Instance 1 is rebuilt on the new revision with its pod not Ready; the pods under the window leave the group Awaiting
+    events:
+      - clock.advance: 30s
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 7
+    note: the wait elapses; the engine enters at Waiting, the phase its pods compute
+    events:
+      - timer.soak: {slack: 1s}
+  - tick: 8
+    note: two minutes later the new engine pod is Ready while engine Instance 0 serves the old revision; the group reads engine.Shifting
+    events:
+      - clock.advance: 2m
+      - member.readyOnTarget: {component: engine}
+  - tick: 9
+    note: two minutes later engine Instance 0 is rebuilt on the new revision and the engine converges; every member is done and the group reads Idle
+    events:
+      - clock.advance: 2m
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.converged: {component: engine}
+  - tick: 10
+    note: a third revision is pushed on both templates; the decoder rolls first again
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v3}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 11
+    note: both decoder Instances are rebuilt on the third revision with their pods not in rotation yet; the group reads decoder.Waiting
+    events:
+      - member.surgePodCreated: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.capacityLost[newRevision]: {component: decoder}
+  - tick: 12
+    note: the decoder's new pods are Ready with no old pod left, so every decoder Instance stands Ready on the target and the decoder reads done for its turn; the wait holds the group Awaiting the engine while the decoder's promotion waits for its next publication
+    events:
+      - member.readyOnTarget: {component: decoder}
+  - tick: 13
+    note: the decoder's replica promotes its current revision; the wait keeps the group Awaiting the engine
+    events:
+      - member.converged: {component: decoder}
+  - tick: 14
+    note: half a minute into the wait engine Instance 1 stands Ready on the third revision while Instance 0 serves the second; the group keeps Awaiting
+    events:
+      - clock.advance: 30s
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 15
+    note: the wait elapses; the engine enters at Shifting, the phase its pods compute
+    events:
+      - timer.soak: {slack: 1s}
+  - tick: 16
+    note: two minutes later the new engine pod leaves readiness; the group reads engine.Waiting
+    events:
+      - clock.advance: 2m
+      - member.capacityLost[newRevision]: {component: engine}
+  - tick: 17
+    note: two minutes later the new engine pod is Ready again while Instance 0 serves the second revision; the group reads engine.Shifting
+    events:
+      - clock.advance: 2m
+      - member.readyOnTarget: {component: engine}
+  - tick: 18
+    note: two minutes later engine Instance 0 is rebuilt on the third revision and the engine converges; the group reads Idle
+    events:
+      - clock.advance: 2m
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.converged: {component: engine}
+  - tick: 19
+    note: a fourth revision is pushed on both templates; the decoder rolls first again
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v4}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v4}
+  - tick: 20
+    note: decoder Instance 1 stands Ready on the fourth revision while Instance 0 serves the third; the group reads decoder.Shifting
+    events:
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 21
+    note: decoder Instance 0 is rebuilt on the fourth revision and the decoder converges; the wait holds the group Awaiting the engine
+    events:
+      - member.surgePodCreated: {component: decoder, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+      - member.converged: {component: decoder}
+  - tick: 22
+    note: engine Instance 0 fails while the group awaits the engine; the chain is blocked and the group reads Failed naming the engine
+    events:
+      - member.failed: {component: engine, index: 0}
+  - tick: 23
+    note: the row recovers; the wait holds the group Awaiting the engine again
+    events:
+      - member.recovered: {component: engine, index: 0}
+  - tick: 24
+    note: the operator pauses the rollout under the wait; the pause outranks the wait
+    events:
+      - spec.pause
+  - tick: 25
+    note: the pause is removed; the group returns to Awaiting and the wait keeps the deadline it had
+    events:
+      - spec.unpause
+  - tick: 26
+    note: the groups are edited away under the wait; the chain's entry is pruned at once while the run keeps its revisions and reports the edit as drift
+    events:
+      - spec.planEdit: {groups: []}
+  - tick: 27
+    note: the operator asks the run to read the edited plan; an empty plan closes the run
+    events:
+      - verb.repin
+  - tick: 28
+    note: the groups are declared again; the chain starts Unobserved, and the wait is measured from the decoder's readiness, which its replica still records, so the group is written Awaiting
+    events:
+      - spec.planEdit: {groups: [{components: [decoder], soak: 1m}, {components: [engine]}]}
+  - tick: 29
+    note: two minutes later the engine rolls and converges in one pass; the group reads Idle
+    events:
+      - clock.advance: 2m
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 30
+    note: a fifth revision is pushed on both templates; the decoder rolls first again
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v5}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v5}
+  - tick: 31
+    note: the decoder rolls and converges in one pass; the wait holds the group Awaiting the engine
+    events:
+      - member.surgePodCreated: {component: decoder}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.converged: {component: decoder}
+  - tick: 32
+    note: every engine Instance stands Ready on the fifth revision and its replica promotes it under the window; every member is done and the group reads Idle
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 33
+    note: a resync after the chain changes nothing
+    events:
+      - ctrl.resync

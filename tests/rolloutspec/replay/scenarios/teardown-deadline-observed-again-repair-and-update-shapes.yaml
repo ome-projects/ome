@@ -1,0 +1,60 @@
+# A controller restarted long after the owner was deleted finds six
+# Instances left mid-operation: one at rest at Failed, one rebuilding, one
+# whose repair gave up with its Restart kept, one whose recreate the PodGroup
+# ownership check ended with the Drain kept, and two held attempts, one serving
+# and one down. The teardown deadline elapsed before any of it was
+# observed, so the release purges every row in one stroke, whatever shape
+# it was in. The deadline is then observed again on an owner that is gone:
+# the finalizer was removed once, and a second reading of the deadline
+# finds no row to act on.
+scenario: teardown-deadline-observed-again-repair-and-update-shapes
+arrows:
+
+cells:
+  - instance/Failed/timer.teardownDeadline/after@T-failed-teardown-deadline
+  - instance/Restart/Drain/timer.teardownDeadline/after@T-restart-teardown-deadline
+  - instance/Failed/Repair/timer.teardownDeadline/after@T-failedrepair-teardown-deadline
+  - instance/Failed/Drain/timer.teardownDeadline/after@T-faileddrain-teardown-deadline
+  - instance/Failed/Parked/timer.teardownDeadline/after@T-failedparked-teardown-deadline
+  - instance/Update/Parked/timer.teardownDeadline/after@T-parked-teardown-deadline
+initial:
+  spec:
+    replicas: 6
+    strategy: RecreatePod
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v2
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    scaleDownRequeueInterval: 30s
+    teardownDeadline: 10m
+    updateRetry: {maxAttempts: 3, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+  currentRevision: registry.example.com/runtime:v1
+  rows:
+    - {index: 0, phase: Failed, runningRevision: registry.example.com/runtime:v1}
+    - {index: 1, incarnation: 2, phase: Restarting, runningRevision: registry.example.com/runtime:v1, readySince: 0s, operation: {type: Restart, step: Drain}}
+    - {index: 2, incarnation: 2, phase: Failed, runningRevision: registry.example.com/runtime:v1, readySince: 0s, operation: {type: Restart, step: Drain}}
+    - {index: 3, incarnation: 2, phase: Failed, runningRevision: registry.example.com/runtime:v1, targetRevision: current, operation: {type: Update, step: Drain, strategy: RecreatePod}}
+    - {index: 4, incarnation: 2, phase: Failed, runningRevision: registry.example.com/runtime:v1, targetRevision: current, operation: {type: Update, step: Parked, strategy: RecreatePod, waiting: RetryBlock}}
+    - {index: 5, incarnation: 2, phase: Updating, runningRevision: registry.example.com/runtime:v1, targetRevision: current, operation: {type: Update, step: Parked, strategy: RecreatePod, waiting: RetryBlock}}
+  retryBlocks:
+    - {revision: current, state: Backoff, attemptsStarted: 1, nextRetryAt: 1h30m, reason: DeadlineExceeded}
+  pods:
+    - {index: 0, previousImage: registry.example.com/runtime:v1, node: node-0}
+    - {index: 1, incarnation: 2, previousImage: registry.example.com/runtime:v1, node: node-1}
+    - {index: 2, incarnation: 2, previousImage: registry.example.com/runtime:v1, node: node-2}
+    - {index: 3, incarnation: 2, node: node-3}
+    - {index: 4, incarnation: 2, node: node-4}
+    - {index: 5, incarnation: 2, node: node-5, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: the owner was deleted and its teardown deadline has elapsed before this pass observes either, so the release runs ahead of any pass and every row goes with the owner, whatever operation it carried
+    events:
+      - spec.teardown[deleted]: {}
+      - timer.teardownDeadline: {slack: 1s}
+  - tick: 2
+    note: the deadline is observed again on an owner that is gone; the finalizer was removed once, no row is left in any shape, and nothing reconciles
+    events:
+      - timer.teardownDeadline: {slack: 1s}

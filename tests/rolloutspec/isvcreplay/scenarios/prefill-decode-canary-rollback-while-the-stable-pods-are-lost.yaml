@@ -1,0 +1,84 @@
+scenario: prefill-decode-canary-rollback-while-the-stable-pods-are-lost
+cells:
+  - canary/Serving/Manual/verb.rollback[stableServes]/before
+  - canary/RollingBack/pass.resync/before
+  - canary/RollingBack/pod.stableGone[last]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+intentional: >-
+  traffic follows the pods that serve:
+  a prefill/decode unit canaried on both members is rolled back at its first
+  step and the revert puts 100 percent on version 1; then the node under
+  every version 1 pod stops while the rejected version 2 pods still serve,
+  so each member's traffic goes to version 2 with one Warning instead of
+  naming a revision with no pod behind it; a pass that changes nothing
+  repeats nothing; once the version 1 pods serve again the traffic is back
+  on them with one Normal and the revert settles
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          scaleDownDelaySeconds: 600
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+  replicas:
+    decoder:
+      nodeName: node-b
+      podNodes:
+        svc-a-decoder-0-default-0: [node-a]
+    engine:
+      nodeName: node-b
+      podNodes:
+        svc-a-engine-0-default-0: [node-a]
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the canary starts at step 0 and stages one Instance of each
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: both staged Instances are Ready; the split serves at 10 percent on both members under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the operator rolls back; the rejection is recorded, both replicas are pointed at version 1 and 100 percent moves onto the version 1 pods, which serve
+    events:
+      - verb.rollback
+  - tick: 6
+    note: a later pass projects partition 0 for the revert onto both replicas; the traffic stays on the version 1 pods, which serve, while their status catches up with that write
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 7
+    note: the node under every version 1 pod stops; no stable pod serves on either member while the rejected version 2 pods still do, so each member's traffic goes to version 2 with one Warning naming both members, and the revert goes on
+    events:
+      - member.capacityLost[oldRevision]: {component: engine, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: decoder, kubeletStopped: true}
+  - tick: 8
+    note: a minute later nothing has changed; the traffic stays on version 2 and no event repeats
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the version 1 pods serve again and the version 2 pods are gone; 100 percent is back on version 1 on both members with one Normal, and the revert is recorded complete, so the unit reads RolledBack
+    events:
+      - member.readyOnTarget: {component: engine, image: registry.example.com/runtime:v1}
+      - member.readyOnTarget: {component: decoder, image: registry.example.com/runtime:v1}
+      - pod.rejectedGone: {component: engine}
+      - pod.rejectedGone: {component: decoder}
+  - tick: 10
+    note: the run layer reads the settled revert and closes the run RolledBack; the rejected revision is held out
+    events:
+      - ctrl.resync

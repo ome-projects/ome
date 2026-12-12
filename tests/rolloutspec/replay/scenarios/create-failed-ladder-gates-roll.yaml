@@ -1,0 +1,48 @@
+# A sibling gang's first attempt at the revision cannot pull its image and is
+# ended, which puts the revision's retry schedule into Backoff, and the
+# gang verdict then ends this gang's Create attempt with its Create kept.
+# The kept attempt is no fresh start the retry schedule admits or denies, and no
+# roll of its unready set opens at the target revision for the retry schedule to
+# gate: the block coming due admits the sibling's rebuild alone, switching
+# the retry schedule to one attempt in flight, while the verdict-ended row stays.
+scenario: create-failed-ladder-gates-roll
+cells:
+  - instance/Failed/Create/gate.deny[RetryBlock]/before
+  - instance/Failed/Create/timer.retryAt/before
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 2h, maxDelay: 4h, multiplier: 2}
+timeline:
+  - tick: 1
+    note: both gangs are announced and materialized
+  - tick: 2
+    note: the second gang's leader wedges on its image
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 1, runner: leader}, message: "manifest unknown"}
+  - tick: 3
+    note: the stuck-pod grace elapses, so the second gang's attempt is disposed and the revision's ladder enters Backoff
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 4
+    note: the first gang's group is rewritten to another owner; the gang verdict ends its attempt, Failed with its Create operation kept
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 5
+    note: the Backoff block gates nothing of the first gang's; no roll of its unready set opens at the pinned revision and the kept attempt itself consults no ladder, so the pass waits on the block for the sibling alone
+  - tick: 6
+    note: the block comes due, so the sibling's rebuild is admitted and the ladder flips to one attempt in flight; the first gang's row stays Failed with its Create kept
+    events:
+      - timer.retryAt: {slack: 1s}

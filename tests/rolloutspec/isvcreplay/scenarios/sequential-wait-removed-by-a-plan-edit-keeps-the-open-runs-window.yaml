@@ -1,0 +1,78 @@
+scenario: sequential-wait-removed-by-a-plan-edit-keeps-the-open-runs-window
+cells:
+  - coordination/Unobserved/ctrl.resync/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/ctrl.resync/before
+  - coordination/Surging/member.converged/before
+  - coordination/SeqAwaiting/spec.groupEdited[policyChanged]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Waiting/member.readyOnTarget/before
+intentional: >-
+  A Sequential chain of decoder then engine with a five-minute wait after the
+  decoder, both templates edited at once; the decoder finishes and the group
+  reads Awaiting the engine. The operator then edits the plan to drop the wait
+  and keeps the chain as it is. The run keeps the plan it opened on; the
+  operator asks the run to read the edited plan, and the verb is consumed with
+  nothing read again, because the wait is not part of the plan the run compares,
+  so the engine still starts when the five-minute window the run opened with
+  elapses. The plan drift condition reads InSync throughout: the wait is outside
+  the plan the run digests, so dropping it is no edit the run can see, and the
+  plan reread leaves it standing
+initial:
+  service:
+    components:
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [decoder]
+        soak: 5m
+      - components: [engine]
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the two single-Component groups collapse into one Sequential group, first observed Idle
+  - tick: 2
+    note: both templates are edited at once; the decoder rolls first and the engine's edit is deferred
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens; nothing changes for the group
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder rolls and converges in one pass; the wait holds the group Awaiting the engine with five minutes remaining
+    events:
+      - member.surgePodCreated: {component: decoder}
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - member.converged: {component: decoder}
+  - tick: 5
+    note: ten seconds later the plan is edited to drop the wait after the decoder, the chain kept as it is; the run keeps the plan it opened on and reads no drift, since the wait is outside the plan it compares, so the group keeps Awaiting
+    events:
+      - clock.advance: 10s
+      - spec.planEdit: {groups: [{components: [decoder]}, {components: [engine]}]}
+  - tick: 6
+    note: the operator asks the run to read the edited plan; the verb is consumed with nothing read again, since the wait is not part of the plan the run compares, so the condition stays InSync and the group keeps Awaiting
+    events:
+      - clock.advance: 10s
+      - verb.repin
+  - tick: 7
+    note: the five-minute window the run opened with elapses; the engine starts and the group reads engine.Surging
+    events:
+      - clock.advance: 4m41s
+      - ctrl.resync
+  - tick: 8
+    note: both engine Instances are rebuilt on the new revision with their pods not in rotation yet; the group reads engine.Waiting
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.capacityLost[newRevision]: {component: engine}
+  - tick: 9
+    note: the engine's new pods are Ready with no old pod left, so every engine Instance stands Ready on the target and the chain reads complete; the group reads Idle while the replica's promotion waits for its next publication
+    events:
+      - member.readyOnTarget: {component: engine}
+  - tick: 10
+    note: the engine's replica promotes its current revision; the group keeps Idle and the run closes
+    events:
+      - member.converged: {component: engine}

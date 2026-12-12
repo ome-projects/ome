@@ -1,0 +1,70 @@
+scenario: two-gangs-fresh-leader-missing-key-put-back-in-time-policy-none
+cells:
+  - instance/Ready/endpoint.rotationOut[source]/before
+  - instance/Ready/pod.ready[source]/before
+intentional: >-
+  Two gangs serve version 1 under restart policy None. Each gang is one leader
+  and one worker, and only the leader reads the key. They turned Ready five
+  seconds ago when the ConfigMap key the runner of the leader pod of gang 1
+  reads is removed and the runner restarted, so it waits in
+  CreateContainerConfigError. The leader is twenty seconds old, inside the
+  one-minute grace a pod gets to come up, and this policy rebuilds nothing on a
+  restart. The key is put back twenty seconds after the wait showed and the same
+  pod serves again before its grace runs out. No repair ever opens and gang 1
+  never leaves Ready. The other gang keeps its pods, no new revision appears and
+  nothing surges.
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+    migrationMode: Auto
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: "Two gangs serve version 1 under restart policy None. Their pods are fifteen seconds old and have just turned Ready. Nothing rolls."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The ConfigMap key the runner of the leader pod of gang 1 reads is removed and the runner is restarted. Its next start waits in CreateContainerConfigError and the pod leaves the endpoints. The leader is twenty seconds old, inside the one-minute grace a pod gets to come up, and this policy rebuilds nothing on a restart. The row stays Ready and records the runner's exit."
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+      - pod.waiting[CreateContainerConfigError]: {pod: {index: 1, runner: leader}, message: "couldn't find key value in ConfigMap"}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: "Twenty seconds on, the wait has held for the settle window and the key is put back. The leader is forty seconds old and nothing has rebuilt it."
+    events:
+      - clock.advance: 20s
+  - tick: 4
+    note: "Fifteen seconds on, the kubelet's own retry has started the runner on the same pod and it passes readiness, five seconds inside its grace. Gang 1 serves again and no repair ever opened."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 5
+    note: "A pass that writes nothing. Two gangs serve version 1 and nothing is held."
+    events:
+      - clock.advance: 5s

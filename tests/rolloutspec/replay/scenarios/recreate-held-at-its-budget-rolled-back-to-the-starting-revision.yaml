@@ -1,0 +1,81 @@
+# Four single-pod Instances under InPlaceIfPossible with one Instance
+# allowed down. A push changes the environment beside the image, a diff
+# the in-place patch cannot carry, so the first Instance is recreated on
+# the pushed revision; its new pod runs but never becomes Ready, the
+# roll holds at its budget with that Instance down. The operator re-applies
+# the starting revision. The Instance is re-run toward it at once, its
+# replacement comes up Ready, and every Instance serves the starting
+# revision again.
+scenario: recreate-held-at-its-budget-rolled-back-to-the-starting-revision
+arrows:
+  - T-ready-recreate
+  - T-drain-retarget
+  - T-drain-ready
+cells:
+  - instance/Update/Drain/spec.revision/before
+intentional: >-
+  a recreate the in-place strategy fell back to stays a recreate when the
+  target returns to the running revision: the unready pod is torn down and
+  the Instance is rebuilt on the starting revision instead of being patched
+  in place toward a pod that can never become Ready
+initial:
+  spec:
+    replicas: 4
+    strategy: InPlaceIfPossible
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    env: {OME_FEATURE_GATE: "0"}
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start materializes four Instances on the starting revision
+  - tick: 2
+    note: every pod becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 3
+    note: the image and the environment change together, a diff the in-place patch cannot carry, so the budget admits the first Instance as a recreate and holds the other three
+    events:
+      - clock.advance: 1m
+      - spec.revision: {image: registry.example.com/runtime:v2, env: {OME_FEATURE_GATE: "1"}}
+  - tick: 4
+    note: the first pod leaves rotation, so the drain has converged and the pod is deleted
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the old pod is gone, so the replacement is created on the pushed revision
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 6
+    note: two minutes pass and the replacement never becomes Ready; the roll holds at its budget with the first Instance down
+    events:
+      - clock.advance: 2m
+  - tick: 7
+    note: the operator re-applies the starting revision while the roll is held; the Instance is re-driven toward it at once and its unready pod is deleted
+    events:
+      - clock.advance: 10s
+      - spec.revision: {image: registry.example.com/runtime:v1, env: {OME_FEATURE_GATE: "0"}}
+  - tick: 8
+    note: the unready pod is gone, so the replacement is created on the starting revision
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 9
+    note: the replacement becomes Ready and enters rotation, so the first Instance promotes on the starting revision and every Instance serves it
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 10
+    note: a later pass finds every Instance Ready on the starting revision and nothing to roll
+    events:
+      - clock.advance: 1m

@@ -2,6 +2,8 @@ package replay
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -12,8 +14,13 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/validate/content"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -614,4 +621,288 @@ func TestRollbackPodKeepsTheCurrentQueue(t *testing.T) {
 		return
 	}
 	t.Fatalf("no replacement on stored revision %s among %d pods", first, len(objects.pods.Items))
+}
+
+// A component's role and the annotations in the edit determine which protocol it receives.
+func TestProjectedProtocolByRole(t *testing.T) {
+	current, same, next := ptr.To("v1"), ptr.To("v1"), ptr.To("v2")
+	routerEdit := map[string]map[string]*string{"router": nil}
+	encoderEdit := map[string]map[string]*string{"encoder": nil}
+	const routerError = `the service does not project a pairing protocol onto "router"`
+	const encoderError = "a service with an encoder can only keep or clear its protocol"
+	for _, row := range []struct {
+		name               string
+		component          types.ComponentType
+		current, requested *string
+		annotations        map[string]map[string]*string
+		want               *string
+		wantError          string
+	}{
+		{"router needs its own annotation edit", types.ComponentRouter, nil, next, encoderEdit, nil, routerError},
+		{"router accepts its own edit without a protocol", types.ComponentRouter, nil, next, routerEdit, nil, ""},
+		{"router can clear its annotations with no token", types.ComponentRouter, nil, nil, routerEdit, nil, ""},
+		{"router edits on a service with an encoder", types.ComponentRouter, nil, next, map[string]map[string]*string{"router": {}, "encoder": {}}, nil, ""},
+		{"engine sets the first protocol", types.ComponentEngine, nil, next, nil, next, ""},
+		{"decoder changes the protocol", types.ComponentDecoder, current, next, routerEdit, next, ""},
+		{"encoder refuses the first protocol", types.ComponentEncoder, nil, next, nil, nil, encoderError},
+		{"encoder refuses to replace its protocol", types.ComponentEncoder, current, next, nil, nil, encoderError},
+		{"encoder keeps the requested value", types.ComponentEncoder, current, same, nil, same, ""},
+		{"encoder clears its protocol", types.ComponentEncoder, current, nil, nil, nil, ""},
+		{"encoder annotation edit refuses a change", types.ComponentEngine, current, next, encoderEdit, nil, encoderError},
+		{"encoder annotation edit permits the same value", types.ComponentEngine, current, same, encoderEdit, same, ""},
+		{"encoder annotation edit permits a clear", types.ComponentDecoder, current, nil, encoderEdit, nil, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := driver{opts: Options{Component: row.component}, spec: SpecState{PairingProtocol: row.current}}
+			got, err := d.projectedProtocol(PairingProtocolPatch{Protocol: row.requested, Annotations: row.annotations})
+			require.Same(t, row.want, got)
+			if row.wantError != "" {
+				require.EqualError(t, err, row.wantError)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+// An invalid event reports the first refusal before reading or writing the replica.
+func TestPairingProtocolRefusalOrder(t *testing.T) {
+	const prefix = "replay: spec.pairingProtocol: "
+	badToken := strings.Repeat("x", 63) + "/"
+	longToken := strings.Repeat("x", 64)
+	unknownRoles := map[string]map[string]*string{"decoder": nil, "unknown-b": nil, "unknown-a": nil}
+	for _, row := range []struct {
+		name, variant string
+		component     types.ComponentType
+		patch         *PairingProtocolPatch
+		deleted       bool
+		want          string
+	}{
+		{"variant before missing patch", "forced", types.ComponentEngine, nil, false, "replay: spec.pairingProtocol takes no variant"},
+		{"missing patch before projection", "", types.ComponentRouter, nil, false, "replay: spec.pairingProtocol needs a protocol token or an explicit null to clear the field"},
+		{"empty token before projection", "", types.ComponentRouter, &PairingProtocolPatch{Protocol: ptr.To("")}, false, "replay: use an explicit null to clear the pairing protocol"},
+		{"invalid label before projection", "", types.ComponentRouter, &PairingProtocolPatch{Protocol: &badToken}, true,
+			"replay: the protocol must fit a Kubernetes label value: " + strings.Join(content.IsLabelValue(badToken), ", ")},
+		{"label exceeds the length limit", "", types.ComponentEngine, &PairingProtocolPatch{Protocol: &longToken}, false,
+			"replay: the protocol must fit a Kubernetes label value: must be no more than 63 bytes"},
+		{"label contains a slash", "", types.ComponentEngine, &PairingProtocolPatch{Protocol: ptr.To("a/b")}, false,
+			"replay: the protocol must fit a Kubernetes label value: " + strings.Join(content.IsLabelValue("a/b"), ", ")},
+		{"router refusal before deletion", "", types.ComponentRouter, &PairingProtocolPatch{}, true, prefix + `the service does not project a pairing protocol onto "router"`},
+		{"encoder refusal before deletion", "", types.ComponentEncoder, &PairingProtocolPatch{Protocol: ptr.To("new")}, true, prefix + "a service with an encoder can only keep or clear its protocol"},
+		{"deletion before unknown roles", "", types.ComponentEngine, &PairingProtocolPatch{Annotations: unknownRoles}, true, prefix + "the projected replica was deleted"},
+		{"first unknown role in name order", "", types.ComponentEngine, &PairingProtocolPatch{Annotations: unknownRoles}, false, prefix + `no component role "unknown-a" can receive template annotations`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := driver{opts: Options{Component: row.component}, ownerGone: row.deleted}
+			event := TimelineEvent{ID: PairingProtocolEdit, Variant: row.variant, Args: EventArgs{Pairing: row.patch}}
+			detail, err := applyPairingProtocol(t.Context(), &d, event)
+			require.EqualError(t, err, row.want)
+			require.Empty(t, detail)
+			require.Equal(t, SpecState{}, d.spec)
+		})
+	}
+}
+
+// A runner can have runtime annotations in addition to the ones on the replica.
+func TestPairingProtocolWritesChangedFields(t *testing.T) {
+	walk := strings.NewReplacer("    replicas:", "    workers: 1\n    replicas:",
+		"index: 0, ready: true", "index: 0, runner: leader, ready: true").Replace(protocolReplica)
+	original := map[string]string{"keep": "first", "remove": "first"}
+	withRuntime := map[string]string{"keep": "first", "remove": "first", "runtime": "only"}
+	for _, row := range []struct {
+		name        string
+		token       *string
+		annotations map[string]map[string]*string
+		wantReplica map[string]string
+		wantRuntime map[string]string
+		write       bool
+	}{
+		{"peer edit alone skips the write", ptr.To("pair-v1"), map[string]map[string]*string{"decoder": nil}, original, withRuntime, false},
+		{"equal replica annotations skip the write", ptr.To("pair-v1"), map[string]map[string]*string{"engine": {"keep": ptr.To("first")}}, original, withRuntime, false},
+		{"protocol alone keeps each runner template", ptr.To("pair-v2"), nil, original, withRuntime, true},
+		{"annotations alone update both templates", ptr.To("pair-v1"), map[string]map[string]*string{"engine": {"remove": nil, "keep": ptr.To("next")}},
+			map[string]string{"keep": "next"}, map[string]string{"keep": "next", "runtime": "only"}, true},
+		{"explicit null clears both fields", nil, map[string]map[string]*string{"engine": nil}, nil, nil, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := mustDriver(t, walk)
+			d.runtimeRunners = d.owner.DeepCopy().Spec.Runners
+			require.Len(t, d.runtimeRunners, 2)
+			for i := range d.runtimeRunners {
+				d.runtimeRunners[i].Template.Annotations["runtime"] = "only"
+			}
+			before := readProtocolObjects(t, d)
+			store := d.cli
+			if !row.write {
+				d.cli = nil // An unchanged edit must finish without an API call.
+			}
+			patch := PairingProtocolPatch{Protocol: row.token, Annotations: row.annotations}
+			detail, err := applyPairingProtocol(t.Context(), d, TimelineEvent{ID: PairingProtocolEdit, Args: EventArgs{Pairing: &patch}})
+			require.NoError(t, err)
+			d.cli = store
+			generation := before.replica.Generation
+			if row.write {
+				generation++
+			}
+			require.Equal(t, fmt.Sprintf("protocol=%q generation=%d", ptr.Deref(row.token, ""), generation), detail)
+			after := readProtocolObjects(t, d)
+			require.Equal(t, generation, after.replica.Generation)
+			require.Equal(t, row.write, before.replica.ResourceVersion != after.replica.ResourceVersion)
+			require.Equal(t, row.token, after.replica.Spec.PairingProtocol)
+			require.Equal(t, row.token, d.spec.PairingProtocol)
+			require.Equal(t, row.wantReplica, d.spec.PodAnnotations)
+			require.Len(t, after.replica.Spec.Runners, 2)
+			require.Len(t, d.runtimeRunners, 2)
+			for i, runner := range after.replica.Spec.Runners {
+				require.Equal(t, row.wantReplica, runner.Template.Annotations)
+				require.Equal(t, row.wantRuntime, d.runtimeRunners[i].Template.Annotations)
+			}
+			require.Equal(t, before.pods, after.pods)
+			require.Equal(t, before.revisions, after.revisions)
+		})
+	}
+}
+
+func TestPairingProtocolRemovesStoredRunnerAnnotation(t *testing.T) {
+	replay := mustDriver(t, protocolReplica)
+	require.NoError(t, applyProtocolEvent(t, replay, "spec.revision: {renderedFrom: runtime, annotations: {keep: first}}"))
+	before := readProtocolObjects(t, replay).replica
+	require.Len(t, before.Spec.Runners, 1)
+	require.Equal(t, "first", before.Spec.Runners[0].Template.Annotations["remove"])
+	require.NotContains(t, replay.spec.PodAnnotations, "remove")
+
+	require.NoError(t, applyProtocolEvent(t, replay, "spec.pairingProtocol: {protocol: pair-v2, annotations: {engine: {remove: null}}}"))
+	after := readProtocolObjects(t, replay).replica
+	require.Equal(t, before.Generation+1, after.Generation)
+	require.Equal(t, ptr.To("pair-v2"), after.Spec.PairingProtocol)
+	require.Len(t, after.Spec.Runners, 1)
+	require.Equal(t, map[string]string{"keep": "first"}, after.Spec.Runners[0].Template.Annotations)
+}
+
+// An edit that leaves the component unchanged preserves its stored values and reports its own protocol.
+func TestPairingProtocolSkipsUnchangedReplica(t *testing.T) {
+	current, same := ptr.To("v1"), ptr.To("v1")
+	for _, row := range []struct {
+		name        string
+		component   types.ComponentType
+		current     *string
+		annotations map[string]string
+		patch       PairingProtocolPatch
+		detail      string
+	}{
+		{"empty patch on absent annotations", types.ComponentEngine, current, nil,
+			PairingProtocolPatch{same, map[string]map[string]*string{"engine": {}}}, `protocol="v1" generation=7`},
+		{"clear on empty annotations", types.ComponentEngine, current, map[string]string{},
+			PairingProtocolPatch{same, map[string]map[string]*string{"engine": nil}}, `protocol="v1" generation=7`},
+		{"router reports its projected protocol", types.ComponentRouter, nil, nil,
+			PairingProtocolPatch{same, map[string]map[string]*string{"router": nil}}, `protocol="" generation=7`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := driver{opts: Options{Component: row.component}, owner: &v1beta1.InferenceReplica{ObjectMeta: metav1.ObjectMeta{Generation: 7}},
+				spec: SpecState{PairingProtocol: row.current, PodAnnotations: row.annotations}}
+			event := TimelineEvent{ID: PairingProtocolEdit, Args: EventArgs{Pairing: &row.patch}}
+			detail, err := applyPairingProtocol(t.Context(), &d, event)
+			require.NoError(t, err)
+			require.Equal(t, row.detail, detail)
+			require.Same(t, row.current, d.spec.PairingProtocol)
+			require.Equal(t, row.annotations, d.spec.PodAnnotations)
+		})
+	}
+}
+
+// The caller sees the replica writer's full error and both copies of the template keep their values.
+func TestPairingProtocolOwnerErrors(t *testing.T) {
+	refusal := errors.New("replica unavailable")
+	for _, row := range []struct {
+		name      string
+		intercept interceptor.Funcs
+	}{
+		{"read fails", interceptor.Funcs{Get: func(context.Context, client.WithWatch, client.ObjectKey, client.Object, ...client.GetOption) error {
+			return refusal
+		}}},
+		{"update fails", interceptor.Funcs{Update: func(context.Context, client.WithWatch, client.Object, ...client.UpdateOption) error { return refusal }}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := mustDriver(t, protocolReplica)
+			d.runtimeRunners = d.owner.DeepCopy().Spec.Runners
+			owner := d.owner.DeepCopy()
+			before := readProtocolObjects(t, d)
+			store := d.cli
+			d.cli = interceptor.NewClient(store.(client.WithWatch), row.intercept)
+			writerError := d.writeOwnerSpec(t.Context(), nil)
+			require.ErrorIs(t, writerError, refusal)
+			patch := PairingProtocolPatch{Protocol: ptr.To("new"), Annotations: map[string]map[string]*string{"engine": nil}}
+			detail, err := applyPairingProtocol(t.Context(), d, TimelineEvent{ID: PairingProtocolEdit, Args: EventArgs{Pairing: &patch}})
+			require.ErrorIs(t, err, refusal)
+			require.EqualError(t, err, writerError.Error())
+			require.Empty(t, detail)
+			d.cli = store
+			require.Equal(t, before, readProtocolObjects(t, d))
+			require.Equal(t, before.replica.Spec.PairingProtocol, d.spec.PairingProtocol)
+			require.Equal(t, before.replica.Spec.Runners[0].Template.Annotations, d.spec.PodAnnotations)
+			require.Equal(t, before.replica.Spec.Runners, d.runtimeRunners)
+			require.Equal(t, owner, d.owner)
+		})
+	}
+}
+
+// A rollback reads revisions in list order and can choose an image only after reading the entire list.
+func TestRollbackTargetFromStoredRevisions(t *testing.T) {
+	type history []appsv1.ControllerRevision
+	stored := func(name, data string) appsv1.ControllerRevision {
+		return appsv1.ControllerRevision{ObjectMeta: metav1.ObjectMeta{Name: name}, Data: runtime.RawExtension{Raw: []byte(data)}}
+	}
+	first := stored("first", `{"podSpec":{"containers":[{"image":"shared"},{"image":"other"}]}}`)
+	second := stored("second", `{"podSpec":{"containers":[{"image":"shared"}]}}`)
+	named := stored("shared", `{"podSpec":{"containers":[{"image":"by-name"}]}}`)
+	unreadable := stored("broken", "{")
+	emptyImage := stored("empty", `{"podSpec":{"containers":[{}]}}`)
+	const decodeError = "unmarshal ControllerRevision broken data: unexpected end of JSON input"
+	const missingImage = "replay: rollback revision empty carries no runner image"
+	for _, row := range []struct {
+		name, request string
+		revisions     history
+		listError     error
+		want          *appsv1.ControllerRevision
+		image, reason string
+	}{
+		{"list failure", "first", nil, errors.New("history unavailable"), nil, "", "history unavailable"},
+		{"empty history", "first", nil, nil, nil, "", `replay: no stored revision has name or image "first"`},
+		{"only the first container supplies the image", "other", history{first}, nil, nil, "", `replay: no stored revision has name or image "other"`},
+		{"sole image match after a different image", "shared", history{emptyImage, first}, nil, &first, "shared", ""},
+		{"shared image requires a name", "shared", history{first, second}, nil, nil, "", `replay: multiple stored revisions run image "shared". Use the ControllerRevision name to roll back`},
+		{"name wins after two image matches", "shared", history{first, second, named}, nil, &named, "by-name", ""},
+		{"name ends the search before bad data", "first", history{first, unreadable}, nil, &first, "shared", ""},
+		{"bad data before a name", "first", history{unreadable, first}, nil, nil, "", decodeError},
+		{"bad data after an image match", "shared", history{first, unreadable}, nil, nil, "", decodeError},
+		{"named revision without data", "empty", history{stored("empty", "")}, nil, nil, "", missingImage},
+		{"named revision without a pod spec", "empty", history{stored("empty", "{}")}, nil, nil, "", missingImage},
+		{"named revision without containers", "empty", history{stored("empty", `{"podSpec":{}}`)}, nil, nil, "", missingImage},
+		{"named revision with an empty image value", "empty", history{emptyImage}, nil, &emptyImage, "", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			d := driver{opts: Options{OwnerName: "model", Namespace: "team-a", Component: types.ComponentDecoder}}
+			calls := 0
+			d.cli = interceptor.NewClient(nil, interceptor.Funcs{List: func(_ context.Context, _ client.WithWatch, list client.ObjectList, options ...client.ListOption) error {
+				calls++
+				scope := (&client.ListOptions{}).ApplyOptions(options)
+				require.Equal(t, d.opts.Namespace, scope.Namespace)
+				require.Equal(t, labels.SelectorFromSet(d.selectorLabels()).String(), scope.LabelSelector.String())
+				list.(*appsv1.ControllerRevisionList).Items = row.revisions
+				return row.listError
+			}})
+			got, image, err := d.rollbackTarget(t.Context(), row.request)
+			require.Equal(t, 1, calls)
+			require.Equal(t, row.want, got)
+			require.Equal(t, row.image, image)
+			if row.reason == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.EqualError(t, err, row.reason)
+			if row.listError != nil {
+				require.ErrorIs(t, err, row.listError)
+			}
+		})
+	}
 }

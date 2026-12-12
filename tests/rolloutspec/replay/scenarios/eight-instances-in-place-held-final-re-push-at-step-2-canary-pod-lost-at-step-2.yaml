@@ -1,0 +1,368 @@
+scenario: eight-instances-in-place-held-final-re-push-at-step-2-canary-pod-lost-at-step-2
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+  - instance/Update/InPlace/pod.ready[source]/before
+  - instance/Ready/spec.partition/before
+  - instance/Ready/pod.deleted[source]/before
+  - instance/Ready/spec.revision/before
+intentional: >-
+  eight single-pod Instances serve version 1 under InPlaceIfPossible with one
+  Instance down at a time and restart policy None, through the partitions of a
+  four-step timed canary (10, 30, 60 and 100 percent) whose last step waits 20
+  seconds before the old revision drains: 7, 5, 3, 1 and then 0; version 2 is
+  pushed and the first step releases the highest Instance; version 3 is pushed
+  once step 2's released Instances serve; the run restarts at step 0 and the
+  Instances on version 2 roll on to version 3 as the steps release them, and
+  the steps then land version 3 on every Instance; the pod of a canary
+  Instance is deleted by hand once step 2's released Instances serve; the
+  engine rebuilds it on version 2 under the same name and the step keeps its
+  state across the dip; every Instance ends Ready and serving on version 3
+  with nothing open, and the live pods never exceed the ceiling
+initial:
+  spec:
+    replicas: 8
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: None
+    canaryPartition: 7
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, node: node-0, ready: true, serving: true, routed: true}
+    - {index: 1, node: node-1, ready: true, serving: true, routed: true}
+    - {index: 2, node: node-2, ready: true, serving: true, routed: true}
+    - {index: 3, node: node-3, ready: true, serving: true, routed: true}
+    - {index: 4, node: node-4, ready: true, serving: true, routed: true}
+    - {index: 5, node: node-5, ready: true, serving: true, routed: true}
+    - {index: 6, node: node-6, ready: true, serving: true, routed: true}
+    - {index: 7, node: node-7, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: eight single-pod Instances serve version 1 under the step's partition of 7; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: version 2 is pushed; the step releases Instance 7 and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the roll takes Instance 7 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 4
+    note: the image patch lands on Instance 7 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: the kubelet has rolled the container of Instance 7, so the runtime confirms the new image and Instance 7 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 7}}
+  - tick: 6
+    note: the endpoint of Instance 7 follows the pod back into rotation on version 2
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+  - tick: 7
+    note: step 1's partition drops to 5, so the roll may take Instances 5 and 6; the drain budget of one takes one Instance down at a time
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 5, canary: true}
+  - tick: 8
+    note: the roll takes Instance 5 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 9
+    note: the image patch lands on Instance 5 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: the kubelet has rolled the container of Instance 5, so the runtime confirms the new image and Instance 5 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 5}}
+  - tick: 11
+    note: the endpoint of Instance 5 follows the pod back into rotation on version 2, and the budget is free again, so the engine takes Instance 6 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 12
+    note: the roll takes Instance 6 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+  - tick: 13
+    note: the image patch lands on Instance 6 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: the kubelet has rolled the container of Instance 6, so the runtime confirms the new image and Instance 6 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+  - tick: 15
+    note: the endpoint of Instance 6 follows the pod back into rotation on version 2
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+  - tick: 16
+    note: step 2's partition drops to 3, so the roll may take Instances 3 and 4; the drain budget of one takes one Instance down at a time
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 3, canary: true}
+  - tick: 17
+    note: the roll takes Instance 3 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 18
+    note: the image patch lands on Instance 3 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: the kubelet has rolled the container of Instance 3, so the runtime confirms the new image and Instance 3 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+  - tick: 20
+    note: the endpoint of Instance 3 follows the pod back into rotation on version 2, and the budget is free again, so the engine takes Instance 4 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 21
+    note: the roll takes Instance 4 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+  - tick: 22
+    note: the image patch lands on Instance 4 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: the kubelet has rolled the container of Instance 4, so the runtime confirms the new image and Instance 4 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4}}
+  - tick: 24
+    note: the endpoint of Instance 4 follows the pod back into rotation on version 2
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+  - tick: 25
+    note: the pod of canary Instance 7 is deleted by hand; the truth pass writes the row Pending with its revision kept, so the step keeps its state across the dip
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 7}}
+  - tick: 26
+    note: the Create pass rebuilds Instance 7 on version 2 under the same name
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: the rebuilt pod of Instance 7 reports Ready and enters rotation; the Instance serves version 2 again
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 7}, message: node-10}
+      - pod.ready[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+  - tick: 28
+    note: version 3 is pushed while the split serves; the run restarts at step 0, whose partition 7 releases Instance 7 and holds the rest, those on version 2 among them
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v3}
+      - spec.partition: {to: 7, canary: true}
+  - tick: 29
+    note: the roll takes Instance 7 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 30
+    note: the image patch lands on Instance 7 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 31
+    note: the kubelet has rolled the container of Instance 7, so the runtime confirms the new image and Instance 7 promotes onto version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 7}}
+  - tick: 32
+    note: the endpoint of Instance 7 follows the pod back into rotation on version 3
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+  - tick: 33
+    note: step 1's partition drops to 5, so the roll may take Instances 5 and 6; the drain budget of one takes one Instance down at a time
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 5, canary: true}
+  - tick: 34
+    note: the roll takes Instance 5 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 35
+    note: the image patch lands on Instance 5 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 36
+    note: the kubelet has rolled the container of Instance 5, so the runtime confirms the new image and Instance 5 promotes onto version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 5}}
+  - tick: 37
+    note: the endpoint of Instance 5 follows the pod back into rotation on version 3, and the budget is free again, so the engine takes Instance 6 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 38
+    note: the roll takes Instance 6 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+  - tick: 39
+    note: the image patch lands on Instance 6 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 40
+    note: the kubelet has rolled the container of Instance 6, so the runtime confirms the new image and Instance 6 promotes onto version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+  - tick: 41
+    note: the endpoint of Instance 6 follows the pod back into rotation on version 3
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+  - tick: 42
+    note: step 2's partition drops to 3, so the roll may take Instances 3 and 4; the drain budget of one takes one Instance down at a time
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 3, canary: true}
+  - tick: 43
+    note: the roll takes Instance 3 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 44
+    note: the image patch lands on Instance 3 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 45
+    note: the kubelet has rolled the container of Instance 3, so the runtime confirms the new image and Instance 3 promotes onto version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+  - tick: 46
+    note: the endpoint of Instance 3 follows the pod back into rotation on version 3, and the budget is free again, so the engine takes Instance 4 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 47
+    note: the roll takes Instance 4 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+  - tick: 48
+    note: the image patch lands on Instance 4 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 49
+    note: the kubelet has rolled the container of Instance 4, so the runtime confirms the new image and Instance 4 promotes onto version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4}}
+  - tick: 50
+    note: the endpoint of Instance 4 follows the pod back into rotation on version 3
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+  - tick: 51
+    note: step 3's partition drops to 1, so the roll may take Instances 1 and 2; the drain budget of one takes one Instance down at a time
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 1, canary: true}
+  - tick: 52
+    note: the roll takes Instance 1 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 53
+    note: the image patch lands on Instance 1 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 54
+    note: the kubelet has rolled the container of Instance 1, so the runtime confirms the new image and Instance 1 promotes onto version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 55
+    note: the endpoint of Instance 1 follows the pod back into rotation on version 3, and the budget is free again, so the engine takes Instance 2 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 56
+    note: the roll takes Instance 2 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 57
+    note: the image patch lands on Instance 2 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 58
+    note: the kubelet has rolled the container of Instance 2, so the runtime confirms the new image and Instance 2 promotes onto version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+  - tick: 59
+    note: the endpoint of Instance 2 follows the pod back into rotation on version 3
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 60
+    note: the done mark clears the partition, so the roll may take Instance 0; the drain budget of one takes one Instance down at a time
+    events:
+      - clock.advance: 5s
+      - spec.partition: {to: 0, canary: true}
+  - tick: 61
+    note: the roll takes Instance 0 in place; its pod leaves rotation, so the transition record is written
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 62
+    note: the image patch lands on Instance 0 while it is out of rotation
+    events:
+      - clock.advance: 5s
+  - tick: 63
+    note: the kubelet has rolled the container of Instance 0, so the runtime confirms the new image and Instance 0 promotes onto version 3
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 64
+    note: the endpoint of Instance 0 follows the pod back into rotation on version 3
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 65
+    note: a pass that writes nothing; every Instance serves version 3, no row is mid-operation and nothing is held
+    events:
+      - clock.advance: 5s

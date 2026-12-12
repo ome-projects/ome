@@ -1,0 +1,175 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/failed-row-serving"
+    means: "Failed records a spent attempt, not the pods still serving; no pass drives a Failed row on from those pods' reports"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+classes:
+  - class: "I1/below-floor[Ready]"
+    means: "a promoted pod crashed under load and left rotation on its own, and the Instance reads Ready until the restart trigger or the retry schedule acts; or an in-place roll promoted its patched pods on the pass that read them Ready, one tick before the routed rotation lists them again, with the drain budget lowered meanwhile so no open attempt widens the serving minimum"
+    scenarios:
+      - eight-in-place-max-unavailable-twenty-five-percent-to-one-as-the-push-lands
+      - grouped-sixteen-in-place-max-unavailable-two-to-one-at-the-last-batch
+      - twelve-in-place-max-unavailable-twenty-five-percent-to-one-as-the-push-lands
+  - class: "I1/below-floor[Update/Drain]"
+    means: "a new Instance rebuilt after its failed create while the roll's surge keeps every other Instance serving; the rebuild adds nothing until its pod serves; or a drain budget lowered while rebuilds are open: the attempts open at the edit finish as they are, so fewer Instances serve than the new budget allows until they land, and a rebuild held by a pod that never reports Ready keeps it there until the fix push lands"
+    scenarios:
+      - eight-recreate-max-unavailable-twenty-five-percent-to-one-held-by-a-pod-that-never-reports-ready
+      - eight-recreate-max-unavailable-two-to-one-held-by-a-pod-that-never-reports-ready
+      - sixteen-recreate-max-unavailable-two-to-one-held-by-a-pod-that-never-reports-ready
+      - twelve-recreate-max-unavailable-twenty-five-percent-to-one-held-by-a-pod-that-never-reports-ready
+      - twelve-recreate-max-unavailable-two-to-one-held-by-a-pod-that-never-reports-ready
+      - twenty-four-recreate-max-unavailable-two-to-one-held-by-a-pod-that-never-reports-ready
+  - class: "I4/failed-row-serving[Update/Surge]"
+    means: "a gang surge source written Failed when its replacement missed the deadline, with its own members still serving"
+    scenarios:
+      - four-gangs-surge-max-surge-twenty-five-percent-to-one-held-by-a-pod-that-never-reports-ready
+      - four-gangs-surge-max-surge-two-to-one-held-by-a-pod-that-never-reports-ready
+  - class: "I4/failed-row-serving[no-operation]"
+    means: "an attempt written Failed with its operation cleared while the source pod keeps serving: a drain patch refused, a replacement that never served, a move request recorded, a surge ended past its drain step with its source returned to rotation"
+    scenarios:
+      - eight-surge-max-surge-one-to-twenty-five-percent-held-by-a-pod-that-never-reports-ready
+      - eight-surge-max-surge-ten-percent-to-thirty-four-percent-held-by-a-pod-that-never-reports-ready
+      - sixteen-surge-max-surge-ten-percent-to-thirty-four-percent-held-by-a-pod-that-never-reports-ready
+      - sixteen-surge-max-surge-twenty-five-percent-to-one-held-by-a-pod-that-never-reports-ready
+      - twelve-surge-max-surge-one-to-twenty-five-percent-held-by-a-pod-that-never-reports-ready
+      - twelve-surge-max-surge-ten-percent-to-thirty-four-percent-held-by-a-pod-that-never-reports-ready
+      - twenty-four-surge-max-surge-ten-percent-to-thirty-four-percent-held-by-a-pod-that-never-reports-ready
+      - twenty-four-surge-max-surge-twenty-five-percent-to-one-held-by-a-pod-that-never-reports-ready
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - eight-instances-recreate-twenty-five-percent-drain-one-switched-to-surge-at-the-first-new-pod
+      - eight-instances-recreate-twenty-five-percent-three-step-canary-switched-to-in-place-while-the-second-step-serves
+      - eight-instances-surge-twenty-five-percent-three-step-canary-switched-to-recreate-while-the-second-step-serves
+      - eight-recreate-max-unavailable-one-to-twenty-five-percent-while-the-first-canary-step-comes-up
+      - eight-recreate-max-unavailable-twenty-five-percent-to-one-held-by-a-pod-that-never-reports-ready
+      - eight-recreate-max-unavailable-twenty-five-percent-to-one-while-the-second-canary-step-serves
+      - eight-recreate-max-unavailable-two-to-one-at-the-first-drain
+      - eight-recreate-max-unavailable-two-to-one-held-by-a-pod-that-never-reports-ready
+      - eight-recreate-max-unavailable-two-to-one-while-the-first-canary-step-comes-up
+      - eight-recreate-max-unavailable-two-to-one-while-the-second-canary-step-serves
+      - four-gangs-in-place-max-unavailable-one-push
+      - four-gangs-in-place-max-unavailable-ten-percent-to-thirty-four-percent-at-the-last-batch
+      - four-gangs-in-place-max-unavailable-twenty-five-percent-push
+      - four-gangs-in-place-max-unavailable-two-push
+      - four-gangs-recreate-max-unavailable-one-push
+      - four-gangs-recreate-max-unavailable-one-to-twenty-five-percent-held-by-a-pod-that-never-reports-ready
+      - four-gangs-recreate-max-unavailable-one-to-twenty-five-percent-while-the-first-canary-step-comes-up
+      - four-gangs-recreate-max-unavailable-one-to-twenty-five-percent-while-the-second-canary-step-serves
+      - four-gangs-recreate-max-unavailable-ten-percent-to-thirty-four-percent-held-by-a-pod-that-never-reports-ready
+      - four-gangs-recreate-max-unavailable-thirty-four-percent-push
+      - four-gangs-recreate-max-unavailable-two-push
+      - four-gangs-recreate-max-unavailable-two-to-one-while-the-first-canary-step-comes-up
+      - four-gangs-recreate-max-unavailable-two-to-one-while-the-second-canary-step-serves
+      - grouped-eight-instances-recreate-ten-percent-switched-to-in-place-at-the-last-batch
+      - grouped-four-gangs-in-place-max-unavailable-ten-percent-to-thirty-four-percent-as-the-push-lands
+      - grouped-sixteen-instances-recreate-ten-percent-drain-one-switched-to-surge-at-the-first-drain
+      - grouped-sixteen-instances-recreate-ten-percent-switched-to-surge-at-the-last-batch
+      - grouped-sixteen-instances-recreate-twenty-five-percent-switched-to-in-place-as-the-push-lands
+      - grouped-sixteen-instances-surge-twenty-five-percent-drain-one-switched-to-recreate-at-the-first-new-pod
+      - grouped-twelve-instances-recreate-ten-percent-switched-to-in-place-at-the-last-batch
+      - grouped-twenty-four-instances-recreate-ten-percent-switched-to-in-place-at-the-first-new-pod
+      - grouped-twenty-four-instances-recreate-twenty-five-percent-switched-to-in-place-at-the-first-drain
+      - grouped-twenty-four-instances-recreate-twenty-five-percent-switched-to-surge-as-the-push-lands
+      - grouped-twenty-four-instances-surge-ten-percent-switched-to-recreate-at-the-first-new-pod
+      - grouped-twenty-four-recreate-max-unavailable-one-to-twenty-five-percent-at-the-last-batch
+      - grouped-twenty-four-recreate-max-unavailable-ten-percent-to-thirty-four-percent-at-the-last-batch
+      - sixteen-instances-recreate-ten-percent-drain-one-three-step-canary-switched-to-surge-while-the-second-step-serves
+      - sixteen-instances-recreate-ten-percent-three-step-canary-switched-to-in-place-while-the-first-step-comes-up
+      - sixteen-instances-surge-twenty-five-percent-drain-one-switched-to-recreate-at-the-first-drain
+      - sixteen-recreate-max-unavailable-one-to-twenty-five-percent-held-by-a-pod-that-never-reports-ready
+      - sixteen-recreate-max-unavailable-ten-percent-to-thirty-four-percent-while-the-second-canary-step-serves
+      - sixteen-recreate-max-unavailable-two-to-one-held-by-a-pod-that-never-reports-ready
+      - sixteen-recreate-max-unavailable-two-to-one-while-the-first-canary-step-comes-up
+      - twelve-instances-recreate-twenty-five-percent-drain-one-switched-to-surge-at-the-first-new-pod
+      - twelve-instances-recreate-twenty-five-percent-three-step-canary-switched-to-in-place-while-the-second-step-serves
+      - twelve-instances-surge-twenty-five-percent-three-step-canary-switched-to-recreate-while-the-second-step-serves
+      - twelve-recreate-max-unavailable-one-to-twenty-five-percent-while-the-first-canary-step-comes-up
+      - twelve-recreate-max-unavailable-twenty-five-percent-to-one-held-by-a-pod-that-never-reports-ready
+      - twelve-recreate-max-unavailable-twenty-five-percent-to-one-while-the-second-canary-step-serves
+      - twelve-recreate-max-unavailable-two-to-one-at-the-first-drain
+      - twelve-recreate-max-unavailable-two-to-one-held-by-a-pod-that-never-reports-ready
+      - twelve-recreate-max-unavailable-two-to-one-while-the-first-canary-step-comes-up
+      - twelve-recreate-max-unavailable-two-to-one-while-the-second-canary-step-serves
+      - twenty-four-instances-recreate-twenty-five-percent-drain-one-three-step-canary-switched-to-surge-while-the-first-step-comes-up
+      - twenty-four-instances-surge-twenty-five-percent-three-step-canary-switched-to-recreate-while-the-first-step-comes-up
+      - twenty-four-recreate-max-unavailable-one-to-twenty-five-percent-held-by-a-pod-that-never-reports-ready
+      - twenty-four-recreate-max-unavailable-one-to-twenty-five-percent-while-the-first-canary-step-comes-up
+      - twenty-four-recreate-max-unavailable-one-to-twenty-five-percent-while-the-second-canary-step-serves
+      - twenty-four-recreate-max-unavailable-ten-percent-to-thirty-four-percent-while-the-first-canary-step-comes-up
+      - twenty-four-recreate-max-unavailable-two-to-one-held-by-a-pod-that-never-reports-ready
+      - twenty-four-recreate-max-unavailable-two-to-one-while-the-second-canary-step-serves
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - four-gangs-surge-max-surge-one-push
+      - four-gangs-surge-max-surge-ten-percent-to-thirty-four-percent-while-the-first-canary-step-comes-up
+      - four-gangs-surge-max-surge-ten-percent-to-thirty-four-percent-while-the-second-canary-step-serves
+      - four-gangs-surge-max-surge-thirty-four-percent-push
+      - four-gangs-surge-max-surge-twenty-five-percent-to-one-held-by-a-pod-that-never-reports-ready
+      - four-gangs-surge-max-surge-twenty-five-percent-to-one-while-the-first-canary-step-comes-up
+      - four-gangs-surge-max-surge-twenty-five-percent-to-one-while-the-second-canary-step-serves
+      - four-gangs-surge-max-surge-two-to-one-held-by-a-pod-that-never-reports-ready
+      - grouped-four-gangs-surge-max-surge-twenty-five-percent-to-one-at-the-first-drain
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - eight-instances-recreate-twenty-five-percent-drain-one-switched-to-surge-at-the-first-new-pod
+      - eight-instances-surge-ten-percent-drain-one-three-step-canary-switched-to-in-place-while-the-first-step-comes-up
+      - eight-instances-surge-twenty-five-percent-three-step-canary-switched-to-recreate-while-the-second-step-serves
+      - eight-surge-max-surge-one-to-twenty-five-percent-held-by-a-pod-that-never-reports-ready
+      - eight-surge-max-surge-one-to-twenty-five-percent-while-the-second-canary-step-serves
+      - eight-surge-max-surge-ten-percent-to-thirty-four-percent-held-by-a-pod-that-never-reports-ready
+      - eight-surge-max-surge-ten-percent-to-thirty-four-percent-while-the-first-canary-step-comes-up
+      - eight-surge-max-surge-ten-percent-to-thirty-four-percent-while-the-second-canary-step-serves
+      - eight-surge-max-surge-twenty-five-percent-to-one-while-the-first-canary-step-comes-up
+      - grouped-eight-instances-in-place-twenty-five-percent-drain-one-switched-to-surge-at-the-first-new-pod
+      - grouped-eight-instances-surge-twenty-five-percent-drain-one-switched-to-in-place-at-the-first-drain
+      - grouped-sixteen-instances-recreate-ten-percent-drain-one-switched-to-surge-at-the-first-drain
+      - grouped-sixteen-instances-surge-ten-percent-switched-to-in-place-at-the-first-new-pod
+      - grouped-sixteen-instances-surge-twenty-five-percent-drain-one-switched-to-recreate-at-the-first-new-pod
+      - grouped-twelve-instances-in-place-twenty-five-percent-drain-one-switched-to-surge-at-the-first-new-pod
+      - grouped-twelve-instances-surge-twenty-five-percent-drain-one-switched-to-in-place-at-the-first-drain
+      - grouped-twenty-four-instances-recreate-twenty-five-percent-switched-to-surge-as-the-push-lands
+      - grouped-twenty-four-instances-surge-ten-percent-switched-to-recreate-at-the-first-new-pod
+      - grouped-twenty-four-instances-surge-ten-percent-switched-to-recreate-at-the-last-batch
+      - grouped-twenty-four-instances-surge-twenty-five-percent-drain-one-switched-to-in-place-at-the-last-batch
+      - sixteen-instances-recreate-ten-percent-drain-one-three-step-canary-switched-to-surge-while-the-second-step-serves
+      - sixteen-instances-surge-ten-percent-switched-to-in-place-as-the-push-lands
+      - sixteen-instances-surge-twenty-five-percent-drain-one-switched-to-recreate-at-the-first-drain
+      - sixteen-surge-max-surge-ten-percent-to-thirty-four-percent-held-by-a-pod-that-never-reports-ready
+      - sixteen-surge-max-surge-twenty-five-percent-to-one-held-by-a-pod-that-never-reports-ready
+      - twelve-instances-recreate-twenty-five-percent-drain-one-switched-to-surge-at-the-first-new-pod
+      - twelve-instances-surge-ten-percent-drain-one-three-step-canary-switched-to-in-place-while-the-first-step-comes-up
+      - twelve-instances-surge-twenty-five-percent-three-step-canary-switched-to-recreate-while-the-second-step-serves
+      - twelve-surge-max-surge-one-to-twenty-five-percent-held-by-a-pod-that-never-reports-ready
+      - twelve-surge-max-surge-one-to-twenty-five-percent-while-the-second-canary-step-serves
+      - twelve-surge-max-surge-ten-percent-to-thirty-four-percent-held-by-a-pod-that-never-reports-ready
+      - twelve-surge-max-surge-ten-percent-to-thirty-four-percent-while-the-first-canary-step-comes-up
+      - twelve-surge-max-surge-ten-percent-to-thirty-four-percent-while-the-second-canary-step-serves
+      - twelve-surge-max-surge-twenty-five-percent-to-one-while-the-first-canary-step-comes-up
+      - twenty-four-instances-recreate-twenty-five-percent-drain-one-three-step-canary-switched-to-surge-while-the-first-step-comes-up
+      - twenty-four-instances-surge-twenty-five-percent-drain-one-three-step-canary-switched-to-in-place-while-the-second-step-serves
+      - twenty-four-instances-surge-twenty-five-percent-three-step-canary-switched-to-recreate-while-the-first-step-comes-up
+      - twenty-four-surge-max-surge-ten-percent-to-thirty-four-percent-held-by-a-pod-that-never-reports-ready
+      - twenty-four-surge-max-surge-ten-percent-to-thirty-four-percent-while-the-second-canary-step-serves
+      - twenty-four-surge-max-surge-twenty-five-percent-to-one-held-by-a-pod-that-never-reports-ready
+      - twenty-four-surge-max-surge-twenty-five-percent-to-one-while-the-first-canary-step-comes-up
+      - twenty-four-surge-max-surge-twenty-five-percent-to-one-while-the-second-canary-step-serves
+      - twenty-four-surge-max-surge-two-to-one-while-the-first-canary-step-comes-up

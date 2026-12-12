@@ -1,0 +1,197 @@
+# Eleven single-pod Instances roll under RecreatePod with maxUnavailable 10
+# percent. 11 x 10 / 100 is 1.1, which the engine rounds up to 2 (rounded down
+# it would be 1), so a push rebuilds two Instances at a time and holds the
+# rest; the fleet never drops below 9 serving and nothing surges. Every
+# Instance ends on the new revision.
+scenario: recreate-eleven-instances-max-unavailable-ten-percent
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/spec.revision/before
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/boundary@T-drain-ready
+initial:
+  spec:
+    replicas: 11
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "10%"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+    - {index: 8, ready: true, serving: true, routed: true}
+    - {index: 9, ready: true, serving: true, routed: true}
+    - {index: 10, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "eleven pods serve version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 is pushed; the budget of 2 admits Instances 0 and 1 and holds the other nine, so the pods leave the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the pods of Instances 0 and 1 leave rotation, so they are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 4
+    note: "the old pods are gone, so Instances 0 and 1 are rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 5
+    note: "the rebuilt pods of Instances 0 and 1 report Ready and enter rotation, so they promote on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 6
+    note: "with the published counters caught up, the budget of 2 admits Instances 2 and 3, so the pods leave the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the pods of Instances 2 and 3 leave rotation, so they are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 8
+    note: "the old pods are gone, so Instances 2 and 3 are rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 9
+    note: "the rebuilt pods of Instances 2 and 3 report Ready and enter rotation, so they promote on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 10
+    note: "with the published counters caught up, the budget of 2 admits Instances 4 and 5, so the pods leave the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the pods of Instances 4 and 5 leave rotation, so they are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 12
+    note: "the old pods are gone, so Instances 4 and 5 are rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4}}
+      - pod.deleted[source]: {pod: {index: 5}}
+  - tick: 13
+    note: "the rebuilt pods of Instances 4 and 5 report Ready and enter rotation, so they promote on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 14
+    note: "with the published counters caught up, the budget of 2 admits Instances 6 and 7, so the pods leave the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: "the pods of Instances 6 and 7 leave rotation, so they are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 16
+    note: "the old pods are gone, so Instances 6 and 7 are rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6}}
+      - pod.deleted[source]: {pod: {index: 7}}
+  - tick: 17
+    note: "the rebuilt pods of Instances 6 and 7 report Ready and enter rotation, so they promote on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+      - pod.ready[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+  - tick: 18
+    note: "with the published counters caught up, the budget of 2 admits Instances 8 and 9, so the pods leave the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: "the pods of Instances 8 and 9 leave rotation, so they are deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 8}}
+      - endpoint.rotationOut[source]: {pod: {index: 9}}
+  - tick: 20
+    note: "the old pods are gone, so Instances 8 and 9 are rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 8}}
+      - pod.deleted[source]: {pod: {index: 9}}
+  - tick: 21
+    note: "the rebuilt pods of Instances 8 and 9 report Ready and enter rotation, so they promote on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 8}}
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+      - pod.ready[source]: {pod: {index: 9}}
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+  - tick: 22
+    note: "with the published counters caught up, the budget of 2 admits Instance 10, so the pod leaves the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: "the pod of Instance 10 leaves rotation, so it is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 10}}
+  - tick: 24
+    note: "the old pods are gone, so Instance 10 is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 10}}
+  - tick: 25
+    note: "the rebuilt pod of Instance 10 reports Ready and enters rotation, so it promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 10}}
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+  - tick: 26
+    note: "a quiet pass; every Instance serves version 2 and nothing is left to do"
+    events:
+      - clock.advance: 5s

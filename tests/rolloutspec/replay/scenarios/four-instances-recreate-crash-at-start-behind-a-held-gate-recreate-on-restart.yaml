@@ -1,0 +1,157 @@
+scenario: four-instances-recreate-crash-at-start-behind-a-held-gate-recreate-on-restart
+cells:
+  - instance/Ready/gate.deny[Ratio]/before
+  - instance/Ready/spec.revision/before
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/pod.waiting[CrashLoopBackOff]/boundary@T-ready-recreate
+  - instance/Ready/gate.allow/before
+intentional: >-
+  four single-pod Instances roll by recreate one Instance at a time (maxSurge
+  0, maxUnavailable 1) under restartPolicy RecreateInstanceOnPodRestart, which
+  drains and rebuilds an Instance whose runner restarted or whose pod is gone,
+  behind a rollout group's gate that holds every fresh start of this side,
+  which the driver stands in for with the batch step's words: the side waits
+  for the other side's first batch to serve; version 2 is pushed and every
+  Instance is asked about and held; one pass later the pod of Instance 3, the
+  Instance the roll would reach last, is broken so that its runner exits at
+  every start and the kubelet backs the pod off into CrashLoopBackOff; a pod
+  held in back-off serves nothing, and the Instance is off the pushed
+  revision, so the roll owns it and starts its replacement without asking the
+  gate, which counts it out already: no repair opens on the revision it runs,
+  and the engine drains the crashing pod and rebuilds the Instance on version
+  2, within the Component's own budget, while its serving peers stay held on
+  version 1; the peers are still held one pass after the broken Instance is
+  back; then the other side's batches have served, the gate opens, and the
+  peers roll one at a time; every Instance ends on version 2 serving, nothing
+  is held, and the live pods never exceed the ceiling
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "all four Instances serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the group's gate holds every fresh start of this side while the other side's first batch has not served, and version 2 is pushed; the engine asks the gate about each of the four Instances and starts none"
+    events:
+      - clock.advance: 5s
+      - gate.deny[Ratio]: {message: "engine batch 1 waits for decoder batch 1 to serve first (0 of 1 serving)"}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "Instance 3 is broken: the runner exits at every start, the kubelet backs the pod off into CrashLoopBackOff and it leaves rotation serving nothing; it is off the pushed revision, so no repair opens on the revision it runs; the roll takes Instance 3 by recreate, which serves nothing, without asking the gate, while its serving peers stay held; the engine takes Instance 3 out of the serving gate; the engine deletes the old pod of Instance 3"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - pod.containerRestart: {pod: {index: 3}, message: Error}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 3}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 4
+    note: "the pod of Instance 3 leaves rotation; the old pod of Instance 3 is gone; the engine rebuilds Instance 3 on version 2"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 5
+    note: "the rebuilt pod of Instance 3 reports Ready and enters rotation; Instance 3 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 6
+    note: "the gate still holds Instances 0, 1 and 2 on version 1 and nothing starts"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the other side's batches have served, so the gate opens; the roll takes Instance 0 by recreate; the engine takes Instance 0 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - gate.allow: {}
+  - tick: 8
+    note: "the pod of Instance 0 leaves rotation; the engine deletes the old pod of Instance 0"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 9
+    note: "the old pod of Instance 0 is gone; the engine rebuilds Instance 0 on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 10
+    note: "the rebuilt pod of Instance 0 reports Ready and enters rotation; Instance 0 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 11
+    note: "the roll takes Instance 1 by recreate; the engine takes Instance 1 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "the pod of Instance 1 leaves rotation; the engine deletes the old pod of Instance 1"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 13
+    note: "the old pod of Instance 1 is gone; the engine rebuilds Instance 1 on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 14
+    note: "the rebuilt pod of Instance 1 reports Ready and enters rotation; Instance 1 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 15
+    note: "the roll takes Instance 2 by recreate; the engine takes Instance 2 out of the serving gate"
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: "the pod of Instance 2 leaves rotation; the engine deletes the old pod of Instance 2"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 17
+    note: "the old pod of Instance 2 is gone; the engine rebuilds Instance 2 on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 18
+    note: "the rebuilt pod of Instance 2 reports Ready and enters rotation; Instance 2 promotes onto version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 19
+    note: "a pass that writes nothing"
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: "a quiet pass; every Instance serves version 2 and nothing is held"
+    events:
+      - clock.advance: 5s

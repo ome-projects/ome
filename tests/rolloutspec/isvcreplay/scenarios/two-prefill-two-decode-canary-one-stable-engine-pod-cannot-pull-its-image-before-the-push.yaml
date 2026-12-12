@@ -1,0 +1,116 @@
+scenario: two-prefill-two-decode-canary-one-stable-engine-pod-cannot-pull-its-image-before-the-push
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  two prefill and two decode behind two routers outside the unit under a four-
+  step canary (10, 30, 60 and 100 percent, 20-second pauses): one stable
+  engine pod (Instance 0) can no longer pull its image before the push, on the
+  idle service, so the pod leaves rotation; a stable Instance that is down
+  holds no step, the canary walks every step to Stable, version 2 takes all traffic
+  on the engine and decoder while no version 1 engine serves, and a CanaryTrafficOffStable warning says
+  once that the engine's stable share has no pod behind it, with the
+  decoder's share beside it; Instance 0 is rebuilt on version 2 when the
+  third step releases it; every Instance ends on version 2 serving and the
+  run closes Completed
+initial:
+  service:
+    components:
+      router: {replicas: 2, image: registry.example.com/router:v1}
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two prefill and two decode behind two routers outside the unit; the unit reads Stable with no run
+  - tick: 2
+    note: the image of one stable engine pod (Instance 0) can no longer be pulled, so the pod leaves rotation and the Instance reads not Ready on version 1; nothing rolls, so the unit stays Stable
+    events:
+      - pod.stableGone: {component: engine, index: 0}
+  - tick: 3
+    note: the templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 4
+    note: the run opens with the unit recorded at version 2; the record starts at step 0, which holds 1 Instance of each member on version 1 and stages the rest
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: The 10 percent step starts its 20-second pause. Only version 2 has both a serving engine and a serving decoder, so it takes all traffic. CanaryTrafficOffStable names the missing 90 percent on both components.
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 6
+    note: the pause has elapsed, so the unit advances to the second step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 7
+    note: the next pass projects the second step's partition, which keeps 1 Instance of each member on version 1; the staged Instances are still coming up
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: The 30 percent step starts its pause. Version 2 still takes all traffic.
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 9
+    note: the pause has elapsed, so the unit advances to the third step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 10
+    note: the next pass projects the third step's partition, which keeps 0 Instances of each member on version 1; the step no longer holds Instance 0, so the roll rebuilds it on version 2 with the rest it stages; the staged Instances are still coming up
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: The 60 percent step starts its pause. Version 2 still takes all traffic.
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 12
+    note: the pause has elapsed, so the unit advances to the final step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 13
+    note: the next pass projects the final step's partition, which keeps one Instance of each member on version 1 until the cutover; the released Instances are still coming up
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: The final step reaches its capacity. Version 2 continues to take all traffic.
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 15
+    note: with no drain window the next pass sets the done step, which releases the kept Instance; the projection follows on the pass after
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: the released Instances rolled and the pass projects partition 0; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 17
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 18
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}

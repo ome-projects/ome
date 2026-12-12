@@ -1,0 +1,101 @@
+tick=1 note the gang's PodGroup is announced before its first member, and the Create pass materializes both
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-72a34684 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 2 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=72a34684 incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note both members are bound to node-0 and report Ready, and the leader enters rotation, so the Instance promotes as one
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0 now=t+0s
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=2 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-72a34684 readySince=t+0s op=nil precondition=ok
+tick=2 event Normal InstanceReady OMENative component=engine instance=0 is Ready (2 pod(s) serving)
+tick=2 pass result=none
+tick=3 note the operator asks the Instance off node-0, and the migrate pass admits the request and establishes the pair
+tick=3 apply spec.migrateRequest uuid=uid#3 instance=0 fromNode=node-0 now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 condition type=MigrationPolicyUnconfigured status=False reason=MigrationCapacityConfigured message=Migration capacity policy is configured
+tick=3 migration uuid=uid#3 write phase=Accepted→SurgePending surge=nil→1 message=nil→surge allocated; waiting for surge pods allocatedAt=nil→t+0s
+tick=3 row=0 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Migrate step=CreateSurge surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Migrate step=CreateSurge surgeIndex=0 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal MigrationRequestAccepted OMENative component=engine instance=0 migration accepted (uuid=uid#3, source-node=node-0, surge-index=1)
+tick=3 pass result=after:5s
+tick=4 note the surge gang's PodGroup is announced before its first member, and both members are created
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 podgroup create name=svc-a-engine-1
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-1-leader-0 revision=72a34684 incarnation=1 ordinal=0
+tick=4 pod create name=svc-a-engine-1-worker-0 revision=72a34684 incarnation=1 ordinal=0
+tick=4 pass result=after:5s
+tick=5 note the scheduler finds the surge leader no node off node-0, so the scheduler hold is recorded on the surge row and both pair deadlines park
+tick=5 apply pod.unschedulable[target] pod=svc-a-engine-1-leader-0 now=t+0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Migrate step=CreateSurge waiting=Unschedulable surgeIndex=0 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} lastFailure={pod=svc-a-engine-1-leader-0 reason=Unschedulable} precondition=ok
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 migration uuid=uid#3 write message=surge allocated; waiting for surge pods→0 of 2 replacement pods Available; waiting on pods svc-a-engine-1-leader-0, svc-a-engine-1-worker-0 to be Ready
+tick=5 pass result=after:5s
+tick=5 row=0 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-72a34684 readySince=t+0s op=op#2{type=Migrate step=CreateSurge surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=nil} precondition=ok
+tick=5 row=1 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Migrate step=CreateSurge waiting=Unschedulable surgeIndex=0 started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-leader-0 reason=Unschedulable} precondition=ok
+tick=6 note the hold outlasts the configured grace, so the escalation stamps the surge row Failed with its Migrate pin kept while the source keeps serving under its own pin
+tick=6 apply clock.advance by=11m0s now=t+11m0s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=1 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=op#3{type=Migrate step=CreateSurge waiting=Unschedulable surgeIndex=0 started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-leader-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=6 warn instanceFailed index=1 pod=svc-a-engine-1-leader-0 reason=Unschedulable
+tick=6 pass result=after:5s
+tick=7 note the surge gang's PodGroup is deleted, and the index is still pinned in the plan, so the PodGroup pass announces the group again
+tick=7 apply gang.podGroup[Deleted] podGroup=svc-a-engine-1 state=Deleted now=t+11m0s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 podgroup create name=svc-a-engine-1
+tick=7 pass result=after:5s
+tick=8 note the gang is widened by one worker, which mints a new revision; nothing renders the surge again while it reads Failed, and it is the source's width either way
+tick=8 apply spec.gangWidth[grow] workers=2 generation=1 now=t+11m0s
+tick=8 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=8 podgroup update name=svc-a-engine-1
+tick=8 pass result=after:5s
+tick=9 note the record's deadline elapses, so the expiry clears the pin from the Failed surge row, closes the record and restores the source to Ready on its running revision
+tick=9 apply timer.migrationDeadline to=t+30m1s now=t+30m1s
+tick=9 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=9 row=1 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod=svc-a-engine-1-leader-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=9 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-72a34684 readySince=t+0s op=nil precondition=ok
+tick=9 migration uuid=uid#3 write phase=SurgePending→Failed message=0 of 2 replacement pods Available; waiting on pods svc-a-engine-1-leader-0, svc-a-engine-1-worker-0 to be Ready→deadline exceeded in phase SurgePending: 0 of 2 replacement pods Available; waiting on pods svc-a-engine-1-leader-0, svc-a-engine-1-worker-0 to be Ready completedAt=nil→t+30m1s
+tick=9 event Warning MigrationExpired OMENative migration uuid=uid#3 expired: deadline exceeded in phase SurgePending: 0 of 2 replacement pods Available; waiting on pods svc-a-engine-1-leader-0, svc-a-engine-1-worker-0 to be Ready. OME will remove replacement instance 1. Check its pod events before requesting another move.
+tick=9 pass result=requeue
+tick=10 note the unpinned index is beyond the desired set, so the scale-down pipeline commits Phase Deleting on it
+tick=10 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=10 row=1 write incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#4{type=Delete step=Drain started=t+30m1s lastProgressAt=t+30m1s deadline=t+1h0m1s} lastFailure={pod=svc-a-engine-1-leader-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=10 pass result=requeue
+tick=11 note the drain finds nothing routed on the retired index, so its members' deletes are issued
+tick=11 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=11 row=1 write no-op precondition=no-change
+tick=11 pod delete name=svc-a-engine-1-leader-0 grace=default uidPrecondition=set
+tick=11 pod delete name=svc-a-engine-1-worker-0 grace=default uidPrecondition=set
+tick=11 pass result=none
+tick=12 note both surge members are gone, so the surge row is removed with them
+tick=12 apply pod.deleted[source] pod=svc-a-engine-1-leader-0 now=t+30m1s
+tick=12 apply pod.deleted[source] pod=svc-a-engine-1-worker-0 now=t+30m1s
+tick=12 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=12 row=1 write no-op precondition=no-change
+tick=12 row=1 remove incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#4{type=Delete step=Drain started=t+30m1s lastProgressAt=t+30m1s deadline=t+1h0m1s} lastFailure={pod=svc-a-engine-1-leader-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=12 pass result=requeue
+tick=13 note with the retired index gone the restored source is off the new target, so the roll claims a replacement gang of the new width
+tick=13 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=13 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=13 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9e849dab readySince=t+0s op=op#5{type=Update step=Surge target=svc-a-engine-9e849dab strategy=SurgeThenDrain surgeIndex=1 started=t+30m1s lastProgressAt=t+30m1s deadline=t+1h0m1s} precondition=ok
+tick=13 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9e849dab readySince=nil op=op#6{type=Update step=GangSurgeTarget target=svc-a-engine-9e849dab started=t+30m1s lastProgressAt=t+30m1s deadline=t+1h0m1s} precondition=ok
+tick=13 event Normal RecreateUpdateStarted OMENative component=engine instance=0 gang surge to revision svc-a-engine-9e849dab (surge-index=1)
+tick=13 hold cleared
+tick=13 pass result=after:5s

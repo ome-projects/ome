@@ -182,6 +182,8 @@ func expectHold(t *testing.T, allowed bool, gate v1beta1.RolloutHoldGate, reason
 // again at once: the side's next start is that attempt and asks as its
 // own batch, and the other side keeps waiting on it with the Instance
 // named.
+//
+// Cells: coordination/Surging/ratio.batchWait[firstSide]/before, coordination/Waiting/ratio.batchWait[firstSide]/before, coordination/Shifting/ratio.batchWait[firstSide]/before, coordination/ScalingDown/ratio.batchWait[firstSide]/before, coordination/Failed/ratio.batchWait[firstSide]/before
 func TestEvaluateUpdateGate_FirstSideHoldsWhateverPhaseTheGroupReads(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
@@ -324,6 +326,8 @@ func TestEvaluateUpdateGate_FirstSideHoldsWhateverPhaseTheGroupReads(t *testing.
 // the surge budget never counts a lost pod. A decoder Instance whose new
 // pod was lost before it served is an attempt still open, and the engine
 // waits on it as on any start.
+//
+// Cells: coordination/Waiting/ratio.batchWait[firstSide]/before, coordination/Waiting/ratio.batchWait[previousBatch]/before, coordination/Waiting/member.capacityLost[newRevision]/before, coordination/ScalingDown/member.capacityLost[newRevision]/before, coordination/Shifting/member.capacityLost[newRevision]/before
 func TestEvaluateUpdateGate_BatchStepReadsALostPodInsideABatch(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
@@ -423,6 +427,8 @@ func TestEvaluateUpdateGate_BatchStepReadsALostPodInsideABatch(t *testing.T) {
 // sides wait as they do under the prefill side's own budget of one. The
 // phase the pass computes from the same replicas does not move on any of
 // the edits.
+//
+// Cells: coordination/ScalingDown/spec.memberBudget[raised]/before, coordination/ScalingDown/spec.memberBudget[lowered]/before, coordination/ScalingDown/spec.groupEdited[policyChanged]/before, coordination/Surging/spec.memberBudget[raised]/before, coordination/Surging/spec.memberBudget[lowered]/before, coordination/Waiting/spec.memberBudget[raised]/before, coordination/Waiting/spec.memberBudget[lowered]/before, coordination/Shifting/spec.memberBudget[raised]/before, coordination/Shifting/spec.memberBudget[lowered]/before, coordination/Failed/spec.memberBudget[raised]/before, coordination/Failed/spec.memberBudget[lowered]/before
 func TestEvaluateUpdateGate_AMemberBudgetEditedMidBatchResizesTheStep(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
@@ -515,6 +521,8 @@ func TestEvaluateUpdateGate_AMemberBudgetEditedMidBatchResizesTheStep(t *testing
 // rollingUpdate budget, in every phase a group can read: the budget sizes
 // the step the batch step counts in and nothing the phase reads, so the
 // phase is the same under each.
+//
+// Cells: coordination/Idle/spec.memberBudget[raised]/before, coordination/Idle/spec.memberBudget[lowered]/before, coordination/SeqAwaiting/spec.memberBudget[raised]/before, coordination/SeqAwaiting/spec.memberBudget[lowered]/before, coordination/Staged/spec.memberBudget[raised]/before, coordination/Staged/spec.memberBudget[lowered]/before, coordination/Paused/spec.memberBudget[raised]/before, coordination/Paused/spec.memberBudget[lowered]/before
 func TestComputeTransition_AMemberBudgetIsNoFactOfThePhase(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent

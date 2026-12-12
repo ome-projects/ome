@@ -1,0 +1,163 @@
+# Finding classes of the operator invariants over this lane's replay
+# corpus, kept as one file per family under this directory and read
+# together as one record: for each class, one line saying what the class
+# means and the scenarios of this family the goldens show it in. The
+# lane's invariant test fails on a finding whose class is not listed, on a
+# class seen in a scenario not listed under it, and on a listed scenario
+# the class no longer shows, so the record states what the corpus shows
+# and allows nothing wider. A scenario is listed by one family file; a
+# class or reading the files share carries the same means line in each.
+# -update-known-classes on that test rewrites the scenario lists from a
+# run, each family's in its own file, a scenario no file lists going to
+# the family -known-classes-family names; the means lines are written by
+# hand. A change to a file here is a change in what the engine does on
+# those scenarios, which the pull request explains.
+readings:
+  - reading: "I1/below-floor"
+    means: "the pods missing from the serving minimum were lost to a crash, a deletion, a node or a first creation, or belong to an Instance still coming up; the roll's own drain or patch stayed within its budget, apart from a surge step that drops the source's serving gate on the pass that reads the replacement Ready, before the routed endpoints list it; a move's expiry removes no serving pod"
+  - reading: "I4/podcount-differs"
+    means: "the published pod count is the pass's starting pod set, read before the pass's own creates and deletes land, so it trails the live pods by one pass whenever the pass changed the row's pods"
+  - reading: "I4/ready-row-dark"
+    means: "a Ready row keeps its phase until the restart policy, the Create pass, the stuck-pod grace, the terminating-pod grace or the roll moves it off Ready"
+classes:
+  - class: "I1/below-floor[Ready,Update/Drain]"
+    means: "a Ready Instance whose pod left rotation on its own, by a crash that leaves it serving between crashes on a held revision, under a node that stopped, or by another fault the walk stages on it, beside a roll's recreate of another Instance: the push's own next one, a canary step's, or the corrected roll's recreate of one that served nothing; or a Ready Instance whose pod broke on the revision an edit replaced, beside the roll's recreate of one healthy Instance within its budget; the fault, not the roll, took the set below the serving minimum; or a Ready Instance whose endpoints land a tick after its pod serves, beside the drain the roll opened beside a never-served rebuild: the rebuild takes no outage slot, so the drain is allowed and the set serves the starting count less the allowance until the endpoints land"
+    scenarios:
+      - gen-budget-eight-gangs-recreate-fifty-percent-crash-once-the-roll-runs
+      - gen-budget-eight-gangs-recreate-ten-percent-crash-once-the-roll-runs
+      - gen-budget-eight-gangs-recreate-twenty-five-percent-crash-once-the-roll-runs
+      - gen-budget-eight-recreate-fifty-percent-crash-once-the-roll-runs
+      - gen-budget-eight-recreate-ten-percent-crash-once-the-roll-runs
+      - gen-budget-eight-recreate-twenty-five-percent-crash-once-the-roll-runs
+      - gen-budget-four-gangs-recreate-fifty-percent-crash-once-the-roll-runs
+      - gen-budget-four-gangs-recreate-ten-percent-crash-once-the-roll-runs
+      - gen-budget-four-gangs-recreate-twenty-five-percent-crash-once-the-roll-runs
+      - gen-budget-four-recreate-fifty-percent-crash-once-the-roll-runs
+      - gen-budget-four-recreate-ten-percent-crash-once-the-roll-runs
+      - gen-budget-four-recreate-twenty-five-percent-crash-once-the-roll-runs
+  - class: "I1/below-floor[Update/GangSurgeTarget,Update/Surge]"
+    means: "a surging gang source whose leader was lost while its replacement gang comes up; the loss, not the surge, took the set below the serving minimum, and the source is replaced whole once the replacement serves"
+    scenarios:
+      - eight-gangs-surge-fifty-percent-leader-crashing-at-start-restart-none
+      - eight-gangs-surge-ten-percent-leader-crashing-at-start-restart-none
+      - eight-gangs-surge-twenty-five-percent-leader-crashing-at-start-restart-none
+      - four-gangs-surge-fifty-percent-leader-crashing-at-start-restart-none
+      - four-gangs-surge-ten-percent-leader-crashing-at-start-restart-none
+      - four-gangs-surge-twenty-five-percent-leader-crashing-at-start-restart-none
+  - class: "I1/below-floor[Update/Surge]"
+    means: "a crashed Instance re-surges toward the fix; its slot served nothing when the surge opened"
+    scenarios:
+      - eight-instances-surge-fifty-percent-crashing-at-start-restart-none
+      - eight-instances-surge-ten-percent-crashing-at-start-restart-none
+      - eight-instances-surge-twenty-five-percent-crashing-at-start-restart-none
+      - four-instances-surge-fifty-percent-crashing-at-start-restart-none
+      - four-instances-surge-ten-percent-crashing-at-start-restart-none
+      - four-instances-surge-twenty-five-percent-crashing-at-start-restart-none
+  - class: "I4/podcount-differs[Update/Drain]"
+    means: "the recreate deleted or recreated the row's pods this pass; the published count trails by one pass"
+    scenarios:
+      - eight-gangs-recreate-fifty-percent-leader-crashing-at-start-restart-none
+      - eight-gangs-recreate-ten-percent-leader-crashing-at-start-restart-none
+      - eight-gangs-recreate-twenty-five-percent-leader-crashing-at-start-restart-none
+      - eight-instances-recreate-fifty-percent-crashing-at-start-restart-none
+      - eight-instances-recreate-fifty-percent-four-step-timed-canary
+      - eight-instances-recreate-ten-percent-crashing-at-start-restart-none
+      - eight-instances-recreate-ten-percent-four-step-timed-canary
+      - eight-instances-recreate-twenty-five-percent-crashing-at-start-restart-none
+      - eight-instances-recreate-twenty-five-percent-four-step-timed-canary
+      - four-gangs-recreate-fifty-percent-four-step-timed-canary
+      - four-gangs-recreate-fifty-percent-leader-crashing-at-start-restart-none
+      - four-gangs-recreate-ten-percent-four-step-timed-canary
+      - four-gangs-recreate-ten-percent-leader-crashing-at-start-restart-none
+      - four-gangs-recreate-twenty-five-percent-four-step-timed-canary
+      - four-gangs-recreate-twenty-five-percent-leader-crashing-at-start-restart-none
+      - four-instances-recreate-fifty-percent-crashing-at-start-restart-none
+      - four-instances-recreate-fifty-percent-four-step-timed-canary
+      - four-instances-recreate-ten-percent-crashing-at-start-restart-none
+      - four-instances-recreate-ten-percent-four-step-timed-canary
+      - four-instances-recreate-twenty-five-percent-crashing-at-start-restart-none
+      - four-instances-recreate-twenty-five-percent-four-step-timed-canary
+      - gang-recreate-eight-gangs-max-unavailable-fifty-percent
+      - gang-recreate-eight-gangs-max-unavailable-ten-percent
+      - gang-recreate-eight-gangs-max-unavailable-twenty-five-percent
+      - gang-recreate-four-gangs-max-unavailable-fifty-percent
+      - gang-recreate-four-gangs-max-unavailable-ten-percent
+      - gang-recreate-four-gangs-max-unavailable-twenty-five-percent
+      - gen-budget-eight-gangs-recreate-fifty-percent-crash-as-the-push-lands
+      - gen-budget-eight-gangs-recreate-fifty-percent-crash-once-the-roll-runs
+      - gen-budget-eight-gangs-recreate-ten-percent-crash-as-the-push-lands
+      - gen-budget-eight-gangs-recreate-ten-percent-crash-once-the-roll-runs
+      - gen-budget-eight-gangs-recreate-twenty-five-percent-crash-as-the-push-lands
+      - gen-budget-eight-gangs-recreate-twenty-five-percent-crash-once-the-roll-runs
+      - gen-budget-eight-recreate-fifty-percent-crash-as-the-push-lands
+      - gen-budget-eight-recreate-fifty-percent-crash-once-the-roll-runs
+      - gen-budget-eight-recreate-ten-percent-crash-as-the-push-lands
+      - gen-budget-eight-recreate-ten-percent-crash-once-the-roll-runs
+      - gen-budget-eight-recreate-twenty-five-percent-crash-as-the-push-lands
+      - gen-budget-eight-recreate-twenty-five-percent-crash-once-the-roll-runs
+      - gen-budget-four-gangs-recreate-fifty-percent-crash-as-the-push-lands
+      - gen-budget-four-gangs-recreate-fifty-percent-crash-once-the-roll-runs
+      - gen-budget-four-gangs-recreate-ten-percent-crash-as-the-push-lands
+      - gen-budget-four-gangs-recreate-ten-percent-crash-once-the-roll-runs
+      - gen-budget-four-gangs-recreate-twenty-five-percent-crash-as-the-push-lands
+      - gen-budget-four-gangs-recreate-twenty-five-percent-crash-once-the-roll-runs
+      - gen-budget-four-recreate-fifty-percent-crash-as-the-push-lands
+      - gen-budget-four-recreate-fifty-percent-crash-once-the-roll-runs
+      - gen-budget-four-recreate-ten-percent-crash-as-the-push-lands
+      - gen-budget-four-recreate-ten-percent-crash-once-the-roll-runs
+      - gen-budget-four-recreate-twenty-five-percent-crash-as-the-push-lands
+      - gen-budget-four-recreate-twenty-five-percent-crash-once-the-roll-runs
+      - recreate-eight-instances-max-unavailable-fifty-percent
+      - recreate-eight-instances-max-unavailable-ten-percent
+      - recreate-eight-instances-max-unavailable-twenty-five-percent
+      - recreate-four-instances-max-unavailable-fifty-percent
+      - recreate-four-instances-max-unavailable-ten-percent
+      - recreate-four-instances-max-unavailable-twenty-five-percent
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    means: "the gang surge created or replaced replacement members this pass; the published count trails by one pass"
+    scenarios:
+      - eight-gangs-surge-fifty-percent-leader-crashing-at-start-restart-none
+      - eight-gangs-surge-ten-percent-leader-crashing-at-start-restart-none
+      - eight-gangs-surge-twenty-five-percent-leader-crashing-at-start-restart-none
+      - four-gangs-surge-fifty-percent-four-step-timed-canary
+      - four-gangs-surge-fifty-percent-leader-crashing-at-start-restart-none
+      - four-gangs-surge-ten-percent-four-step-timed-canary
+      - four-gangs-surge-ten-percent-leader-crashing-at-start-restart-none
+      - four-gangs-surge-twenty-five-percent-four-step-timed-canary
+      - four-gangs-surge-twenty-five-percent-leader-crashing-at-start-restart-none
+      - gang-surge-eight-gangs-max-surge-fifty-percent
+      - gang-surge-eight-gangs-max-surge-ten-percent
+      - gang-surge-eight-gangs-max-surge-twenty-five-percent
+      - gang-surge-four-gangs-max-surge-fifty-percent
+      - gang-surge-four-gangs-max-surge-ten-percent
+      - gang-surge-four-gangs-max-surge-twenty-five-percent
+  - class: "I4/podcount-differs[Update/Surge]"
+    means: "the surge created its replacement pod this pass; the published count trails by one pass"
+    scenarios:
+      - eight-instances-surge-fifty-percent-crashing-at-start-restart-none
+      - eight-instances-surge-fifty-percent-four-step-timed-canary
+      - eight-instances-surge-ten-percent-crashing-at-start-restart-none
+      - eight-instances-surge-ten-percent-four-step-timed-canary
+      - eight-instances-surge-twenty-five-percent-crashing-at-start-restart-none
+      - eight-instances-surge-twenty-five-percent-four-step-timed-canary
+      - four-instances-surge-fifty-percent-crashing-at-start-restart-none
+      - four-instances-surge-fifty-percent-four-step-timed-canary
+      - four-instances-surge-ten-percent-crashing-at-start-restart-none
+      - four-instances-surge-ten-percent-four-step-timed-canary
+      - four-instances-surge-twenty-five-percent-crashing-at-start-restart-none
+      - four-instances-surge-twenty-five-percent-four-step-timed-canary
+      - surge-eight-instances-max-surge-fifty-percent
+      - surge-eight-instances-max-surge-ten-percent
+      - surge-eight-instances-max-surge-twenty-five-percent
+      - surge-four-instances-max-surge-fifty-percent
+      - surge-four-instances-max-surge-ten-percent
+      - surge-four-instances-max-surge-twenty-five-percent
+  - class: "I4/ready-row-dark[pods-not-serving]"
+    means: "a Ready row whose pod lost readiness, went Unknown, came back under a new UID or left rotation; a Ready row leaves Ready only when the restart policy, the stuck-pod grace, the terminating-pod grace or the roll says so"
+    scenarios:
+      - gen-budget-eight-recreate-fifty-percent-crash-once-the-roll-runs
+      - gen-budget-eight-recreate-ten-percent-crash-once-the-roll-runs
+      - gen-budget-eight-recreate-twenty-five-percent-crash-once-the-roll-runs
+      - gen-budget-four-recreate-fifty-percent-crash-once-the-roll-runs
+      - gen-budget-four-recreate-ten-percent-crash-once-the-roll-runs
+      - gen-budget-four-recreate-twenty-five-percent-crash-once-the-roll-runs

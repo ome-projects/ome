@@ -1,0 +1,666 @@
+scenario: forty-engines-recreate-three-percent-four-step-canary-a-node-lost-under-a-canary-pod-while-the-second-step-serves
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/spec.partition/before
+  - instance/Ready/pod.nodeLost[UnreachableTaint]/before
+intentional: >-
+  a reference shape: 40 single-pod Instances, drain-first at maxUnavailable
+  3%; version 2 is pushed under a 4-step canary plan whose steps move 4, 12,
+  24, 40 Instances onto it; each step's Instances serve before the next is
+  projected and the last step releases the hold, so every Instance ends on
+  version 2; restart policy RecreateInstanceOnPodRestart; the kubelet of the
+  node under a canary pod is stopped while the second step serves and started
+  again once the loss has held for the settle window; while the node is down
+  the canary pod's Instance holds one slot of the roll's budget, so the next
+  step takes one Instance fewer out of rotation until that pod serves again;
+  the step clocks the dip and the plan completes; the surge ceiling and the
+  serving minimum hold through the whole walk
+initial:
+  spec:
+    replicas: 40
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "3%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    canaryPartition: 36
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 16, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 17, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 18, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 19, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 20, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 21, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 22, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 23, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 24, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 25, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 26, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 27, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 28, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 29, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 30, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 31, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 32, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 33, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 34, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 35, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 36, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 37, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 38, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 39, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+    - {index: 4, ready: true, serving: true, routed: true, node: node-4}
+    - {index: 5, ready: true, serving: true, routed: true, node: node-5}
+    - {index: 6, ready: true, serving: true, routed: true, node: node-6}
+    - {index: 7, ready: true, serving: true, routed: true, node: node-7}
+    - {index: 8, ready: true, serving: true, routed: true, node: node-8}
+    - {index: 9, ready: true, serving: true, routed: true, node: node-9}
+    - {index: 10, ready: true, serving: true, routed: true, node: node-10}
+    - {index: 11, ready: true, serving: true, routed: true, node: node-11}
+    - {index: 12, ready: true, serving: true, routed: true, node: node-12}
+    - {index: 13, ready: true, serving: true, routed: true, node: node-13}
+    - {index: 14, ready: true, serving: true, routed: true, node: node-14}
+    - {index: 15, ready: true, serving: true, routed: true, node: node-15}
+    - {index: 16, ready: true, serving: true, routed: true, node: node-16}
+    - {index: 17, ready: true, serving: true, routed: true, node: node-17}
+    - {index: 18, ready: true, serving: true, routed: true, node: node-18}
+    - {index: 19, ready: true, serving: true, routed: true, node: node-19}
+    - {index: 20, ready: true, serving: true, routed: true, node: node-20}
+    - {index: 21, ready: true, serving: true, routed: true, node: node-21}
+    - {index: 22, ready: true, serving: true, routed: true, node: node-22}
+    - {index: 23, ready: true, serving: true, routed: true, node: node-23}
+    - {index: 24, ready: true, serving: true, routed: true, node: node-24}
+    - {index: 25, ready: true, serving: true, routed: true, node: node-25}
+    - {index: 26, ready: true, serving: true, routed: true, node: node-26}
+    - {index: 27, ready: true, serving: true, routed: true, node: node-27}
+    - {index: 28, ready: true, serving: true, routed: true, node: node-28}
+    - {index: 29, ready: true, serving: true, routed: true, node: node-29}
+    - {index: 30, ready: true, serving: true, routed: true, node: node-30}
+    - {index: 31, ready: true, serving: true, routed: true, node: node-31}
+    - {index: 32, ready: true, serving: true, routed: true, node: node-32}
+    - {index: 33, ready: true, serving: true, routed: true, node: node-33}
+    - {index: 34, ready: true, serving: true, routed: true, node: node-34}
+    - {index: 35, ready: true, serving: true, routed: true, node: node-35}
+    - {index: 36, ready: true, serving: true, routed: true, node: node-36}
+    - {index: 37, ready: true, serving: true, routed: true, node: node-37}
+    - {index: 38, ready: true, serving: true, routed: true, node: node-38}
+    - {index: 39, ready: true, serving: true, routed: true, node: node-39}
+timeline:
+  - tick: 1
+    note: 40 Instances serve version 1; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: version 2 is pushed under the first canary step, which holds 36 of 40 Instances on the stable revision; the engine takes Instances 36 and 37 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the pods of Instances 36 and 37 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 36}}
+      - endpoint.rotationOut[source]: {pod: {index: 37}}
+  - tick: 4
+    note: the pods of Instances 36 and 37 the engine deleted are gone; the engine creates pods for Instances 36 and 37
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 36}}
+      - pod.deleted[source]: {pod: {index: 37}}
+  - tick: 5
+    note: the new pods of Instances 36 and 37 report Ready and enter rotation; the engine marks Instances 36 and 37 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 36}, message: node-36}
+      - pod.ready[source]: {pod: {index: 36}}
+      - endpoint.rotationIn[source]: {pod: {index: 36}}
+      - pod.scheduled[source]: {pod: {index: 37}, message: node-37}
+      - pod.ready[source]: {pod: {index: 37}}
+      - endpoint.rotationIn[source]: {pod: {index: 37}}
+  - tick: 6
+    note: the engine takes Instances 38 and 39 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: the pods of Instances 38 and 39 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 38}}
+      - endpoint.rotationOut[source]: {pod: {index: 39}}
+  - tick: 8
+    note: the pods of Instances 38 and 39 the engine deleted are gone; the engine creates pods for Instances 38 and 39
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 38}}
+      - pod.deleted[source]: {pod: {index: 39}}
+  - tick: 9
+    note: the new pods of Instances 38 and 39 report Ready and enter rotation; the engine marks Instances 38 and 39 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 38}, message: node-38}
+      - pod.ready[source]: {pod: {index: 38}}
+      - endpoint.rotationIn[source]: {pod: {index: 38}}
+      - pod.scheduled[source]: {pod: {index: 39}, message: node-39}
+      - pod.ready[source]: {pod: {index: 39}}
+      - endpoint.rotationIn[source]: {pod: {index: 39}}
+  - tick: 10
+    note: the step's Instances serve their split and the pause elapsed; the next step projects a partition of 28; the engine takes Instances 28 and 29 out of the serving gate
+    events:
+      - clock.advance: 21s
+      - spec.partition: {to: 28, canary: true}
+  - tick: 11
+    note: the pods of Instances 28 and 29 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 28}}
+      - endpoint.rotationOut[source]: {pod: {index: 29}}
+  - tick: 12
+    note: the pods of Instances 28 and 29 the engine deleted are gone; the engine creates pods for Instances 28 and 29
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 28}}
+      - pod.deleted[source]: {pod: {index: 29}}
+  - tick: 13
+    note: the new pods of Instances 28 and 29 report Ready and enter rotation; the engine marks Instances 28 and 29 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 28}, message: node-28}
+      - pod.ready[source]: {pod: {index: 28}}
+      - endpoint.rotationIn[source]: {pod: {index: 28}}
+      - pod.scheduled[source]: {pod: {index: 29}, message: node-29}
+      - pod.ready[source]: {pod: {index: 29}}
+      - endpoint.rotationIn[source]: {pod: {index: 29}}
+  - tick: 14
+    note: the engine takes Instances 30 and 31 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: the pods of Instances 30 and 31 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 30}}
+      - endpoint.rotationOut[source]: {pod: {index: 31}}
+  - tick: 16
+    note: the pods of Instances 30 and 31 the engine deleted are gone; the engine creates pods for Instances 30 and 31
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 30}}
+      - pod.deleted[source]: {pod: {index: 31}}
+  - tick: 17
+    note: the new pods of Instances 30 and 31 report Ready and enter rotation; the engine marks Instances 30 and 31 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 30}, message: node-30}
+      - pod.ready[source]: {pod: {index: 30}}
+      - endpoint.rotationIn[source]: {pod: {index: 30}}
+      - pod.scheduled[source]: {pod: {index: 31}, message: node-31}
+      - pod.ready[source]: {pod: {index: 31}}
+      - endpoint.rotationIn[source]: {pod: {index: 31}}
+  - tick: 18
+    note: the engine takes Instances 32 and 33 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: the pods of Instances 32 and 33 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 32}}
+      - endpoint.rotationOut[source]: {pod: {index: 33}}
+  - tick: 20
+    note: the pods of Instances 32 and 33 the engine deleted are gone; the engine creates pods for Instances 32 and 33
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 32}}
+      - pod.deleted[source]: {pod: {index: 33}}
+  - tick: 21
+    note: the new pods of Instances 32 and 33 report Ready and enter rotation; the engine marks Instances 32 and 33 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 32}, message: node-32}
+      - pod.ready[source]: {pod: {index: 32}}
+      - endpoint.rotationIn[source]: {pod: {index: 32}}
+      - pod.scheduled[source]: {pod: {index: 33}, message: node-33}
+      - pod.ready[source]: {pod: {index: 33}}
+      - endpoint.rotationIn[source]: {pod: {index: 33}}
+  - tick: 22
+    note: the engine takes Instances 34 and 35 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: the pods of Instances 34 and 35 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 34}}
+      - endpoint.rotationOut[source]: {pod: {index: 35}}
+  - tick: 24
+    note: the pods of Instances 34 and 35 the engine deleted are gone; the engine creates pods for Instances 34 and 35
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 34}}
+      - pod.deleted[source]: {pod: {index: 35}}
+  - tick: 25
+    note: the new pods of Instances 34 and 35 report Ready and enter rotation; the engine marks Instances 34 and 35 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 34}, message: node-34}
+      - pod.ready[source]: {pod: {index: 34}}
+      - endpoint.rotationIn[source]: {pod: {index: 34}}
+      - pod.scheduled[source]: {pod: {index: 35}, message: node-35}
+      - pod.ready[source]: {pod: {index: 35}}
+      - endpoint.rotationIn[source]: {pod: {index: 35}}
+  - tick: 26
+    note: "the kubelet of the node under the pod of Instance 39 stops: the node is tainted unreachable, the pod leaves Ready and the endpoints, and the Instance serves nothing until the node is back"
+    events:
+      - clock.advance: 5s
+      - pod.nodeLost[UnreachableTaint]: {pod: {index: 39}}
+      - endpoint.rotationOut[source]: {pod: {index: 39}}
+  - tick: 27
+    note: the step's Instances serve their split and the pause elapsed; the next step projects a partition of 16; the engine takes Instance 16 out of the serving gate; it starts no second Instance, because the budget lets two Instances be down and Instance 39, whose node stopped, is the other one
+    events:
+      - clock.advance: 21s
+      - spec.partition: {to: 16, canary: true}
+  - tick: 28
+    note: the pod of Instance 16 the engine took out of the serving gate leaves rotation; the kubelet is started again once the loss has held for the settle window; the pod of Instance 39 reports Ready and re-enters rotation; the engine takes Instance 17 out of the serving gate
+    events:
+      - clock.advance: 30s
+      - endpoint.rotationOut[source]: {pod: {index: 16}}
+      - pod.ready[source]: {pod: {index: 39}}
+      - endpoint.rotationIn[source]: {pod: {index: 39}}
+  - tick: 29
+    note: the pod of Instance 16 the engine deleted is gone; the pod of Instance 17 the engine took out of the serving gate leaves rotation; the engine creates a pod for Instance 16
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 16}}
+      - endpoint.rotationOut[source]: {pod: {index: 17}}
+  - tick: 30
+    note: the pod of Instance 17 the engine deleted is gone; the new pod of Instance 16 reports Ready and enters rotation; the engine creates a pod for Instance 17; the engine marks Instance 16 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 17}}
+      - pod.scheduled[source]: {pod: {index: 16}, message: node-16}
+      - pod.ready[source]: {pod: {index: 16}}
+      - endpoint.rotationIn[source]: {pod: {index: 16}}
+  - tick: 31
+    note: the new pod of Instance 17 reports Ready and enters rotation; the engine takes Instance 18 out of the serving gate; the engine marks Instance 17 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 17}, message: node-17}
+      - pod.ready[source]: {pod: {index: 17}}
+      - endpoint.rotationIn[source]: {pod: {index: 17}}
+  - tick: 32
+    note: the pod of Instance 18 the engine took out of the serving gate leaves rotation; the engine takes Instance 19 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 18}}
+  - tick: 33
+    note: the pod of Instance 18 the engine deleted is gone; the pod of Instance 19 the engine took out of the serving gate leaves rotation; the engine creates a pod for Instance 18
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 18}}
+      - endpoint.rotationOut[source]: {pod: {index: 19}}
+  - tick: 34
+    note: the pod of Instance 19 the engine deleted is gone; the new pod of Instance 18 reports Ready and enters rotation; the engine creates a pod for Instance 19; the engine marks Instance 18 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 19}}
+      - pod.scheduled[source]: {pod: {index: 18}, message: node-18}
+      - pod.ready[source]: {pod: {index: 18}}
+      - endpoint.rotationIn[source]: {pod: {index: 18}}
+  - tick: 35
+    note: the new pod of Instance 19 reports Ready and enters rotation; the engine takes Instance 20 out of the serving gate; the engine marks Instance 19 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 19}, message: node-19}
+      - pod.ready[source]: {pod: {index: 19}}
+      - endpoint.rotationIn[source]: {pod: {index: 19}}
+  - tick: 36
+    note: the pod of Instance 20 the engine took out of the serving gate leaves rotation; the engine takes Instance 21 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 20}}
+  - tick: 37
+    note: the pod of Instance 20 the engine deleted is gone; the pod of Instance 21 the engine took out of the serving gate leaves rotation; the engine creates a pod for Instance 20
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 20}}
+      - endpoint.rotationOut[source]: {pod: {index: 21}}
+  - tick: 38
+    note: the pod of Instance 21 the engine deleted is gone; the new pod of Instance 20 reports Ready and enters rotation; the engine creates a pod for Instance 21; the engine marks Instance 20 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 21}}
+      - pod.scheduled[source]: {pod: {index: 20}, message: node-20}
+      - pod.ready[source]: {pod: {index: 20}}
+      - endpoint.rotationIn[source]: {pod: {index: 20}}
+  - tick: 39
+    note: the new pod of Instance 21 reports Ready and enters rotation; the engine takes Instance 22 out of the serving gate; the engine marks Instance 21 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 21}, message: node-21}
+      - pod.ready[source]: {pod: {index: 21}}
+      - endpoint.rotationIn[source]: {pod: {index: 21}}
+  - tick: 40
+    note: the pod of Instance 22 the engine took out of the serving gate leaves rotation; the engine takes Instance 23 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 22}}
+  - tick: 41
+    note: the pod of Instance 22 the engine deleted is gone; the pod of Instance 23 the engine took out of the serving gate leaves rotation; the engine creates a pod for Instance 22
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 22}}
+      - endpoint.rotationOut[source]: {pod: {index: 23}}
+  - tick: 42
+    note: the pod of Instance 23 the engine deleted is gone; the new pod of Instance 22 reports Ready and enters rotation; the engine creates a pod for Instance 23; the engine marks Instance 22 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 23}}
+      - pod.scheduled[source]: {pod: {index: 22}, message: node-22}
+      - pod.ready[source]: {pod: {index: 22}}
+      - endpoint.rotationIn[source]: {pod: {index: 22}}
+  - tick: 43
+    note: the new pod of Instance 23 reports Ready and enters rotation; the engine takes Instance 24 out of the serving gate; the engine marks Instance 23 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 23}, message: node-23}
+      - pod.ready[source]: {pod: {index: 23}}
+      - endpoint.rotationIn[source]: {pod: {index: 23}}
+  - tick: 44
+    note: the pod of Instance 24 the engine took out of the serving gate leaves rotation; the engine takes Instance 25 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 24}}
+  - tick: 45
+    note: the pod of Instance 24 the engine deleted is gone; the pod of Instance 25 the engine took out of the serving gate leaves rotation; the engine creates a pod for Instance 24
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 24}}
+      - endpoint.rotationOut[source]: {pod: {index: 25}}
+  - tick: 46
+    note: the pod of Instance 25 the engine deleted is gone; the new pod of Instance 24 reports Ready and enters rotation; the engine creates a pod for Instance 25; the engine marks Instance 24 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 25}}
+      - pod.scheduled[source]: {pod: {index: 24}, message: node-24}
+      - pod.ready[source]: {pod: {index: 24}}
+      - endpoint.rotationIn[source]: {pod: {index: 24}}
+  - tick: 47
+    note: the new pod of Instance 25 reports Ready and enters rotation; the engine takes Instance 26 out of the serving gate; the engine marks Instance 25 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 25}, message: node-25}
+      - pod.ready[source]: {pod: {index: 25}}
+      - endpoint.rotationIn[source]: {pod: {index: 25}}
+  - tick: 48
+    note: the pod of Instance 26 the engine took out of the serving gate leaves rotation; the engine takes Instance 27 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 26}}
+  - tick: 49
+    note: the pod of Instance 26 the engine deleted is gone; the pod of Instance 27 the engine took out of the serving gate leaves rotation; the engine creates a pod for Instance 26
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 26}}
+      - endpoint.rotationOut[source]: {pod: {index: 27}}
+  - tick: 50
+    note: the pod of Instance 27 the engine deleted is gone; the new pod of Instance 26 reports Ready and enters rotation; the engine creates a pod for Instance 27; the engine marks Instance 26 Ready
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 27}}
+      - pod.scheduled[source]: {pod: {index: 26}, message: node-26}
+      - pod.ready[source]: {pod: {index: 26}}
+      - endpoint.rotationIn[source]: {pod: {index: 26}}
+  - tick: 51
+    note: the new pod of Instance 27 reports Ready and enters rotation; the engine marks Instance 27 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 27}, message: node-27}
+      - pod.ready[source]: {pod: {index: 27}}
+      - endpoint.rotationIn[source]: {pod: {index: 27}}
+  - tick: 52
+    note: the step's Instances serve their split and the pause elapsed; the final step releases the partition, so the rest roll; the engine takes Instances 0 and 1 out of the serving gate
+    events:
+      - clock.advance: 21s
+      - spec.partition: {to: 0, canary: true}
+  - tick: 53
+    note: the pods of Instances 0 and 1 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 54
+    note: the pods of Instances 0 and 1 the engine deleted are gone; the engine creates pods for Instances 0 and 1
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 55
+    note: the new pods of Instances 0 and 1 report Ready and enter rotation; the engine marks Instances 0 and 1 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 56
+    note: the engine takes Instances 2 and 3 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 57
+    note: the pods of Instances 2 and 3 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 58
+    note: the pods of Instances 2 and 3 the engine deleted are gone; the engine creates pods for Instances 2 and 3
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 59
+    note: the new pods of Instances 2 and 3 report Ready and enter rotation; the engine marks Instances 2 and 3 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-3}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 60
+    note: the engine takes Instances 4 and 5 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 61
+    note: the pods of Instances 4 and 5 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 62
+    note: the pods of Instances 4 and 5 the engine deleted are gone; the engine creates pods for Instances 4 and 5
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4}}
+      - pod.deleted[source]: {pod: {index: 5}}
+  - tick: 63
+    note: the new pods of Instances 4 and 5 report Ready and enter rotation; the engine marks Instances 4 and 5 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 4}, message: node-4}
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - pod.scheduled[source]: {pod: {index: 5}, message: node-5}
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 64
+    note: the engine takes Instances 6 and 7 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 65
+    note: the pods of Instances 6 and 7 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 66
+    note: the pods of Instances 6 and 7 the engine deleted are gone; the engine creates pods for Instances 6 and 7
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6}}
+      - pod.deleted[source]: {pod: {index: 7}}
+  - tick: 67
+    note: the new pods of Instances 6 and 7 report Ready and enter rotation; the engine marks Instances 6 and 7 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 6}, message: node-6}
+      - pod.ready[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+      - pod.scheduled[source]: {pod: {index: 7}, message: node-7}
+      - pod.ready[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+  - tick: 68
+    note: the engine takes Instances 8 and 9 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 69
+    note: the pods of Instances 8 and 9 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 8}}
+      - endpoint.rotationOut[source]: {pod: {index: 9}}
+  - tick: 70
+    note: the pods of Instances 8 and 9 the engine deleted are gone; the engine creates pods for Instances 8 and 9
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 8}}
+      - pod.deleted[source]: {pod: {index: 9}}
+  - tick: 71
+    note: the new pods of Instances 8 and 9 report Ready and enter rotation; the engine marks Instances 8 and 9 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 8}, message: node-8}
+      - pod.ready[source]: {pod: {index: 8}}
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+      - pod.scheduled[source]: {pod: {index: 9}, message: node-9}
+      - pod.ready[source]: {pod: {index: 9}}
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+  - tick: 72
+    note: the engine takes Instances 10 and 11 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 73
+    note: the pods of Instances 10 and 11 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 10}}
+      - endpoint.rotationOut[source]: {pod: {index: 11}}
+  - tick: 74
+    note: the pods of Instances 10 and 11 the engine deleted are gone; the engine creates pods for Instances 10 and 11
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 10}}
+      - pod.deleted[source]: {pod: {index: 11}}
+  - tick: 75
+    note: the new pods of Instances 10 and 11 report Ready and enter rotation; the engine marks Instances 10 and 11 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 10}, message: node-10}
+      - pod.ready[source]: {pod: {index: 10}}
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+      - pod.scheduled[source]: {pod: {index: 11}, message: node-11}
+      - pod.ready[source]: {pod: {index: 11}}
+      - endpoint.rotationIn[source]: {pod: {index: 11}}
+  - tick: 76
+    note: the engine takes Instances 12 and 13 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 77
+    note: the pods of Instances 12 and 13 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 12}}
+      - endpoint.rotationOut[source]: {pod: {index: 13}}
+  - tick: 78
+    note: the pods of Instances 12 and 13 the engine deleted are gone; the engine creates pods for Instances 12 and 13
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 12}}
+      - pod.deleted[source]: {pod: {index: 13}}
+  - tick: 79
+    note: the new pods of Instances 12 and 13 report Ready and enter rotation; the engine marks Instances 12 and 13 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 12}, message: node-12}
+      - pod.ready[source]: {pod: {index: 12}}
+      - endpoint.rotationIn[source]: {pod: {index: 12}}
+      - pod.scheduled[source]: {pod: {index: 13}, message: node-13}
+      - pod.ready[source]: {pod: {index: 13}}
+      - endpoint.rotationIn[source]: {pod: {index: 13}}
+  - tick: 80
+    note: the engine takes Instances 14 and 15 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 81
+    note: the pods of Instances 14 and 15 the engine took out of the serving gate leave rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 14}}
+      - endpoint.rotationOut[source]: {pod: {index: 15}}
+  - tick: 82
+    note: the pods of Instances 14 and 15 the engine deleted are gone; the engine creates pods for Instances 14 and 15
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 14}}
+      - pod.deleted[source]: {pod: {index: 15}}
+  - tick: 83
+    note: the new pods of Instances 14 and 15 report Ready and enter rotation; the engine marks Instances 14 and 15 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 14}, message: node-14}
+      - pod.ready[source]: {pod: {index: 14}}
+      - endpoint.rotationIn[source]: {pod: {index: 14}}
+      - pod.scheduled[source]: {pod: {index: 15}, message: node-15}
+      - pod.ready[source]: {pod: {index: 15}}
+      - endpoint.rotationIn[source]: {pod: {index: 15}}
+  - tick: 84
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 85
+    note: a quiet pass; every Instance serves version 2 and nothing is held
+    events:
+      - clock.advance: 5s

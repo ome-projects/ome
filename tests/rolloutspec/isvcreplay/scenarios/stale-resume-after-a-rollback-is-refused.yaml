@@ -1,0 +1,84 @@
+scenario: stale-resume-after-a-rollback-is-refused
+cells:
+  - canary/RolledBack/verb.resume[untargeted]/before
+  - run/Closed/canary.resumed/before
+intentional: >-
+  four engine Instances; version 2 is rolled out under a canary and rolled
+  back, and the hold settles with its run closed. The operator sets the
+  spec back to version 1, so no Instance targets version 2 any more, and
+  then writes the resume verb with version 2's hash, the value a runbook
+  would still show. The pass refuses the verb with a warning that names
+  the value and the engine's target, removes the annotation after the
+  flush and keeps the hold: no run opens and no record changes on the
+  passes after it
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit arms at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: two of the four Instances serve version 2; the split serves at 50% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator rolls back; the executor records the rejection and the revert starts draining
+    events:
+      - clock.advance: 1m
+      - verb.rollback[stableServes]
+  - tick: 6
+    note: the rejected pods are gone and the rows stand on version 1; the dispatch still reads the revert draining
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 7
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the pin
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the run closes RolledBack; the engine still targets version 2, which is now a hold
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the operator sets the spec back to version 1; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 1m
+      - member.rollback: {component: engine}
+  - tick: 10
+    note: the engine targets version 1 again, so the hold has nothing left to roll; no run opens and the unit stays RolledBack
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 11
+    note: the operator writes the resume verb with version 2's hash; no member targets it, so the pass refuses it with a warning, removes the annotation after the flush and keeps the hold
+    events:
+      - clock.advance: 1m
+      - verb.resume: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 12
+    note: the next pass changes nothing; no run opens over the refused verb
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: a pass later still nothing moves; the unit holds RolledBack with no run
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

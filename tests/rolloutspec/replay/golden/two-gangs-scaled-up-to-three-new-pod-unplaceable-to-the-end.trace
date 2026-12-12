@@ -1,0 +1,47 @@
+tick=1 note two gangs have served version 1 for two minutes; a NoSchedule taint stands on every node
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 podgroup create name=svc-a-engine-1
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator scales from 2 to 3: the new Instance 2's pod set is created; nothing settled is taken down to make room
+tick=2 apply spec.replicasUp replicas=3 generation=1 now=t+2m0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 podgroup create name=svc-a-engine-2
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-f21a855c started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} precondition=ok
+tick=2 event Normal InstanceCreated OMENative component=engine instance=2 materialized; 2 pod(s) requested
+tick=2 pod create name=svc-a-engine-2-leader-0 revision=f21a855c incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-2-worker-0 revision=f21a855c incarnation=1 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note the scheduler finds no node for the new pod set, so the row waits with reason Unschedulable and the healthy Instances keep serving
+tick=3 apply pod.unschedulable[source] pod=svc-a-engine-2-leader-0 now=t+2m0s
+tick=3 apply pod.unschedulable[source] pod=svc-a-engine-2-worker-0 now=t+2m0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-f21a855c waiting=Unschedulable started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} lastFailure={pod=svc-a-engine-2-leader-0 reason=Unschedulable} precondition=ok
+tick=3 hold cleared
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=1 write no-op precondition=no-change
+tick=3 pass result=after:5s
+tick=3 row=2 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-f21a855c waiting=Unschedulable started=t+2m0s lastProgressAt=t+2m0s deadline=nil} lastFailure={pod=svc-a-engine-2-leader-0 reason=Unschedulable} precondition=ok
+tick=4 note two minutes on, the wait stands with its reason, well inside the placement grace; no row reads Failed
+tick=4 apply clock.advance by=2m0s now=t+4m0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=2 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 row=0 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 pass result=after:5s
+tick=5 note five minutes on, the taint still stands: the wait holds with its reason across the window, the healthy Instances serve at their count and no row reads Failed
+tick=5 apply clock.advance by=5m0s now=t+9m0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=2 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 pass result=after:5s

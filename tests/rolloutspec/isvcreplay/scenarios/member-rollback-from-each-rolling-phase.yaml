@@ -1,0 +1,93 @@
+scenario: member-rollback-from-each-rolling-phase
+cells:
+  - coordination/Surging/member.rollback[settled]/before
+  - coordination/ScalingDown/member.rollback[inFlight]/before
+  - coordination/Waiting/member.rollback[inFlight]/before
+  - coordination/Shifting/member.rollback[inFlight]/before
+  - run/Open/spec.revision[revert]/before
+  - run/NoRun/spec.revision[revert]/before
+intentional: >-
+  one Component is rolled to a new revision four times and its template is
+  returned to its current revision from a different rolling phase each time;
+  when no Instance has left the returned revision the replica keeps its
+  current revision and the group reads Idle on that pass, and when one has
+  the replica no longer names the returned revision as current, so the group
+  reads the phase its rows give (Surging with every Instance on the
+  pushed revision, Shifting while one keeps an old pod) until the replica
+  settles on the reverted revision before the next roll
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; the group is first observed Idle
+  - tick: 2
+    note: the template edit lands; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the template returns to its current revision while the group reads Surging; no Instance has left it, so the roll no longer reads in flight and the group reads Idle
+    events:
+      - member.rollback: {component: engine}
+  - tick: 4
+    note: the template edit lands again; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: every Instance stands Ready on the target and the old pods are gone; the group reads ScalingDown until the replica promotes
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 6
+    note: the template returns to its current revision while the group reads ScalingDown; the replica's pass had promoted the new revision in its tail, so this is a roll from it back to the old one with no Instance on the returned revision yet, and the group reads Surging
+    events:
+      - member.rollback: {component: engine}
+  - tick: 7
+    note: the replica rebuilds both Instances on the reverted revision and promotes it; the group reads Idle
+    events:
+      - ir.converged: {component: engine}
+  - tick: 8
+    note: the template edit lands a third time; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 9
+    note: Instance 0 is rebuilt on the target and Ready while Instance 1 still serves the old revision; the group reads Shifting
+    events:
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 10
+    note: the new pod of Instance 0 leaves readiness; the next pass reads Waiting
+    events:
+      - member.capacityLost[newRevision]: {component: engine, index: 0}
+  - tick: 11
+    note: the template returns to its current revision while the group reads Waiting; Instance 0 is off the returned revision, so the replica no longer names it as current, and with Instance 1 Ready on it beside the pod of Instance 0 the group reads Shifting
+    events:
+      - member.rollback: {component: engine}
+  - tick: 12
+    note: the replica rebuilds Instance 0 on the reverted revision and promotes it; the group reads Idle
+    events:
+      - ir.converged: {component: engine}
+  - tick: 13
+    note: the template edit lands a fourth time; the group reads Surging
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 14
+    note: the operator scales to three; the new Instance is created toward the target and counts on no revision until its pod is Ready, so the group still reads Surging
+    events:
+      - spec.replicas[up]: {component: engine, to: 3}
+  - tick: 15
+    note: the new Instance's pod is Ready while the two old Instances still serve the old revision; the group reads Shifting
+    events:
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine}
+  - tick: 16
+    note: the template returns to its current revision while the group reads Shifting; the new Instance is off it, so the replica no longer names it as current and the group keeps reading Shifting until that Instance is rebuilt
+    events:
+      - member.rollback: {component: engine}

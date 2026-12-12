@@ -1,0 +1,339 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=24 ready=24 serving=24 updated=24 updatedReady=24 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b 20:Ready@f332566b 21:Ready@f332566b 22:Ready@f332566b 23:Ready@f332566b]
+tick=1 note 24 engine Instances serve version 1.
+tick=1 pass cache=live generation=1
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note The operator pushes the new templates.
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+5s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=24 ready=24 serving=24 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b 20:Ready@f332566b 21:Ready@f332566b 22:Ready@f332566b 23:Ready@f332566b]
+tick=2 pass cache=live generation=2
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 flush which=final result=written statusWrites=1 run=same groups=none
+tick=2 pass result=none
+tick=3 note The service observes the requested versions.
+tick=3 apply clock.advance by=1s now=t+6s
+tick=3 apply ctrl.resync now=t+6s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=24 serving=24 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b 20:Ready@f332566b 21:Ready@f332566b 22:Ready@f332566b 23:Ready@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note The old pods stop serving for Instances 0, 1, 2.
+tick=4 apply clock.advance by=5s now=t+11s
+tick=4 apply member.capacityLost[oldRevision] component=engine instance=0 revision=registry.example.com/runtime:v1 pods=1 now=t+11s
+tick=4 apply member.capacityLost[oldRevision] component=engine instance=1 revision=registry.example.com/runtime:v1 pods=1 now=t+11s
+tick=4 apply member.capacityLost[oldRevision] component=engine instance=2 revision=registry.example.com/runtime:v1 pods=1 now=t+11s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=21 serving=21 updated=0 updatedReady=0 rows=[0:Restarting@f332566b 1:Restarting@f332566b 2:Restarting@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b 20:Ready@f332566b 21:Ready@f332566b 22:Ready@f332566b 23:Ready@f332566b]
+tick=4 pass cache=live generation=2
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note The old pods disappear for Instances 0, 1, 2. The replica reports new pods for Instances 0, 1, 2.
+tick=5 apply clock.advance by=15s now=t+26s
+tick=5 apply member.capacityLost[oldRevision] component=engine instance=0 revision=registry.example.com/runtime:v1 pods=1 gone now=t+26s
+tick=5 apply member.capacityLost[oldRevision] component=engine instance=1 revision=registry.example.com/runtime:v1 pods=1 gone now=t+26s
+tick=5 apply member.capacityLost[oldRevision] component=engine instance=2 revision=registry.example.com/runtime:v1 pods=1 gone now=t+26s
+tick=5 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+26s
+tick=5 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+26s
+tick=5 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+26s
+tick=5 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=21 serving=21 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Updating@f332566b 2:Updating@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b 20:Ready@f332566b 21:Ready@f332566b 22:Ready@f332566b 23:Ready@f332566b]
+tick=5 pass cache=live generation=2
+tick=5 service create name=svc-a-engine-rev-46e64ada stage=coordination
+tick=5 service create name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none
+tick=6 note The replica reports pods gone from Instances 0, 16, 17, 18, 19, 20, 21, 22, 23. The replica reports a new pod for Instance 0.
+tick=6 apply clock.advance by=10s now=t+36s
+tick=6 apply member.capacityLost[newRevision] component=engine instance=0 revision=registry.example.com/runtime:v2 pods=1 gone now=t+36s
+tick=6 apply pod.stableGone component=engine index=16 gone now=t+36s
+tick=6 apply pod.stableGone component=engine index=17 gone now=t+36s
+tick=6 apply pod.stableGone component=engine index=18 gone now=t+36s
+tick=6 apply pod.stableGone component=engine index=19 gone now=t+36s
+tick=6 apply pod.stableGone component=engine index=20 gone now=t+36s
+tick=6 apply pod.stableGone component=engine index=21 gone now=t+36s
+tick=6 apply pod.stableGone component=engine index=22 gone now=t+36s
+tick=6 apply pod.stableGone component=engine index=23 gone now=t+36s
+tick=6 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+36s
+tick=6 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=13 serving=13 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Updating@f332566b 2:Updating@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Pending@f332566b 17:Pending@f332566b 18:Pending@f332566b 19:Pending@f332566b 20:Pending@f332566b 21:Pending@f332566b 22:Pending@f332566b 23:Pending@f332566b]
+tick=6 pass cache=live generation=2
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none
+tick=7 note The replica reports new pods for Instances 16, 17, 18, 19, 20, 21, 22, 23.
+tick=7 apply clock.advance by=5s now=t+41s
+tick=7 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+41s
+tick=7 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+41s
+tick=7 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+41s
+tick=7 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+41s
+tick=7 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+41s
+tick=7 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+41s
+tick=7 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+41s
+tick=7 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+41s
+tick=7 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=13 serving=13 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Updating@f332566b 2:Updating@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Updating@f332566b 17:Updating@f332566b 18:Updating@f332566b 19:Updating@f332566b 20:Updating@f332566b 21:Updating@f332566b 22:Updating@f332566b 23:Updating@f332566b]
+tick=7 pass cache=live generation=2
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none
+tick=8 note The replica reports new pods Ready for Instances 1, 2. The replica reports the update finished for Instances 1, 2.
+tick=8 apply clock.advance by=15s now=t+56s
+tick=8 apply member.readyOnTarget component=engine pods=1 now=t+56s
+tick=8 apply member.readyOnTarget component=engine pods=1 now=t+56s
+tick=8 apply member.oldPodsGone component=engine instance=1 removed=0 now=t+56s
+tick=8 apply member.oldPodsGone component=engine instance=2 removed=0 now=t+56s
+tick=8 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=15 serving=15 updated=2 updatedReady=2 rows=[0:Updating@f332566b 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Updating@f332566b 17:Updating@f332566b 18:Updating@f332566b 19:Updating@f332566b 20:Updating@f332566b 21:Updating@f332566b 22:Updating@f332566b 23:Updating@f332566b]
+tick=8 pass cache=live generation=2
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=8 flush which=final result=written statusWrites=1 run=same groups=none
+tick=8 pass result=none
+tick=9 note The replica reports a new pod Ready for Instance 0. The replica reports the update finished for Instance 0.
+tick=9 apply clock.advance by=5s now=t+1m1s
+tick=9 apply member.readyOnTarget component=engine pods=1 now=t+1m1s
+tick=9 apply member.oldPodsGone component=engine instance=0 removed=0 now=t+1m1s
+tick=9 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=16 serving=16 updated=3 updatedReady=3 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Updating@f332566b 17:Updating@f332566b 18:Updating@f332566b 19:Updating@f332566b 20:Updating@f332566b 21:Updating@f332566b 22:Updating@f332566b 23:Updating@f332566b]
+tick=9 pass cache=live generation=2
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=9 flush which=final result=written statusWrites=1 run=same groups=none
+tick=9 pass result=none
+tick=10 note The replica reports new pods Ready for Instances 16, 17, 18, 19, 20, 21, 22, 23. The replica reports the update finished for Instances 16, 17, 18, 19, 20, 21, 22, 23.
+tick=10 apply clock.advance by=5s now=t+1m6s
+tick=10 apply member.readyOnTarget component=engine pods=1 now=t+1m6s
+tick=10 apply member.readyOnTarget component=engine pods=1 now=t+1m6s
+tick=10 apply member.readyOnTarget component=engine pods=1 now=t+1m6s
+tick=10 apply member.readyOnTarget component=engine pods=1 now=t+1m6s
+tick=10 apply member.readyOnTarget component=engine pods=1 now=t+1m6s
+tick=10 apply member.readyOnTarget component=engine pods=1 now=t+1m6s
+tick=10 apply member.readyOnTarget component=engine pods=1 now=t+1m6s
+tick=10 apply member.readyOnTarget component=engine pods=1 now=t+1m6s
+tick=10 apply member.oldPodsGone component=engine instance=16 removed=0 now=t+1m6s
+tick=10 apply member.oldPodsGone component=engine instance=17 removed=0 now=t+1m6s
+tick=10 apply member.oldPodsGone component=engine instance=18 removed=0 now=t+1m6s
+tick=10 apply member.oldPodsGone component=engine instance=19 removed=0 now=t+1m6s
+tick=10 apply member.oldPodsGone component=engine instance=20 removed=0 now=t+1m6s
+tick=10 apply member.oldPodsGone component=engine instance=21 removed=0 now=t+1m6s
+tick=10 apply member.oldPodsGone component=engine instance=22 removed=0 now=t+1m6s
+tick=10 apply member.oldPodsGone component=engine instance=23 removed=0 now=t+1m6s
+tick=10 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=24 serving=24 updated=11 updatedReady=11 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=10 pass cache=live generation=2
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=10 flush which=final result=written statusWrites=1 run=same groups=none
+tick=10 pass result=none
+tick=11 note The old pods stop serving for Instances 3, 4, 5.
+tick=11 apply clock.advance by=5s now=t+1m11s
+tick=11 apply member.capacityLost[oldRevision] component=engine instance=3 revision=registry.example.com/runtime:v1 pods=1 now=t+1m11s
+tick=11 apply member.capacityLost[oldRevision] component=engine instance=4 revision=registry.example.com/runtime:v1 pods=1 now=t+1m11s
+tick=11 apply member.capacityLost[oldRevision] component=engine instance=5 revision=registry.example.com/runtime:v1 pods=1 now=t+1m11s
+tick=11 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=21 serving=21 updated=11 updatedReady=11 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Restarting@f332566b 4:Restarting@f332566b 5:Restarting@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=11 pass cache=live generation=2
+tick=11 coordination conditions RolloutCoordinationReady=absent
+tick=11 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=11 flush which=final result=written statusWrites=1 run=same groups=none
+tick=11 pass result=none
+tick=12 note The old pods disappear for Instances 3, 4, 5. The replica reports new pods for Instances 3, 4, 5.
+tick=12 apply clock.advance by=15s now=t+1m26s
+tick=12 apply member.capacityLost[oldRevision] component=engine instance=3 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m26s
+tick=12 apply member.capacityLost[oldRevision] component=engine instance=4 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m26s
+tick=12 apply member.capacityLost[oldRevision] component=engine instance=5 revision=registry.example.com/runtime:v1 pods=1 gone now=t+1m26s
+tick=12 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+1m26s
+tick=12 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+1m26s
+tick=12 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+1m26s
+tick=12 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=21 serving=21 updated=11 updatedReady=11 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Updating@f332566b 4:Updating@f332566b 5:Updating@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=12 pass cache=live generation=2
+tick=12 coordination conditions RolloutCoordinationReady=absent
+tick=12 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=12 flush which=final result=short-circuit
+tick=12 pass result=none
+tick=13 note The replica reports new pods Ready for Instances 3, 4, 5. The replica reports the update finished for Instances 3, 4, 5.
+tick=13 apply clock.advance by=25s now=t+1m51s
+tick=13 apply member.readyOnTarget component=engine pods=1 now=t+1m51s
+tick=13 apply member.readyOnTarget component=engine pods=1 now=t+1m51s
+tick=13 apply member.readyOnTarget component=engine pods=1 now=t+1m51s
+tick=13 apply member.oldPodsGone component=engine instance=3 removed=0 now=t+1m51s
+tick=13 apply member.oldPodsGone component=engine instance=4 removed=0 now=t+1m51s
+tick=13 apply member.oldPodsGone component=engine instance=5 removed=0 now=t+1m51s
+tick=13 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=24 serving=24 updated=14 updatedReady=14 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=13 pass cache=live generation=2
+tick=13 coordination conditions RolloutCoordinationReady=absent
+tick=13 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=13 flush which=final result=written statusWrites=1 run=same groups=none
+tick=13 pass result=none
+tick=14 note The old pods stop serving for Instances 6, 7, 8.
+tick=14 apply clock.advance by=5s now=t+1m56s
+tick=14 apply member.capacityLost[oldRevision] component=engine instance=6 revision=registry.example.com/runtime:v1 pods=1 now=t+1m56s
+tick=14 apply member.capacityLost[oldRevision] component=engine instance=7 revision=registry.example.com/runtime:v1 pods=1 now=t+1m56s
+tick=14 apply member.capacityLost[oldRevision] component=engine instance=8 revision=registry.example.com/runtime:v1 pods=1 now=t+1m56s
+tick=14 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=21 serving=21 updated=14 updatedReady=14 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Restarting@f332566b 7:Restarting@f332566b 8:Restarting@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=14 pass cache=live generation=2
+tick=14 coordination conditions RolloutCoordinationReady=absent
+tick=14 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=14 flush which=final result=written statusWrites=1 run=same groups=none
+tick=14 pass result=none
+tick=15 note The old pods disappear for Instances 6, 7, 8. The replica reports new pods for Instances 6, 7, 8.
+tick=15 apply clock.advance by=15s now=t+2m11s
+tick=15 apply member.capacityLost[oldRevision] component=engine instance=6 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m11s
+tick=15 apply member.capacityLost[oldRevision] component=engine instance=7 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m11s
+tick=15 apply member.capacityLost[oldRevision] component=engine instance=8 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m11s
+tick=15 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+2m11s
+tick=15 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+2m11s
+tick=15 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+2m11s
+tick=15 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=21 serving=21 updated=14 updatedReady=14 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Updating@f332566b 7:Updating@f332566b 8:Updating@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=15 pass cache=live generation=2
+tick=15 coordination conditions RolloutCoordinationReady=absent
+tick=15 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=15 flush which=final result=short-circuit
+tick=15 pass result=none
+tick=16 note The replica reports new pods Ready for Instances 6, 7, 8. The replica reports the update finished for Instances 6, 7, 8.
+tick=16 apply clock.advance by=25s now=t+2m36s
+tick=16 apply member.readyOnTarget component=engine pods=1 now=t+2m36s
+tick=16 apply member.readyOnTarget component=engine pods=1 now=t+2m36s
+tick=16 apply member.readyOnTarget component=engine pods=1 now=t+2m36s
+tick=16 apply member.oldPodsGone component=engine instance=6 removed=0 now=t+2m36s
+tick=16 apply member.oldPodsGone component=engine instance=7 removed=0 now=t+2m36s
+tick=16 apply member.oldPodsGone component=engine instance=8 removed=0 now=t+2m36s
+tick=16 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=24 serving=24 updated=17 updatedReady=17 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada 8:Ready@46e64ada 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=16 pass cache=live generation=2
+tick=16 coordination conditions RolloutCoordinationReady=absent
+tick=16 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=16 flush which=final result=written statusWrites=1 run=same groups=none
+tick=16 pass result=none
+tick=17 note The old pods stop serving for Instances 9, 10, 11.
+tick=17 apply clock.advance by=5s now=t+2m41s
+tick=17 apply member.capacityLost[oldRevision] component=engine instance=9 revision=registry.example.com/runtime:v1 pods=1 now=t+2m41s
+tick=17 apply member.capacityLost[oldRevision] component=engine instance=10 revision=registry.example.com/runtime:v1 pods=1 now=t+2m41s
+tick=17 apply member.capacityLost[oldRevision] component=engine instance=11 revision=registry.example.com/runtime:v1 pods=1 now=t+2m41s
+tick=17 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=21 serving=21 updated=17 updatedReady=17 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada 8:Ready@46e64ada 9:Restarting@f332566b 10:Restarting@f332566b 11:Restarting@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=17 pass cache=live generation=2
+tick=17 coordination conditions RolloutCoordinationReady=absent
+tick=17 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=17 flush which=final result=written statusWrites=1 run=same groups=none
+tick=17 pass result=none
+tick=18 note The old pods disappear for Instances 9, 10, 11. The replica reports new pods for Instances 9, 10, 11.
+tick=18 apply clock.advance by=15s now=t+2m56s
+tick=18 apply member.capacityLost[oldRevision] component=engine instance=9 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m56s
+tick=18 apply member.capacityLost[oldRevision] component=engine instance=10 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m56s
+tick=18 apply member.capacityLost[oldRevision] component=engine instance=11 revision=registry.example.com/runtime:v1 pods=1 gone now=t+2m56s
+tick=18 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+2m56s
+tick=18 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+2m56s
+tick=18 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+2m56s
+tick=18 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=21 serving=21 updated=17 updatedReady=17 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada 8:Ready@46e64ada 9:Updating@f332566b 10:Updating@f332566b 11:Updating@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=18 pass cache=live generation=2
+tick=18 coordination conditions RolloutCoordinationReady=absent
+tick=18 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=18 flush which=final result=short-circuit
+tick=18 pass result=none
+tick=19 note The replica reports new pods Ready for Instances 9, 10, 11. The replica reports the update finished for Instances 9, 10, 11.
+tick=19 apply clock.advance by=25s now=t+3m21s
+tick=19 apply member.readyOnTarget component=engine pods=1 now=t+3m21s
+tick=19 apply member.readyOnTarget component=engine pods=1 now=t+3m21s
+tick=19 apply member.readyOnTarget component=engine pods=1 now=t+3m21s
+tick=19 apply member.oldPodsGone component=engine instance=9 removed=0 now=t+3m21s
+tick=19 apply member.oldPodsGone component=engine instance=10 removed=0 now=t+3m21s
+tick=19 apply member.oldPodsGone component=engine instance=11 removed=0 now=t+3m21s
+tick=19 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=24 serving=24 updated=20 updatedReady=20 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada 8:Ready@46e64ada 9:Ready@46e64ada 10:Ready@46e64ada 11:Ready@46e64ada 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=19 pass cache=live generation=2
+tick=19 coordination conditions RolloutCoordinationReady=absent
+tick=19 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=19 flush which=final result=written statusWrites=1 run=same groups=none
+tick=19 pass result=none
+tick=20 note The old pods stop serving for Instances 12, 13, 14.
+tick=20 apply clock.advance by=5s now=t+3m26s
+tick=20 apply member.capacityLost[oldRevision] component=engine instance=12 revision=registry.example.com/runtime:v1 pods=1 now=t+3m26s
+tick=20 apply member.capacityLost[oldRevision] component=engine instance=13 revision=registry.example.com/runtime:v1 pods=1 now=t+3m26s
+tick=20 apply member.capacityLost[oldRevision] component=engine instance=14 revision=registry.example.com/runtime:v1 pods=1 now=t+3m26s
+tick=20 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=21 serving=21 updated=20 updatedReady=20 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada 8:Ready@46e64ada 9:Ready@46e64ada 10:Ready@46e64ada 11:Ready@46e64ada 12:Restarting@f332566b 13:Restarting@f332566b 14:Restarting@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=20 pass cache=live generation=2
+tick=20 coordination conditions RolloutCoordinationReady=absent
+tick=20 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=20 flush which=final result=written statusWrites=1 run=same groups=none
+tick=20 pass result=none
+tick=21 note The old pods disappear for Instances 12, 13, 14. The replica reports new pods for Instances 12, 13, 14.
+tick=21 apply clock.advance by=15s now=t+3m41s
+tick=21 apply member.capacityLost[oldRevision] component=engine instance=12 revision=registry.example.com/runtime:v1 pods=1 gone now=t+3m41s
+tick=21 apply member.capacityLost[oldRevision] component=engine instance=13 revision=registry.example.com/runtime:v1 pods=1 gone now=t+3m41s
+tick=21 apply member.capacityLost[oldRevision] component=engine instance=14 revision=registry.example.com/runtime:v1 pods=1 gone now=t+3m41s
+tick=21 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+3m41s
+tick=21 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+3m41s
+tick=21 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+3m41s
+tick=21 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=21 serving=21 updated=20 updatedReady=20 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada 8:Ready@46e64ada 9:Ready@46e64ada 10:Ready@46e64ada 11:Ready@46e64ada 12:Updating@f332566b 13:Updating@f332566b 14:Updating@f332566b 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=21 pass cache=live generation=2
+tick=21 coordination conditions RolloutCoordinationReady=absent
+tick=21 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=21 flush which=final result=short-circuit
+tick=21 pass result=none
+tick=22 note The replica reports new pods Ready for Instances 12, 13, 14. The replica reports the update finished for Instances 12, 13, 14.
+tick=22 apply clock.advance by=25s now=t+4m6s
+tick=22 apply member.readyOnTarget component=engine pods=1 now=t+4m6s
+tick=22 apply member.readyOnTarget component=engine pods=1 now=t+4m6s
+tick=22 apply member.readyOnTarget component=engine pods=1 now=t+4m6s
+tick=22 apply member.oldPodsGone component=engine instance=12 removed=0 now=t+4m6s
+tick=22 apply member.oldPodsGone component=engine instance=13 removed=0 now=t+4m6s
+tick=22 apply member.oldPodsGone component=engine instance=14 removed=0 now=t+4m6s
+tick=22 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=24 serving=24 updated=23 updatedReady=23 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada 8:Ready@46e64ada 9:Ready@46e64ada 10:Ready@46e64ada 11:Ready@46e64ada 12:Ready@46e64ada 13:Ready@46e64ada 14:Ready@46e64ada 15:Ready@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=22 pass cache=live generation=2
+tick=22 coordination conditions RolloutCoordinationReady=absent
+tick=22 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=22 flush which=final result=short-circuit
+tick=22 pass result=none
+tick=23 note The old pod stops serving for Instance 15.
+tick=23 apply clock.advance by=5s now=t+4m11s
+tick=23 apply member.capacityLost[oldRevision] component=engine instance=15 revision=registry.example.com/runtime:v1 pods=1 now=t+4m11s
+tick=23 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=23 serving=23 updated=23 updatedReady=23 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada 8:Ready@46e64ada 9:Ready@46e64ada 10:Ready@46e64ada 11:Ready@46e64ada 12:Ready@46e64ada 13:Ready@46e64ada 14:Ready@46e64ada 15:Restarting@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=23 pass cache=live generation=2
+tick=23 coordination conditions RolloutCoordinationReady=absent
+tick=23 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=23 flush which=final result=written statusWrites=1 run=same groups=none
+tick=23 pass result=none
+tick=24 note The old pod disappears for Instance 15. The replica reports a new pod for Instance 15.
+tick=24 apply clock.advance by=15s now=t+4m26s
+tick=24 apply member.capacityLost[oldRevision] component=engine instance=15 revision=registry.example.com/runtime:v1 pods=1 gone now=t+4m26s
+tick=24 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 ordinal=0 now=t+4m26s
+tick=24 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=23 serving=23 updated=23 updatedReady=23 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada 8:Ready@46e64ada 9:Ready@46e64ada 10:Ready@46e64ada 11:Ready@46e64ada 12:Ready@46e64ada 13:Ready@46e64ada 14:Ready@46e64ada 15:Updating@f332566b 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=24 pass cache=live generation=2
+tick=24 service delete name=svc-a-engine-rev-f332566b stage=coordination
+tick=24 service delete name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=24 coordination conditions RolloutCoordinationReady=absent
+tick=24 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=24 flush which=final result=short-circuit
+tick=24 pass result=none
+tick=25 note The replica reports a new pod Ready for Instance 15. The replica reports the update finished for Instance 15.
+tick=25 apply clock.advance by=25s now=t+4m51s
+tick=25 apply member.readyOnTarget component=engine pods=1 now=t+4m51s
+tick=25 apply member.oldPodsGone component=engine instance=15 removed=0 now=t+4m51s
+tick=25 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=24 serving=24 updated=24 updatedReady=24 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada 8:Ready@46e64ada 9:Ready@46e64ada 10:Ready@46e64ada 11:Ready@46e64ada 12:Ready@46e64ada 13:Ready@46e64ada 14:Ready@46e64ada 15:Ready@46e64ada 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=25 pass cache=live generation=2
+tick=25 coordination conditions RolloutCoordinationReady=absent
+tick=25 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=25 flush which=final result=written statusWrites=1 run=same groups=none
+tick=25 pass result=none
+tick=26 note The replica reports 24 engines serving version 2.
+tick=26 apply clock.advance by=10s now=t+5m1s
+tick=26 apply member.converged component=engine revision=registry.example.com/runtime:v2 now=t+5m1s
+tick=26 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=2 replicas=24 ready=24 serving=24 updated=24 updatedReady=24 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada 3:Ready@46e64ada 4:Ready@46e64ada 5:Ready@46e64ada 6:Ready@46e64ada 7:Ready@46e64ada 8:Ready@46e64ada 9:Ready@46e64ada 10:Ready@46e64ada 11:Ready@46e64ada 12:Ready@46e64ada 13:Ready@46e64ada 14:Ready@46e64ada 15:Ready@46e64ada 16:Ready@46e64ada 17:Ready@46e64ada 18:Ready@46e64ada 19:Ready@46e64ada 20:Ready@46e64ada 21:Ready@46e64ada 22:Ready@46e64ada 23:Ready@46e64ada]
+tick=26 pass cache=live generation=2
+tick=26 coordination conditions RolloutCoordinationReady=absent
+tick=26 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=26 flush which=final result=short-circuit
+tick=26 pass result=none
+tick=27 note The service has observed completion.
+tick=27 apply clock.advance by=5s now=t+5m6s
+tick=27 apply ctrl.resync now=t+5m6s
+tick=27 pass cache=live generation=2
+tick=27 coordination conditions RolloutCoordinationReady=absent
+tick=27 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=27 flush which=final result=short-circuit
+tick=27 pass result=none

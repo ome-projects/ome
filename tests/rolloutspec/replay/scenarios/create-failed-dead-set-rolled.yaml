@@ -1,0 +1,53 @@
+# A gang's Create attempt is ended by the gang verdict with its Create
+# operation kept, and every member then dies - one exits, one is refused
+# by its node, one is evicted - under a restart policy that repairs nothing.
+# A terminal pod is absent for the Create pass's missing-pod diff, but the pass
+# leaves an attempt the verdict ended and the update trigger withholds the
+# target revision, so the row stays Failed with its Create kept and the terminal
+# occupants hold their names until a corrective recreate drains them or the
+# reset deletes them; nothing is recycled.
+scenario: create-failed-dead-set-rolled
+cells:
+  - instance/Failed/Create/pod.phaseTerminal[Failed]/before
+  - instance/Failed/Create/pod.admissionRejected[OutOfResource]/before
+  - instance/Failed/Create/pod.evicted/before
+  - instance/Failed/Create/ctrl.resync/before
+initial:
+  spec:
+    replicas: 1
+    workers: 2
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    restartPolicy: None
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes all three
+  - tick: 2
+    note: the group's controller reference is rewritten to another owner; the gang verdict ends the attempt, Failed with its Create operation kept
+    events:
+      - gang.podGroup[OwnershipConflict]: {instance: 0}
+  - tick: 3
+    note: the leader exits, one worker is refused by its node and the other is evicted; no roll opens at the pinned revision and nothing recycles a kept Create, so the row stays Failed and the occupants stay where they are
+    events:
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker}, message: node-0}
+      - pod.scheduled[source]: {pod: {index: 0, runner: worker, ordinal: 1}, message: node-0}
+      - pod.phaseTerminal[Failed]: {pod: {index: 0, runner: leader}}
+      - pod.admissionRejected[OutOfResource]: {pod: {index: 0, runner: worker}, resource: cpu, message: "Node didn't have enough resource: cpu"}
+      - pod.evicted: {pod: {index: 0, runner: worker, ordinal: 1}, message: "The node was low on resource: memory"}
+  - tick: 4
+    note: a further pass writes nothing; no replacement gang is built beside the dead one
+  - tick: 5
+    note: the dead occupants are collected; the row still rests with its Create kept
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker, ordinal: 1}}

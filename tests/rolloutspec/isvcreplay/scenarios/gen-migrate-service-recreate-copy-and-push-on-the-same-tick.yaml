@@ -1,0 +1,117 @@
+scenario: gen-migrate-service-recreate-copy-and-push-on-the-same-tick
+cells:
+  - run/Open/ir.converged/before
+  - run/Closed/ctrl.resync/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Shifting/member.converged/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/ScalingDown/member.readyOnTarget/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+intentional: >-
+  The service sees a version 1 copy before it receives the push on the same tick. Each rebuild follows a replica decision.
+initial:
+  service:
+    components:
+      engine:
+        replicas: 4
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  replicas:
+    engine:
+      nodeName: node-a
+      podNodes:
+        svc-a-engine-4-default-0: [node-b, node-b]
+  config:
+    requeue: 10s
+    instanceReadyTimeout: 30m
+    migrationAudit: {maxInFlightMigrations: 1, maxMigrationsPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: All four engines serve version 1. The rollout group is Idle.
+  - tick: 2
+    note: The replica accepts the move of engine 0 and starts its copy at index 4. The operator pushes version 2 on the same tick.
+    events:
+      - clock.advance: 5s
+      - member.moveCopyCreated: {component: engine, index: 0, replacement: 4, fromNode: node-a, uid: 00000000-0000-4000-8000-000000000001}
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: "v2"}}}
+  - tick: 3
+    note: OME records the rollout plan before the first engine update.
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: The copy serves version 1 on node-b.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4, image: svc-a-engine-f332566b}
+  - tick: 5
+    note: The source leaves and the copy takes its place.
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 6
+    note: OME drains engine 1 and starts its version 2 replacement.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 7
+    note: The new pod of engine 1 serves version 2.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 8
+    note: OME drains engine 2 and starts its version 2 replacement.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 9
+    note: The new pod of engine 2 serves version 2.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 10
+    note: OME drains engine 3 and starts its version 2 replacement.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 11
+    note: The new pod of engine 3 serves version 2.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 12
+    note: OME drains engine 4 and starts its version 2 replacement.
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 13
+    note: The new pod of engine 4 serves version 2.
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 14
+    note: The replica publishes its current version and the rollout completes.
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 15
+    note: A resync after the close changes nothing.
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

@@ -1,0 +1,40 @@
+scenario: prefill-decode-router-four-four-two-highest-engine-not-ready-for-good
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  four prefill, four decode and two router single-pod Instances serve version
+  1 with no rollout group; the pod of engine Instance 3 stops passing
+  readiness while it keeps running: it leaves rotation at once and its row
+  reports the drop; readiness is the runtime's own out-of-rotation signal, not
+  a failure, so no restart policy rebuilds it and no run opens; the switch
+  stays to the end: the Instance stays out of rotation with its row saying so,
+  and nothing is rebuilt or surged; the decoder and the routers keep the pods
+  they started with and never move
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service; four prefill, four decode and two router single-pod Instances serve version 1; no rollout group stands in front of them"
+  - tick: 2
+    note: "two minutes pass; nothing moves"
+    events:
+      - clock.advance: 2m
+  - tick: 3
+    note: "the pod of engine Instance 3 stops passing its readiness probe while it keeps running, so it leaves rotation and its row reports the drop; nothing is rebuilt or surged"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3}
+  - tick: 4
+    note: "a minute on, a resync finds the same picture: no run opens with no group, the decoder and the routers hold their pods and engine Instance 3 is still out of rotation"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: "a quiet pass; the switch still stands, engine Instance 3 serves nothing and the other engine Instances serve version 1"
+    events:
+      - clock.advance: 5s

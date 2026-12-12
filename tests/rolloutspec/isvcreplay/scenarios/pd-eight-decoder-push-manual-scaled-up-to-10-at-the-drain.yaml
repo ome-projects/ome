@@ -1,0 +1,121 @@
+scenario: pd-eight-decoder-push-manual-scaled-up-to-10-at-the-drain
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Manual/verb.promote[match]/before
+  - canary/Staging/Final/capacity.reached[secondary]/before
+  - canary/Draining/spec.replicas[up]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  eight engines and eight decoders under a four-step canary (10, 30, 60 and
+  100 percent) with a manual gate at every step but the last; the decoder
+  alone is pushed; the operator scales the decoder from 8 to 10 while the old
+  revision drains after the last step; the staged count is recomputed on the
+  new count, the step keeps its weight and the canary completes on the new
+  count; every Instance of the decoder ends on version 2 serving and the run
+  closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {}}
+            - {capacity: "30%", traffic: 30, pause: {}}
+            - {capacity: "60%", traffic: 60, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines and eight decoders; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 7 Instances of the decoder on the stable revision and stages the rest at 10 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (1 of the decoder on version 2); the split serves at 10 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the operator promotes the step; the record advances to step 1
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: the next pass projects step 1's partition, which keeps 5 Instances of the decoder on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: step 1's staged Instances are Ready (3 of the decoder on version 2); the split serves at 30 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 8
+    note: the operator promotes the step; the record advances to step 2
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 9
+    note: the next pass projects step 2's partition, which keeps 3 Instances of the decoder on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: step 2's staged Instances are Ready (5 of the decoder on version 2); the split serves at 60 percent and the step holds for a promote
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 11
+    note: the operator promotes the step; the record advances to step 3
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 12
+    note: the next pass projects step 3's partition, which keeps 1 Instance of the decoder on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the last step's capacity stands (7 of the decoder on version 2); 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 14
+    note: the operator scales the decoder from 8 to 10 while the old revision drains; the pass that sees it recomputes nothing yet
+    events:
+      - clock.advance: 5s
+      - spec.replicas[up]: {component: decoder, to: 10}
+  - tick: 15
+    note: "the next pass projects the recomputed decoder partition: 1 Instance held on the stable revision, 9 staged; the new Instances are built on the stable side, and a capacity wait opens for the 2 Instances the last step still has to stage"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 16
+    note: the decoder's staged Instances are Ready on version 2 at the new count; the done mark is set and the held Instance is released to roll
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 17
+    note: a pass after the done mark writes nothing; the released Instances are rolling
+    events:
+      - ctrl.resync
+  - tick: 18
+    note: the released Instances rolled; every Instance of the decoder stands on version 2, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 19
+    note: the run closes Completed
+    events:
+      - ctrl.resync
+  - tick: 20
+    note: the replicas promote their current revision; a converged read after the close changes nothing
+    events:
+      - member.converged: {component: decoder}
+  - tick: 21
+    note: a resync a minute after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

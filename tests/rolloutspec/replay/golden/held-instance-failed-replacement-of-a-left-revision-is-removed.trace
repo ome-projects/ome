@@ -1,0 +1,66 @@
+tick=1 note three Ready rows are steady on their serving pods
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator sets a partition of 2 on a settled service; nothing rolls, so nothing is written
+tick=2 apply spec.partition partition=2 generation=1 now=t+0s
+tick=2 hold cleared
+tick=2 row=0 write no-op precondition=no-change
+tick=2 row=1 write no-op precondition=no-change
+tick=2 row=2 write no-op precondition=no-change
+tick=2 pass result=none
+tick=3 note the pod template changes; the partition holds Instances 0 and 1 on version 1, so Instance 2 alone surges a replacement
+tick=3 apply spec.revision image=registry.example.com/runtime:v2 generation=2 now=t+0s
+tick=3 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=3 row=2 write incarnation=1 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-6f8b1e6c strategy=SurgeThenDrain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=3 event Normal RecreateUpdateStarted OMENative component=engine instance=2 surge to revision svc-a-engine-6f8b1e6c (newOrdinal=1)
+tick=3 pod create name=svc-a-engine-2-default-1 revision=6f8b1e6c incarnation=1 ordinal=1
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the pull fails at once; the surge keeps polling while the attempt's deadline runs
+tick=4 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-2-default-1 reason=ImagePullBackOff now=t+0s
+tick=4 row=2 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the attempt's deadline elapses on the failed replacement; the attempt ends with the row Failed on version 1, the replacement left standing beside the serving source, and version 2's retry record in backoff
+tick=5 apply timer.operationDeadline to=t+30m1s now=t+30m1s
+tick=5 row=2 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 row=2 write no-op precondition=no-change
+tick=5 retryblock target=svc-a-engine-6f8b1e6c persist nil→{state=Backoff attempts=1 nextRetryAt=t+32m1s reason=ImagePullBackOff}
+tick=5 row=2 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=nil lastFailure={pod=svc-a-engine-2-default-1 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=5 warn instanceFailed index=2 pod=svc-a-engine-2-default-1 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-6f8b1e6c held for retry — fix the image/config and publish a corrected revision
+tick=5 pass result=after:5s
+tick=6 note the operator raises the partition to 3, which holds Instance 2 too; the retry record's backoff is the hold while it runs
+tick=6 apply spec.partition partition=3 generation=3 now=t+30m1s
+tick=6 hold gate=RetryBlock target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c in backoff after 1 failed attempt(s): ImagePullBackOff
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 pass result=after:5s
+tick=7 note the backoff comes due and nothing starts, since the partition keeps the roll off Instance 2; the hold names the Instance, its failed replacement toward version 2 and the exit
+tick=7 apply timer.retryAt to=t+32m2s now=t+32m2s
+tick=7 hold gate=RetryBlock target=svc-a-engine-6f8b1e6c reason=update to svc-a-engine-6f8b1e6c waits on Instance 2, which the partition of 3 holds with a failed replacement toward it; lower the partition to retry it, or push another revision to remove the failed pod
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pass result=after:5s
+tick=8 note the operator pushes version 3; version 2's retry record is removed, and the failed replacement, which no push asks for any more, is deleted under the held Instance while the source keeps serving
+tick=8 apply spec.revision image=registry.example.com/runtime:v3 generation=4 now=t+32m2s
+tick=8 pod delete name=svc-a-engine-2-default-1 grace=default uidPrecondition=set
+tick=8 event Normal SupersededWreckageCleaned OMENative component=engine instance=2 deleted 1 superseded-revision pod(s); current target svc-a-engine-2dd013c9
+tick=8 hold cleared
+tick=8 retryblock target=svc-a-engine-6f8b1e6c remove {state=Backoff attempts=1 nextRetryAt=t+32m1s reason=ImagePullBackOff}→nil
+tick=8 pass result=after:5s
+tick=9 note the kubelet finishes the termination and the replacement is gone; the row returns to Ready on version 1, the revision the partition holds it on, and the hold clears
+tick=9 apply pod.deleted[target] pod=svc-a-engine-2-default-1 now=t+32m2s
+tick=9 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-882059bb readySince=t+32m2s op=nil lastFailure={pod=svc-a-engine-2-default-1 reason=ImagePullBackOff container=main message=manifest unknown} precondition=ok
+tick=9 event Normal SurgeAbandoned OMENative component=engine instance=2 stays on revision svc-a-engine-882059bb, which the partition holds it on; its failed replacement toward svc-a-engine-6f8b1e6c, which no push asks for, is gone
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note a further pass finds every Instance Ready on version 1 under the partition of 3 and writes nothing
+tick=10 hold cleared
+tick=10 row=0 write no-op precondition=no-change
+tick=10 row=1 write no-op precondition=no-change
+tick=10 row=2 write no-op precondition=no-change
+tick=10 pass result=none

@@ -1,0 +1,95 @@
+scenario: rollback-leaves-the-new-decoder-unrecorded
+cells:
+  - revision/Empty/run.open[stableUnknown]/before
+  - revision/Pinned/NoStable/write.canaryReady/before
+  - revision/Pinned/NoStable/replica.currentPromoted[roll]/before
+  - revision/Pinned/Stable/read.rollbackStable[activeRun]/before
+  - revision/Pinned/Stable/read.stableCR[retained]/before
+  - revision/Pinned/NoStable/read.rollbackStable[none]/before
+  - revision/Pinned/Stable/write.canaryRolledBack/before
+  - revision/Pinned/NoStable/write.canaryRolledBack/before
+  - revision/Pinned/NoStable/write.canarySettled/before
+  - revision/Pinned/Stable/run.close[rolledBack]/before
+  - revision/Pinned/NoStable/run.close[rolledBack]/before
+  - revision/Settled/read.rollbackStable[lastRunRolledBack]/before
+  - revision/Settled/read.rollbackStable[latestRolledout]/before
+  - revision/Settled/read.stableCR[retained]/before
+  - revision/Settled/write.canaryRolledBack/before
+  - revision/Settled/write.canarySettled/before
+intentional: >-
+  two engines pushed to version 2 under a canary while a decoder joins the
+  group as a new Component whose replica has no current revision: the run
+  opens with version 1 as the engine's stable revision and none for the
+  decoder, the canary serves version 2 on one engine at 10 percent, and the
+  operator rolls back. The engine's revert points its replica at version 1;
+  the decoder is sent no revert since it has no stable revision and the
+  revert does not wait on it. The revert writes no record for a member with
+  no stable revision, but a unit resting on a rejection has no roll active,
+  so in the pass the unit reads RolledBack the settled write records the
+  decoder on version 1, the revision its replica settled on, and from then
+  on the hold resolves version 1 as the decoder's stable and points its
+  replica at the revision it already runs. The run closes RolledBack with
+  the engine recorded on version 1 and the decoder recorded on version 1,
+  while the closed run names the decoder with no stable revision; the
+  records stand after the operator returns the engine's template to
+  version 1
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v2}
+      decoder: {replicas: 1, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+  replicas:
+    engine: {current: registry.example.com/runtime:v1, target: registry.example.com/runtime:v2}
+    decoder: {current: none}
+timeline:
+  - tick: 1
+    note: the engine's pair is diverged and the decoder's replica has no current revision; the run opens with version 1 as the engine's stable revision and none for the decoder, and the canary starts at step 0
+  - tick: 2
+    note: the decoder's pod is Ready on version 1 and its replica promotes it, while the staged engine is Ready on version 2; the split serves 10 percent on version 2 under the manual pause, and the decoder's latest ready revision is published while its rolled-out record stays empty
+    events:
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+      - replica.currentPromoted: {component: decoder}
+      - capacity.reached: {component: engine}
+  - tick: 3
+    note: the operator rolls back; the engine's replica is pointed at version 1 and the decoder, with no stable revision, is sent no revert
+    events:
+      - clock.advance: 1m
+      - verb.rollback
+  - tick: 4
+    note: the rejected engine pod is gone and the engines stand on version 1
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 5
+    note: the dispatch reports the unit RolledBack; the engine is already recorded on version 1 by the revert, and the settled write, which runs under a resting rejection as it does with no roll, records the decoder on version 1, the revision its replica settled on; the hold then resolves version 1 as the decoder's stable and points its replica at the revision it already runs
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 6
+    note: the run closes RolledBack; the engine's record stands on version 1 and the decoder leaves the run recorded on version 1, while the closed run names it with no stable revision; the hold's stable write now carries the decoder's 100 percent on version 1 in place of the step's entry
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the hold keeps the engine's replica pointed at version 1 from the closed run's record and the decoder's at the revision it runs from its own record; both records stand
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the operator returns the engine's template to version 1; the projection catches up one pass behind the edit
+    events:
+      - clock.advance: 1m
+      - member.rollback: {component: engine}
+  - tick: 9
+    note: the unit still rests RolledBack with the rejection on its record; the engine's replica, back on version 1 as current and target, is recorded on it already, so the settled write moves nothing and the decoder's record stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

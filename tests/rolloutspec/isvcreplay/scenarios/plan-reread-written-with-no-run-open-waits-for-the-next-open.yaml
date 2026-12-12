@@ -1,0 +1,92 @@
+scenario: plan-reread-written-with-no-run-open-waits-for-the-next-open
+cells:
+  - run/NoRun/verb.repin[unchanged]/before
+  - run/NoRun/ctrl.resync/before
+  - run/Closed/verb.repin[unchanged]/before
+  - run/Closed/ctrl.resync/before
+  - run/RepinPending/verb.repin[unchanged]/boundary@T-repin-noop
+intentional: >-
+  two engines under an inline blueGreen progression. The operator writes
+  the plan-reread annotation while no run has ever been open: nobody reads it,
+  it stays through the idle passes and through the pass that opens the next
+  run, and the first pass under that run removes it as a cleanup because
+  its render equals the plan just recorded, with no event. After that run closes the
+  operator writes it again on the closed service and the same happens at
+  the next push
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service records no run
+  - tick: 2
+    note: the operator writes the plan-reread annotation with no run open; the pass reads no verb and the annotation stays
+    events:
+      - clock.advance: 1m
+      - verb.repin[unchanged]
+  - tick: 3
+    note: an idle pass later the annotation is still there and nothing is written
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 4
+    note: the template edit lands; the projection catches up one pass later
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the run opens; the annotation stays through the pass that opens
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 6
+    note: the first pass under the run reads the annotation; the fresh render equals the recorded plan, so it is removed as a cleanup with no event
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the engine converges and the run closes Completed
+    events:
+      - clock.advance: 1m
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}
+  - tick: 8
+    note: the operator writes the plan-reread annotation on the closed service; nobody reads it
+    events:
+      - clock.advance: 1m
+      - verb.repin[unchanged]
+  - tick: 9
+    note: an idle pass later the annotation is still there
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: a second template edit lands
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 11
+    note: the run opens; the annotation stays through the pass that opens
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 12
+    note: the first pass under the new run removes the annotation as a cleanup
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: the engine converges on version 3 and the run closes Completed
+    events:
+      - clock.advance: 1m
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+      - member.converged: {component: engine}

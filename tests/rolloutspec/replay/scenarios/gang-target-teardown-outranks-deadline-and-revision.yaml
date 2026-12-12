@@ -1,0 +1,56 @@
+# Owner deletion lands together with a new template and an elapsed deadline.
+# Teardown is taken before any rollout decision and the escalation pass does
+# not run under it, so no revision is rolled and nothing is stamped Failed.
+scenario: gang-target-teardown-outranks-deadline-and-revision
+arrows:
+  - T-empty-gang-surge-target
+  - T-gangtarget-teardown
+  - T-delete-done
+cells:
+  - instance/Update/GangSurgeTarget/spec.revision/boundary@T-gangtarget-teardown
+  - instance/Update/GangSurgeTarget/timer.operationDeadline/boundary@T-gangtarget-teardown
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: the template changes, and with no free ordinal inside the gang the source claims index 1 as its replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is announced before its first member, and both members are created
+  - tick: 5
+    note: the owner's deletion begins as the template changes and the deadline elapses; both indices are scale-down extras and nothing else runs
+    events:
+      - spec.teardown[deleted]: {}
+      - spec.revision: {image: registry.example.com/runtime:v3}
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 6
+    note: the source leaves rotation, which is the drain the source's delete waits on
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 7
+    note: every member of both gangs is gone, so both rows are removed
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}

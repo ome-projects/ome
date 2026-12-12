@@ -1,0 +1,81 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=1 ready=1 serving=1 updated=1 updatedReady=1 rows=[0:Ready@f332566b]
+tick=0 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-f332566b observedGeneration=1 replicas=1 ready=1 serving=1 updated=1 updatedReady=1 rows=[0:Ready@f332566b]
+tick=0 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=1 ready=1 serving=1 updated=1 updatedReady=1 rows=[0:Ready@0fe9d3c2]
+tick=1 note a settled service; one prefill, one decode and one router single-pod Instances serve version 1; no rollout group stands in front of them
+tick=1 pass cache=live generation=1
+tick=1 event Normal ConsiderCoordinationGroup InferenceService has 3 OMENative Components ([engine decoder router]) but no spec.rollout.coordination block declared; consider adding a coord group to define rollout behavior across them
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-decoder-rev-f332566b-headless stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2 stage=coordination
+tick=1 service create name=svc-a-router-rev-0fe9d3c2-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note the operator scales the prefill side and the decode side to 2 with no change of revision; the router keeps its one; the replicas publish the new counts
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.replicas[up] component=engine to=2 generation=2 now=t+5s
+tick=2 apply spec.replicas[up] component=decoder to=2 generation=3 now=t+5s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=2 ready=1 serving=1 updated=1 updatedReady=1 rows=[0:Ready@f332566b 1:Creating@nil]
+tick=2 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-f332566b observedGeneration=1 replicas=2 ready=1 serving=1 updated=1 updatedReady=1 rows=[0:Ready@f332566b 1:Creating@nil]
+tick=2 pass cache=live generation=3
+tick=2 ir patch name=svc-a-engine stage=project replicas=1→2 parentGen=1→3 generation=1→2
+tick=2 ir patch name=svc-a-decoder stage=project replicas=1→2 parentGen=1→3 generation=1→2
+tick=2 ir patch name=svc-a-router stage=project parentGen=1→3
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=none
+tick=3 note the next pass reads the new counts; nothing differs from the target revision, so no run opens, and with no group none could; the new Instance of each side gets its pod on the running revision
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+10s
+tick=3 apply member.surgePodCreated component=decoder instances=1 revision=registry.example.com/runtime:v1 now=t+10s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=2 replicas=2 ready=1 serving=1 updated=1 updatedReady=1 rows=[0:Ready@f332566b 1:Creating@nil]
+tick=3 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-f332566b observedGeneration=2 replicas=2 ready=1 serving=1 updated=1 updatedReady=1 rows=[0:Ready@f332566b 1:Creating@nil]
+tick=3 pass cache=live generation=3
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note the new pods are Ready on the running revision and both new Instances promote; two prefill and two decode serve beside the one router
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 apply member.readyOnTarget component=engine pods=1 now=t+15s
+tick=4 apply member.oldPodsGone component=engine instance=1 removed=0 now=t+15s
+tick=4 apply member.readyOnTarget component=decoder pods=1 now=t+15s
+tick=4 apply member.oldPodsGone component=decoder instance=1 removed=0 now=t+15s
+tick=4 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=4 publish component=decoder current=svc-a-decoder-f332566b update=svc-a-decoder-f332566b observedGeneration=2 replicas=2 ready=2 serving=2 updated=2 updatedReady=2 rows=[0:Ready@f332566b 1:Ready@f332566b]
+tick=4 pass cache=live generation=3
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note a resync a pass later finds the same picture; nothing opens
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 apply ctrl.resync now=t+20s
+tick=5 pass cache=live generation=3
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=5 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=5 flush which=final result=short-circuit
+tick=5 pass result=none
+tick=6 note a quiet pass changes nothing
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 pass cache=live generation=3
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 revisions component=decoder ready=f332566b latest=f332566b previous=nil phase=nil
+tick=6 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none

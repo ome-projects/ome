@@ -1,0 +1,161 @@
+scenario: thirty-ten-canary-pod-deleted-under-the-pre-step-hold
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Serving/Timed/plan.repin[raise]/before
+  - run/Open/spec.planEdit[inlineBody]/before
+  - run/Open/verb.repin[matching]/before
+  - canary/PreHold/capacity.reached[secondary]/before
+  - canary/PreHold/capacity.reached[primary]/before
+  - canary/PreHold/capacity.dropped[secondary]/before
+  - canary/PreHold/verb.resume[own]/before
+  - canary/PreHold/verb.promote[match]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  Thirty engines and ten decoders are pushed from version 1 to version 2 in one
+  canary group. The plan has four steps at 10, 30, 60 and 100 percent, with a
+  20s wait at each step but the cutover. The operator removes the plan's first
+  step and asks the run to re-read its plan while the second step serves at 30
+  percent. The step on record now maps to the 60 percent step, above the 30
+  percent it serves. The run layer therefore sets the pre-step hold: the
+  capacity grows to the new step while the traffic waits for a promote. One
+  version 2 pod is deleted by hand under that hold, and a resume naming the
+  canary revision lands with it. The hold keeps its step and its 30 percent
+  split, and the resume is consumed silently because nothing is stopped. The
+  replica rebuilds the pod on version 2. The operator promotes 45 seconds later
+  and the hold is released. The step's wait ran out under the hold, so the
+  record moves on to the cutover step at once, and the canary completes on the
+  shrunk plan. The member stand-in stages capacity by count, so the walk reads
+  the same under SurgeThenDrain and under RecreatePod.
+initial:
+  service:
+    components:
+      engine: {replicas: 30, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 10, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of thirty engines and ten decoders; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit to version 2; the pass that first sees the new generation projects the replicas and waits
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with the pushed members recorded at version 2; the bind writes the record at step 0, which stages three engines and one decoder and holds the rest on the version they run
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the decoder's staged Instances are Ready on version 2 (one decoder); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the engine's staged Instances are Ready on version 2 (three engines); the step's capacity stands and the split serves at 10 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 6
+    note: the timed wait of 20s elapses since the split first served; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 7
+    note: step 1's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 8
+    note: the decoder's staged Instances are Ready on version 2 (three decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 9
+    note: the engine's staged Instances are Ready on version 2 (nine engines); the step's capacity stands and the split serves at 30 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 10
+    note: "the operator removes the first step from the inline step list and asks the run to re-read its plan; the step on record now maps to the 60 percent step, above the 30 percent it serves, so the run layer sets the pre-step hold: the capacity may grow to the new step while the traffic waits for a promote"
+    events:
+      - clock.advance: 5s
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine, decoder]
+              canary:
+                steps:
+                  - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+                  - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+                  - {capacity: "100%", traffic: 100}
+      - plan.repin[raise]: {value: now}
+  - tick: 11
+    note: the decoder's staged Instances are Ready on version 2 (six decoders); the other side is still coming up and the hold stands
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 12
+    note: the engine's staged Instances are Ready on version 2 (eighteen engines); the capacity of the 60 percent step stands under the hold while the split stays at 30 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 13
+    note: the version 2 pod of decode Instance 9 is deleted by hand under the pre-step hold; the replica rebuilds it on version 2 at once, and the hold reads its capacity one pod short and keeps its step and its 30 percent split
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: decoder, index: 9, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 9}
+  - tick: 14
+    note: a resume naming the canary revision lands with the fault; nothing is stopped, so the value is consumed silently and the hold stands
+    events:
+      - verb.resume: {component: engine}
+  - tick: 15
+    note: ten seconds after the loss the rebuilt pod of decode Instance 9 is Ready on version 2 and its row stands on it again; the capacity under the hold is whole again
+    events:
+      - clock.advance: 10s
+      - member.readyOnTarget: {component: decoder, index: 9}
+      - member.oldPodsGone: {component: decoder, index: 9}
+  - tick: 16
+    note: 45 seconds after the deletion the operator promotes with the canary revision's hash; the hold is released and the split is written at 60 percent; the step's 20s wait, counted since the split first served at 30 percent, ran out under the hold, so the same pass advances the record to the final step
+    events:
+      - clock.advance: 35s
+      - verb.promote: {component: engine}
+  - tick: 17
+    note: the final step's partition is projected on the pushed members; the released Instances start rolling and the step waits on its capacity
+    events:
+      - ctrl.resync
+  - tick: 18
+    note: the decoder's staged Instances are Ready on version 2 (nine decoders); the other side is still coming up
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 19
+    note: the engine's staged Instances are Ready on version 2 (twenty-nine engines); 100 percent shifts onto version 2
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 20
+    note: the drain completes at once with no window; the record moves past its last step and the held Instances are released
+    events:
+      - ctrl.resync
+  - tick: 21
+    note: the released Instances rolled; every Instance of the pushed members stands on version 2 while the replicas still name an older version as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 22
+    note: every member serves on its target alone; the canary completes, the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 23
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 24
+    note: a minute later the service is settled and the unit finished; nothing changes
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

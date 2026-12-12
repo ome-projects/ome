@@ -1,0 +1,52 @@
+# The fourth instance loses its first pod during a rollout with a one-attempt limit.
+# OME keeps that instance Failed while the target version's retry is Held.
+scenario: scale-up-under-a-roll-first-attempt-lost-waits-on-the-held-record
+arrows:
+  - T-empty-create
+  - T-create-deadline
+cells:
+  - instance/Ready/spec.replicasUp/before
+  - instance/Ready/gate.deny[Budget]/before
+  - instance/Ready/gate.deny[Held]/before
+  - instance/Create/CreatePods/timer.operationDeadline/before
+  - instance/Failed/pod.deleted[source]/before
+  - instance/Failed/ctrl.resync/before
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v2
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 1, initialDelay: 2h, maxDelay: 4h, multiplier: 2}
+  currentRevision: registry.example.com/runtime:v1
+  rows:
+    - {index: 0, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: registry.example.com/runtime:v1, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: registry.example.com/runtime:v2, readySince: 0s}
+  pods:
+    - {index: 0, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true}
+    - {index: 1, previousImage: registry.example.com/runtime:v1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: Two instances still serve version 1. The operator scales from three to four, and OME creates instance 3 on version 2.
+    events:
+      - spec.replicasUp: {to: 4}
+  - tick: 2
+    note: The scheduler binds the new pod. Its container never starts.
+    events:
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-0}
+  - tick: 3
+    note: The first attempt times out and exhausts its retry limit.
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 4
+    note: Instance 3 loses its only pod. The Held record for version 2 prevents another attempt.
+    events:
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 5
+    note: The two instances on version 1 keep serving while the rollout waits.

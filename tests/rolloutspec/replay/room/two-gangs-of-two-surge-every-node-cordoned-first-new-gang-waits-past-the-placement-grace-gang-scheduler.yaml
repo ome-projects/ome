@@ -1,0 +1,12 @@
+scenario: two-gangs-of-two-surge-every-node-cordoned-first-new-gang-waits-past-the-placement-grace-gang-scheduler
+room:
+  # The cluster has room for 6 pods: three gangs of two. Every node is
+  # cordoned, so the room that is free is closed to new pods. The free room is
+  # the room a surge would use, and it is closed as the walk starts. The
+  # cordon stays to the end of the walk, so no new pod is ever placed.
+  places: 6
+  gang: whole
+  others:
+    - who: the cordon on every node, which closes the free room for 2 pods
+      takes: 2
+      from: 0

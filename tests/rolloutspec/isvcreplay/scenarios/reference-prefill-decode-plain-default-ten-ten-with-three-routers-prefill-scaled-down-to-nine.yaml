@@ -1,0 +1,29 @@
+scenario: reference-prefill-decode-plain-default-ten-ten-with-three-routers-prefill-scaled-down-to-nine
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  a reference shape seen whole: 10 prefill Instances drain-first at
+  maxUnavailable 10%, 10 decode Instances drain-first at maxUnavailable 10%, 3
+  router Instances surging at maxSurge 10%; the engine side is scaled from 10
+  to 9 at steady state; the highest Instance goes and the survivors keep their
+  pods and keep serving; no side falls below its serving minimum and no side
+  runs more pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 10, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 10, image: registry.example.com/decode:v1}
+      router: {replicas: 3, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 10 prefill, 10 decode, 3 router pods serve version 1
+  - tick: 2
+    note: the operator scales the prefill side from 10 to 9 at steady state; the highest Instance goes
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 9}
+  - tick: 3
+    note: a pass on the settled service
+    events:
+      - clock.advance: 5s

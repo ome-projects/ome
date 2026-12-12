@@ -1,0 +1,112 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=40 ready=40 serving=40 updated=40 updatedReady=40 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b 20:Ready@f332566b 21:Ready@f332566b 22:Ready@f332566b 23:Ready@f332566b 24:Ready@f332566b 25:Ready@f332566b 26:Ready@f332566b 27:Ready@f332566b 28:Ready@f332566b 29:Ready@f332566b 30:Ready@f332566b 31:Ready@f332566b 32:Ready@f332566b 33:Ready@f332566b 34:Ready@f332566b 35:Ready@f332566b 36:Ready@f332566b 37:Ready@f332566b 38:Ready@f332566b 39:Ready@f332566b]
+tick=0 publish component=router current=svc-a-router-0fe9d3c2 update=svc-a-router-0fe9d3c2 observedGeneration=1 replicas=4 ready=4 serving=4 updated=4 updatedReady=4 rows=[0:Ready@0fe9d3c2 1:Ready@0fe9d3c2 2:Ready@0fe9d3c2 3:Ready@0fe9d3c2]
+tick=1 note a settled service; 40 engine, 4 router pods serve version 1; both canary plans stand idle
+tick=1 pass cache=live generation=1
+tick=1 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=1 run active=nil
+tick=1 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=1 service create name=svc-a-router-rev-0fe9d3c2 stage=dispatch
+tick=1 service create name=svc-a-router-rev-0fe9d3c2-headless stage=dispatch
+tick=1 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=router nil
+tick=1 service create name=svc-a-engine-rev-f332566b stage=dispatch
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=dispatch
+tick=1 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=1 traffic component=engine nil
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=1 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=1 flush which=final result=written statusWrites=1 run=desired groups=none
+tick=1 pass result=none
+tick=2 note the operator scales the engine side from 40 to 41 at steady state
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.replicas[up] component=engine to=41 generation=2 now=t+5s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=41 ready=40 serving=40 updated=40 updatedReady=40 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b 20:Ready@f332566b 21:Ready@f332566b 22:Ready@f332566b 23:Ready@f332566b 24:Ready@f332566b 25:Ready@f332566b 26:Ready@f332566b 27:Ready@f332566b 28:Ready@f332566b 29:Ready@f332566b 30:Ready@f332566b 31:Ready@f332566b 32:Ready@f332566b 33:Ready@f332566b 34:Ready@f332566b 35:Ready@f332566b 36:Ready@f332566b 37:Ready@f332566b 38:Ready@f332566b 39:Ready@f332566b 40:Creating@nil]
+tick=2 pass cache=live generation=2
+tick=2 run outcome=none requeueAfter=10s policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=2 run active=nil
+tick=2 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=2 ir patch name=svc-a-engine stage=project replicas=40→41 parentGen=1→2 generation=1→2
+tick=2 ir patch name=svc-a-router stage=project parentGen=1→2
+tick=2 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=2 traffic component=router nil
+tick=2 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=2 traffic component=engine nil
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=2 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=2 flush which=final result=short-circuit
+tick=2 pass result=after:10s
+tick=3 note engine Instance 40 is created and its pod starts; a rollout run opens and records the plan, with both targets equal to the running versions
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v1 now=t+10s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=2 replicas=41 ready=40 serving=40 updated=40 updatedReady=40 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b 20:Ready@f332566b 21:Ready@f332566b 22:Ready@f332566b 23:Ready@f332566b 24:Ready@f332566b 25:Ready@f332566b 26:Ready@f332566b 27:Ready@f332566b 28:Ready@f332566b 29:Ready@f332566b 30:Ready@f332566b 31:Ready@f332566b 32:Ready@f332566b 33:Ready@f332566b 34:Ready@f332566b 35:Ready@f332566b 36:Ready@f332566b 37:Ready@f332566b 38:Ready@f332566b 39:Ready@f332566b 40:Creating@nil]
+tick=3 pass cache=live generation=2
+tick=3 event Normal RolloutRunOpened run svc-a-7b25cdb30415 opened (rp1:2aee4a561f5a)
+tick=3 run outcome=opened stateChanged=true requeueAfter=10s policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=3 run active id=svc-a-7b25cdb30415 openedAt=t+10s pinnedAt=t+10s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=f332566b/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=3 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=3 bind unit=router record=nil phase=Stable
+tick=3 bind unit=engine record=nil phase=Stable
+tick=3 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=3 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=3 traffic component=router nil
+tick=3 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=3 traffic component=engine nil
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=3 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=3 flush which=final result=written statusWrites=1 run=same groups=none
+tick=3 pass result=after:10s
+tick=4 note the pod started last pass is still coming up; the run stays open
+tick=4 apply clock.advance by=5s now=t+15s
+tick=4 pass cache=live generation=2
+tick=4 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=4 run active id=svc-a-7b25cdb30415 openedAt=t+10s pinnedAt=t+10s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=f332566b/stable=f332566b] digests=[Policy:rp1:514ba51080bc Policy:rp1:2800649eb013]
+tick=4 run conditions RolloutPlanReady=True(Pinned) RolloutPlanDrift=False(InSync)
+tick=4 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=4 traffic component=router nil
+tick=4 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=4 traffic component=engine nil
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=4 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note the pod of engine Instance 40 is Ready; it stands on the running revision, and the run closes Completed
+tick=5 apply clock.advance by=5s now=t+20s
+tick=5 apply member.readyOnTarget component=engine pods=1 now=t+20s
+tick=5 apply member.oldPodsGone component=engine instance=40 removed=0 now=t+20s
+tick=5 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=2 replicas=41 ready=41 serving=41 updated=41 updatedReady=41 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b 3:Ready@f332566b 4:Ready@f332566b 5:Ready@f332566b 6:Ready@f332566b 7:Ready@f332566b 8:Ready@f332566b 9:Ready@f332566b 10:Ready@f332566b 11:Ready@f332566b 12:Ready@f332566b 13:Ready@f332566b 14:Ready@f332566b 15:Ready@f332566b 16:Ready@f332566b 17:Ready@f332566b 18:Ready@f332566b 19:Ready@f332566b 20:Ready@f332566b 21:Ready@f332566b 22:Ready@f332566b 23:Ready@f332566b 24:Ready@f332566b 25:Ready@f332566b 26:Ready@f332566b 27:Ready@f332566b 28:Ready@f332566b 29:Ready@f332566b 30:Ready@f332566b 31:Ready@f332566b 32:Ready@f332566b 33:Ready@f332566b 34:Ready@f332566b 35:Ready@f332566b 36:Ready@f332566b 37:Ready@f332566b 38:Ready@f332566b 39:Ready@f332566b 40:Ready@f332566b]
+tick=5 pass cache=live generation=2
+tick=5 event Normal RolloutRunClosed run svc-a-7b25cdb30415 closed: Completed
+tick=5 run outcome=stateChanged stateChanged=true policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=5 run active=nil
+tick=5 run last outcome=Completed openedAt=t+10s closedAt=t+20s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=f332566b/stable=f332566b]
+tick=5 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=5 flush which=boundary result=written statusWrites=1 run=desired groups=none
+tick=5 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=5 traffic component=router nil
+tick=5 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=5 traffic component=engine nil
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=5 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=5 flush which=final result=written statusWrites=1 run=same groups=none
+tick=5 pass result=none
+tick=6 note a pass on the settled service
+tick=6 apply clock.advance by=5s now=t+25s
+tick=6 pass cache=live generation=2
+tick=6 run outcome=none policies=[engine-canary-policy:valid router-canary-policy:valid]
+tick=6 run active=nil
+tick=6 run last outcome=Completed openedAt=t+10s closedAt=t+20s targets=[router=0fe9d3c2/stable=0fe9d3c2 engine=f332566b/stable=f332566b]
+tick=6 run conditions RolloutPlanReady=True(NoActiveRun) RolloutPlanDrift=False(InSync)
+tick=6 dispatch unit=router state=Idle phase=Stable record=nil requeue=none
+tick=6 traffic component=router nil
+tick=6 dispatch unit=engine state=Idle phase=Stable record=nil requeue=none
+tick=6 traffic component=engine nil
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=Stable
+tick=6 revisions component=router ready=0fe9d3c2 latest=0fe9d3c2 previous=nil phase=Stable
+tick=6 flush which=final result=written statusWrites=1 run=same groups=none
+tick=6 pass result=none

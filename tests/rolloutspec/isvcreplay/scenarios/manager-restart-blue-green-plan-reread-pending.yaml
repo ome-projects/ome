@@ -1,0 +1,54 @@
+scenario: manager-restart-blue-green-plan-reread-pending
+cells:
+  - run/Open/verb.repin[matching]/before
+  - run/RepinPending/ctrl.crash/before
+intentional: >-
+  three engines under blueGreen with a run open; the operator edits the plan
+  and writes the plan-reread verb, and the manager stops before any pass
+  reads it; the annotation survives the restart, so the new manager's first
+  pass consumes the verb and re-records the edited plan under the same run
+  id
+initial:
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service of three engines; no run is on file"
+  - tick: 2
+    note: "version 2 is pushed; the projection catches up one pass later"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens on the live replica pair and records the plan"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "the group's progression is edited and the operator writes the plan-reread verb, and the manager stops before any pass reads it; the new manager waits 60s for the leader Lease, then its first pass consumes the verb before it reads the run, and the recorded plan is replaced by the edited plan under the same run id"
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              rollingUpdate: {maxSurge: 1, maxUnavailable: 0}
+      - verb.repin[matching]
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 5
+    note: "a minute later the pass finds the re-recorded plan and no verb, and writes nothing new"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 6
+    note: "every Instance stands Ready on version 2 and the old pods are gone"
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 7
+    note: "the replica promotes its current revision; the run closes Completed"
+    events:
+      - member.converged: {component: engine}

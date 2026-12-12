@@ -1,0 +1,51 @@
+scenario: prefill-decode-rolling-engine-only-change
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/ir.converged/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - revision/Settled/run.open[stableFromSettledCurrent]/before
+intentional: >-
+  a prefill/decode service in one rollingUpdate group where only the prefill
+  template changes: the run records the decoder at the revision it already runs
+  beside the engine's new target, the engine surges and converges while no
+  decode pod moves, and the run closes Completed with the decoder still on
+  the revision it started on; the group's contract is that any revision of
+  one member works with any revision of the other, so a one-member change is
+  an ordinary roll of that member
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service records no run and an idle group
+  - tick: 2
+    note: the prefill template alone changes; the projection stamps the new generation after the run layer read the replicas, so the open waits one pass
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the engine's pair is fresh and diverged, so the run opens with the decoder pinned at its own revision; the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the new engine pods exist but are not Ready; both decode pods keep serving version 1
+    events:
+      - member.surgePodCreated: {component: engine}
+  - tick: 5
+    note: every engine Instance stands Ready on the target and the old engine pods are gone; the engine replica has not promoted its current revision yet
+    events:
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 6
+    note: the engine replica promotes its current revision; the group reads Idle and the run closes Completed with the decoder on the revision it started on
+    events:
+      - member.converged: {component: engine}
+  - tick: 7
+    note: a resync after the close changes nothing
+    events:
+      - ctrl.resync

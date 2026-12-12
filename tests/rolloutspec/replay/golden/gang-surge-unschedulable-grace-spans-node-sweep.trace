@@ -1,0 +1,97 @@
+tick=1 note the template changes, so the gang claims the free index as its replacement while the source keeps serving at the Surge step
+tick=1 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+0s
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=1 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-9af65970 strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+1h0m0s} precondition=ok
+tick=1 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-9af65970 started=t+0s lastProgressAt=t+0s deadline=t+1h0m0s} precondition=ok
+tick=1 event Normal RecreateUpdateStarted OMENative component=engine instance=0 gang surge to revision svc-a-engine-9af65970 (surge-index=1)
+tick=1 hold cleared
+tick=1 pass result=after:5s
+tick=2 note the replacement's PodGroup is created before its first member, and both members are created
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 podgroup create name=svc-a-engine-1
+tick=2 row=1 write no-op precondition=no-change
+tick=2 pod create name=svc-a-engine-1-leader-0 revision=9af65970 incarnation=1 ordinal=0
+tick=2 pod create name=svc-a-engine-1-worker-0 revision=9af65970 incarnation=1 ordinal=0
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the replacement worker is placed and its containers come up; the scheduler cannot place the replacement leader, so the hold is recorded on the replacement's row
+tick=3 apply pod.scheduled[target] pod=svc-a-engine-1-worker-0 node=node-7 now=t+0s
+tick=3 apply pod.containersReady[target] pod=svc-a-engine-1-worker-0 now=t+0s
+tick=3 apply pod.unschedulable[target] pod=svc-a-engine-1-leader-0 now=t+0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-9af65970 waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=t+1h0m0s} lastFailure={pod=svc-a-engine-1-leader-0 reason=Unschedulable} precondition=ok
+tick=3 row=1 write no-op precondition=no-change
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=3 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-9af65970 strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=nil} precondition=ok
+tick=3 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-9af65970 waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-leader-0 reason=Unschedulable} precondition=ok
+tick=4 note the replacement worker's node stops reporting, so its name is held and the replacement's row records when the attempt started waiting for placement, the leader's refusal
+tick=4 apply pod.nodeLost[UnreachableTaint] pod=svc-a-engine-1-worker-0 node=node-7 evidence=UnreachableTaint since=t+0s now=t+0s
+tick=4 apply pod.phaseTerminal[Unknown] pod=svc-a-engine-1-worker-0 now=t+0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-9af65970 waiting=Unschedulable placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-leader-0 reason=Unschedulable} precondition=ok
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note fourteen minutes on, the leader is still refused and the worker's name is still held
+tick=5 apply clock.advance by=14m0s now=t+14m0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the leader is placed just before its own grace ends, while the worker's name is still held; the replacement's row keeps the start
+tick=6 apply pod.scheduled[target] pod=svc-a-engine-1-leader-0 node=node-8 now=t+14m0s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-9af65970 placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-leader-0 reason=Unschedulable} precondition=ok
+tick=6 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-9af65970 waiting=NodeUnknown placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-worker-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-1-worker-0 on node node-7 is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=6 row=1 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the node has been unreachable past the threshold, so the sweep force-deletes the worker; the replacement's row keeps the start
+tick=7 apply timer.forceDelete[nodeUnreachable] to=t+15m1s now=t+15m1s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-9af65970 placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-worker-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-1-worker-0 on node node-7 is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=7 row=1 write no-op precondition=no-change
+tick=7 pod delete name=svc-a-engine-1-worker-0 grace=0 uidPrecondition=set
+tick=7 event Warning PodForceDeleted OMENative component=engine instance=1: force-deleted pod svc-a-engine-1-worker-0 on node node-7, which its kubelet stopped reporting (evidence=node-unreachable-taint)
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=7 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-9af65970 strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+1h15m1s} precondition=ok
+tick=7 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-9af65970 placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=t+1h15m1s} lastFailure={pod=svc-a-engine-1-worker-0 reason=NodeUnknown message=NodeUnknown: pod svc-a-engine-1-worker-0 on node node-7 is not reported by its kubelet, so the name is held rather than recycled} precondition=ok
+tick=8 note the worker is gone, so the attempt rebuilds it
+tick=8 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=8 row=1 write no-op precondition=no-change
+tick=8 pod create name=svc-a-engine-1-worker-0 revision=9af65970 incarnation=1 ordinal=0
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the scheduler has not answered for the rebuilt worker yet, and the pass changes nothing
+tick=9 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=9 row=1 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note the scheduler refuses the rebuilt worker; the attempt has waited 15 minutes and 1 second since the leader's refusal, so it is ended on both rows of the pair in one write
+tick=10 apply pod.unschedulable[target] pod=svc-a-engine-1-worker-0 now=t+15m1s
+tick=10 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=10 row=1 write incarnation=1 phase=Creating runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-9af65970 waiting=Unschedulable placementWaitSince=t+0s started=t+0s lastProgressAt=t+0s deadline=t+1h15m1s} lastFailure={pod=svc-a-engine-1-worker-0 reason=Unschedulable} precondition=ok
+tick=10 row=1 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 row=1 write incarnation=1 phase=Failed runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#2{type=Update step=GangSurgeTarget target=svc-a-engine-9af65970 waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-worker-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=10 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-9af65970 strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-worker-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=10 warn instanceFailed index=1 pod=svc-a-engine-1-worker-0 reason=Unschedulable
+tick=10 warn instanceFailed index=0 pod=svc-a-engine-1-worker-0 reason=Unschedulable
+tick=10 pass result=after:5s
+tick=11 note a minute later the retirement claims the replacement's row and deletes its members
+tick=11 apply clock.advance by=1m0s now=t+16m1s
+tick=11 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=11 row=1 write no-op precondition=no-change
+tick=11 row=1 write incarnation=1 phase=Failed runningRevision=nil targetRevision=svc-a-engine-9af65970 readySince=nil op=op#2{type=Update step=GangSurgeTargetCleanup target=svc-a-engine-9af65970 waiting=Unschedulable started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-worker-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=11 pod delete name=svc-a-engine-1-leader-0 grace=default
+tick=11 pod delete name=svc-a-engine-1-worker-0 grace=default
+tick=11 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-72a34684 targetRevision=svc-a-engine-9af65970 readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-9af65970 waiting=RetiredReplacementTerminating strategy=SurgeThenDrain surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-1-worker-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=11 hold cleared
+tick=11 pass result=after:5s

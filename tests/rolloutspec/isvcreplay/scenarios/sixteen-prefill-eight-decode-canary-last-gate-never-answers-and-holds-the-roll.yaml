@@ -1,0 +1,125 @@
+scenario: sixteen-prefill-eight-decode-canary-last-gate-never-answers-and-holds-the-roll
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/pass.resync/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/Held/analysis.unavailable[noFreshSample]/before
+  - canary/Draining/Held/analysis.sample[inconclusive]/before
+  - canary/Draining/Held/analysis.sample[stalled]/before
+  - canary/Failed/pass.resync/before
+  - run/Open/canary.failed/before
+intentional: >-
+  16 prefill and 8 decode single pods roll through the four-step timed
+  canary (10, 30 and 60 percent with a 20 second wait each) whose final step
+  carries a metric gate the new version never answers and holds on an
+  inconclusive sample; once 15 prefill and 7 decode serve version 2 at 100
+  percent the gate samples nothing for the 180 second ready timeout and the
+  unit stops Failed with AnalysisStalled; the stop holds the roll where it
+  stands: the kept prefill and decode Instance stay on version 1, no
+  Instance moves to version 2 after the stop, the traffic goes back to the
+  version 1 Instance each member kept (100 percent on the stable revision,
+  the record's weight 0) and nothing rolls back
+initial:
+  service:
+    components:
+      engine: {replicas: 16, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+    groups:
+      - components: [engine, decoder]
+        canary:
+          readyTimeout: 180s
+          steps:
+            - {capacity: "10%", traffic: 10, pause: {duration: 20s}}
+            - {capacity: "30%", traffic: 30, pause: {duration: 20s}}
+            - {capacity: "60%", traffic: 60, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, onInconclusive: Hold, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service of 16 prefill and 8 decode; the unit reads Stable with no run
+  - tick: 2
+    note: both templates change in one edit
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens with both members recorded at version 2; the canary starts at step 0, which stages 2 prefill (partition 14) and 1 decode (partition 7)
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's Instances are Ready on both members; the split serves at 10 percent and the step's 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the wait elapsed; the record moves to step 1, which stages 5 prefill and 3 decode
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the projection writes step 1's partitions (11 and 5) onto the replicas; the step waits for its capacity
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: step 1's Instances are Ready; the split serves at 30 percent and the 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 8
+    note: the wait elapsed; the record moves to step 2, which stages 10 prefill and 5 decode
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 9
+    note: the projection writes step 2's partitions (6 and 3) onto the replicas; the step waits for its capacity
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: step 2's Instances are Ready; the split serves at 60 percent and the 20 second wait starts
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 11
+    note: the wait elapsed; the record moves to the final step, which stages 15 prefill and 7 decode, and the capacity wait is clocked
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 12
+    note: the projection writes the final step's partitions (1 and 1) and releases the remaining Instances to the workload; the dispatch waits one pass for the replicas' status to catch up with that write
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the status is fresh again; the final step is short and the wait is clocked while the released Instances come up
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: 15 prefill and 7 decode serve version 2; 100 percent shifts onto version 2 on both members and the final step's metric gate, with no sample landed yet, holds; one Instance per side stays on version 1 behind it
+    events:
+      - capacity.reached: {component: engine}
+      - capacity.reached: {component: decoder}
+  - tick: 15
+    note: thirty seconds after the shift both members' samples read inconclusive, the source answering nothing the checks can read; under the Hold policy the gate holds and the stall clock runs from the shift
+    events:
+      - clock.advance: 30s
+      - analysis.sample[inconclusive]: {component: engine, outcome: inconclusive}
+      - analysis.sample[inconclusive]: {component: decoder, outcome: inconclusive}
+  - tick: 16
+    note: a minute later the samples still read inconclusive; the gate holds, ninety seconds into a ready timeout of 180 seconds
+    events:
+      - clock.advance: 1m
+      - analysis.sample[inconclusive]: {component: engine, outcome: inconclusive}
+      - analysis.sample[inconclusive]: {component: decoder, outcome: inconclusive}
+  - tick: 17
+    note: the sample past the ready timeout still reads inconclusive; the stall has outlived the timeout, so the unit stops Failed with the reason AnalysisStalled at its final step, publishes the hold event and hands the traffic back to the version 1 Instance each member kept, 100 percent on the stable revision with the record's weight at 0
+    events:
+      - clock.advance: 100s
+      - analysis.sample[stalled]: {component: engine, outcome: inconclusive}
+      - analysis.sample[stalled]: {component: decoder, outcome: inconclusive}
+  - tick: 18
+    note: a minute later the stop stands; the kept prefill and decode Instance stay on version 1 and carry the traffic, no Instance moves and nothing rolls back
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

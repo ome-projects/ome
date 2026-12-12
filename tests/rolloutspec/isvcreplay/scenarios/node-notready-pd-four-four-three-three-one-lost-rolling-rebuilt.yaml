@@ -1,0 +1,100 @@
+scenario: node-notready-pd-four-four-three-three-one-lost-rolling-rebuilt
+cells:
+  - coordination/Idle/member.capacityLost[oldRevision]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  Four prefill and four decode Instances serve version 1 behind two routers. The
+  prefill and decode sides share one rollingUpdate group. The kubelet of one
+  node stops and, in one tick, the pods of prefill Instances 1, 2 and 3, decode
+  Instances 1, 2 and 3 and router 1 stop serving. 1 of 4 prefill Instances, 1 of
+  4 decode Instances and 1 of 2 routers serve. After 90 seconds the force-delete
+  policy frees the pod names, and each Instance that lost its pod is rebuilt on
+  its running revision. A node that reports again finds no pod of the service
+  left on it, so the walk waits 90 seconds more and nothing changes. No run
+  opens, the group reads Idle throughout and the service settles with every
+  Instance ready on version 1. A repair is not a roll, so the rollout layer
+  paces nothing here. The stand-in is one pod per Instance.
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      router: {replicas: 2, image: registry.example.com/router:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+  replicas:
+    decoder:
+      nodeName: node-b
+      podNodes:
+        svc-a-decoder-1-default-0: [node-a]
+        svc-a-decoder-2-default-0: [node-a]
+        svc-a-decoder-3-default-0: [node-a]
+    engine:
+      nodeName: node-b
+      podNodes:
+        svc-a-engine-1-default-0: [node-a]
+        svc-a-engine-2-default-0: [node-a]
+        svc-a-engine-3-default-0: [node-a]
+    router:
+      nodeName: node-b
+      podNodes:
+        svc-a-router-1-default-0: [node-a]
+timeline:
+  - tick: 1
+    note: A settled service. Four prefill and four decode Instances serve version 1 behind two routers. The prefill and decode sides share one rollingUpdate group. The group is first observed Idle.
+  - tick: 2
+    note: "The kubelet of one node stops. In this one tick the pods of prefill Instances 1, 2 and 3, decode Instances 1, 2 and 3 and router 1 stop serving: every pod of the service on that node. 1 of 4 prefill Instances, 1 of 4 decode Instances and 1 of 2 routers serve. No revision changes, so no run opens and the group stays Idle. The engine keeps the row Ready until the kubelet returns or the policy frees the pod, as the Instance walks of this loss show."
+    events:
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, kubeletStopped: true}
+      - member.capacityLost[oldRevision]: {component: router, index: 1, kubeletStopped: true}
+  - tick: 3
+    note: The node has read unreachable for 90 seconds, so the force-delete policy frees the pod names it holds. The pods of prefill Instances 1, 2 and 3, decode Instances 1, 2 and 3 and router 1 are gone. The stand-in publishes their rows as Pending. The engine keeps such a row Ready for one pass and then writes Creating or Restarting.
+    events:
+      - clock.advance: 90s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+      - member.capacityLost[oldRevision]: {component: router, index: 1, gone: true}
+  - tick: 4
+    note: Each Instance that lost its pod is rebuilt on its running revision. The new pods are not Ready yet. The stand-in marks these rows Updating while the pods come up. A resync changes nothing. No run is open and the group stays Idle.
+    events:
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.surgePodCreated: {component: decoder, index: 2}
+      - member.surgePodCreated: {component: decoder, index: 3}
+      - member.surgePodCreated: {component: router, index: 1}
+      - ctrl.resync
+  - tick: 5
+    note: The new pods are Ready on version 1 on the node that still reports. Every Instance is ready again while the other node is still down and the group reads Idle.
+    events:
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+      - member.readyOnTarget: {component: router, index: 1}
+      - member.oldPodsGone: {component: router, index: 1}
+  - tick: 6
+    note: The walk has no event for a node that reports again, and no pod of the service is left on that node. Ninety seconds later a resync writes nothing. Every Instance is still ready on version 1 and the group reads Idle.
+    events:
+      - clock.advance: 90s
+      - ctrl.resync

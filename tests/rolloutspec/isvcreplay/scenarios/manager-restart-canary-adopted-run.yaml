@@ -1,0 +1,54 @@
+scenario: manager-restart-canary-adopted-run
+cells:
+  - run/Adopted/ctrl.crash/before
+intentional: >-
+  two engines under a two-step manual canary; the run's record is lost while
+  the unit serves its step and the same pass adopts the canary's steps under
+  a new run id; the manager restarts on the adopted run; the new manager
+  continues it under the same id with the unit at the same step, and the
+  operator's promotion stages the final step under it
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: "a settled service of two engines under a two-step manual canary; the unit reads Stable"
+  - tick: 2
+    note: "version 2 is pushed"
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens and the unit starts at step 0"
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: "the staged Instance is Ready; the split serves at 10 percent under the manual pause"
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: "the run's record is lost from the status while the unit serves its step; the same pass adopts the canary's steps in place under a new run id without resetting the unit"
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 6
+    note: "the manager restarts on the adopted run; the new manager waits 60s for the leader Lease, then continues the adopted run under the same id with the unit still at step 0"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 7
+    note: "a minute later the pass finds the same adopted run and the same step"
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: "the operator promotes the step; the unit stages the final step under the adopted run"
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}

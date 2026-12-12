@@ -1,0 +1,98 @@
+tick=1 note All four engines serve version 1 on separate nodes.
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The operator moves engine 1 off node-1. OME creates its replacement at index 4 on version 1.
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.migrateRequest uuid=uid#5 instance=1 fromNode=node-1 now=t+5s
+tick=2 condition type=MigrationPolicyUnconfigured status=False reason=MigrationCapacityConfigured message=Migration capacity policy is configured
+tick=2 migration uuid=uid#5 write phase=Accepted→SurgePending surge=nil→4 message=nil→surge allocated; waiting for surge pods allocatedAt=nil→t+5s
+tick=2 row=1 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Migrate step=CreateSurge surgeIndex=4 started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Migrate step=CreateSurge surgeIndex=1 started=t+5s lastProgressAt=t+5s deadline=t+30m5s} precondition=ok
+tick=2 event Normal MigrationRequestAccepted OMENative component=engine instance=1 migration accepted (uuid=uid#5, source-node=node-1, surge-index=4)
+tick=2 pod create name=svc-a-engine-4-default-0 revision=882059bb incarnation=1 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note The scheduler cannot place the replacement. OME records the wait and pauses both move deadlines.
+tick=3 apply clock.advance by=5s now=t+10s
+tick=3 apply pod.unschedulable[target] pod=svc-a-engine-4-default-0 now=t+10s
+tick=3 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Migrate step=CreateSurge waiting=Unschedulable surgeIndex=1 started=t+5s lastProgressAt=t+5s deadline=t+30m5s} lastFailure={pod=svc-a-engine-4-default-0 reason=Unschedulable} precondition=ok
+tick=3 row=1 write no-op precondition=no-change
+tick=3 row=4 write no-op precondition=no-change
+tick=3 migration uuid=uid#5 write message=surge allocated; waiting for surge pods→0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready
+tick=3 pass result=after:5s
+tick=3 row=1 write incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Migrate step=CreateSurge surgeIndex=4 started=t+5s lastProgressAt=t+5s deadline=nil} precondition=ok
+tick=3 row=4 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#2{type=Migrate step=CreateSurge waiting=Unschedulable surgeIndex=1 started=t+5s lastProgressAt=t+5s deadline=nil} lastFailure={pod=svc-a-engine-4-default-0 reason=Unschedulable} precondition=ok
+tick=4 note The replacement remains unschedulable beyond the grace period. OME marks it Failed while the original pod still serves.
+tick=4 apply clock.advance by=11m0s now=t+11m10s
+tick=4 row=4 write no-op precondition=no-change
+tick=4 row=1 write no-op precondition=no-change
+tick=4 row=4 write no-op precondition=no-change
+tick=4 row=4 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=op#2{type=Migrate step=CreateSurge waiting=Unschedulable surgeIndex=1 started=t+5s lastProgressAt=t+5s deadline=nil} lastFailure={pod=svc-a-engine-4-default-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=4 warn instanceFailed index=4 pod=svc-a-engine-4-default-0 reason=Unschedulable
+tick=4 pass result=after:5s
+tick=5 note Engine 1 loses its only serving pod. The other three engines stay in rotation.
+tick=5 apply clock.advance by=5s now=t+11m15s
+tick=5 apply pod.deleted[source] pod=svc-a-engine-1-default-0 now=t+11m15s
+tick=5 pass result=after:5s
+tick=6 note The operator requests version 2. The move still owns engine 1 and no serving engine starts an update.
+tick=6 apply clock.advance by=5s now=t+11m20s
+tick=6 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+11m20s
+tick=6 pass result=after:5s
+tick=7 note OME continues the move and starts no updates.
+tick=7 apply clock.advance by=5s now=t+11m25s
+tick=7 pass result=after:5s
+tick=8 note The move times out. OME marks engine 1 Failed, keeps its earlier Ready time and releases the replacement row.
+tick=8 apply timer.migrationDeadline to=t+30m6s now=t+30m6s
+tick=8 row=4 write incarnation=1 phase=Failed runningRevision=nil readySince=nil op=nil lastFailure={pod=svc-a-engine-4-default-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=8 row=1 write incarnation=1 phase=Failed runningRevision=svc-a-engine-882059bb readySince=t+0s op=nil lastFailure={pod= reason=MigrationExpired message=migration expired; source pods unhealthy} precondition=ok
+tick=8 migration uuid=uid#5 write phase=SurgePending→Failed message=0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready→deadline exceeded in phase SurgePending: 0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready completedAt=nil→t+30m6s
+tick=8 event Warning MigrationExpired OMENative migration uuid=uid#5 expired: deadline exceeded in phase SurgePending: 0 of 1 replacement pods Available; waiting on pod svc-a-engine-4-default-0 to be Ready. OME will remove replacement instance 4. Check its pod events before requesting another move.
+tick=8 pass result=requeue
+tick=9 note OME starts retiring the extra row at index 4.
+tick=9 row=4 write incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#3{type=Delete step=Drain started=t+30m6s lastProgressAt=t+30m6s deadline=t+1h0m6s} lastFailure={pod=svc-a-engine-4-default-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=9 pass result=requeue
+tick=10 note OME requests deletion of the extra pod.
+tick=10 row=4 write no-op precondition=no-change
+tick=10 pod delete name=svc-a-engine-4-default-0 grace=default uidPrecondition=set
+tick=10 pass result=none
+tick=11 note The extra pod is gone. OME removes its row.
+tick=11 apply pod.deleted[source] pod=svc-a-engine-4-default-0 now=t+30m6s
+tick=11 row=4 write no-op precondition=no-change
+tick=11 row=4 remove incarnation=1 phase=Deleting runningRevision=nil readySince=nil op=op#3{type=Delete step=Drain started=t+30m6s lastProgressAt=t+30m6s deadline=t+1h0m6s} lastFailure={pod=svc-a-engine-4-default-0 reason=Unschedulable message=Unschedulable} precondition=ok
+tick=11 pass result=requeue
+tick=12 note OME rebuilds engine 1 on version 2. Replacing an engine that is already down takes no serving pod offline.
+tick=12 apply clock.advance by=5s now=t+30m11s
+tick=12 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#4{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+30m11s lastProgressAt=t+30m11s deadline=t+1h0m11s} lastFailure={pod= reason=MigrationExpired message=migration expired; source pods unhealthy} precondition=ok
+tick=12 event Normal RecreateUpdateStarted OMENative component=engine instance=1 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=12 pod create name=svc-a-engine-1-default-0 revision=6f8b1e6c incarnation=2 ordinal=0
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note Engine 1 binds to node-4 and serves version 2.
+tick=13 apply clock.advance by=5s now=t+30m16s
+tick=13 apply pod.scheduled[source] pod=svc-a-engine-1-default-0 node=node-4 now=t+30m16s
+tick=13 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+30m16s
+tick=13 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+30m16s
+tick=13 row=1 write no-op precondition=no-change
+tick=13 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=13 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-6f8b1e6c readySince=t+30m16s op=nil lastFailure={pod= reason=MigrationExpired message=migration expired; source pods unhealthy} precondition=ok
+tick=13 event Normal RecreateUpdateCompleted OMENative component=engine instance=1 recreate to revision svc-a-engine-6f8b1e6c complete
+tick=13 hold cleared
+tick=13 pass result=after:3s
+tick=14 note The published count still shows engine 1 down. The group holds engine 0 for one more pass.
+tick=14 apply clock.advance by=5s now=t+30m21s
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=14 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=deny gate=Budget reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=14 hold gate=Budget target=svc-a-engine-6f8b1e6c reason=unavailable budget 1 exhausted (current 1, in-flight 0, would become 2)
+tick=14 pass result=after:3s
+tick=15 note The published count includes engine 1. OME admits engine 0 and takes its old pod out of service.
+tick=15 apply clock.advance by=5s now=t+30m26s
+tick=15 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=15 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-882059bb targetRevision=svc-a-engine-6f8b1e6c readySince=t+0s op=op#5{type=Update step=Drain target=svc-a-engine-6f8b1e6c reason=revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c strategy=RecreatePod started=t+30m26s lastProgressAt=t+30m26s deadline=t+1h0m26s} precondition=ok
+tick=15 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-882059bb -> svc-a-engine-6f8b1e6c, incarnation=2)
+tick=15 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=15 hold cleared
+tick=15 pass result=after:5s

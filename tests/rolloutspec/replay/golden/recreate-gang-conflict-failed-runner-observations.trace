@@ -1,0 +1,93 @@
+tick=1 note the gang's PodGroup is announced before its first member, and the Create pass materializes both
+tick=1 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=1 podgroup create name=svc-a-engine-0
+tick=1 hold cleared
+tick=1 row=0 write incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#1{type=Create step=CreatePods target=svc-a-engine-f21a855c started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 event Normal InstanceCreated OMENative component=engine instance=0 materialized; 2 pod(s) requested
+tick=1 pod create name=svc-a-engine-0-leader-0 revision=f21a855c incarnation=1 ordinal=0
+tick=1 pod create name=svc-a-engine-0-worker-0 revision=f21a855c incarnation=1 ordinal=0
+tick=1 pass result=after:5s
+tick=2 note both members are bound to node-0 and report Ready, and the leader enters rotation, and the promote waits on the availability window
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-0 now=t+0s
+tick=2 apply pod.scheduled[source] pod=svc-a-engine-0-worker-0 node=node-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 apply pod.ready[source] pod=svc-a-engine-0-worker-0 now=t+0s
+tick=2 apply endpoint.rotationIn[source] pod=svc-a-engine-0-leader-0 now=t+0s
+tick=2 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=2 hold cleared
+tick=2 pod status-patch name=svc-a-engine-0-leader-0 serving=absent→True
+tick=2 pod status-patch name=svc-a-engine-0-worker-0 serving=absent→True
+tick=2 pass result=after:30s
+tick=3 note the availability window elapses, so the Instance promotes as one
+tick=3 apply clock.advance by=1m0s now=t+1m0s
+tick=3 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=3 hold cleared
+tick=3 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-f21a855c readySince=t+1m0s op=nil precondition=ok
+tick=3 event Normal InstanceReady OMENative component=engine instance=0 is Ready (2 pod(s) serving)
+tick=3 pass result=none
+tick=4 note the pod template changes and the strategy rebuilds the gang in place of surging, so Phase A takes the serving gates down
+tick=4 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+1m0s
+tick=4 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=4 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=4 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-4925ac8e readySince=t+1m0s op=op#2{type=Update step=Drain target=svc-a-engine-4925ac8e reason=revision svc-a-engine-f21a855c -> svc-a-engine-4925ac8e strategy=RecreatePod started=t+1m0s lastProgressAt=t+1m0s deadline=t+31m0s} precondition=ok
+tick=4 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-f21a855c -> svc-a-engine-4925ac8e, incarnation=2)
+tick=4 pod status-patch name=svc-a-engine-0-leader-0 serving=True→False
+tick=4 pod status-patch name=svc-a-engine-0-worker-0 serving=True→False
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the leader leaves rotation, so Phase A deletes both members
+tick=5 apply endpoint.rotationOut[source] pod=svc-a-engine-0-leader-0 now=t+1m0s
+tick=5 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=5 row=0 write no-op precondition=no-change
+tick=5 pod delete name=svc-a-engine-0-leader-0 grace=default
+tick=5 pod delete name=svc-a-engine-0-worker-0 grace=default
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note both members are gone, so Phase B rebuilds the gang at the bumped incarnation behind its existing PodGroup
+tick=6 apply pod.deleted[source] pod=svc-a-engine-0-leader-0 now=t+1m0s
+tick=6 apply pod.deleted[source] pod=svc-a-engine-0-worker-0 now=t+1m0s
+tick=6 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-0-leader-0 revision=4925ac8e incarnation=2 ordinal=0
+tick=6 pod create name=svc-a-engine-0-worker-0 revision=4925ac8e incarnation=2 ordinal=0
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note the group's controller reference is rewritten to another owner, which is a name this controller may not write, so the gang verdict stamps the Instance Failed with the recreate kept rather than parked
+tick=7 apply gang.podGroup[OwnershipConflict] podGroup=svc-a-engine-0 state=OwnershipConflict now=t+1m0s
+tick=7 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-f21a855c targetRevision=svc-a-engine-4925ac8e readySince=t+1m0s op=op#2{type=Update step=Drain target=svc-a-engine-4925ac8e reason=revision svc-a-engine-f21a855c -> svc-a-engine-4925ac8e strategy=RecreatePod started=t+1m0s lastProgressAt=t+1m0s deadline=nil} lastFailure={pod= reason=PodGroupOwnershipConflict message=PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner} precondition=ok
+tick=7 warn instanceFailed index=0 pod=nil reason=PodGroupOwnershipConflict: PodGroup svc-a-engine-0 is controlled by StatefulSet/other-owner, not by this owner
+tick=7 pass result=after:5s
+tick=8 note the ended attempt's leader is bound and reports Ready; nothing reads it on a row no pass re-drives
+tick=8 apply pod.scheduled[source] pod=svc-a-engine-0-leader-0 node=node-1 now=t+1m0s
+tick=8 apply pod.ready[source] pod=svc-a-engine-0-leader-0 now=t+1m0s
+tick=8 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=8 hold cleared
+tick=8 pass result=none
+tick=9 note the availability window elapses on the Ready leader; no promote waits on an ended attempt, so nothing is written
+tick=9 apply timer.minReady pod=svc-a-engine-0-leader-0 to=t+1m31s now=t+1m31s
+tick=9 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=9 hold cleared
+tick=9 pass result=none
+tick=10 note the leader drops out of readiness and its runner restarts; a restart is read only on a Ready row, and nothing re-drives the row
+tick=10 apply pod.containersNotReady[source] pod=svc-a-engine-0-leader-0 now=t+1m31s
+tick=10 apply pod.containerRestart pod=svc-a-engine-0-leader-0 container=ome-container reason=Error now=t+1m31s
+tick=10 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=10 hold cleared
+tick=10 pass result=none
+tick=11 note the leader runs without readiness past the stuck-pod grace; no clock runs on a Failed row, so nothing is written
+tick=11 apply pod.runningNotReady[source] pod=svc-a-engine-0-leader-0 unreadySince=t+1m31s to=t+2m32s now=t+2m32s
+tick=11 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=11 hold cleared
+tick=11 pass result=none
+tick=12 note the worker reappears under a new UID, and pod identity is re-read from the live list; nothing re-drives the row
+tick=12 apply pod.uidRotated pod=svc-a-engine-0-worker-0 uid=uid#4→uid#5 now=t+2m32s
+tick=12 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=12 hold cleared
+tick=12 pass result=none
+tick=13 note a further pass with nothing new writes nothing
+tick=13 condition type=GangSchedulingUnavailable status=False reason=GangSchedulingAvailable message=Gang scheduling is available or not required
+tick=13 hold cleared
+tick=13 pass result=none

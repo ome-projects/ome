@@ -96,6 +96,8 @@ func applyPlannedUnder(t *testing.T, store *rowStore, pods map[int32][]*corev1.P
 // spending its deadline in silence, and LastFailure names the pod and
 // its node. The token is released as soon as no target name is held in
 // that phase, whether the sweep freed it or the kubelet came back.
+//
+// Cells: instance/Restart/Drain/pod.phaseTerminal[Unknown]/before, instance/Create/CreatePods/pod.phaseTerminal[Unknown]/before
 func TestNodeUnknown_HoldsATargetNameASilentNodeKeeps(t *testing.T) {
 	const target = "svc-a-engine-0-default-0"
 
@@ -194,6 +196,8 @@ func TestNodeUnknown_HoldsATargetNameASilentNodeKeeps(t *testing.T) {
 // the way a held create target is; the same name on a row that is not
 // surging is nobody's target, and a gang source, whose replacement is
 // built under its own index, reads nothing at the other ordinal.
+//
+// Cells: instance/Update/Surge/pod.phaseTerminal[Unknown]/before
 func TestNodeUnknown_HoldsTheSurgeOrdinalOfASinglePodRow(t *testing.T) {
 	const surgeName = "svc-a-engine-0-default-1"
 

@@ -1,0 +1,132 @@
+scenario: prefill-decode-surge-six-two-no-tolerance-old-prefill-roll-at-their-budget
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/ratio.batchWait[firstSide]/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+  - coordination/ScalingDown/budget.surgeExhausted/before
+intentional: >-
+  the whole-service view of a 6 prefill beside 2 decode roll on the surge
+  path, both sides at a surge budget of 10 percent (one Instance each), the
+  decoder named as the side that moves first inside every batch and no ratio
+  tolerance configured: the group names no maintainRatio and the operator's
+  config no default, so keepRatio has nothing to plan to and each side keeps
+  its own step of one; the first batch rolls decode Instance 0 and then
+  prefill 0; then old decode pod 1, the last decode pod of version 1, is lost
+  and its Instance is rebuilt onto version 2 at once, so the five old prefill
+  have no old decode left and answer nothing; from that pass on the batch
+  step holds none of their starts and the prefill side's own surge budget of
+  one paces them, one replacement at a time: the gate record beside this
+  trace shows the budget's hold ('surge budget 1 exhausted') beside every
+  open prefill replacement and never a batch
+initial:
+  service:
+    components:
+      engine: {replicas: 6, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: "10%", maxUnavailable: 0}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; six prefill pods and two decode pods serve version 1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan; the prefill side's first start waits for the first new decoder to serve
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "batch 1: the decode side moves first; new decode pod 0 is created beside old decode pod 0, which keeps serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: new decode pod 0 is Ready and old decode pod 0 is gone; decode Instance 0 serves version 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: "the prefill side takes its batch of one: new prefill pod 0 is created beside old prefill pod 0"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 7
+    note: new prefill pod 0 is Ready and old prefill pod 0 is gone; version 2 runs 1 prefill beside 1 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 8
+    note: "old decode pod 1, the last decode pod of version 1, is lost and the Instance is rebuilt onto version 2 at once, as a lost Instance off the roll target is; the stand-in has no event that deletes one old pod before its replacement exists, so the rebuild is staged as the new pod created, Ready and the old pod gone in one tick; both decoders now run version 2 and the five old prefill have no old decode left"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.converged: {component: decoder}
+  - tick: 9
+    note: "new prefill pod 1 is created beside old prefill pod 1: the prefill side's own surge budget admits it and the batch step holds nothing of a side whose old Instances have no partner left"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 10
+    note: new prefill pod 1 is Ready and old prefill pod 1 is gone; version 2 runs 2 prefill beside 2 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 11
+    note: "new prefill pod 2 is created beside old prefill pod 2, the only prefill replacement in flight"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 12
+    note: new prefill pod 2 is Ready and old prefill pod 2 is gone; version 2 runs 3 prefill beside 2 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 13
+    note: "new prefill pod 3 is created beside old prefill pod 3, the only prefill replacement in flight"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 14
+    note: new prefill pod 3 is Ready and old prefill pod 3 is gone; version 2 runs 4 prefill beside 2 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 15
+    note: "new prefill pod 4 is created beside old prefill pod 4, the only prefill replacement in flight"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 4}
+  - tick: 16
+    note: new prefill pod 4 is Ready and old prefill pod 4 is gone; version 2 runs 5 prefill beside 2 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 17
+    note: "new prefill pod 5 is created beside old prefill pod 5, the only prefill replacement in flight"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 18
+    note: new prefill pod 5 is Ready and old prefill pod 5 is gone; every Instance of both sides is on version 2 and the group reads Idle
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.converged: {component: engine}
+  - tick: 19
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

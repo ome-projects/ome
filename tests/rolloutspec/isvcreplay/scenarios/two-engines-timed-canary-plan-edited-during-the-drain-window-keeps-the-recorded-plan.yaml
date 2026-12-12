@@ -1,0 +1,98 @@
+scenario: two-engines-timed-canary-plan-edited-during-the-drain-window-keeps-the-recorded-plan
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/plan.drift/before
+  - run/Open/spec.planEdit[inlineBody]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  two engines under a two-step timed canary with a sixty-second drain
+  window: the operator inserts a 75 percent step into the inline list while
+  the held Instance drains; the recorded plan executes, the run reports the
+  drift, the inserted step is never served and the window releases the held
+  Instance
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          scaleDownDelaySeconds: 60
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds one engine Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready; the split serves at 50 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the pause elapsed; the record advances to the final step, which keeps one Instance of each member on the stable revision
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the final step's capacity stands on every member; 100 percent shifts onto version 2 and the held Instances drain through the window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 7
+    note: the operator inserts a 75 percent step during the drain; the projection catches up one pass behind the edit
+    events:
+      - clock.advance: 5s
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                scaleDownDelaySeconds: 60
+                steps:
+                  - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+                  - {capacity: "75%", traffic: 75, pause: {duration: 20s}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 8
+    note: the run reports the drift and keeps the recorded plan; the drain runs on
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 9
+    note: the window elapsed with the capacity Ready; the done mark is set
+    events:
+      - clock.advance: 51s
+      - ctrl.resync
+  - tick: 10
+    note: partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 11
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 13
+    note: a minute after the close the finished unit reads its done step against the lengthened list; a second run adopts the finished rollout in place, CanaryCompleted fires again and partition 1 stands
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 14
+    note: another minute later the second run closes Completed and partition 0 is written; no pod moved
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

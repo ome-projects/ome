@@ -1,0 +1,58 @@
+scenario: held-push-reverted-settles-with-no-run
+cells:
+  - run/NoRun/policy.unresolved[notFound]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Parked/spec.revision[revert]/before
+  - run/Parked/ir.converged/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  two engines behind a blueGreen policy that was deleted. A push of version
+  2 cannot be planned and is held with RolloutPlanReady False. The operator
+  sets the template back to version 1 instead of restoring the policy. No
+  member diverges any more, so the next pass ends the hold: RolloutPlanReady
+  reads True with the reason NoActiveRun, no run was ever recorded and a
+  later pass writes nothing
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: bluegreen-policy, progression: blueGreen}
+  policies:
+    - name: bluegreen-policy
+      spec: {blueGreen: {}}
+  config: {requeue: 10s, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; the policy resolves and no run is on file
+  - tick: 2
+    note: the operator deletes the policy while nothing rolls
+    events:
+      - clock.advance: 1m
+      - plan.unresolved: {name: bluegreen-policy}
+  - tick: 3
+    note: the template edit lands; the projection catches up one pass later
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the engine diverges but its plan cannot be composed; the push is held with RolloutPlanReady False PolicyNotFound
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 5
+    note: the operator sets the template back to version 1; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 1m
+      - member.rollback: {component: engine}
+  - tick: 6
+    note: nothing diverges any more, so the hold ends with no run on file; RolloutPlanReady reads True NoActiveRun
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: a later pass writes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

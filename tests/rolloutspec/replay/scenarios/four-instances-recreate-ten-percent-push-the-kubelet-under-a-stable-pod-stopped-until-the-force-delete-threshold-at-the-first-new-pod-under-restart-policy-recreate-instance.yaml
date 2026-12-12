@@ -1,0 +1,153 @@
+scenario: four-instances-recreate-ten-percent-push-the-kubelet-under-a-stable-pod-stopped-until-the-force-delete-threshold-at-the-first-new-pod-under-restart-policy-recreate-instance
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Ready/pod.nodeLost[NodeNotReady]/before
+  - instance/Update/Drain/pod.stuckTerminating/before
+  - instance/Update/Drain/timer.forceDelete[nodeUnreachable]/before
+intentional: >-
+  4 single-pod Instances, RecreatePod at maxUnavailable 10 percent, one at a
+  time, under restartPolicy RecreateInstanceOnPodRestart, which drains and
+  rebuilds an Instance whose runner restarted or whose pod is gone; version 2
+  is pushed; at the first pod of version 2 the kubelet under a serving pod of
+  a stable Instance stops: the node reads NotReady, the pod leaves Ready and
+  the endpoints, and at the force-delete threshold the engine removes the pod
+  and rebuilds the Instance on another node; the roll takes the Instance that
+  serves nothing, but its pod on the lost node stays Terminating until the
+  node threshold passes and the engine removes it; the Instance is then
+  rebuilt onto version 2 on another node and the rest follow in order; every
+  Instance ends on version 2 serving and nothing is held
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxUnavailable: "10%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: 4 Instances serve version 1; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: version 2 is pushed; the roll takes one Instance at a time; the engine takes Instance 0 out of the serving gate
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the pod of Instance 0 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: the pod of Instance 0 is gone; the engine creates a pod for Instance 0
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the new pod of Instance 0 is placed, reports Ready and enters rotation; the engine marks Instance 0 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "the kubelet under the pod of Instance 3 stops: the node reads NotReady, the pod leaves Ready and rotation, and the Instance serves nothing; the engine takes Instance 3 out of the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.nodeLost[NodeNotReady]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 7
+    note: "the pod of Instance 3 stays Terminating: its kubelet stopped, so nothing completes the deletion; half a minute on, the node still reads NotReady and the engine leaves the Instance to the force-delete threshold"
+    events:
+      - clock.advance: 30s
+      - pod.stuckTerminating: {pod: {index: 3}}
+  - tick: 8
+    note: "the node has read NotReady for the force-delete threshold past the pod's own deletion deadline: the engine removes the pod whose deletion never completed with a grace-zero delete, so the Instance is to be rebuilt on another node"
+    events:
+      - clock.advance: 5s
+      - timer.forceDelete[nodeUnreachable]: {slack: 1s}
+  - tick: 9
+    note: the engine creates a pod for Instance 3
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: the new pod of Instance 3 is placed, reports Ready and enters rotation; the engine marks Instance 3 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 3}, message: node-3-b}
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 11
+    note: the engine takes Instance 1 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: the pod of Instance 1 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 13
+    note: the pod of Instance 1 is gone; the engine creates a pod for Instance 1
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 14
+    note: the new pod of Instance 1 is placed, reports Ready and enters rotation; the engine marks Instance 1 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 15
+    note: the engine takes Instance 2 out of the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: the pod of Instance 2 the engine took out of the serving gate leaves rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 17
+    note: the pod of Instance 2 is gone; the engine creates a pod for Instance 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 18
+    note: the new pod of Instance 2 is placed, reports Ready and enters rotation; the engine marks Instance 2 Ready
+    events:
+      - clock.advance: 5s
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 19
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 20
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: a quiet pass; every Instance serves version 2 and nothing is held
+    events:
+      - clock.advance: 5s

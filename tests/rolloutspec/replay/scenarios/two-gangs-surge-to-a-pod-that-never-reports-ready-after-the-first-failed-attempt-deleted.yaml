@@ -1,0 +1,93 @@
+scenario: two-gangs-surge-to-a-pod-that-never-reports-ready-after-the-first-failed-attempt-deleted
+cells:
+  - instance/Ready/spec.revision/before
+  - instance/Update/GangSurgeTarget/pod.runningNotReady[target]/before
+  - instance/Update/GangSurgeTarget/timer.operationDeadline/before
+  - instance/Failed/spec.teardown[deleted]/before
+  - instance/Ready/spec.teardown[deleted]/before
+  - instance/Update/GangSurgeTargetCleanup/spec.teardown[deleted]/before
+intentional: >-
+  two gangs of a leader and one worker under SurgeThenDrain pushed onto a
+  readiness probe that never passes; the roll surges a replacement beside each
+  serving set, the first attempt fails and the revision's retry record counts
+  it, with the running pods still serving; the operator then deletes the
+  service: every row, the broken set included, drains and is removed, no pod
+  is left Terminating and nothing of the push stays behind
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: two gangs have served version 1 for two minutes; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: version 2 is pushed and carries a readiness probe that never passes on its pods; the roll takes gang 0 first and claims the free index 2 for a replacement gang
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the replacement's PodGroup at index 2 is created before its first member, and both members are created"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "the replacement gang's leader runs and never reports Ready; past the grace nothing escalates a running pod, so the attempt stays open on it; the old pods keep serving"
+    events:
+      - clock.advance: 5s
+      - pod.runningNotReady: {pod: {index: 2, runner: leader}, slack: 1s}
+  - tick: 5
+    note: "the Instance ready timeout runs out on the pod that never reported Ready: the attempt ends, both rows are written Failed with the reason; the old pods keep serving"
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 6
+    note: "the next pass gives the failed gang surge up: the replacement gang is deleted; gang 0 keeps its row Failed with its old pods serving until the replacement is gone"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "while its first attempt failed and the retry record waits out its minute the operator deletes the service: every Instance, the broken set included, is retired; the serving pods leave the serving gate first"
+    events:
+      - spec.teardown[deleted]: {}
+  - tick: 8
+    note: every serving pod leaves rotation, so every set is deleted; the broken set, which never served, is deleted with them
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 9
+    note: every pod is gone and every row leaves the status; no pod is left Terminating
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 2, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 10
+    note: "a quiet pass on the deleted owner: no row, no pod, nothing of the push left behind"
+    events:
+      - clock.advance: 5s

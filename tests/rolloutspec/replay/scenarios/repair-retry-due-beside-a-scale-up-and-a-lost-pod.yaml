@@ -1,0 +1,81 @@
+# Two Instances serve. The first Instance's runner restarts, so the
+# restart policy opens a repair that rebuilds it; the rebuilt pod does not
+# come up within the five minute timeout the operator has set, so the
+# repair stops and waits for its next retry. The operator then raises the
+# count to three and the second Instance loses its pod, so a third Instance
+# is being created and the second is being rebuilt when the retry comes
+# due: the repair starts again on the first Instance and the other two rows
+# are left as they are.
+scenario: repair-retry-due-beside-a-scale-up-and-a-lost-pod
+arrows:
+  - T-ready-restart-crash
+  - T-ready-restart
+  - T-restart-deadline
+  - T-restart-ready
+cells:
+  - instance/Create/CreatePods/timer.repairRetry/before
+  - instance/Restart/Drain/timer.repairRetry/before
+  - instance/Failed/Repair/timer.repairRetry/before
+  - instance/Ready/timer.repairRetry/after@T-ready-restart
+initial:
+  spec:
+    replicas: 2
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    updateRetry: {maxAttempts: 3, initialDelay: 5m, maxDelay: 30m, multiplier: 2.0}
+timeline:
+  - tick: 1
+    note: cold start materializes the two Instances
+  - tick: 2
+    note: both pods become Ready and enter rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 3
+    note: two minutes later the first Instance's runner restarts and leaves rotation; the operator has shortened the ready timeout to five minutes, so the restart policy opens a repair with that deadline and takes the crashed pod out
+    events:
+      - clock.advance: 2m
+      - spec.policyTuning[instanceReadyTimeout]: {value: 5m}
+      - pod.containerRestart: {pod: {index: 0}, message: Error}
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: the crashed pod is gone, so the repair rebuilds the set
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the rebuilt pod has not come up when the repair's deadline elapses, so the repair stops with its operation kept and waits for its next retry
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 6
+    note: ten seconds later the operator raises the count to three and the second Instance's pod is deleted out from under it, so a third Instance is created and the second is rebuilt
+    events:
+      - clock.advance: 10s
+      - spec.replicasUp: {to: 3}
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 7
+    note: the retry comes due while the third Instance's pod and the second Instance's rebuilt pod are still coming up; the repair starts again on the first Instance and drains the crashed pod, and the other two rows are left as they are
+    events:
+      - timer.repairRetry: {slack: 1s}
+  - tick: 8
+    note: the crashed pod is gone, so the repair rebuilds the set once more
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 9
+    note: every pod reports Ready and enters rotation, so both repairs complete and the third Instance promotes
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}

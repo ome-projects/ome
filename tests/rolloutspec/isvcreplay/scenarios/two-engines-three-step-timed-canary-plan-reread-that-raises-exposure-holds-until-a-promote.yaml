@@ -1,0 +1,103 @@
+scenario: two-engines-three-step-timed-canary-plan-reread-that-raises-exposure-holds-until-a-promote
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Serving/Timed/plan.drift/before
+  - canary/Serving/Timed/plan.repin[raise]/before
+  - canary/PreHold/pass.resync/before
+  - canary/PreHold/verb.promote[match]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  two engines under a three-step timed canary at 25, 50 and 100 percent: the
+  second step serves at 50 percent when the operator drops the first step
+  from the inline list and asks for the plan to be read again; the step
+  index clamps onto the shorter list, where it names the final 100 percent
+  step, a raise over the recorded 50, so the pre-step hold is set and the
+  split keeps its recorded weight; the hold stands until the operator
+  promotes, which releases it, writes the 100 percent split and lets the
+  canary complete
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "25%", traffic: 25, pause: {duration: 20s}}
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds one engine Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instances are Ready; the split serves at 25 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the pause elapsed; the record advances to the second step
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 6
+    note: the second step's capacity already stands; the split serves at 50 percent and its wait starts
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the operator drops the first step from the inline list; the recorded plan continues and the drift is reported
+    events:
+      - clock.advance: 5s
+      - spec.planEdit[inlineBody]:
+          groups:
+            - components: [engine]
+              canary:
+                steps:
+                  - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+                  - {capacity: "100%", traffic: 100}
+  - tick: 8
+    note: "the plan reread clamps the step index onto the shorter list, where it names the final 100 percent step: a raise over the recorded 50, so the pre-step hold is set and the split keeps its weight"
+    events:
+      - clock.advance: 5s
+      - plan.repin[raise]
+  - tick: 9
+    note: a minute later the hold stands and the split keeps its recorded weight
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 10
+    note: the operator promotes; the hold is released, the 100 percent split is written and the held Instances drain with no window
+    events:
+      - clock.advance: 5s
+      - verb.promote: {component: engine}
+  - tick: 11
+    note: the done mark is set; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 13
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 15
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

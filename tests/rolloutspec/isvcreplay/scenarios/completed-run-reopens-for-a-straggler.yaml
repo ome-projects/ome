@@ -1,0 +1,67 @@
+scenario: completed-run-reopens-for-a-straggler
+cells:
+  - run/Open/ir.converged/before
+  - run/Closed/ctrl.resync/before
+  - run/Closed/ir.straggling/before
+intentional: >-
+  two engines in a blueGreen group roll to version 2 and the run closes
+  Completed. Version 3 is pushed and the replica promotes its current
+  revision to it with one Instance still on version 2: the pair agrees on
+  version 3 while an Instance trails it, so the closed service opens a run
+  toward version 3, under which the trailing Instance rolls and the run
+  closes Completed again
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s}
+timeline:
+  - tick: 1
+    note: a settled service records no run and an idle group
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: every Instance stands Ready on version 2 and the old pods are gone
+    events:
+      - member.surgePodCreated: {component: engine}
+      - member.readyOnTarget: {component: engine}
+      - member.oldPodsGone: {component: engine}
+  - tick: 5
+    note: the replica promotes its current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 6
+    note: a resync after the close changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: version 3 is pushed and the replica reports one Instance already on it while its current revision stays on version 2; the pass that first sees the new generation waits for the projection
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - ir.straggling: {component: engine, trailing: 1}
+  - tick: 8
+    note: the pair agrees on version 3 while an Instance trails it, so a run opens toward version 3
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the trailing Instance rolls; the run closes Completed
+    events:
+      - clock.advance: 1m
+      - pod.lastStableRolled: {component: engine}
+  - tick: 10
+    note: a resync after the close changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

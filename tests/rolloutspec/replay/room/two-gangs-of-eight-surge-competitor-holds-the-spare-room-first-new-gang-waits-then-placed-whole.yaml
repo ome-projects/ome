@@ -1,0 +1,14 @@
+scenario: two-gangs-of-eight-surge-competitor-holds-the-spare-room-first-new-gang-waits-then-placed-whole
+room:
+  # Every node's spare CPU is filled, so the cluster holds exactly 24
+  # pods: 3 gangs of 8. The competing gang is as wide as one gang of the
+  # service. It stands as the walk starts and holds the room a surge would
+  # use. It is removed on tick 6, where the walk places the waiting gang
+  # whole.
+  places: 24
+  gang: whole
+  others:
+    - who: a competing gang of 8 pods
+      takes: 8
+      from: 0
+      until: 6

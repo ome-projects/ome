@@ -1,0 +1,131 @@
+scenario: four-instances-surge-switched-to-recreate-as-the-push-lands-while-the-replacement-is-refused-by-the-quota-until-it-is-raised
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Update/Surge/spec.strategy/before
+  - instance/Ready/api.quotaDenied/before
+intentional: >-
+  four Instances serve version 1 under SurgeThenDrain with maxSurge 1 and
+  maxUnavailable 1 with a namespace quota one pod short of what the roll
+  creates when version 2 is pushed and the strategy is edited to RecreatePod
+  as the push lands: the surge replacement cannot be created and keeps its
+  mechanism, the edit admits Instance 1 into a drain-first rebuild whose set
+  cannot be created either, so both wait with reason QuotaExceeded under the
+  edited strategy while the rest keep serving and nothing settled is taken
+  down to make room; once the quota is raised both creates land and the roll
+  completes under the edited strategy with every Instance on version 2
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: four Instances have served version 1 for two minutes; the namespace quota has room for no further pod
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; the surge budget of one admits Instance 0, but the replacement's create is refused for want of quota, so the roll waits with reason QuotaExceeded and the source keeps serving"
+    events:
+      - api.quotaDenied: {verb: create, resource: pods, count: 5}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "as the push lands the strategy is edited to RecreatePod: the surge in flight keeps its mechanism, and the unavailability budget of one admits Instance 1 into a drain-first rebuild at once, so its pod set leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - spec.strategy: {strategy: RecreatePod}
+  - tick: 4
+    note: the pod of Instance 1 leaves rotation, so it is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 5
+    note: "the old pod is gone, so Instance 1 is rebuilt on version 2; the create is refused for want of quota: the surge and the rebuild both wait with reason QuotaExceeded under the edited strategy"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 6
+    note: "the quota is raised: both creates land"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "both sets report Ready and enter rotation: Instance 1 promotes on version 2 and the source of Instance 0 leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 8
+    note: "the source pod of Instance 0 leaves rotation, so it is deleted. The budget of one admits Instance 2 in this same pass, for a rebuild under RecreatePod, so its pod leaves the serving gate"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 9
+    note: the source is gone, so Instance 0 promotes onto version 2 as a surge
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 10
+    note: "a quiet pass: Instance 2 started its rebuild when the source pod of Instance 0 left rotation, and the engine writes nothing while its pod is still in rotation"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: the pod of Instance 2 leaves rotation, so it is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 12
+    note: the old pod is gone, so Instance 2 is rebuilt on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 13
+    note: the rebuilt pod of Instance 2 reports Ready and enters rotation, so it promotes on version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 14
+    note: with the published counters caught up, the budget of one admits Instance 3, so its pod set leaves the serving gate
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: the pod of Instance 3 leaves rotation, so it is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 16
+    note: the old pod is gone, so Instance 3 is rebuilt on version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 17
+    note: the rebuilt pod of Instance 3 reports Ready and enters rotation, so it promotes on version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 18
+    note: "a quiet pass: every Instance serves version 2, no operation is open and nothing is left to do"
+    events:
+      - clock.advance: 5s

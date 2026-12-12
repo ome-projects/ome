@@ -1,0 +1,120 @@
+scenario: pairing-two-prefill-six-decode-surge-beside-rebuild-none-out-of-pairing-protocol-set-with-no-group
+cells:
+  - revision/Settled/replica.targetBumped[spec]/before
+  - run/NoRun/spec.revision[new]/before
+intentional: >-
+  One cell of the pairing matrix: 2 prefill Instances that surge and
+  6 decode Instances that are rebuilt with no rollout group; the prefill side
+  surges up to 1 replacement at a time and may have none of its Instances
+  without a partner (maxUnavailable 0); the decode side moves one Instance at
+  a time (maxUnavailable 1); the pairing protocol pair-v1 is set on both
+  templates, which had none. With no rollout group nothing coordinates the two
+  sides: each rolls under its own budget, and the probe records that the gates
+  admit every start and every drain. Every side keeps its pairable minimum,
+  desired less maxUnavailable, at every tick. The prefill side runs at most 3
+  pods and the decode side at most 6; a rebuilt Instance's old pod is deleted
+  in the tick its replacement is created, so the decode side never runs more
+  than its count. The roll ends with every Instance on pair-v1.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1, updateStrategy: {type: SurgeThenDrain, rollingUpdate: {maxSurge: 1, maxUnavailable: 0}}}
+      decoder: {replicas: 6, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+  config: {requeue: 10s, ratioTolerancePercent: 5}
+timeline:
+  - tick: 1
+    note: a settled service; 2 prefill pod(s) and 6 decode pod(s) serve version 1 on no protocol
+  - tick: 2
+    note: version 2 is pushed on both templates with the pairing protocol pair-v1 set for the first time
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2, protocol: pair-v1}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2, protocol: pair-v1}
+  - tick: 3
+    note: "prefill 0 surges its replacement, the update gate admitting the start; decoder 0 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 4
+    note: new prefill pod 0 is Ready on pair-v1 and serves beside the old pod; new decode pod 0 is Ready on pair-v1 and decoder 0 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 5
+    note: "old prefill pod 0 leaves rotation, the drain gate allowing it, and prefill 0 promotes; decoder 1 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 6
+    note: new decode pod 1 is Ready on pair-v1 and decoder 1 promotes; prefill 1 surges its replacement, the update gate admitting the start
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 7
+    note: "new prefill pod 1 is Ready on pair-v1 and serves beside the old pod; decoder 2 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 8
+    note: new decode pod 2 is Ready on pair-v1 and decoder 2 promotes; old prefill pod 1 leaves rotation, the drain gate allowing it, and prefill 1 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 9
+    note: "decoder 3 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 10
+    note: new decode pod 3 is Ready on pair-v1 and decoder 3 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 11
+    note: "decoder 4 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 4, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 12
+    note: new decode pod 4 is Ready on pair-v1 and decoder 4 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 13
+    note: "decoder 5 goes down for its rebuild, the update gate admitting the start: its old pod is deleted and its replacement starts"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 5, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 14
+    note: new decode pod 5 is Ready on pair-v1 and decoder 5 promotes
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 15
+    note: both sides converge
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+      - member.converged: {component: decoder}
+  - tick: 16
+    note: a quiet pass on the settled service
+    events:
+      - clock.advance: 5s

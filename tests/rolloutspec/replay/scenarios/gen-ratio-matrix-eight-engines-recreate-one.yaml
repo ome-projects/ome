@@ -1,0 +1,278 @@
+scenario: gen-ratio-matrix-eight-engines-recreate-one
+intentional: >-
+  Eight engines serve version 1.
+  Version 2 is pushed by annotation alone.
+  One old pod at a time leaves rotation, is deleted, and its replacement serves version 2.
+  The side moves under its own budget of 1 beside the group's 25 percent. The times are
+  illustrative.
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+initial:
+  spec:
+    replicas: 8
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "25%"
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: 8 Instances serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed by annotation alone
+    events:
+      - clock.advance: 5s
+      - spec.revision: {annotations: {perm.test/rev: v2}}
+  - tick: 3
+    note: the old pod of Instance 0 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: the old pod of Instance 0 is gone and the replacement is created on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: the replacement of Instance 0 reports Ready and enters rotation
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 8
+    note: the budget is free again, so the engine moves to the next batch
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the old pod of Instance 1 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 10
+    note: the old pod of Instance 1 is gone and the replacement is created on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 11
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: the replacement of Instance 1 reports Ready and enters rotation
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 14
+    note: the budget is free again, so the engine moves to the next batch
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: the old pod of Instance 2 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 16
+    note: the old pod of Instance 2 is gone and the replacement is created on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 17
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 19
+    note: the replacement of Instance 2 reports Ready and enters rotation
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 20
+    note: the budget is free again, so the engine moves to the next batch
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: the old pod of Instance 3 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 22
+    note: the old pod of Instance 3 is gone and the replacement is created on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 23
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: the replacement of Instance 3 reports Ready and enters rotation
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 26
+    note: the budget is free again, so the engine moves to the next batch
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: the old pod of Instance 4 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+  - tick: 28
+    note: the old pod of Instance 4 is gone and the replacement is created on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 4}}
+  - tick: 29
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 30
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 31
+    note: the replacement of Instance 4 reports Ready and enters rotation
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+  - tick: 32
+    note: the budget is free again, so the engine moves to the next batch
+    events:
+      - clock.advance: 5s
+  - tick: 33
+    note: the old pod of Instance 5 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 34
+    note: the old pod of Instance 5 is gone and the replacement is created on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5}}
+  - tick: 35
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 36
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 37
+    note: the replacement of Instance 5 reports Ready and enters rotation
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 38
+    note: the budget is free again, so the engine moves to the next batch
+    events:
+      - clock.advance: 5s
+  - tick: 39
+    note: the old pod of Instance 6 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+  - tick: 40
+    note: the old pod of Instance 6 is gone and the replacement is created on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 6}}
+  - tick: 41
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 42
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 43
+    note: the replacement of Instance 6 reports Ready and enters rotation
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+  - tick: 44
+    note: the budget is free again, so the engine moves to the next batch
+    events:
+      - clock.advance: 5s
+  - tick: 45
+    note: the old pod of Instance 7 is out of the routed Service, so the engine deletes it
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 46
+    note: the old pod of Instance 7 is gone and the replacement is created on the new revision
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 7}}
+  - tick: 47
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 48
+    note: a quiet pass while the replacement starts
+    events:
+      - clock.advance: 5s
+  - tick: 49
+    note: the replacement of Instance 7 reports Ready and enters rotation
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 7}}
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+  - tick: 50
+    note: a quiet pass; the side serves the new revision and nothing is held
+    events:
+      - clock.advance: 5s

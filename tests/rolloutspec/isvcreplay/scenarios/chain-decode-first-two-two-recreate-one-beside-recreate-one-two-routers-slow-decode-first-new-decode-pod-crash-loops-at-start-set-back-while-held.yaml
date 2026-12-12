@@ -1,0 +1,96 @@
+scenario: chain-decode-first-two-two-recreate-one-beside-recreate-one-two-routers-slow-decode-first-new-decode-pod-crash-loops-at-start-set-back-while-held
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - run/Open/spec.revision[revert]/before
+  - coordination/Surging/member.rollback[settled]/before
+intentional: >-
+  2 prefill and 2 decode single-pod Instances beside two routers outside the
+  chain under a Sequential chain, decode then prefill (one single-member
+  blueGreen group per side, in order); the prefill side rebuilds one Instance at
+  a time (maxUnavailable 2, at least 1 serving); the decode side rebuilds one
+  Instance at a time (maxUnavailable 2, at least 1 serving); each Instance
+  stands for a gang of a leader and two workers; the lane models single-pod
+  Instances, and the gang's own rebuild is the Instance lane's walk at this
+  count; the decode side's pods start 40 s late; both templates are pushed to
+  version 2 at once; the chain rolls the first side and holds the second until
+  the first converges; the pushed decode revision's first pod dies at every
+  start, so the roll is held on that pod with the status saying why, and the
+  rollback lands on the held roll: both sides end on version 1 with every
+  Instance serving and no pod of version 2 left; a drain-first or in-place step
+  is staged as the old pod gone beside its replacement, so such a side peaks at
+  its count and dips one step below it; the stand-in runs no retry schedule or
+  Sequential gate of its own: the scenario stages what the chain admits and the
+  goldens record the pass
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [decoder]
+        blueGreen: {}
+      - components: [engine]
+        blueGreen: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 2 prefill pods, 2 decode pods and two router pods serve version 1; the single-member groups collapse into one Sequential chain, decode then prefill, first observed Idle
+  - tick: 2
+    note: "version 2 is pushed on the prefill and decode templates at once; the decode side rolls first and the prefill side's change is deferred"
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the run opens and records the plan; the chain's first member rolls first"
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: decode Instance 0 taken down, the replacement starting on version 2
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: "the pushed decode revision dies at every start: the attempt on decode Instance 0 fails with its pod in CrashLoopBackOff and the status says why"
+    events:
+      - clock.advance: 5s
+      - member.failed: {component: decoder, index: 0, reason: CrashLoopBackOff}
+  - tick: 6
+    note: "the retry schedule is spent: the decode side's record reads Held and the roll is held on that pod with the status saying why"
+    events:
+      - clock.advance: 1m
+      - member.held[set]: {component: decoder, attempts: 3}
+  - tick: 7
+    note: "the rollback lands on the held roll: the operator sets both templates back to version 1; the pass that first sees the new generation waits for the projection"
+    events:
+      - clock.advance: 5s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+      - spec.revision[revert]: {component: decoder, image: registry.example.com/runtime:v1}
+  - tick: 8
+    note: the run that targeted version 2 closes as replaced by a newer target; the chain re-plans toward version 1
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the version 2 pod of decode Instance 0 is deleted and a pod on version 1 is created for each
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: decoder, index: 0, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 10
+    note: decode Instance 0 starts 40 s late, then serves version 1; the old pod is gone
+    events:
+      - clock.advance: 40s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 11
+    note: every Instance is back on version 1 with no run open; the group reads Idle
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s

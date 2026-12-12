@@ -1,0 +1,69 @@
+scenario: one-gang-finishes-after-traffic-reaches-its-new-version
+cells:
+  - run/Open/ir.converged/before
+intentional: >-
+  One engine gang has one leader and three workers. All four pods reach
+  version 2 before its routing Service lists the new leader. The rollout
+  completes once its published traffic reaches version 2.
+initial:
+  replicas:
+    engine:
+      nodeName: node-a
+      headlessEndpoints: true
+      podNodes:
+        svc-a-engine-0-leader-0: [node-a, "", node-a]
+        svc-a-engine-0-worker-0: [node-b, "", node-b]
+        svc-a-engine-0-worker-1: [node-c, "", node-c]
+        svc-a-engine-0-worker-2: [node-d, "", node-d]
+  service:
+    components:
+      engine:
+        replicas: 1
+        workers: 3
+        image: registry.example.com/runtime:v1
+        updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+    groups:
+      - components: [engine]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: The engine serves version 1.
+  - tick: 2
+    events:
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2}}}
+  - tick: 3
+    events: [ctrl.resync]
+  - tick: 4
+    events:
+      - member.recreateStarted: {component: engine, index: 0}
+  - tick: 5
+    events:
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true, afterDeleteRequest: true}
+  - tick: 6
+    events:
+      - clock.advance: 1s
+      - member.surgePodCreated: {component: engine, index: 0, waiting: Unschedulable}
+  - tick: 7
+    events:
+      - clock.advance: 1s
+      - pod.scheduled: {component: engine, index: 0, runner: leader, ordinal: 0}
+      - pod.scheduled: {component: engine, index: 0, runner: worker, ordinal: 0}
+      - pod.scheduled: {component: engine, index: 0, runner: worker, ordinal: 1}
+      - pod.scheduled: {component: engine, index: 0, runner: worker, ordinal: 2}
+  - tick: 8
+    note: All four pods report Ready. The routing Service will list their leader in two seconds.
+    events:
+      - clock.advance: 15s
+      - member.readyOnTarget: {component: engine, index: 0, listedAfter: 2s}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 9
+    events:
+      - clock.advance: 1s
+      - member.converged: {component: engine}
+  - tick: 10
+    events: [{clock.advance: 1s}]
+  - tick: 11
+    events: [ctrl.resync]
+  - tick: 12
+    events: [ctrl.resync]

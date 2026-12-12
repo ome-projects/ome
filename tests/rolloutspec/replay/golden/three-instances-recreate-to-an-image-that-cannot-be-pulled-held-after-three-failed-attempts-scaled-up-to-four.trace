@@ -1,0 +1,117 @@
+tick=1 note three Instances have served version 1 for two minutes; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note version 2 is pushed and carries an image that cannot be pulled on its pods; the roll takes Instance 0 first and takes its pod set down to rebuild it
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+2m0s
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc strategy=RecreatePod started=t+2m0s lastProgressAt=t+2m0s deadline=t+32m0s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the pod of Instance 0 leaves rotation, so its set is deleted
+tick=3 apply clock.advance by=5s now=t+2m5s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+2m5s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the old set is gone, so Instance 0 is rebuilt on version 2
+tick=4 apply clock.advance by=5s now=t+2m10s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+2m10s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-default-0 revision=c500c9bc incarnation=2 ordinal=0
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the rebuilt pod cannot pull its image and sits in ImagePullBackOff; the old pods keep serving
+tick=5 apply clock.advance by=5s now=t+2m15s
+tick=5 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-default-0 reason=ImagePullBackOff now=t+2m15s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note the wait has held past the grace a pod gets to come up: the attempt ends, the row is written Failed with the reason and the revision's retry record counts one attempt with a minute's pause before the next; the old pods keep serving
+tick=6 apply timer.stuckPodGrace to=t+3m11s now=t+3m11s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 retryblock target=svc-a-engine-c500c9bc persist nil→{state=Backoff attempts=1 nextRetryAt=t+4m11s reason=ImagePullBackOff}
+tick=6 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Parked target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc waiting=RetryBlock strategy=RecreatePod started=t+2m0s lastProgressAt=t+2m0s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} precondition=ok
+tick=6 warn instanceFailed index=0 pod=svc-a-engine-0-default-0 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-c500c9bc held for retry — fix the image/config and publish a corrected revision
+tick=6 pass result=after:5s
+tick=7 note the retry record comes due, so the attempt starts again toward the same revision and the broken set is deleted
+tick=7 apply timer.retryAt to=t+4m12s now=t+4m12s
+tick=7 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc strategy=RecreatePod started=t+4m12s lastProgressAt=t+4m12s deadline=t+34m12s} lastFailure={pod=svc-a-engine-0-default-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} precondition=ok
+tick=7 retryblock target=svc-a-engine-c500c9bc persist {state=Backoff attempts=1 nextRetryAt=t+4m11s reason=ImagePullBackOff}→{state=RetryInProgress attempts=1 nextRetryAt=t+4m11s reason=ImagePullBackOff}
+tick=7 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc, incarnation=3)
+tick=7 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note the broken set is gone, so Instance 0 is rebuilt on version 2 again
+tick=8 apply clock.advance by=5s now=t+4m17s
+tick=8 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+4m17s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 pod create name=svc-a-engine-0-default-0 revision=c500c9bc incarnation=3 ordinal=0
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note the rebuilt pod cannot pull its image and sits in ImagePullBackOff; the old pods keep serving
+tick=9 apply clock.advance by=5s now=t+4m22s
+tick=9 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-default-0 reason=ImagePullBackOff now=t+4m22s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note the wait has held past the grace a pod gets to come up: the attempt ends, the row is written Failed again and the record counts two attempts with a two-minute pause before the last; the old pods keep serving
+tick=10 apply timer.stuckPodGrace to=t+5m18s now=t+5m18s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 row=0 write no-op precondition=no-change
+tick=10 retryblock target=svc-a-engine-c500c9bc persist {state=RetryInProgress attempts=1 nextRetryAt=t+4m11s reason=ImagePullBackOff}→{state=Backoff attempts=2 nextRetryAt=t+7m18s reason=ImagePullBackOff}
+tick=10 row=0 write incarnation=3 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=Parked target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc waiting=RetryBlock strategy=RecreatePod started=t+4m12s lastProgressAt=t+4m12s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} precondition=ok
+tick=10 warn instanceFailed index=0 pod=svc-a-engine-0-default-0 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-c500c9bc held for retry — fix the image/config and publish a corrected revision
+tick=10 pass result=after:5s
+tick=11 note the retry record comes due, so the attempt starts again toward the same revision and the broken set is deleted
+tick=11 apply timer.retryAt to=t+7m19s now=t+7m19s
+tick=11 row=0 write incarnation=4 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc strategy=RecreatePod started=t+7m19s lastProgressAt=t+7m19s deadline=t+37m19s} lastFailure={pod=svc-a-engine-0-default-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} precondition=ok
+tick=11 retryblock target=svc-a-engine-c500c9bc persist {state=Backoff attempts=2 nextRetryAt=t+7m18s reason=ImagePullBackOff}→{state=RetryInProgress attempts=2 nextRetryAt=t+7m18s reason=ImagePullBackOff}
+tick=11 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc, incarnation=4)
+tick=11 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note the broken set is gone, so Instance 0 is rebuilt on version 2 again
+tick=12 apply clock.advance by=5s now=t+7m24s
+tick=12 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+7m24s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 pod create name=svc-a-engine-0-default-0 revision=c500c9bc incarnation=4 ordinal=0
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note the rebuilt pod cannot pull its image and sits in ImagePullBackOff; the old pods keep serving
+tick=13 apply clock.advance by=5s now=t+7m29s
+tick=13 apply pod.waiting[ImagePullBackOff] pod=svc-a-engine-0-default-0 reason=ImagePullBackOff now=t+7m29s
+tick=13 row=0 write no-op precondition=no-change
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note the wait has held past the grace a pod gets to come up: the attempt ends, the row is written Failed and the record is spent: the revision is held after three failed attempts, and only a new revision or a release ends it; the old pods keep serving
+tick=14 apply timer.stuckPodGrace to=t+8m25s now=t+8m25s
+tick=14 row=0 write no-op precondition=no-change
+tick=14 hold cleared
+tick=14 row=0 write no-op precondition=no-change
+tick=14 retryblock target=svc-a-engine-c500c9bc persist {state=RetryInProgress attempts=2 nextRetryAt=t+7m18s reason=ImagePullBackOff}→{state=Held attempts=3 reason=ImagePullBackOff}
+tick=14 warn retryHeld target=svc-a-engine-c500c9bc attempts=3 reason=ImagePullBackOff
+tick=14 row=0 write incarnation=4 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#3{type=Update step=Parked target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc waiting=Held strategy=RecreatePod started=t+7m19s lastProgressAt=t+7m19s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=ImagePullBackOff container=ome-container message=manifest unknown} precondition=ok
+tick=14 warn instanceFailed index=0 pod=svc-a-engine-0-default-0 reason=ImagePullBackOff: workload-caused failure; revision svc-a-engine-c500c9bc held for retry — fix the image/config and publish a corrected revision
+tick=14 pass result=after:5s
+tick=15 note while the revision is held after three failed attempts the operator scales from 3 to 4: the new index 3 is the pushed revision's to build, so it waits on the held record; nothing is rendered from version 1
+tick=15 apply spec.replicasUp replicas=4 generation=2 now=t+8m25s
+tick=15 hold gate=Held target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc held after 3 failed attempt(s): ImagePullBackOff
+tick=15 row=1 write no-op precondition=no-change
+tick=15 row=2 write no-op precondition=no-change
+tick=15 pass result=after:5s
+tick=16 note five minutes on nothing has started: the held revision admits no new attempt, so the new index stays an empty slot and no pod is rendered from version 1
+tick=16 apply clock.advance by=5m0s now=t+13m25s
+tick=16 hold gate=Held target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc held after 3 failed attempt(s): ImagePullBackOff
+tick=16 row=1 write no-op precondition=no-change
+tick=16 row=2 write no-op precondition=no-change
+tick=16 pass result=after:5s

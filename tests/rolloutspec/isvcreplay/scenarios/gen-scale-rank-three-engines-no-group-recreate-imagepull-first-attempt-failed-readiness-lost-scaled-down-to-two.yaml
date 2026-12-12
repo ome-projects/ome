@@ -1,0 +1,84 @@
+scenario: gen-scale-rank-three-engines-no-group-recreate-imagepull-first-attempt-failed-readiness-lost-scaled-down-to-two
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  Three engines serve version 1. Engine 0 cannot pull version 2.
+  Engine 2 loses readiness after the first replacement pod has failed and its retry delay is running.
+  The operator scales to two. The failed engine leaves, both other engines
+  keep their original pods, and only version 1 receives traffic.
+initial:
+  replicas:
+    engine: {nodeName: node-a, workloadResize: true}
+  service:
+    components:
+      engine: {replicas: 3, image: registry.example.com/runtime:v1, updateStrategy: {type: RecreatePod, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}}
+  config:
+    requeue: 10s
+    parkedRequeue: 1m
+    podFailureGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+timeline:
+  - tick: 1
+    note: "Three engine pods serve version 1."
+  - tick: 2
+    note: "The operator requests version 2."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The replica reads the new image."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "Engine 0 starts its update and leaves rotation."
+    events:
+      - clock.advance: 5s
+      - member.recreateStarted: {component: engine, index: 0}
+  - tick: 5
+    note: "The old pod leaves. Its replacement cannot pull version 2."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0, containerWaiting: ImagePullBackOff}
+  - tick: 6
+    note: "The replacement still cannot pull its image after one minute."
+    events:
+      - clock.advance: 65s
+      - member.failed: {component: engine, index: 0, reason: ImagePullBackOff}
+  - tick: 7
+    note: "Engine 2 loses readiness and keeps its version 1 pod."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2}
+  - tick: 8
+    note: "The operator reduces the requested engine count to two."
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 2}
+  - tick: 9
+    note: "The replica selects the failed engine for deletion."
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "The service reads the replica while the failed pod is deleting."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 11
+    note: "The healthy engine keeps serving during the deletion grace period."
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "Kubernetes finishes deleting the failed pod."
+    events:
+      - clock.advance: 30s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true}
+  - tick: 13
+    note: "The replica reports the two surviving engines."
+    events:
+      - clock.advance: 1s
+  - tick: 14
+    note: "The service still reports the unfinished update."
+    events:
+      - clock.advance: 1s

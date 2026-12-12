@@ -1,0 +1,117 @@
+tick=0 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-f332566b observedGeneration=1 replicas=3 ready=3 serving=3 updated=3 updatedReady=3 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=1 note A settled service: 3 engine gangs serve version 1 with no rollout group, and nothing rolls.
+tick=1 pass cache=live generation=1
+tick=1 service create name=svc-a-engine-rev-f332566b stage=coordination
+tick=1 service create name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=1 coordination conditions RolloutCoordinationReady=absent
+tick=1 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=1 flush which=final result=written statusWrites=1 run=same groups=none
+tick=1 pass result=none
+tick=2 note Version 2 is pushed on the engine. The pass carries the new template to the engine replica.
+tick=2 apply clock.advance by=5s now=t+5s
+tick=2 apply spec.revision[new] component=engine image=registry.example.com/runtime:v2 generation=2 now=t+5s
+tick=2 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=1 replicas=3 ready=3 serving=3 updated=0 updatedReady=0 rows=[0:Ready@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=2 pass cache=live generation=2
+tick=2 ir patch name=svc-a-engine stage=project image=registry.example.com/runtime:v1→registry.example.com/runtime:v2 parentGen=1→2 generation=1→2
+tick=2 coordination conditions RolloutCoordinationReady=absent
+tick=2 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=2 flush which=final result=written statusWrites=1 run=same groups=none
+tick=2 pass result=none
+tick=3 note The engine builds the replacement of gang 0 on version 2 in the one spare place. The new gang does not serve yet. 3 gangs serve version 1.
+tick=3 apply clock.advance by=2s now=t+7s
+tick=3 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+7s
+tick=3 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=3 serving=3 updated=0 updatedReady=0 rows=[0:Updating@f332566b 1:Ready@f332566b 2:Ready@f332566b]
+tick=3 pass cache=live generation=2
+tick=3 service create name=svc-a-engine-rev-46e64ada stage=coordination
+tick=3 service create name=svc-a-engine-rev-46e64ada-headless stage=coordination
+tick=3 coordination conditions RolloutCoordinationReady=absent
+tick=3 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=3 flush which=final result=short-circuit
+tick=3 pass result=none
+tick=4 note The containers of the new gang start. 3 gangs serve version 1, and the new gang does not serve yet.
+tick=4 apply clock.advance by=14s now=t+21s
+tick=4 pass cache=live generation=2
+tick=4 coordination conditions RolloutCoordinationReady=absent
+tick=4 revisions component=engine ready=f332566b latest=f332566b previous=nil phase=nil
+tick=4 flush which=final result=short-circuit
+tick=4 pass result=none
+tick=5 note The replacement of gang 0 serves version 2. The engine takes the old gang 0 out of service and its pods leave at once. 2 gangs serve version 1 and 1 gang serves version 2.
+tick=5 apply clock.advance by=2s now=t+23s
+tick=5 apply member.readyOnTarget component=engine pods=1 now=t+23s
+tick=5 apply member.oldPodsGone component=engine instance=0 removed=1 now=t+23s
+tick=5 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=3 serving=3 updated=1 updatedReady=1 rows=[0:Ready@46e64ada 1:Ready@f332566b 2:Ready@f332566b]
+tick=5 pass cache=live generation=2
+tick=5 coordination conditions RolloutCoordinationReady=absent
+tick=5 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=5 flush which=final result=written statusWrites=1 run=same groups=none
+tick=5 pass result=none
+tick=6 note The engine builds the replacement of gang 1 on version 2 once the places of the old gang 0 are free. The new gang does not serve yet. 2 gangs serve version 1 and 1 gang serves version 2.
+tick=6 apply clock.advance by=2s now=t+25s
+tick=6 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+25s
+tick=6 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=3 serving=3 updated=1 updatedReady=1 rows=[0:Ready@46e64ada 1:Updating@f332566b 2:Ready@f332566b]
+tick=6 pass cache=live generation=2
+tick=6 coordination conditions RolloutCoordinationReady=absent
+tick=6 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=6 flush which=final result=short-circuit
+tick=6 pass result=none
+tick=7 note The containers of the new gang start. 2 gangs serve version 1 and 1 gang serves version 2, and the new gang does not serve yet.
+tick=7 apply clock.advance by=14s now=t+39s
+tick=7 pass cache=live generation=2
+tick=7 coordination conditions RolloutCoordinationReady=absent
+tick=7 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=7 flush which=final result=short-circuit
+tick=7 pass result=none
+tick=8 note The replacement of gang 1 serves version 2. The engine takes the old gang 1 out of service and its pods leave at once. 1 gang serves version 1 and 2 gangs serve version 2.
+tick=8 apply clock.advance by=2s now=t+41s
+tick=8 apply member.readyOnTarget component=engine pods=1 now=t+41s
+tick=8 apply member.oldPodsGone component=engine instance=1 removed=1 now=t+41s
+tick=8 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=3 serving=3 updated=2 updatedReady=2 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@f332566b]
+tick=8 pass cache=live generation=2
+tick=8 coordination conditions RolloutCoordinationReady=absent
+tick=8 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=8 flush which=final result=written statusWrites=1 run=same groups=none
+tick=8 pass result=none
+tick=9 note The engine builds the replacement of gang 2 on version 2 once the places of the old gang 1 are free. The new gang does not serve yet. 1 gang serves version 1 and 2 gangs serve version 2.
+tick=9 apply clock.advance by=2s now=t+43s
+tick=9 apply member.surgePodCreated component=engine instances=1 revision=registry.example.com/runtime:v2 now=t+43s
+tick=9 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=3 serving=3 updated=2 updatedReady=2 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Updating@f332566b]
+tick=9 pass cache=live generation=2
+tick=9 coordination conditions RolloutCoordinationReady=absent
+tick=9 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=9 flush which=final result=short-circuit
+tick=9 pass result=none
+tick=10 note The containers of the new gang start. 1 gang serves version 1 and 2 gangs serve version 2, and the new gang does not serve yet.
+tick=10 apply clock.advance by=14s now=t+57s
+tick=10 pass cache=live generation=2
+tick=10 coordination conditions RolloutCoordinationReady=absent
+tick=10 revisions component=engine ready=46e64ada latest=f332566b previous=nil phase=nil
+tick=10 flush which=final result=short-circuit
+tick=10 pass result=none
+tick=11 note The replacement of gang 2 serves version 2. The engine takes the old gang 2 out of service and its pods leave at once. 3 gangs serve version 2.
+tick=11 apply clock.advance by=2s now=t+59s
+tick=11 apply member.readyOnTarget component=engine pods=1 now=t+59s
+tick=11 apply member.oldPodsGone component=engine instance=2 removed=1 now=t+59s
+tick=11 publish component=engine current=svc-a-engine-f332566b update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=3 serving=3 updated=3 updatedReady=3 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada]
+tick=11 pass cache=live generation=2
+tick=11 service delete name=svc-a-engine-rev-f332566b stage=coordination
+tick=11 service delete name=svc-a-engine-rev-f332566b-headless stage=coordination
+tick=11 coordination conditions RolloutCoordinationReady=absent
+tick=11 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=11 flush which=final result=written statusWrites=1 run=same groups=none
+tick=11 pass result=none
+tick=12 note The engine replica has every gang on version 2 and promotes it.
+tick=12 apply clock.advance by=5s now=t+1m4s
+tick=12 apply member.converged component=engine revision=registry.example.com/runtime:v2 now=t+1m4s
+tick=12 publish component=engine current=svc-a-engine-46e64ada update=svc-a-engine-46e64ada observedGeneration=2 replicas=3 ready=3 serving=3 updated=3 updatedReady=3 rows=[0:Ready@46e64ada 1:Ready@46e64ada 2:Ready@46e64ada]
+tick=12 pass cache=live generation=2
+tick=12 coordination conditions RolloutCoordinationReady=absent
+tick=12 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=12 flush which=final result=short-circuit
+tick=12 pass result=none
+tick=13 note A quiet pass changes nothing: 3 gangs serve version 2.
+tick=13 apply clock.advance by=5s now=t+1m9s
+tick=13 pass cache=live generation=2
+tick=13 coordination conditions RolloutCoordinationReady=absent
+tick=13 revisions component=engine ready=46e64ada latest=46e64ada previous=f332566b phase=nil
+tick=13 flush which=final result=short-circuit
+tick=13 pass result=none

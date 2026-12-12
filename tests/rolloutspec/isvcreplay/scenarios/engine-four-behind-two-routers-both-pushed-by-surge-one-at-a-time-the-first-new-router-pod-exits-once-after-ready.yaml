@@ -1,0 +1,112 @@
+scenario: engine-four-behind-two-routers-both-pushed-by-surge-one-at-a-time-the-first-new-router-pod-exits-once-after-ready
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  four engines behind two routers with no rollout group serve version 1; the
+  operator pushes version 2 on the engine and the router together and both
+  roll by surge one Instance at a time; the runner of the first router pod the
+  push brings up exits once after it was Ready and serving, and the kubelet
+  starts it again: the pod reads not ready for a pass and then serves again;
+  each rolls under its own surge of one and no run opens for the ungrouped
+  Components; no second restart follows, every pushed Instance ends on version
+  2 and every row ends Ready with no operation open
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: four engines behind two routers serve version 1; no run is open"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the operator pushes version 2 on engine and router together"
+    events:
+      - clock.advance: 5s
+      - spec.templateAnnotations: {annotations: {engine: {perm.test/rev: v2}, router: {perm.test/rev: v2}}}
+  - tick: 3
+    note: the replicas read their updated templates before the first replacement pods appear
+  - tick: 4
+    note: "the first surge on each side: the replacement pods of Instance 0 are created on version 2"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: router, index: 0}
+  - tick: 5
+    note: "the replacements of Instance 0 report Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.readyOnTarget: {component: router, index: 0}
+  - tick: 6
+    note: "the runner of the first router pod the push brought up exits once after it was Ready and serving: the pod reads not ready while the kubelet starts the container again"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: router, index: 0}
+  - tick: 7
+    note: "the restarted runner of the new router pod serves again on version 2; nothing rebuilt it"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: router, index: 0}
+  - tick: 8
+    note: "the old pods of Instance 0 leave; Instance 0 runs version 2 on engine and router"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: router, index: 0}
+  - tick: 9
+    note: "the surge of Instance 1 on engine and router"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.surgePodCreated: {component: router, index: 1}
+  - tick: 10
+    note: "the replacements of Instance 1 report Ready on version 2"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.readyOnTarget: {component: router, index: 1}
+  - tick: 11
+    note: "the old pods of Instance 1 leave; Instance 1 runs version 2 on engine and router"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.oldPodsGone: {component: router, index: 1}
+  - tick: 12
+    note: "the surge of Instance 2 on engine"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 13
+    note: "the replacements of Instance 2 report Ready on version 2 on engine"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 14
+    note: "the old pods of Instance 2 leave; Instance 2 runs version 2 on engine"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 15
+    note: "the surge of Instance 3 on engine"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 16
+    note: "the replacements of Instance 3 report Ready on version 2 on engine"
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 17
+    note: "the old pods of Instance 3 leave; Instance 3 runs version 2 on engine"
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 18
+    note: "every pushed Instance serves version 2 and every row reads Ready with no operation open; a resync changes nothing"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

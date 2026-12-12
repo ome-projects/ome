@@ -1,0 +1,101 @@
+scenario: held-plan-adopts-the-canary-when-the-policy-returns
+cells:
+  - run/NoRun/ctrl.runLost/before
+  - run/Parked/ctrl.runLost/before
+  - run/Parked/policy.resolved/before
+  - run/Adopted/ctrl.resync/before
+  - run/Adopted/canary.progress/before
+  - run/Adopted/canary.completed/before
+  - run/Adopted/ir.converged/before
+  - run/Closed/ctrl.resync/before
+intentional: >-
+  two engines under a canary policy, one serving version 2 at the first
+  step. The run's record is lost and the policy is deleted in the same
+  minute: the pass finds the canary mid-way with no run and no body to
+  plan it from, so it holds with RolloutPlanReady False PolicyNotFound and
+  the unit is not driven. The operator restores the policy. The next pass
+  composes the plan and takes the canary over in place under a new run id,
+  without resetting it. The operator then promotes; the canary finishes,
+  the replica promotes its current revision and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        policyRef: {name: canary-policy, progression: canary}
+  policies:
+    - name: canary-policy
+      spec:
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m, rolloutPolicyEnabled: true}
+timeline:
+  - tick: 1
+    note: a settled service; the policy resolves and the unit reads Stable
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens from the live policy and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the run's record is lost and the policy is deleted; the canary is mid-way with no body to plan it from, so the pass holds and the unit is not driven
+    events:
+      - clock.advance: 1m
+      - run.lost
+      - plan.unresolved: {name: canary-policy}
+  - tick: 6
+    note: a minute later the pass finds the same hold; the record still waits at its step
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator restores the policy; the plan composes and the canary is taken over in place under a new run id, its step and split untouched
+    events:
+      - clock.advance: 1m
+      - policy.resolved: {name: canary-policy}
+  - tick: 8
+    note: a resync under the taken-over run changes nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 9
+    note: the operator promotes; the record advances to the final step and waits on its capacity
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 10
+    note: the final step's capacity already stands, so 100% shifts onto it; the held stable Instance drains through the window
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the window elapsed with the capacity Ready; partition 0 is projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 12
+    note: the released Instance rolled; every Instance stands on version 2 while the replica still names version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 13
+    note: the replica promotes its current revision; every member serves on its target alone and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the taken-over run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+  - tick: 15
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

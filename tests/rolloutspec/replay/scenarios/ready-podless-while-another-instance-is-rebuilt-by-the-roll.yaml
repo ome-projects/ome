@@ -1,0 +1,95 @@
+scenario: ready-podless-while-another-instance-is-rebuilt-by-the-roll
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+cells:
+  - instance/Ready/pod.deleted[source]/before
+  - instance/Ready/gate.deny[Budget]/before
+  - instance/Ready/spec.revision/boundary@T-ready-recreate
+  - instance/Update/Drain/endpoint.rotationOut[source]/before
+  - instance/Update/Drain/pod.deleted[source]/before
+intentional: >-
+  the same decode side with the roll in flight: the first Instance's recreate is open under the
+  budget of one when another Instance loses its only pod. The lost Instance is off the roll target,
+  so the restart policy leaves it alone; with no pod left to back the row, the status publication
+  writes it Pending at the end of that pass, and the Create pass rebuilds it straight onto version 2
+  in the next pass under the slot its own outage already holds, beside the open recreate. The roll's
+  next start on a serving Instance waits at the per-Component budget, whose hold names the rebuilt
+  Instance until its pod serves
+initial:
+  spec:
+    replicas: 8
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "1"
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "eight decode pods serve version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 is pushed; the budget of one admits the first Instance, which leaves rotation, and holds the rest"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "old decode pod 0 is out of the routed Service, so the engine deletes it"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "old decode pod 0 is gone and new decode pod 0 is created on version 2; in the same pass Instance 5's only pod is deleted by hand, and with no pod left to back the row the status publication writes Instance 5 Pending"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+      - pod.deleted[source]: {pod: {index: 5}}
+  - tick: 5
+    note: "the Create pass rebuilds Instance 5 straight onto version 2 under the slot its own outage holds, beside Instance 0's open recreate; the restart policy leaves a row off the roll target alone"
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: "new decode pod 0 is Ready and in rotation, so Instance 0 is Ready on version 2; Instance 5's rebuilt pod is still coming up"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "the counters the last pass published still count Instance 0 as not serving, and Instance 5's rebuilt pod has not reported Ready, so the per-Component budget holds the next start on a serving Instance"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: "the counters catch up on Instance 0; Instance 5's rebuilt pod is still coming up, so the budget's hold stands and names it"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "a quiet pass; the hold stands while the rebuilt pod comes up"
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "ten minutes later the rebuilt pod has not reported Ready; the hold still names Instance 5, whose Create attempt has its 30-minute deadline ahead"
+    events:
+      - clock.advance: 10m

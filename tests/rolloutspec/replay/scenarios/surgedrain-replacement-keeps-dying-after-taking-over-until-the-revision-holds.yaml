@@ -1,0 +1,107 @@
+# Two single-pod Instances roll to version 2 under SurgeThenDrain, one
+# replacement at a time, with the retry schedule the chart ships (three
+# attempts, one minute and then two before the next). Instance 0's
+# replacement passes readiness, so the source leaves rotation to drain. Then
+# the replacement crashes and stays down past the grace. The attempt ends
+# and counts on the schedule, the second attempt builds a new replacement
+# that dies the same way, so does the third, and the schedule holds version
+# 2. Instance 1 never starts. The source pod of Instance 0 is healthy the
+# whole time: the walk shows whether it serves again once an attempt that
+# took it out of rotation ends, through every retry and under the hold.
+scenario: surgedrain-replacement-keeps-dying-after-taking-over-until-the-revision-holds
+arrows:
+  - T-ready-surge
+  - T-surge-target-ready
+  - T-surgedrain-stuckgrace
+cells:
+  - instance/Update/SurgeDrain/pod.waiting[CrashLoopBackOff]/before
+  - instance/Update/SurgeDrain/timer.stuckPodGrace/before
+  - instance/Failed/timer.retryAt/before
+  - instance/Failed/gate.deny[Held]/before
+initial:
+  spec:
+    replicas: 2
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+timeline:
+  - tick: 1
+    note: both Instances are steady, each on its one serving pod
+  - tick: 2
+    note: the pod template changes; one replacement at a time, so Instance 0 surges and Instance 1 waits
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the replacement is serving and in rotation, so the step advances and the source leaves the serving gate
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 4
+    note: the replacement crashes before the source's drain converges; it served before, so the grace runs from the regression
+    events:
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off 5m0s restarting failed container"}
+  - tick: 5
+    note: the grace elapses on the crashed replacement; the first attempt ends, counted on the schedule, while the source pod still stands
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 6
+    note: the schedule's first wait passes; the second attempt opens and removes the replacement the first one died on
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 7
+    note: the crashed replacement is gone, so the second attempt builds its own
+    events:
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 8
+    note: the second replacement is serving and in rotation, so the step advances again
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 9
+    note: the second replacement crashes the same way
+    events:
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off 5m0s restarting failed container"}
+  - tick: 10
+    note: the grace elapses again; the second attempt ends and the schedule counts two
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 11
+    note: the schedule's second wait passes; the third attempt opens and removes the second replacement
+    events:
+      - timer.retryAt: {slack: 1s}
+  - tick: 12
+    note: the second replacement is gone, so the third attempt builds its own
+    events:
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 13
+    note: the third replacement is serving and in rotation, so the step advances a third time
+    events:
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 14
+    note: the third replacement crashes the same way
+    events:
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off 5m0s restarting failed container"}
+  - tick: 15
+    note: the grace elapses a third time; the attempt ends and the schedule holds version 2 after three attempts
+    events:
+      - timer.stuckPodGrace: {slack: 1s}
+  - tick: 16
+    note: a pass with nothing changed; the held revision admits no attempt and Instance 1 never started
+  - tick: 17
+    note: half an hour passes under the hold; nothing moves
+    events:
+      - clock.advance: 30m

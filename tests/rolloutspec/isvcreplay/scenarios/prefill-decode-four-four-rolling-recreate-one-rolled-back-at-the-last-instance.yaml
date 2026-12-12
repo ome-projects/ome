@@ -1,0 +1,184 @@
+scenario: prefill-decode-four-four-rolling-recreate-one-rolled-back-at-the-last-instance
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - run/Open/spec.revision[revert]/before
+  - revision/Pinned/Stable/replica.targetBumped[spec]/before
+  - coordination/ScalingDown/member.rollback[inFlight]/before
+  - revision/Pinned/Stable/run.retarget[moved]/before
+  - run/Open/ir.converged/before
+intentional: >-
+  4 prefill and 4 decode behind 2 routers under one rollingUpdate group over
+  engine and decoder, every member RecreatePod at maxUnavailable 1: version 2 is
+  pushed and version 1 is set back at the last Instance, every other one on
+  version 2. Every other Instance
+  already runs version 2, so the replica names no current revision and
+  the group reads Waiting while the last Instance is turned back to
+  version 1; the run that targeted version 2 closes as replaced by a newer
+  target and a fresh run brings the Instances still on version 2 back; every Instance ends on version 1 serving, no pod of
+  version 2 remains and the group reads Idle
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 4 prefill and 4 decode pods serve version 1 and the group is first observed Idle"
+  - tick: 2
+    note: version 2 is pushed on the engine and decoder templates; the run opens on the next pass, once the projection carried it
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens on the live replica pair and the group reads Surging
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "batch 1 opens: engine Instance 0 has its old pod deleted and a pod on version 2 created, not Ready yet; decoder Instance 0 has its old pod deleted and a pod on version 2 created, not Ready yet"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: the pod of engine Instance 0 is Ready on version 2 and the Instance serves it; the pod of decoder Instance 0 is Ready on version 2 and the Instance serves it
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: "batch 2 opens: engine Instance 1 has its old pod deleted and a pod on version 2 created, not Ready yet; decoder Instance 1 has its old pod deleted and a pod on version 2 created, not Ready yet"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 7
+    note: the pod of engine Instance 1 is Ready on version 2 and the Instance serves it; the pod of decoder Instance 1 is Ready on version 2 and the Instance serves it
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 8
+    note: "batch 3 opens: engine Instance 2 has its old pod deleted and a pod on version 2 created, not Ready yet; decoder Instance 2 has its old pod deleted and a pod on version 2 created, not Ready yet"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 9
+    note: the pod of engine Instance 2 is Ready on version 2 and the Instance serves it; the pod of decoder Instance 2 is Ready on version 2 and the Instance serves it
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 10
+    note: "batch 4 opens: engine Instance 3 has its old pod deleted and a pod on version 2 created, not Ready yet; decoder Instance 3 has its old pod deleted and a pod on version 2 created, not Ready yet"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 11
+    note: the operator sets the templates back to version 1 with every Instance but the last on version 2; the pass that first sees the new generation waits for the projection; every other Instance already runs version 2, so the replica names no current revision and the roll reads in flight toward version 1; the last Instance's attempt is turned back and the group reads Waiting until its pod is Ready on version 1
+    events:
+      - clock.advance: 5s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+      - spec.revision[revert]: {component: decoder, image: registry.example.com/runtime:v1}
+  - tick: 12
+    note: the run that targeted version 2 closes as replaced by a newer target and a fresh run opens toward version 1 for the Instances still on version 2; the group reads Waiting, the last Instance counting on version 1 with no Ready pod yet
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: the version 2 pod of engine Instance 3 is deleted and a pod on version 1 is created for it; the version 2 pod of decoder Instance 3 is deleted and a pod on version 1 is created for it
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 3, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.capacityLost[newRevision]: {component: decoder, index: 3, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 14
+    note: the pod of engine Instance 3 is Ready on version 1 and the Instance serves again; the pod of decoder Instance 3 is Ready on version 1 and the Instance serves again
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 15
+    note: "batch 1 of the way back opens: engine Instance 0 has its version 2 pod deleted and a pod on version 1 created; decoder Instance 0 has its version 2 pod deleted and a pod on version 1 created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 0, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[newRevision]: {component: decoder, index: 0, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 16
+    note: the pod of engine Instance 0 is Ready on version 1 and the Instance serves it again; the pod of decoder Instance 0 is Ready on version 1 and the Instance serves it again
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 17
+    note: "batch 2 of the way back opens: engine Instance 1 has its version 2 pod deleted and a pod on version 1 created; decoder Instance 1 has its version 2 pod deleted and a pod on version 1 created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 1, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[newRevision]: {component: decoder, index: 1, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 18
+    note: the pod of engine Instance 1 is Ready on version 1 and the Instance serves it again; the pod of decoder Instance 1 is Ready on version 1 and the Instance serves it again
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 19
+    note: "batch 3 of the way back opens: engine Instance 2 has its version 2 pod deleted and a pod on version 1 created; decoder Instance 2 has its version 2 pod deleted and a pod on version 1 created"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[newRevision]: {component: engine, index: 2, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 2}
+      - member.capacityLost[newRevision]: {component: decoder, index: 2, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 20
+    note: the pod of engine Instance 2 is Ready on version 1 and the Instance serves it again; the pod of decoder Instance 2 is Ready on version 1 and the Instance serves it again
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 21
+    note: every Instance is back on version 1 and the fresh run has closed Completed; the group reads Idle
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: a quiet pass; nothing is left to drive
+    events:
+      - clock.advance: 5s

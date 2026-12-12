@@ -1,0 +1,723 @@
+scenario: thirty-ten-recreate-ten-percent-both-rules-third-version-at-the-last-pod
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/ScalingDown/budget.unavailableExhausted/before
+  - coordination/ScalingDown/member.converged/before
+  - coordination/ScalingDown/member.oldPodsGone/before
+  - coordination/ScalingDown/member.readyOnTarget/before
+  - coordination/ScalingDown/member.surgePodCreated/before
+  - coordination/ScalingDown/member.targetChanged[later]/before
+  - coordination/ScalingDown/ratio.batchWait[firstSide]/before
+  - coordination/ScalingDown/ratio.batchWait[previousBatch]/before
+  - coordination/Surging/budget.unavailableExhausted/before
+  - coordination/Surging/member.oldPodsGone/before
+  - coordination/Surging/member.readyOnTarget/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/ratio.batchWait[firstSide]/before
+  - coordination/Surging/ratio.batchWait[previousBatch]/before
+intentional: >-
+  30 prefill and 10 decode single pods roll to a new version under RecreatePod
+  maxUnavailable 10% on both sides (3 prefill and 1 decode out of rotation at a
+  time) in one rollingUpdate group over engine and decoder that names maxSurge
+  and maxUnavailable 10% and maintainRatio tolerance 20; the ratio rule on and
+  the decoder named to move first inside every batch; the rule plans the two
+  sides' batches to tolerance 20 from steps 3 and 1: prefill batches of 3 each
+  beside decode batches of 1 each, the started picture 3:1 6:2 9:3 12:4 15:5
+  18:6 21:7 24:8 27:9 30:10 (10 batches, never more than 0.00 decode Instance
+  off the 3:1 line); inside every batch the decoder's Instances go first and the
+  engine's of that batch start once they serve (the engine's hold reads 'engine
+  batch k waits for decoder batch k to serve first'); read round by round the
+  newest version's picture is 0:1 3:1 3:2 6:2 6:3 9:3 9:4 12:4 12:5 15:5 15:6
+  18:6 18:7 21:7 21:8 24:8 24:9 27:9 27:10 30:10, and once the decode side is
+  done the 3 old prefill Instance(s) left stand with no old decode for 1 round;
+  when one pushed Instance is still off the second version a third version is
+  pushed on both sides: the open attempts turn toward it, the roll takes the
+  Instances still on version 1 and the Instances on version 2 in index order
+  (after a second push the roll takes the next Instance in index order,
+  whichever version it runs) within the same budget, no Instance is built twice,
+  and the first run closes before the run toward version 3 opens; the stand-in
+  stages what the gates admit: a drain-first start deletes the old pod and
+  creates its replacement in one tick, Ready the next tick; the gate probe asks
+  the engine's own update gate about each side's next start on every tick under
+  the walk's rules, and the record shows every staged start admitted on the
+  picture the previous tick left and every side left still held; the side that
+  finishes version 2 first leaves its promotion to the publication's own rule,
+  one pass after its last Instance serves, so the third version lands on an open
+  roll
+initial:
+  service:
+    components:
+      engine: {replicas: 30, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 10, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: "10%", maxUnavailable: "10%"}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m, ratioTolerancePercent: 20}
+timeline:
+  - tick: 1
+    note: a settled service; 30 prefill pods and 10 decode pods serve version 1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and records the plan; no replacement starts before the record
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "round 1: decode Instance 0 is taken down, its replacement starting on version 2; version 2 runs 0 prefill beside 0 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 0, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: the new pod is Ready on decode Instance 0, now on version 2; version 2 runs 0 prefill beside 1 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 6
+    note: "round 2: prefill Instances 0 to 2 are taken down, their replacements starting on version 2; version 2 runs 0 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 7
+    note: the new pods are Ready on prefill Instances 0 to 2, now on version 2; version 2 runs 3 prefill beside 1 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 8
+    note: "round 3: decode Instance 1 is taken down, its replacement starting on version 2; version 2 runs 3 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 1, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 1}
+  - tick: 9
+    note: the new pod is Ready on decode Instance 1, now on version 2; version 2 runs 3 prefill beside 2 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 10
+    note: "round 4: prefill Instances 3 to 5 are taken down, their replacements starting on version 2; version 2 runs 3 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.capacityLost[oldRevision]: {component: engine, index: 4, gone: true}
+      - member.surgePodCreated: {component: engine, index: 4}
+      - member.capacityLost[oldRevision]: {component: engine, index: 5, gone: true}
+      - member.surgePodCreated: {component: engine, index: 5}
+  - tick: 11
+    note: the new pods are Ready on prefill Instances 3 to 5, now on version 2; version 2 runs 6 prefill beside 2 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+  - tick: 12
+    note: "round 5: decode Instance 2 is taken down, its replacement starting on version 2; version 2 runs 6 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 2, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 2}
+  - tick: 13
+    note: the new pod is Ready on decode Instance 2, now on version 2; version 2 runs 6 prefill beside 3 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 14
+    note: "round 6: prefill Instances 6 to 8 are taken down, their replacements starting on version 2; version 2 runs 6 prefill beside 3 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 6, gone: true}
+      - member.surgePodCreated: {component: engine, index: 6}
+      - member.capacityLost[oldRevision]: {component: engine, index: 7, gone: true}
+      - member.surgePodCreated: {component: engine, index: 7}
+      - member.capacityLost[oldRevision]: {component: engine, index: 8, gone: true}
+      - member.surgePodCreated: {component: engine, index: 8}
+  - tick: 15
+    note: the new pods are Ready on prefill Instances 6 to 8, now on version 2; version 2 runs 9 prefill beside 3 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 8}
+  - tick: 16
+    note: "round 7: decode Instance 3 is taken down, its replacement starting on version 2; version 2 runs 9 prefill beside 3 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 3, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 3}
+  - tick: 17
+    note: the new pod is Ready on decode Instance 3, now on version 2; version 2 runs 9 prefill beside 4 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 18
+    note: "round 8: prefill Instances 9 to 11 are taken down, their replacements starting on version 2; version 2 runs 9 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 9, gone: true}
+      - member.surgePodCreated: {component: engine, index: 9}
+      - member.capacityLost[oldRevision]: {component: engine, index: 10, gone: true}
+      - member.surgePodCreated: {component: engine, index: 10}
+      - member.capacityLost[oldRevision]: {component: engine, index: 11, gone: true}
+      - member.surgePodCreated: {component: engine, index: 11}
+  - tick: 19
+    note: the new pods are Ready on prefill Instances 9 to 11, now on version 2; version 2 runs 12 prefill beside 4 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+  - tick: 20
+    note: "round 9: decode Instance 4 is taken down, its replacement starting on version 2; version 2 runs 12 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 4, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 4}
+  - tick: 21
+    note: the new pod is Ready on decode Instance 4, now on version 2; version 2 runs 12 prefill beside 5 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 22
+    note: "round 10: prefill Instances 12 to 14 are taken down, their replacements starting on version 2; version 2 runs 12 prefill beside 5 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 12, gone: true}
+      - member.surgePodCreated: {component: engine, index: 12}
+      - member.capacityLost[oldRevision]: {component: engine, index: 13, gone: true}
+      - member.surgePodCreated: {component: engine, index: 13}
+      - member.capacityLost[oldRevision]: {component: engine, index: 14, gone: true}
+      - member.surgePodCreated: {component: engine, index: 14}
+  - tick: 23
+    note: the new pods are Ready on prefill Instances 12 to 14, now on version 2; version 2 runs 15 prefill beside 5 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 12}
+      - member.readyOnTarget: {component: engine, index: 13}
+      - member.oldPodsGone: {component: engine, index: 13}
+      - member.readyOnTarget: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 14}
+  - tick: 24
+    note: "round 11: decode Instance 5 is taken down, its replacement starting on version 2; version 2 runs 15 prefill beside 5 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 5, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 5}
+  - tick: 25
+    note: the new pod is Ready on decode Instance 5, now on version 2; version 2 runs 15 prefill beside 6 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 26
+    note: "round 12: prefill Instances 15 to 17 are taken down, their replacements starting on version 2; version 2 runs 15 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 15, gone: true}
+      - member.surgePodCreated: {component: engine, index: 15}
+      - member.capacityLost[oldRevision]: {component: engine, index: 16, gone: true}
+      - member.surgePodCreated: {component: engine, index: 16}
+      - member.capacityLost[oldRevision]: {component: engine, index: 17, gone: true}
+      - member.surgePodCreated: {component: engine, index: 17}
+  - tick: 27
+    note: the new pods are Ready on prefill Instances 15 to 17, now on version 2; version 2 runs 18 prefill beside 6 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 15}
+      - member.oldPodsGone: {component: engine, index: 15}
+      - member.readyOnTarget: {component: engine, index: 16}
+      - member.oldPodsGone: {component: engine, index: 16}
+      - member.readyOnTarget: {component: engine, index: 17}
+      - member.oldPodsGone: {component: engine, index: 17}
+  - tick: 28
+    note: "round 13: decode Instance 6 is taken down, its replacement starting on version 2; version 2 runs 18 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 6, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 6}
+  - tick: 29
+    note: the new pod is Ready on decode Instance 6, now on version 2; version 2 runs 18 prefill beside 7 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 30
+    note: "round 14: prefill Instances 18 to 20 are taken down, their replacements starting on version 2; version 2 runs 18 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 18, gone: true}
+      - member.surgePodCreated: {component: engine, index: 18}
+      - member.capacityLost[oldRevision]: {component: engine, index: 19, gone: true}
+      - member.surgePodCreated: {component: engine, index: 19}
+      - member.capacityLost[oldRevision]: {component: engine, index: 20, gone: true}
+      - member.surgePodCreated: {component: engine, index: 20}
+  - tick: 31
+    note: the new pods are Ready on prefill Instances 18 to 20, now on version 2; version 2 runs 21 prefill beside 7 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 18}
+      - member.oldPodsGone: {component: engine, index: 18}
+      - member.readyOnTarget: {component: engine, index: 19}
+      - member.oldPodsGone: {component: engine, index: 19}
+      - member.readyOnTarget: {component: engine, index: 20}
+      - member.oldPodsGone: {component: engine, index: 20}
+  - tick: 32
+    note: "round 15: decode Instance 7 is taken down, its replacement starting on version 2; version 2 runs 21 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 7, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 33
+    note: the new pod is Ready on decode Instance 7, now on version 2; version 2 runs 21 prefill beside 8 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 34
+    note: "round 16: prefill Instances 21 to 23 are taken down, their replacements starting on version 2; version 2 runs 21 prefill beside 8 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 21, gone: true}
+      - member.surgePodCreated: {component: engine, index: 21}
+      - member.capacityLost[oldRevision]: {component: engine, index: 22, gone: true}
+      - member.surgePodCreated: {component: engine, index: 22}
+      - member.capacityLost[oldRevision]: {component: engine, index: 23, gone: true}
+      - member.surgePodCreated: {component: engine, index: 23}
+  - tick: 35
+    note: the new pods are Ready on prefill Instances 21 to 23, now on version 2; version 2 runs 24 prefill beside 8 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 21}
+      - member.oldPodsGone: {component: engine, index: 21}
+      - member.readyOnTarget: {component: engine, index: 22}
+      - member.oldPodsGone: {component: engine, index: 22}
+      - member.readyOnTarget: {component: engine, index: 23}
+      - member.oldPodsGone: {component: engine, index: 23}
+  - tick: 36
+    note: "round 17: decode Instance 8 is taken down, its replacement starting on version 2; version 2 runs 24 prefill beside 8 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 8, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 8}
+  - tick: 37
+    note: the new pod is Ready on decode Instance 8, now on version 2; version 2 runs 24 prefill beside 9 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 8}
+      - member.oldPodsGone: {component: decoder, index: 8}
+  - tick: 38
+    note: "round 18: prefill Instances 24 to 26 are taken down, their replacements starting on version 2; version 2 runs 24 prefill beside 9 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 24, gone: true}
+      - member.surgePodCreated: {component: engine, index: 24}
+      - member.capacityLost[oldRevision]: {component: engine, index: 25, gone: true}
+      - member.surgePodCreated: {component: engine, index: 25}
+      - member.capacityLost[oldRevision]: {component: engine, index: 26, gone: true}
+      - member.surgePodCreated: {component: engine, index: 26}
+  - tick: 39
+    note: the new pods are Ready on prefill Instances 24 to 26, now on version 2; version 2 runs 27 prefill beside 9 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 24}
+      - member.oldPodsGone: {component: engine, index: 24}
+      - member.readyOnTarget: {component: engine, index: 25}
+      - member.oldPodsGone: {component: engine, index: 25}
+      - member.readyOnTarget: {component: engine, index: 26}
+      - member.oldPodsGone: {component: engine, index: 26}
+  - tick: 40
+    note: "round 19: decode Instance 9 is taken down, its replacement starting on version 2; version 2 runs 27 prefill beside 9 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: decoder, index: 9, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 9}
+  - tick: 41
+    note: the new pod is Ready on decode Instance 9, now on version 2; version 2 runs 27 prefill beside 10 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 9}
+      - member.oldPodsGone: {component: decoder, index: 9}
+  - tick: 42
+    note: "round 20: prefill Instances 27 to 29 are taken down, their replacements starting on version 2; version 2 runs 27 prefill beside 10 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 27, gone: true}
+      - member.surgePodCreated: {component: engine, index: 27}
+      - member.capacityLost[oldRevision]: {component: engine, index: 28, gone: true}
+      - member.surgePodCreated: {component: engine, index: 28}
+      - member.capacityLost[oldRevision]: {component: engine, index: 29, gone: true}
+      - member.surgePodCreated: {component: engine, index: 29}
+  - tick: 43
+    note: the new pods are Ready on prefill Instances 27 and 28, now on version 2; the replacement of prefill Instance 29 is still coming up; version 2 runs 29 prefill beside 10 decode; one Instance of the roll is still off version 2
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 27}
+      - member.oldPodsGone: {component: engine, index: 27}
+      - member.readyOnTarget: {component: engine, index: 28}
+      - member.oldPodsGone: {component: engine, index: 28}
+  - tick: 44
+    note: with that Instance still off version 2 a third version is pushed on both templates; the open attempt of prefill Instance 29 turns toward version 3 and its pod is rebuilt on it; the first run closes and the run toward version 3 opens
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v3}
+      - member.capacityLost: {component: engine, index: 29, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 29, ordinal: 2}
+  - tick: 45
+    note: the new pod is Ready on prefill Instance 29, now on version 3; the turned attempt serves version 3 under the new run; version 3 runs 1 prefill beside 0 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 29}
+      - member.oldPodsGone: {component: engine, index: 29}
+  - tick: 46
+    note: "round 1: decode Instance 0 is taken down, its replacement starting on version 3; version 3 runs 1 prefill beside 0 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 0, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 0, ordinal: 2}
+  - tick: 47
+    note: the new pod is Ready on decode Instance 0, now on version 3; version 3 runs 1 prefill beside 1 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0}
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 48
+    note: "round 2: prefill Instances 0 and 1 are taken down, their replacements starting on version 3; version 3 runs 1 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 0, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 0, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 1, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 1, ordinal: 2}
+  - tick: 49
+    note: the new pods are Ready on prefill Instances 0 and 1, now on version 3; version 3 runs 3 prefill beside 1 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.readyOnTarget: {component: engine, index: 1}
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 50
+    note: "round 3: decode Instance 1 is taken down, its replacement starting on version 3; version 3 runs 3 prefill beside 1 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 1, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 1, ordinal: 2}
+  - tick: 51
+    note: the new pod is Ready on decode Instance 1, now on version 3; version 3 runs 3 prefill beside 2 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 1}
+      - member.oldPodsGone: {component: decoder, index: 1}
+  - tick: 52
+    note: "round 4: prefill Instances 2 to 4 are taken down, their replacements starting on version 3; version 3 runs 3 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 2, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 2, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 3, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 3, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 4, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 4, ordinal: 2}
+  - tick: 53
+    note: the new pods are Ready on prefill Instances 2 to 4, now on version 3; version 3 runs 6 prefill beside 2 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+      - member.oldPodsGone: {component: engine, index: 2}
+      - member.readyOnTarget: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+      - member.readyOnTarget: {component: engine, index: 4}
+      - member.oldPodsGone: {component: engine, index: 4}
+  - tick: 54
+    note: "round 5: decode Instance 2 is taken down, its replacement starting on version 3; version 3 runs 6 prefill beside 2 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 2, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 2, ordinal: 2}
+  - tick: 55
+    note: the new pod is Ready on decode Instance 2, now on version 3; version 3 runs 6 prefill beside 3 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 2}
+      - member.oldPodsGone: {component: decoder, index: 2}
+  - tick: 56
+    note: "round 6: prefill Instances 5 to 7 are taken down, their replacements starting on version 3; version 3 runs 6 prefill beside 3 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 5, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 5, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 6, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 6, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 7, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 7, ordinal: 2}
+  - tick: 57
+    note: the new pods are Ready on prefill Instances 5 to 7, now on version 3; version 3 runs 9 prefill beside 3 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 5}
+      - member.oldPodsGone: {component: engine, index: 5}
+      - member.readyOnTarget: {component: engine, index: 6}
+      - member.oldPodsGone: {component: engine, index: 6}
+      - member.readyOnTarget: {component: engine, index: 7}
+      - member.oldPodsGone: {component: engine, index: 7}
+  - tick: 58
+    note: "round 7: decode Instance 3 is taken down, its replacement starting on version 3; version 3 runs 9 prefill beside 3 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 3, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 3, ordinal: 2}
+  - tick: 59
+    note: the new pod is Ready on decode Instance 3, now on version 3; version 3 runs 9 prefill beside 4 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 3}
+      - member.oldPodsGone: {component: decoder, index: 3}
+  - tick: 60
+    note: "round 8: prefill Instances 8 to 10 are taken down, their replacements starting on version 3; version 3 runs 9 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 8, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 8, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 9, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 9, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 10, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 10, ordinal: 2}
+  - tick: 61
+    note: the new pods are Ready on prefill Instances 8 to 10, now on version 3; version 3 runs 12 prefill beside 4 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 8}
+      - member.oldPodsGone: {component: engine, index: 8}
+      - member.readyOnTarget: {component: engine, index: 9}
+      - member.oldPodsGone: {component: engine, index: 9}
+      - member.readyOnTarget: {component: engine, index: 10}
+      - member.oldPodsGone: {component: engine, index: 10}
+  - tick: 62
+    note: "round 9: decode Instance 4 is taken down, its replacement starting on version 3; version 3 runs 12 prefill beside 4 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 4, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 4, ordinal: 2}
+  - tick: 63
+    note: the new pod is Ready on decode Instance 4, now on version 3; version 3 runs 12 prefill beside 5 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 4}
+      - member.oldPodsGone: {component: decoder, index: 4}
+  - tick: 64
+    note: "round 10: prefill Instances 11 to 13 are taken down, their replacements starting on version 3; version 3 runs 12 prefill beside 5 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 11, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 11, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 12, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 12, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 13, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 13, ordinal: 2}
+  - tick: 65
+    note: the new pods are Ready on prefill Instances 11 to 13, now on version 3; version 3 runs 15 prefill beside 5 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 11}
+      - member.oldPodsGone: {component: engine, index: 11}
+      - member.readyOnTarget: {component: engine, index: 12}
+      - member.oldPodsGone: {component: engine, index: 12}
+      - member.readyOnTarget: {component: engine, index: 13}
+      - member.oldPodsGone: {component: engine, index: 13}
+  - tick: 66
+    note: "round 11: decode Instance 5 is taken down, its replacement starting on version 3; version 3 runs 15 prefill beside 5 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 5, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 5, ordinal: 2}
+  - tick: 67
+    note: the new pod is Ready on decode Instance 5, now on version 3; version 3 runs 15 prefill beside 6 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 5}
+      - member.oldPodsGone: {component: decoder, index: 5}
+  - tick: 68
+    note: "round 12: prefill Instances 14 to 16 are taken down, their replacements starting on version 3; version 3 runs 15 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 14, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 14, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 15, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 15, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 16, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 16, ordinal: 2}
+  - tick: 69
+    note: the new pods are Ready on prefill Instances 14 to 16, now on version 3; version 3 runs 18 prefill beside 6 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 14}
+      - member.oldPodsGone: {component: engine, index: 14}
+      - member.readyOnTarget: {component: engine, index: 15}
+      - member.oldPodsGone: {component: engine, index: 15}
+      - member.readyOnTarget: {component: engine, index: 16}
+      - member.oldPodsGone: {component: engine, index: 16}
+  - tick: 70
+    note: "round 13: decode Instance 6 is taken down, its replacement starting on version 3; version 3 runs 18 prefill beside 6 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 6, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 6, ordinal: 2}
+  - tick: 71
+    note: the new pod is Ready on decode Instance 6, now on version 3; version 3 runs 18 prefill beside 7 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 6}
+      - member.oldPodsGone: {component: decoder, index: 6}
+  - tick: 72
+    note: "round 14: prefill Instances 17 to 19 are taken down, their replacements starting on version 3; version 3 runs 18 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 17, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 17, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 18, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 18, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 19, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 19, ordinal: 2}
+  - tick: 73
+    note: the new pods are Ready on prefill Instances 17 to 19, now on version 3; version 3 runs 21 prefill beside 7 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 17}
+      - member.oldPodsGone: {component: engine, index: 17}
+      - member.readyOnTarget: {component: engine, index: 18}
+      - member.oldPodsGone: {component: engine, index: 18}
+      - member.readyOnTarget: {component: engine, index: 19}
+      - member.oldPodsGone: {component: engine, index: 19}
+  - tick: 74
+    note: "round 15: decode Instance 7 is taken down, its replacement starting on version 3; version 3 runs 21 prefill beside 7 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 7, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 7, ordinal: 2}
+  - tick: 75
+    note: the new pod is Ready on decode Instance 7, now on version 3; version 3 runs 21 prefill beside 8 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 76
+    note: "round 16: prefill Instances 20 to 22 are taken down, their replacements starting on version 3; version 3 runs 21 prefill beside 8 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 20, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 20, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 21, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 21, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 22, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 22, ordinal: 2}
+  - tick: 77
+    note: the new pods are Ready on prefill Instances 20 to 22, now on version 3; version 3 runs 24 prefill beside 8 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 20}
+      - member.oldPodsGone: {component: engine, index: 20}
+      - member.readyOnTarget: {component: engine, index: 21}
+      - member.oldPodsGone: {component: engine, index: 21}
+      - member.readyOnTarget: {component: engine, index: 22}
+      - member.oldPodsGone: {component: engine, index: 22}
+  - tick: 78
+    note: "round 17: decode Instance 8 is taken down, its replacement starting on version 3; version 3 runs 24 prefill beside 8 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 8, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 8, ordinal: 2}
+  - tick: 79
+    note: the new pod is Ready on decode Instance 8, now on version 3; version 3 runs 24 prefill beside 9 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 8}
+      - member.oldPodsGone: {component: decoder, index: 8}
+  - tick: 80
+    note: "round 18: prefill Instances 23 to 25 are taken down, their replacements starting on version 3; version 3 runs 24 prefill beside 9 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 23, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 23, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 24, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 24, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 25, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 25, ordinal: 2}
+  - tick: 81
+    note: the new pods are Ready on prefill Instances 23 to 25, now on version 3; version 3 runs 27 prefill beside 9 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 23}
+      - member.oldPodsGone: {component: engine, index: 23}
+      - member.readyOnTarget: {component: engine, index: 24}
+      - member.oldPodsGone: {component: engine, index: 24}
+      - member.readyOnTarget: {component: engine, index: 25}
+      - member.oldPodsGone: {component: engine, index: 25}
+  - tick: 82
+    note: "round 19: decode Instance 9 is taken down, its replacement starting on version 3; version 3 runs 27 prefill beside 9 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: decoder, index: 9, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: decoder, index: 9, ordinal: 2}
+  - tick: 83
+    note: the new pod is Ready on decode Instance 9, now on version 3; every decode Instance is on version 3 and the decode side converges; version 3 runs 27 prefill beside 10 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 9}
+      - member.oldPodsGone: {component: decoder, index: 9}
+      - member.converged: {component: decoder}
+  - tick: 84
+    note: "round 20: prefill Instances 26 to 28 are taken down, their replacements starting on version 3; version 3 runs 27 prefill beside 10 decode"
+    events:
+      - clock.advance: 5s
+      - member.capacityLost: {component: engine, index: 26, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 26, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 27, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 27, ordinal: 2}
+      - member.capacityLost: {component: engine, index: 28, gone: true, image: registry.example.com/runtime:v2}
+      - member.surgePodCreated: {component: engine, index: 28, ordinal: 2}
+  - tick: 85
+    note: the new pods are Ready on prefill Instances 26 to 28, now on version 3; every prefill Instance is on version 3 and the prefill side converges; version 3 runs 30 prefill beside 10 decode
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 26}
+      - member.oldPodsGone: {component: engine, index: 26}
+      - member.readyOnTarget: {component: engine, index: 27}
+      - member.oldPodsGone: {component: engine, index: 27}
+      - member.readyOnTarget: {component: engine, index: 28}
+      - member.oldPodsGone: {component: engine, index: 28}
+      - member.converged: {component: engine}
+  - tick: 86
+    note: a quiet pass on the settled service; every Instance of both sides is on version 3 and the group reads Idle
+    events:
+      - clock.advance: 5s

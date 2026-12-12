@@ -1,0 +1,74 @@
+# Two gangs of a leader and a worker run version 1. A push to version 2
+# opens one replacement gang; before it serves, a push to version 3 retires
+# it and a replacement forms toward version 3; before that one serves, the
+# roll is rolled back to version 1. Every replacement built toward a
+# replaced version is retired whole, the source is reset Ready on the
+# version it never stopped running, and the rollback target leaves nothing to roll:
+# both Instances rest Ready on version 1 with no operation open.
+scenario: gang-surge-retargeted-then-rolled-back
+arrows:
+  - T-empty-gang-surge-target
+  - T-gangtarget-cleanup-superseded
+  - T-gangcleanup-done
+  - T-ready-surge
+cells:
+  - instance/Update/GangSurgeTarget/spec.revision/before
+  - instance/Update/GangSurgeTarget/spec.rollbackTarget[set]/before
+  - instance/Update/Surge/spec.rollbackTarget[set]/before
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: both gangs' PodGroups are announced before their first members, and the Create pass materializes both gangs
+  - tick: 2
+    note: every member reports Ready and both leaders enter rotation, so each Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: the template moves to version 2; the budget admits one surge, so the first gang claims index 2 as its replacement and the second waits
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement's PodGroup is announced before its first member, and both members are created toward version 2
+  - tick: 5
+    note: the template moves to version 3 while the version 2 replacement is still forming, so its marker is claimed as a cleanup and its members are deleted; the retirement holds the budget, so no surge opens toward version 3 yet
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v3}
+  - tick: 6
+    note: the retired members are gone, so the marker is removed and the first gang is reset Ready on version 1, the version it never stopped running
+    events:
+      - pod.deleted[target]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 2, runner: worker}}
+  - tick: 7
+    note: the reset gang is off version 3, so it claims the freed index as a fresh replacement toward version 3
+  - tick: 8
+    note: the replacement's PodGroup is announced before its first member, and both members are created toward version 3
+  - tick: 9
+    note: the roll is pinned back to version 1 while the version 3 replacement is still forming, so its marker is claimed as a cleanup and its members are deleted, with no failure recorded against version 3
+    events:
+      - spec.rollbackTarget[set]: {image: registry.example.com/runtime:v1}
+  - tick: 10
+    note: the retired members are gone, so the marker is removed and the first gang is reset Ready on version 1, which the pin names
+    events:
+      - pod.deleted[target]: {pod: {index: 2, runner: leader}}
+      - pod.deleted[target]: {pod: {index: 2, runner: worker}}
+  - tick: 11
+    note: a pass with nothing new finds both gangs Ready on the pinned version and opens no operation

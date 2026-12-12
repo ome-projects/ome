@@ -1,0 +1,292 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I1/below-floor[Create/CreatePods,Update/Drain]"
+    scenarios:
+      - gen-fault-node-loss-four-singles-recreate-rebuilt-whole-node-deleted-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-four-singles-recreate-rebuilt-whole-serving-pod-refused-out-of-cpu-as-first-old-pod-leaves
+      - gen-fault-node-loss-four-singles-recreate-restart-none-node-deleted-under-a-serving-pod-as-first-old-pod-leaves
+      - gen-fault-node-loss-two-gangs-in-place-rebuilt-whole-node-deleted-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-two-gangs-recreate-rebuilt-whole-node-deleted-under-a-serving-pod-as-first-old-pod-leaves
+  - class: "I1/below-floor[Create/CreatePods,Update/InPlace]"
+    scenarios:
+      - gen-fault-node-loss-four-singles-in-place-restart-none-node-deleted-under-a-serving-pod-at-first-new-pod
+  - class: "I1/below-floor[Create/CreatePods]"
+    scenarios:
+      - fault-node-loss-four-drained-holds-four-idle-rp-none
+      - fault-node-loss-four-drained-holds-four-idle-rp-none-gone-first
+      - fault-node-loss-four-drained-holds-four-idle-rp-none-lingers
+      - fault-node-loss-four-drained-holds-one-idle-rp-none
+      - fault-node-loss-four-drained-holds-one-idle-rp-none-gone-first
+      - fault-node-loss-four-drained-holds-one-idle-rp-none-lingers
+      - fault-node-loss-four-drained-holds-three-idle-rp-none
+      - fault-node-loss-four-drained-holds-three-idle-rp-none-gone-first
+      - fault-node-loss-four-drained-holds-three-idle-rp-none-lingers
+      - fault-node-loss-four-drained-holds-two-idle-rp-none
+      - fault-node-loss-four-drained-holds-two-idle-rp-none-gone-first
+      - fault-node-loss-four-drained-holds-two-idle-rp-none-lingers
+      - fault-node-loss-four-node-gone-holds-four-idle-rp-none
+      - fault-node-loss-four-node-gone-holds-one-idle-rp-none
+      - fault-node-loss-four-node-gone-holds-three-idle-rp-none
+      - fault-node-loss-four-node-gone-holds-two-idle-rp-none
+      - fault-node-loss-four-refused-admission-idle-rp-none-listed
+      - fault-node-loss-four-refused-admission-idle-rp-none-stopped
+      - fault-node-loss-four-refused-admission-idle-rp-none-unlisted
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-none-listed
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-none-stopped
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-none-unlisted
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-listed-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-listed-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-stopped-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-stopped-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-unlisted-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-unlisted-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-listed-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-listed-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-stopped-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-stopped-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-dflt-lingers
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-gang-lingers
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-listed-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-listed-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-stopped-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-stopped-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-unlisted-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-unlisted-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-listed-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-listed-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-stopped-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-stopped-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-dflt-lingers
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-gang-lingers
+  - class: "I1/below-floor[Pending,Update/Drain]"
+    scenarios:
+      - gen-fault-node-loss-four-singles-recreate-rebuilt-whole-node-deleted-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-four-singles-recreate-rebuilt-whole-serving-pod-refused-out-of-cpu-as-first-old-pod-leaves
+      - gen-fault-node-loss-four-singles-recreate-restart-none-node-deleted-under-a-serving-pod-as-first-old-pod-leaves
+      - gen-fault-node-loss-two-gangs-in-place-rebuilt-whole-node-deleted-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-two-gangs-recreate-rebuilt-whole-node-deleted-under-a-serving-pod-as-first-old-pod-leaves
+  - class: "I1/below-floor[Pending,Update/InPlace]"
+    scenarios:
+      - gen-fault-node-loss-four-singles-in-place-restart-none-node-deleted-under-a-serving-pod-at-first-new-pod
+  - class: "I1/below-floor[Ready,Update/Drain]"
+    scenarios:
+      - gen-fault-node-loss-two-gangs-in-place-rebuilt-whole-serving-pod-refused-unexpected-admission-error-as-first-old-pod-leaves
+      - gen-fault-node-loss-two-gangs-in-place-restart-none-node-deleted-under-a-serving-pod-as-first-old-pod-leaves
+      - gen-fault-node-loss-two-gangs-recreate-restart-none-node-deleted-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-two-gangs-recreate-restart-none-serving-pod-refused-node-affinity-as-first-old-pod-leaves
+  - class: "I1/below-floor[Ready]"
+    scenarios:
+      - fault-node-loss-four-drained-holds-four-idle-rp-none
+      - fault-node-loss-four-drained-holds-four-idle-rp-none-lingers
+      - fault-node-loss-four-drained-holds-four-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-four-idle-rp-recreate-lingers
+      - fault-node-loss-four-drained-holds-one-idle-rp-none
+      - fault-node-loss-four-drained-holds-one-idle-rp-none-lingers
+      - fault-node-loss-four-drained-holds-one-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-one-idle-rp-recreate-lingers
+      - fault-node-loss-four-drained-holds-three-idle-rp-none
+      - fault-node-loss-four-drained-holds-three-idle-rp-none-lingers
+      - fault-node-loss-four-drained-holds-three-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-three-idle-rp-recreate-lingers
+      - fault-node-loss-four-drained-holds-two-idle-rp-none
+      - fault-node-loss-four-drained-holds-two-idle-rp-none-lingers
+      - fault-node-loss-four-drained-holds-two-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-two-idle-rp-recreate-lingers
+  - class: "I1/below-floor[Restart/Drain,Update/InPlace]"
+    scenarios:
+      - gen-fault-node-loss-four-singles-in-place-rebuilt-whole-newest-new-pod-refused-node-affinity-at-first-new-pod
+      - gen-fault-node-loss-four-singles-in-place-rebuilt-whole-newest-new-pod-refused-node-affinity-at-last-instance
+  - class: "I1/below-floor[Restart/Drain]"
+    scenarios:
+      - fault-node-loss-four-drained-holds-four-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-four-idle-rp-recreate-gone-first
+      - fault-node-loss-four-drained-holds-four-idle-rp-recreate-lingers
+      - fault-node-loss-four-drained-holds-one-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-one-idle-rp-recreate-gone-first
+      - fault-node-loss-four-drained-holds-one-idle-rp-recreate-lingers
+      - fault-node-loss-four-drained-holds-three-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-three-idle-rp-recreate-gone-first
+      - fault-node-loss-four-drained-holds-three-idle-rp-recreate-lingers
+      - fault-node-loss-four-drained-holds-two-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-two-idle-rp-recreate-gone-first
+      - fault-node-loss-four-drained-holds-two-idle-rp-recreate-lingers
+      - fault-node-loss-four-node-gone-holds-four-idle-rp-recreate
+      - fault-node-loss-four-node-gone-holds-one-idle-rp-recreate
+      - fault-node-loss-four-node-gone-holds-three-idle-rp-recreate
+      - fault-node-loss-four-node-gone-holds-two-idle-rp-recreate
+      - fault-node-loss-four-refused-admission-idle-rp-recreate-listed
+      - fault-node-loss-four-refused-admission-idle-rp-recreate-stopped
+      - fault-node-loss-four-refused-admission-idle-rp-recreate-unlisted
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-recreate-listed
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-recreate-stopped
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-recreate-unlisted
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-listed-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-listed-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-stopped-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-stopped-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-dflt-lingers
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-gang-lingers
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-listed-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-listed-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-stopped-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-stopped-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-dflt-lingers
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-gang-lingers
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    scenarios:
+      - fault-node-loss-four-drained-holds-four-idle-rp-none
+      - fault-node-loss-four-drained-holds-four-idle-rp-none-gone-first
+      - fault-node-loss-four-drained-holds-four-idle-rp-none-lingers
+      - fault-node-loss-four-drained-holds-one-idle-rp-none
+      - fault-node-loss-four-drained-holds-one-idle-rp-none-gone-first
+      - fault-node-loss-four-drained-holds-one-idle-rp-none-lingers
+      - fault-node-loss-four-drained-holds-three-idle-rp-none
+      - fault-node-loss-four-drained-holds-three-idle-rp-none-gone-first
+      - fault-node-loss-four-drained-holds-three-idle-rp-none-lingers
+      - fault-node-loss-four-drained-holds-two-idle-rp-none
+      - fault-node-loss-four-drained-holds-two-idle-rp-none-gone-first
+      - fault-node-loss-four-drained-holds-two-idle-rp-none-lingers
+      - fault-node-loss-four-node-gone-holds-four-idle-rp-none
+      - fault-node-loss-four-node-gone-holds-one-idle-rp-none
+      - fault-node-loss-four-node-gone-holds-three-idle-rp-none
+      - fault-node-loss-four-node-gone-holds-two-idle-rp-none
+      - fault-node-loss-four-refused-admission-idle-rp-none-listed
+      - fault-node-loss-four-refused-admission-idle-rp-none-stopped
+      - fault-node-loss-four-refused-admission-idle-rp-none-unlisted
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-none-listed
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-none-stopped
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-none-unlisted
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-listed-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-listed-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-stopped-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-stopped-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-unlisted-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-none-unlisted-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-listed-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-listed-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-stopped-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-stopped-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-dflt-lingers
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-gang-lingers
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-listed-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-listed-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-stopped-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-stopped-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-unlisted-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-none-unlisted-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-listed-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-listed-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-stopped-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-stopped-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-dflt-lingers
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-gang-lingers
+      - gen-fault-node-loss-four-singles-in-place-restart-none-node-deleted-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-four-singles-recreate-rebuilt-whole-node-deleted-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-four-singles-recreate-rebuilt-whole-serving-pod-refused-out-of-cpu-as-first-old-pod-leaves
+      - gen-fault-node-loss-four-singles-recreate-restart-none-newest-new-pod-refused-out-of-cpu-at-last-instance
+      - gen-fault-node-loss-four-singles-recreate-restart-none-node-deleted-under-a-serving-pod-as-first-old-pod-leaves
+      - gen-fault-node-loss-two-gangs-in-place-rebuilt-whole-node-deleted-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-two-gangs-in-place-restart-none-newest-new-pod-refused-unexpected-admission-error-at-last-instance
+      - gen-fault-node-loss-two-gangs-recreate-rebuilt-whole-node-deleted-under-a-serving-pod-as-first-old-pod-leaves
+  - class: "I4/podcount-differs[Restart/Drain]"
+    scenarios:
+      - fault-node-loss-four-drained-holds-four-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-four-idle-rp-recreate-gone-first
+      - fault-node-loss-four-drained-holds-four-idle-rp-recreate-lingers
+      - fault-node-loss-four-drained-holds-one-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-one-idle-rp-recreate-gone-first
+      - fault-node-loss-four-drained-holds-one-idle-rp-recreate-lingers
+      - fault-node-loss-four-drained-holds-three-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-three-idle-rp-recreate-gone-first
+      - fault-node-loss-four-drained-holds-three-idle-rp-recreate-lingers
+      - fault-node-loss-four-drained-holds-two-idle-rp-recreate
+      - fault-node-loss-four-drained-holds-two-idle-rp-recreate-gone-first
+      - fault-node-loss-four-drained-holds-two-idle-rp-recreate-lingers
+      - fault-node-loss-four-node-gone-holds-four-idle-rp-recreate
+      - fault-node-loss-four-node-gone-holds-one-idle-rp-recreate
+      - fault-node-loss-four-node-gone-holds-three-idle-rp-recreate
+      - fault-node-loss-four-node-gone-holds-two-idle-rp-recreate
+      - fault-node-loss-four-refused-admission-idle-rp-recreate-listed
+      - fault-node-loss-four-refused-admission-idle-rp-recreate-stopped
+      - fault-node-loss-four-refused-admission-idle-rp-recreate-unlisted
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-recreate-listed
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-recreate-stopped
+      - fault-node-loss-four-refused-out-of-cpu-idle-rp-recreate-unlisted
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-listed-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-listed-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-stopped-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-stopped-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-dflt
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-dflt-lingers
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-gang
+      - fault-node-loss-gangs-refused-admission-idle-rp-recreate-unlisted-gang-lingers
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-listed-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-listed-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-stopped-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-stopped-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-dflt
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-dflt-lingers
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-gang
+      - fault-node-loss-gangs-refused-out-of-cpu-idle-rp-recreate-unlisted-gang-lingers
+      - gen-fault-node-loss-four-singles-in-place-rebuilt-whole-newest-new-pod-refused-node-affinity-at-first-new-pod
+      - gen-fault-node-loss-four-singles-in-place-rebuilt-whole-newest-new-pod-refused-node-affinity-at-last-instance
+      - gen-fault-node-loss-two-gangs-recreate-rebuilt-whole-newest-new-pod-refused-node-affinity-at-last-instance
+  - class: "I4/podcount-differs[Update/Drain]"
+    scenarios:
+      - gen-fault-node-loss-four-singles-in-place-rebuilt-whole-node-drained-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-four-singles-in-place-rebuilt-whole-node-drained-under-a-serving-pod-at-last-instance
+      - gen-fault-node-loss-four-singles-in-place-restart-none-node-deleted-under-a-serving-pod-at-last-instance
+      - gen-fault-node-loss-four-singles-recreate-rebuilt-whole-node-deleted-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-four-singles-recreate-rebuilt-whole-node-deleted-under-a-serving-pod-at-last-instance
+      - gen-fault-node-loss-four-singles-recreate-rebuilt-whole-node-drained-under-a-serving-pod-as-first-old-pod-leaves
+      - gen-fault-node-loss-four-singles-recreate-rebuilt-whole-serving-pod-refused-out-of-cpu-as-first-old-pod-leaves
+      - gen-fault-node-loss-four-singles-recreate-restart-none-newest-new-pod-refused-out-of-cpu-at-first-new-pod
+      - gen-fault-node-loss-four-singles-recreate-restart-none-newest-new-pod-refused-out-of-cpu-at-last-instance
+      - gen-fault-node-loss-four-singles-recreate-restart-none-node-deleted-under-a-serving-pod-as-first-old-pod-leaves
+      - gen-fault-node-loss-four-singles-recreate-restart-none-node-drained-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-four-singles-recreate-restart-none-node-drained-under-a-serving-pod-at-last-instance
+      - gen-fault-node-loss-two-gangs-in-place-rebuilt-whole-node-deleted-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-two-gangs-in-place-rebuilt-whole-node-deleted-under-a-serving-pod-at-last-instance
+      - gen-fault-node-loss-two-gangs-in-place-rebuilt-whole-node-drained-under-a-serving-pod-as-first-old-pod-leaves
+      - gen-fault-node-loss-two-gangs-in-place-rebuilt-whole-serving-pod-refused-unexpected-admission-error-as-first-old-pod-leaves
+      - gen-fault-node-loss-two-gangs-in-place-restart-none-newest-new-pod-refused-unexpected-admission-error-at-first-new-pod
+      - gen-fault-node-loss-two-gangs-in-place-restart-none-newest-new-pod-refused-unexpected-admission-error-at-last-instance
+      - gen-fault-node-loss-two-gangs-in-place-restart-none-node-deleted-under-a-serving-pod-as-first-old-pod-leaves
+      - gen-fault-node-loss-two-gangs-in-place-restart-none-node-drained-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-two-gangs-in-place-restart-none-node-drained-under-a-serving-pod-at-last-instance
+      - gen-fault-node-loss-two-gangs-recreate-rebuilt-whole-newest-new-pod-refused-node-affinity-at-first-new-pod
+      - gen-fault-node-loss-two-gangs-recreate-rebuilt-whole-newest-new-pod-refused-node-affinity-at-last-instance
+      - gen-fault-node-loss-two-gangs-recreate-rebuilt-whole-node-deleted-under-a-serving-pod-as-first-old-pod-leaves
+      - gen-fault-node-loss-two-gangs-recreate-rebuilt-whole-node-drained-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-two-gangs-recreate-rebuilt-whole-node-drained-under-a-serving-pod-at-last-instance
+      - gen-fault-node-loss-two-gangs-recreate-restart-none-node-deleted-under-a-serving-pod-at-first-new-pod
+      - gen-fault-node-loss-two-gangs-recreate-restart-none-node-deleted-under-a-serving-pod-at-last-instance
+      - gen-fault-node-loss-two-gangs-recreate-restart-none-node-drained-under-a-serving-pod-as-first-old-pod-leaves
+      - gen-fault-node-loss-two-gangs-recreate-restart-none-serving-pod-refused-node-affinity-as-first-old-pod-leaves

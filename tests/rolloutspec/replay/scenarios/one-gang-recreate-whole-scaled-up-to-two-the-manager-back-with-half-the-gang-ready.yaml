@@ -1,0 +1,69 @@
+scenario: one-gang-recreate-whole-scaled-up-to-two-the-manager-back-with-half-the-gang-ready
+cells:
+  - instance/Ready/spec.replicasUp/before
+  - instance/Ready/ctrl.crash/before
+intentional: >-
+  a reference shape: 1 gang of a leader and one worker, drain-first at
+  maxUnavailable 100%; the Component is scaled from 1 to 2 at steady state;
+  the new Instance comes up whole on the running revision and the others keep
+  their pods; restart policy RecreateInstanceOnPodRestart; the manager pod is
+  deleted as the pods of the new gang are created, and the new manager leads
+  when the leader reports Ready and the worker does not yet; a cluster reads
+  this order when the pods of a gang start one after another; the surge
+  ceiling and the serving minimum hold through the whole walk
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "100%"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-w0}
+timeline:
+  - tick: 1
+    note: one gang serves version 1; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: the operator scales the Component from 1 to 2 at steady state; the engine creates pods for gang 1
+    events:
+      - clock.advance: 5s
+      - spec.replicasUp: {to: 2}
+  - tick: 3
+    note: the leader of gang 1 reports Ready and the worker does not yet; the manager pod was deleted as the pods were created; the new manager waits 60s for the leader Lease, reads every operation back from status and waits for the worker
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 4
+    note: the worker of gang 1 reports Ready and the leader enters rotation; the engine marks gang 1 Ready
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+  - tick: 5
+    note: a pass that writes nothing
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: a quiet pass; 2 gangs serve version 1 and nothing is held
+    events:
+      - clock.advance: 5s

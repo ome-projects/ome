@@ -1,0 +1,77 @@
+scenario: rollout-block-removed-mid-run-closes-when-the-canary-finishes
+cells:
+  - run/Open/spec.planEdit[allGroupsRemoved]/before
+  - run/Open/canary.completed/before
+  - canary/Serving/Manual/plan.drift/before
+intentional: >-
+  the operator deletes spec.rollout while a manual canary serves its first
+  split; the run keeps executing the plan it recorded and reports the drift,
+  the promote walks the unit to Stable on that plan, and the run closes
+  Completed once the replica promotes its current revision, judged by the
+  member it recorded; the passes after open nothing, since nothing is declared
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit arms at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator deletes spec.rollout; the projection catches up one pass behind the edit, so the run layer waits on it
+    events:
+      - clock.advance: 1m
+      - spec.planEdit[allGroupsRemoved]: {groups: []}
+  - tick: 6
+    note: the run reports the drift and keeps the plan it recorded; the unit still serves its split under the manual pause
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the operator promotes; the record advances to the final step and waits on its capacity, which already stands
+    events:
+      - clock.advance: 1m
+      - verb.promote: {component: engine}
+  - tick: 8
+    note: the final step's capacity stands, so 100% shifts onto it; the held stable Instance drains with no window
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the done mark is set; the unit keeps Promoting until the held Instance has rolled
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: partition 0 is projected, which releases the held Instance
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: the released Instance rolled; every Instance serves on the target and the unit reads Stable, while the replica still names the old revision as current and the run layer, which ran ahead of the dispatch, keeps the run open
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 12
+    note: the replica promotes its current revision; the run closes Completed, judged by the member it recorded, and the projector drops the pacing block
+    events:
+      - member.converged: {component: engine}
+  - tick: 13
+    note: a resync after the close opens nothing; nothing is declared
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

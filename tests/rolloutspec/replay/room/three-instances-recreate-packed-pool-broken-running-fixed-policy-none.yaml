@@ -1,0 +1,6 @@
+scenario: three-instances-recreate-packed-pool-broken-running-fixed-policy-none
+room:
+  # Fillers took every node's spare CPU once the service settled, so the
+  # lane holds exactly 3 pods. Each rebuild lands in the room its pod
+  # vacated. No other workload takes or frees room during the walk.
+  places: 3

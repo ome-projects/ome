@@ -1,0 +1,103 @@
+scenario: two-gangs-last-gang-broken-by-a-runner-that-exits-after-ready-then-a-runtime-edit-while-its-pod-terminates
+cells:
+  - instance/Restart/Drain/spec.revision/before
+  - instance/Ready/pod.containerRestart/before
+  - instance/Ready/pod.waiting[CrashLoopBackOff]/before
+intentional: >-
+  two gangs serve version 1 under SurgeThenDrain with maxSurge 1 and
+  maxUnavailable 0 and restart policy None when the last gang's pod breaks (a
+  runner that exits after Ready); the status reacts first: the repair opens on
+  it and deletes its set; then the runtime's image changes while that set
+  terminates: the roll owns the broken gang, which is built once on the edited
+  revision after the edit, no second repair is recorded for it, every gang
+  ends on the edited revision serving and the healthy gangs keep serving
+  throughout
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    schedulerName: gang-scheduler
+    gangScheduling: true
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0-1}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1-0}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1-1}
+timeline:
+  - tick: 1
+    note: two gangs have served version 1 for two minutes; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: the runner of the leader pod of gang 1 exits after Ready and the kubelet starts it again, then again; it backs off and leaves the pod in CrashLoopBackOff between restarts, out of the endpoints; the pod is older than the grace, so the repair opens a Restart on gang 1 at once and deletes its set; under maxUnavailable 0 the roll has nothing to do yet
+    events:
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+      - clock.advance: 10s
+      - pod.containerRestart: {pod: {index: 1, runner: leader}, message: Error}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 1, runner: leader}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: "the runtime's image changes to version 2 while the broken set terminates; the repair has created nothing yet, so its rebuild will follow the edited runtime; the other starts wait on the unavailability budget"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 4
+    note: the broken set is gone, so the repair rebuilds gang 1 on version 2, the edited runtime, in one attempt
+    events:
+      - clock.advance: 5s
+      - pod.causeRemoved: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 1, runner: worker}}
+  - tick: 5
+    note: the rebuilt set reports Ready and enters rotation, so gang 1 is Ready on version 2 and the budget admits gang 0
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 1, runner: leader}}
+      - pod.ready[source]: {pod: {index: 1, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 1, runner: leader}}
+  - tick: 6
+    note: the budget is free again, so gang 0 claims index 2 for its replacement gang
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the replacement's PodGroup at index 2 is created before its first member, and both members are created"
+    events:
+      - clock.advance: 5s
+  - tick: 8
+    note: the replacement gang reports Ready and its leader enters rotation, so the old set of gang 0 leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, runner: leader}}
+      - pod.ready[target]: {pod: {index: 2, runner: worker}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, runner: leader}}
+  - tick: 9
+    note: the old leader of gang 0 leaves rotation, so the old set is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+  - tick: 10
+    note: the old set of gang 0 is gone, so gang 0 promotes onto version 2 at index 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 11
+    note: "a quiet pass: every gang serves version 2; nothing is held and no row is mid-operation"
+    events:
+      - clock.advance: 5s

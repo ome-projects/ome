@@ -1,0 +1,275 @@
+tick=1 note Four engines serve the original image.
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note The operator changes the runner image and revision annotation together.
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 annotations=[perm.test/rev:v2] generation=1 now=t+2m5s
+tick=2 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-3e60115b readySince=t+0s op=op#1{type=Update step=InPlace target=svc-a-engine-3e60115b strategy=InPlaceIfPossible started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-3e60115b
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note Pod 0 leaves rotation before OME changes its image.
+tick=3 apply clock.advance by=1s now=t+2m6s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+2m6s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod patch name=svc-a-engine-0-default-0 annotations=[internal.ome.io/in-place-image-transition:nil→{"targetImages":{"ome-container":"registry.example.com/runtime:v2"},"restartCounts":{"ome-container":0}}]
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note OME applies the new image to pod 0.
+tick=4 apply clock.advance by=1s now=t+2m7s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod patch name=svc-a-engine-0-default-0 images=ome-container=registry.example.com/runtime:v1→ome-container=registry.example.com/runtime:v2 labels=[ome.io/revision-hash:8aa14b8b→3e60115b] annotations=[perm.test/rev:nil→v2]
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note The new image has no shell. The runner cannot start and the kubelet backs off.
+tick=5 apply clock.advance by=1s now=t+2m8s
+tick=5 apply pod.waiting[RunContainerError] pod=svc-a-engine-0-default-0 reason=RunContainerError now=t+2m8s
+tick=5 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+2m8s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note The first attempt reaches its failure deadline.
+tick=6 apply timer.stuckPodGrace to=t+3m9s now=t+3m9s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 retryblock target=svc-a-engine-3e60115b persist nil→{state=Backoff attempts=1 nextRetryAt=t+4m9s reason=CrashLoopBackOff}
+tick=6 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-3e60115b readySince=t+0s op=op#1{type=Update step=Parked target=svc-a-engine-3e60115b waiting=RetryBlock strategy=InPlaceIfPossible started=t+2m5s lastProgressAt=t+2m5s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=StartError container=ome-container exitCode=128 message=executable /bin/sh was not found} precondition=ok
+tick=6 warn instanceFailed index=0 pod=nil reason=CrashLoopBackOff: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=6 pass result=after:5s
+tick=7 note The other three engines keep serving.
+tick=7 apply clock.advance by=1s now=t+3m10s
+tick=7 hold gate=RetryBlock target=svc-a-engine-3e60115b reason=update to svc-a-engine-3e60115b in backoff after 1 failed attempt(s): CrashLoopBackOff
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 pass result=after:5s
+tick=8 note The first retry time arrives.
+tick=8 apply timer.retryAt to=t+4m10s now=t+4m10s
+tick=8 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-3e60115b readySince=t+0s op=op#2{type=Update step=InPlace target=svc-a-engine-3e60115b strategy=InPlaceIfPossible started=t+4m10s lastProgressAt=t+4m10s deadline=t+34m10s} lastFailure={pod=svc-a-engine-0-default-0 reason=StartError container=ome-container exitCode=128 message=executable /bin/sh was not found} precondition=ok
+tick=8 retryblock target=svc-a-engine-3e60115b persist {state=Backoff attempts=1 nextRetryAt=t+4m9s reason=CrashLoopBackOff}→{state=RetryInProgress attempts=1 nextRetryAt=t+4m9s reason=CrashLoopBackOff}
+tick=8 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-3e60115b
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note The same runner fails again.
+tick=9 apply clock.advance by=3s now=t+4m13s
+tick=9 apply pod.waiting[RunContainerError] pod=svc-a-engine-0-default-0 reason=RunContainerError now=t+4m13s
+tick=9 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+4m13s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note The second attempt reaches its failure deadline.
+tick=10 apply clock.advance by=58s now=t+5m11s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 row=0 write no-op precondition=no-change
+tick=10 retryblock target=svc-a-engine-3e60115b persist {state=RetryInProgress attempts=1 nextRetryAt=t+4m9s reason=CrashLoopBackOff}→{state=Backoff attempts=2 nextRetryAt=t+7m11s reason=CrashLoopBackOff}
+tick=10 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-3e60115b readySince=t+0s op=op#2{type=Update step=Parked target=svc-a-engine-3e60115b waiting=RetryBlock strategy=InPlaceIfPossible started=t+4m10s lastProgressAt=t+4m10s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=StartError container=ome-container exitCode=128 message=executable /bin/sh was not found} precondition=ok
+tick=10 warn instanceFailed index=0 pod=nil reason=CrashLoopBackOff: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=10 pass result=after:5s
+tick=11 note The other three engines keep serving.
+tick=11 apply clock.advance by=1s now=t+5m12s
+tick=11 hold gate=RetryBlock target=svc-a-engine-3e60115b reason=update to svc-a-engine-3e60115b in backoff after 2 failed attempt(s): CrashLoopBackOff
+tick=11 row=1 write no-op precondition=no-change
+tick=11 row=2 write no-op precondition=no-change
+tick=11 row=3 write no-op precondition=no-change
+tick=11 pass result=after:5s
+tick=12 note The second retry time arrives.
+tick=12 apply timer.retryAt to=t+7m12s now=t+7m12s
+tick=12 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-3e60115b readySince=t+0s op=op#3{type=Update step=InPlace target=svc-a-engine-3e60115b strategy=InPlaceIfPossible started=t+7m12s lastProgressAt=t+7m12s deadline=t+37m12s} lastFailure={pod=svc-a-engine-0-default-0 reason=StartError container=ome-container exitCode=128 message=executable /bin/sh was not found} precondition=ok
+tick=12 retryblock target=svc-a-engine-3e60115b persist {state=Backoff attempts=2 nextRetryAt=t+7m11s reason=CrashLoopBackOff}→{state=RetryInProgress attempts=2 nextRetryAt=t+7m11s reason=CrashLoopBackOff}
+tick=12 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-3e60115b
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note The same runner fails again.
+tick=13 apply clock.advance by=3s now=t+7m15s
+tick=13 apply pod.waiting[RunContainerError] pod=svc-a-engine-0-default-0 reason=RunContainerError now=t+7m15s
+tick=13 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+7m15s
+tick=13 row=0 write no-op precondition=no-change
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note The third attempt reaches its failure deadline.
+tick=14 apply clock.advance by=58s now=t+8m13s
+tick=14 row=0 write no-op precondition=no-change
+tick=14 hold cleared
+tick=14 row=0 write no-op precondition=no-change
+tick=14 retryblock target=svc-a-engine-3e60115b persist {state=RetryInProgress attempts=2 nextRetryAt=t+7m11s reason=CrashLoopBackOff}→{state=Held attempts=3 reason=CrashLoopBackOff}
+tick=14 warn retryHeld target=svc-a-engine-3e60115b attempts=3 reason=CrashLoopBackOff
+tick=14 row=0 write incarnation=1 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-3e60115b readySince=t+0s op=op#3{type=Update step=Parked target=svc-a-engine-3e60115b waiting=Held strategy=InPlaceIfPossible started=t+7m12s lastProgressAt=t+7m12s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=StartError container=ome-container exitCode=128 message=executable /bin/sh was not found} precondition=ok
+tick=14 warn instanceFailed index=0 pod=nil reason=CrashLoopBackOff: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=14 pass result=after:5s
+tick=15 note OME publishes the hold.
+tick=15 apply clock.advance by=1s now=t+8m14s
+tick=15 hold gate=Held target=svc-a-engine-3e60115b reason=update to svc-a-engine-3e60115b held after 3 failed attempt(s): CrashLoopBackOff
+tick=15 row=1 write no-op precondition=no-change
+tick=15 row=2 write no-op precondition=no-change
+tick=15 row=3 write no-op precondition=no-change
+tick=15 pass result=after:5s
+tick=16 note The operator waits while the three healthy engines serve.
+tick=16 apply clock.advance by=1m30s now=t+9m44s
+tick=16 hold gate=Held target=svc-a-engine-3e60115b reason=update to svc-a-engine-3e60115b held after 3 failed attempt(s): CrashLoopBackOff
+tick=16 row=1 write no-op precondition=no-change
+tick=16 row=2 write no-op precondition=no-change
+tick=16 row=3 write no-op precondition=no-change
+tick=16 pass result=after:5s
+tick=17 note The operator restores the runtime image and sets a new revision annotation.
+tick=17 apply clock.advance by=5s now=t+9m49s
+tick=17 apply spec.revision image=registry.example.com/runtime:v1 annotations=[perm.test/rev:v3] generation=2 now=t+9m49s
+tick=17 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-ca1575c5 readySince=t+0s op=op#4{type=Update step=InPlace target=svc-a-engine-ca1575c5 strategy=InPlaceIfPossible started=t+9m49s lastProgressAt=t+9m49s deadline=t+39m49s} lastFailure={pod=svc-a-engine-0-default-0 reason=StartError container=ome-container exitCode=128 message=executable /bin/sh was not found} precondition=ok
+tick=17 event Normal InPlaceUpdateStarted OMENative component=engine instance=0 in-place update to revision svc-a-engine-ca1575c5
+tick=17 pod patch name=svc-a-engine-0-default-0 annotations=[internal.ome.io/in-place-image-transition:{"targetImages":{"ome-container":"registry.example.com/runtime:v2"},"restartCounts":{"ome-container":0}}→{"targetImages":{"ome-container":"registry.example.com/runtime:v1"},"restartCounts":{"ome-container":0}}]
+tick=17 hold cleared
+tick=17 retryblock target=svc-a-engine-3e60115b remove {state=Held attempts=3 reason=CrashLoopBackOff}→nil
+tick=17 pass result=after:5s
+tick=18 note OME writes the restored runner image to pod 0.
+tick=18 apply clock.advance by=1s now=t+9m50s
+tick=18 row=0 write no-op precondition=no-change
+tick=18 pod patch name=svc-a-engine-0-default-0 images=ome-container=registry.example.com/runtime:v2→ome-container=registry.example.com/runtime:v1 labels=[ome.io/revision-hash:3e60115b→ca1575c5] annotations=[perm.test/rev:v2→v3]
+tick=18 hold cleared
+tick=18 pass result=after:5s
+tick=19 note Pod 0 still cannot serve. OME asks Kubernetes to delete it.
+tick=19 apply clock.advance by=1s now=t+9m51s
+tick=19 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-ca1575c5 readySince=t+0s op=op#4{type=Update step=Drain target=svc-a-engine-ca1575c5 strategy=RecreatePod started=t+9m49s lastProgressAt=t+9m51s deadline=t+39m49s} lastFailure={pod=svc-a-engine-0-default-0 reason=StartError container=ome-container exitCode=128 message=executable /bin/sh was not found} precondition=ok
+tick=19 event Warning InPlaceUpdateNotPossible OMENative component=engine instance=0 has failed readiness for the stuck-pod grace and the in-place update to revision svc-a-engine-ca1575c5 replaces no container; recreating instead
+tick=19 row=0 write no-op precondition=no-change
+tick=19 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-ca1575c5, incarnation=2)
+tick=19 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=19 hold cleared
+tick=19 pass result=after:5s
+tick=20 note Kubernetes removes the failed pod. OME creates its replacement on the fixed revision.
+tick=20 apply clock.advance by=1s now=t+9m52s
+tick=20 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+9m52s
+tick=20 row=0 write no-op precondition=no-change
+tick=20 pod create name=svc-a-engine-0-default-0 revision=ca1575c5 incarnation=2 ordinal=0
+tick=20 hold cleared
+tick=20 pass result=after:5s
+tick=21 note The scheduler binds the replacement to its node.
+tick=21 apply clock.advance by=1s now=t+9m53s
+tick=21 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-0 now=t+9m53s
+tick=21 row=0 write no-op precondition=no-change
+tick=21 hold cleared
+tick=21 pass result=after:5s
+tick=22 note The new runner reports its containers ready after startup.
+tick=22 apply clock.advance by=14s now=t+10m7s
+tick=22 apply pod.containersReady[source] pod=svc-a-engine-0-default-0 now=t+10m7s
+tick=22 row=0 write no-op precondition=no-change
+tick=22 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=22 hold cleared
+tick=22 pass result=after:5s
+tick=23 note The replacement reports Ready and joins its revision's Service.
+tick=23 apply clock.advance by=1s now=t+10m8s
+tick=23 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+10m8s
+tick=23 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+10m8s
+tick=23 row=0 write no-op precondition=no-change
+tick=23 row=0 write incarnation=2 phase=Ready runningRevision=svc-a-engine-ca1575c5 readySince=t+10m8s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=StartError container=ome-container exitCode=128 message=executable /bin/sh was not found} precondition=ok
+tick=23 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-ca1575c5 complete
+tick=23 hold cleared
+tick=23 pass result=after:3s
+tick=24 note OME admits the update for Instance 1.
+tick=24 apply clock.advance by=1s now=t+10m9s
+tick=24 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=24 row=1 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-ca1575c5 readySince=t+0s op=op#5{type=Update step=InPlace target=svc-a-engine-ca1575c5 strategy=InPlaceIfPossible started=t+10m9s lastProgressAt=t+10m9s deadline=t+40m9s} precondition=ok
+tick=24 event Normal InPlaceUpdateStarted OMENative component=engine instance=1 in-place update to revision svc-a-engine-ca1575c5
+tick=24 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=24 hold cleared
+tick=24 pass result=after:5s
+tick=25 note Pod 1 leaves rotation. OME updates its annotation in place.
+tick=25 apply clock.advance by=1s now=t+10m10s
+tick=25 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+10m10s
+tick=25 row=1 write no-op precondition=no-change
+tick=25 pod patch name=svc-a-engine-1-default-0 labels=[ome.io/revision-hash:8aa14b8b→ca1575c5] annotations=[perm.test/rev:nil→v3]
+tick=25 hold cleared
+tick=25 pass result=after:5s
+tick=26 note The healthy runner keeps its image. OME opens the serving gate for pod 1.
+tick=26 apply clock.advance by=1s now=t+10m11s
+tick=26 row=1 write no-op precondition=no-change
+tick=26 pod status-patch name=svc-a-engine-1-default-0 serving=False→True
+tick=26 row=1 write incarnation=1 phase=Ready runningRevision=svc-a-engine-ca1575c5 readySince=t+10m11s op=nil precondition=ok
+tick=26 event Normal InPlaceUpdateCompleted OMENative component=engine instance=1 in-place update to revision svc-a-engine-ca1575c5 complete
+tick=26 hold cleared
+tick=26 pass result=after:3s
+tick=27 note Pod 1 joins the fixed revision's Service.
+tick=27 apply clock.advance by=1s now=t+10m12s
+tick=27 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+10m12s
+tick=27 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+10m12s
+tick=27 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=27 row=2 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-ca1575c5 readySince=t+0s op=op#6{type=Update step=InPlace target=svc-a-engine-ca1575c5 strategy=InPlaceIfPossible started=t+10m12s lastProgressAt=t+10m12s deadline=t+40m12s} precondition=ok
+tick=27 event Normal InPlaceUpdateStarted OMENative component=engine instance=2 in-place update to revision svc-a-engine-ca1575c5
+tick=27 pod status-patch name=svc-a-engine-2-default-0 serving=True→False
+tick=27 hold cleared
+tick=27 pass result=after:5s
+tick=28 note OME admits the update for Instance 2.
+tick=28 apply clock.advance by=1s now=t+10m13s
+tick=28 row=2 write no-op precondition=no-change
+tick=28 hold cleared
+tick=28 pass result=after:5s
+tick=29 note Pod 2 leaves rotation. OME updates its annotation in place.
+tick=29 apply clock.advance by=1s now=t+10m14s
+tick=29 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+10m14s
+tick=29 row=2 write no-op precondition=no-change
+tick=29 pod patch name=svc-a-engine-2-default-0 labels=[ome.io/revision-hash:8aa14b8b→ca1575c5] annotations=[perm.test/rev:nil→v3]
+tick=29 hold cleared
+tick=29 pass result=after:5s
+tick=30 note The healthy runner keeps its image. OME opens the serving gate for pod 2.
+tick=30 apply clock.advance by=1s now=t+10m15s
+tick=30 row=2 write no-op precondition=no-change
+tick=30 pod status-patch name=svc-a-engine-2-default-0 serving=False→True
+tick=30 row=2 write incarnation=1 phase=Ready runningRevision=svc-a-engine-ca1575c5 readySince=t+10m15s op=nil precondition=ok
+tick=30 event Normal InPlaceUpdateCompleted OMENative component=engine instance=2 in-place update to revision svc-a-engine-ca1575c5 complete
+tick=30 hold cleared
+tick=30 pass result=after:3s
+tick=31 note Pod 2 joins the fixed revision's Service.
+tick=31 apply clock.advance by=1s now=t+10m16s
+tick=31 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+10m16s
+tick=31 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+10m16s
+tick=31 gate consult strategy=InPlaceIfPossible surge=0 unavail=0 verdict=allow
+tick=31 row=3 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-ca1575c5 readySince=t+0s op=op#7{type=Update step=InPlace target=svc-a-engine-ca1575c5 strategy=InPlaceIfPossible started=t+10m16s lastProgressAt=t+10m16s deadline=t+40m16s} precondition=ok
+tick=31 event Normal InPlaceUpdateStarted OMENative component=engine instance=3 in-place update to revision svc-a-engine-ca1575c5
+tick=31 pod status-patch name=svc-a-engine-3-default-0 serving=True→False
+tick=31 hold cleared
+tick=31 pass result=after:5s
+tick=32 note OME admits the update for Instance 3.
+tick=32 apply clock.advance by=1s now=t+10m17s
+tick=32 row=3 write no-op precondition=no-change
+tick=32 hold cleared
+tick=32 pass result=after:5s
+tick=33 note Pod 3 leaves rotation. OME updates its annotation in place.
+tick=33 apply clock.advance by=1s now=t+10m18s
+tick=33 apply endpoint.rotationOut[source] pod=svc-a-engine-3-default-0 now=t+10m18s
+tick=33 row=3 write no-op precondition=no-change
+tick=33 pod patch name=svc-a-engine-3-default-0 labels=[ome.io/revision-hash:8aa14b8b→ca1575c5] annotations=[perm.test/rev:nil→v3]
+tick=33 hold cleared
+tick=33 pass result=after:5s
+tick=34 note The healthy runner keeps its image. OME opens the serving gate for pod 3.
+tick=34 apply clock.advance by=1s now=t+10m19s
+tick=34 row=3 write no-op precondition=no-change
+tick=34 pod status-patch name=svc-a-engine-3-default-0 serving=False→True
+tick=34 row=3 write incarnation=1 phase=Ready runningRevision=svc-a-engine-ca1575c5 readySince=t+10m19s op=nil precondition=ok
+tick=34 event Normal InPlaceUpdateCompleted OMENative component=engine instance=3 in-place update to revision svc-a-engine-ca1575c5 complete
+tick=34 hold cleared
+tick=34 pass result=requeue
+tick=35 note Pod 3 joins the fixed revision's Service.
+tick=35 apply clock.advance by=1s now=t+10m20s
+tick=35 apply pod.ready[source] pod=svc-a-engine-3-default-0 now=t+10m20s
+tick=35 apply endpoint.rotationIn[source] pod=svc-a-engine-3-default-0 now=t+10m20s
+tick=35 hold cleared
+tick=35 row=0 write no-op precondition=no-change
+tick=35 row=1 write no-op precondition=no-change
+tick=35 row=2 write no-op precondition=no-change
+tick=35 row=3 write no-op precondition=no-change
+tick=35 pass result=none
+tick=36 note Four engines serve the fixed revision.
+tick=36 apply clock.advance by=1s now=t+10m21s
+tick=36 hold cleared
+tick=36 row=0 write no-op precondition=no-change
+tick=36 row=1 write no-op precondition=no-change
+tick=36 row=2 write no-op precondition=no-change
+tick=36 row=3 write no-op precondition=no-change
+tick=36 pass result=none

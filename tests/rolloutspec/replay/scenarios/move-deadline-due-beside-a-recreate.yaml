@@ -1,0 +1,107 @@
+# Three Instances roll by recreate one at a time under a two hour ready
+# timeout. The first Instance's old pod leaves the serving gate; the operator
+# then lowers the ready timeout to thirty minutes and asks the third Instance
+# off its node. The third Instance is steady, so the move is admitted at once
+# and a replacement is surged for it; from then on the move paces every pass,
+# and the first Instance's recreate stands where it was, its old pod out of
+# rotation but not deleted. The replacement never comes up, so thirty minutes
+# later the move's deadline closes it Failed, restores its source and releases
+# the surge index; the released index is retired first, and the recreate is
+# driven on only then: the old pod is deleted, rebuilt on the new version, and
+# the roll goes on in plan order.
+scenario: move-deadline-due-beside-a-recreate
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+  - T-ready-migrate
+  - T-empty-migrate-target
+  - T-migrate-deadline-restore
+cells:
+  - instance/Update/Drain/timer.migrationDeadline/before
+  - instance/Update/Drain/spec.migrateRequest/before
+  - instance/Ready/timer.migrationDeadline/before
+  - instance/Migrate/CreateSurge/timer.migrationDeadline/before
+  - instance/Migrate/SurgeTarget/timer.migrationDeadline/before
+initial:
+  spec:
+    replicas: 3
+    strategy: RecreatePod
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    migrationMode: Auto
+    instanceReadyTimeout: 2h
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    migrationAudit: {maxInFlight: 1, maxPerWindow: 4, window: 1h}
+timeline:
+  - tick: 1
+    note: "cold start materializes the three Instances on the starting revision"
+  - tick: 2
+    note: "every pod is bound, becomes Ready and enters rotation"
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.scheduled[source]: {pod: {index: 1}, message: node-1}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.scheduled[source]: {pod: {index: 2}, message: node-2}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 3
+    note: "a new revision is pushed, so the first Instance's pod leaves the serving gate ahead of its rebuild and the other two wait on the unavailability budget"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the operator lowers the ready timeout to thirty minutes and asks the third Instance off node-2; that Instance is steady, so the move is admitted at once and a replacement is surged for it, and from here the move paces every pass"
+    events:
+      - clock.advance: 5s
+      - spec.policyTuning[instanceReadyTimeout]: {value: 30m}
+      - spec.migrateRequest: {instance: 2, fromNode: node-2, reason: NodeDrain}
+  - tick: 5
+    note: "the first Instance's old pod leaves rotation, but the move paces the pass before the update pass, so the pod is not deleted and the recreate stands where it was"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "a further pass is paced by the move again; the replacement has not come up"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the move's deadline comes due with its replacement never Ready, so the record is closed Failed, its source is restored to Ready and the surge index is released; the recreating row and the Ready row are left as they are"
+    events:
+      - timer.migrationDeadline: {slack: 1s}
+  - tick: 8
+    note: "the released index is an extra, so the scale-down wave retires it and ends the pass; the recreate still waits"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "the wave deletes the leftover replacement pod and ends the pass again"
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: "the leftover pod is gone, so the retired row is removed; the pass does nothing else"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 11
+    note: "nothing paces the pass any more, so the update pass runs again and deletes the first Instance's old pod, which left rotation long ago"
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: "the old pod is gone, so the first Instance is rebuilt on the new revision"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 13
+    note: "the rebuilt pod reports Ready and enters rotation, so the first Instance promotes"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 14
+    note: "the budget frees, so the second Instance's pod leaves the serving gate ahead of its rebuild"
+    events:
+      - clock.advance: 5s

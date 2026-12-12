@@ -1,0 +1,109 @@
+# Six single-pod Instances roll to version 2 in place, two at a time
+# (maxUnavailable 2). The manager restarts when the pod of Instance 0 is the
+# first to serve version 2. The new manager's first pass admits Instance 2,
+# and the apiserver refuses the status write that would open its roll, five
+# times in a row, past the adapter's retries. The pass turns no serving gate
+# off: a start writes its row first, and a start with no row takes no pod out
+# of rotation. The next pass opens Instance 2.
+scenario: six-instances-in-place-two-at-a-time-the-manager-restarted-and-its-first-start-refused
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+cells:
+  - instance/Update/InPlace/ctrl.crash/before
+  - instance/Ready/api.conflict/before
+initial:
+  spec:
+    replicas: 6
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "2"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "all six Instances serve version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 changes only the image; the budget of two admits Instances 0 and 1, which leave the serving gate, and holds Instances 2 to 5"
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the pods of Instances 0 and 1 leave rotation, so each transition record is written"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 4
+    note: "the image patches of Instances 0 and 1 land while their pods are out of rotation"
+  - tick: 5
+    note: "the runtime of Instance 0 confirms the new image first, so Instance 0 promotes onto version 2; Instance 1 is still starting"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "the manager restarts at the first new pod; the new manager admits Instance 2 and the apiserver refuses the status write that opens it, so no serving gate goes off"
+    events:
+      - ctrl.crash: {leaseWait: 1s}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - api.conflict: {write: 3, count: 5}
+  - tick: 7
+    note: "the status write lands this time, so Instance 2 leaves the serving gate; Instance 1 confirms the new image and promotes"
+    events:
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 8
+    note: "Instance 1 is back in rotation, so Instance 3 leaves the serving gate; the pod of Instance 2 leaves rotation"
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 9
+    note: "the image patch of Instance 2 lands; the pod of Instance 3 leaves rotation"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 10
+    note: "Instance 2 confirms the new image and promotes; the image patch of Instance 3 lands"
+    events:
+      - pod.ready[source]: {pod: {index: 2}}
+  - tick: 11
+    note: "Instance 2 is back in rotation, so Instance 4 leaves the serving gate; Instance 3 confirms the new image and promotes"
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - pod.ready[source]: {pod: {index: 3}}
+  - tick: 12
+    note: "Instance 3 is back in rotation, so Instance 5 leaves the serving gate; the pod of Instance 4 leaves rotation"
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+  - tick: 13
+    note: "the image patch of Instance 4 lands; the pod of Instance 5 leaves rotation"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 14
+    note: "Instance 4 confirms the new image and promotes; the image patch of Instance 5 lands"
+    events:
+      - pod.ready[source]: {pod: {index: 4}}
+  - tick: 15
+    note: "Instance 4 is back in rotation; Instance 5 confirms the new image and promotes; every Instance runs version 2"
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+  - tick: 16
+    note: "the endpoint follows Instance 5 back into rotation; every Instance serves version 2"
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 17
+    note: "a later pass finds nothing to do"

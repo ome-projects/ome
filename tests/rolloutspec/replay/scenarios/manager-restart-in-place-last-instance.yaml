@@ -1,0 +1,84 @@
+# Under an in-place roll, the manager restarts on the last Instance of the
+# roll. The new manager finishes the roll from status. The scenario names
+# the Lease wait of 60s, a leader-election lease duration; the driver
+# invents no number.
+scenario: manager-restart-in-place-last-instance
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+cells:
+  - instance/Update/InPlace/ctrl.crash/before
+initial:
+  spec:
+    replicas: 3
+    strategy: InPlaceIfPossible
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: "cold start materializes the three Instances on the starting revision"
+  - tick: 2
+    note: "every pod becomes Ready and enters rotation"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 3
+    note: "version 2 changes only the image, so Instance 0 updates in place: it leaves the serving gate before its patch, and Instances 1 and 2 wait on the unavailable budget of one"
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: "the pod of Instance 0 leaves rotation, so the transition record is written"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the image patch of Instance 0 lands while its pod is out of rotation"
+  - tick: 6
+    note: "the runtime of Instance 0 confirms the new image, so the Instance promotes onto version 2"
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "the endpoint follows the pod of Instance 0 back into rotation, and the unavailable budget being free again, Instance 1 leaves the serving gate for its patch"
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 8
+    note: "the pod of Instance 1 leaves rotation, so the transition record is written"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 9
+    note: "the image patch of Instance 1 lands while its pod is out of rotation"
+  - tick: 10
+    note: "the runtime of Instance 1 confirms the new image, so the Instance promotes onto version 2"
+    events:
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 11
+    note: "the endpoint follows the pod of Instance 1 back into rotation, and the unavailable budget being free again, Instance 2 leaves the serving gate for its patch"
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 12
+    note: "the pod of the last Instance leaves rotation, so the transition record is written"
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 13
+    note: "the image patch of the last Instance lands while its pod is out of rotation"
+  - tick: 14
+    note: "the manager restarts while the patched pod of the last Instance has not confirmed the new image; the new manager waits 60s for the Lease and finishes the roll from status"
+    events:
+      - ctrl.crash: {leaseWait: 60s}
+  - tick: 15
+    note: "the runtime of the last Instance confirms the new image, so the Instance promotes onto version 2; every Instance runs version 2"
+    events:
+      - pod.ready[source]: {pod: {index: 2}}
+  - tick: 16
+    note: "the endpoint follows the pod of the last Instance back into rotation"
+    events:
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 17
+    note: "a later pass finds nothing to do"

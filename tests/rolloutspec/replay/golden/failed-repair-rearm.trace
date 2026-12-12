@@ -1,0 +1,48 @@
+tick=1 note the Ready row is steady on its one serving pod
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the pod is deleted out from under the Instance, so the repair opens a Restart and rebuilds it
+tick=2 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+0s
+tick=2 row=0 write incarnation=2 phase=Restarting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 0 below desired 1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=2 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: pod count 0 below desired 1 (incarnation=2)
+tick=2 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=2 ordinal=0
+tick=2 pass result=after:5s
+tick=3 note the rebuilt pod crash-loops and is older than the grace when the wedge is read, so the row fails with its operation preserved
+tick=3 apply clock.advance by=2m0s now=t+2m0s
+tick=3 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+2m0s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Restart step=Drain reason=pod count 0 below desired 1 started=t+0s lastProgressAt=t+0s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=3 warn instanceFailed index=0 pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff
+tick=3 pass result=after:5s
+tick=4 note the ladder's first delay has not elapsed since the recorded failure, so the row stays parked and the pass asks to be woken when it has
+tick=4 apply clock.advance by=1m0s now=t+3m0s
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note the delay elapses, so the parked repair re-arms as a fresh Restart at the next incarnation that counts the re-arm, and the wedged pod is drained
+tick=5 apply timer.repairRetry to=t+7m1s now=t+7m1s
+tick=5 row=0 write incarnation=3 phase=Restarting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#2{type=Restart step=Drain reason=repair re-armed (attempt 1) after pod svc-a-engine-0-default-0 container main stuck (CrashLoopBackOff) retryCount=1 started=t+7m1s lastProgressAt=t+7m1s deadline=t+37m1s} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=5 event Warning RestartTriggered OMENative component=engine instance=0 restart triggered: repair re-armed (attempt 1) after pod svc-a-engine-0-default-0 container main stuck (CrashLoopBackOff) (incarnation=3)
+tick=5 pod delete name=svc-a-engine-0-default-0 grace=default uidPrecondition=set
+tick=5 pass result=after:5s
+tick=6 note the drained pod is gone, so the rebuild lands at the bumped incarnation
+tick=6 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+7m1s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod create name=svc-a-engine-0-default-0 revision=882059bb incarnation=3 ordinal=0
+tick=6 pass result=after:5s
+tick=7 note the rebuilt pod crash-loops again past the grace, so the attempt parks with the re-arm on its record
+tick=7 apply clock.advance by=2m0s now=t+9m1s
+tick=7 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+9m1s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=0 write incarnation=3 phase=Failed runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#2{type=Restart step=Drain reason=repair re-armed (attempt 1) after pod svc-a-engine-0-default-0 container main stuck (CrashLoopBackOff) retryCount=1 started=t+7m1s lastProgressAt=t+7m1s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} precondition=ok
+tick=7 warn instanceFailed index=0 pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff
+tick=7 pass result=after:5s
+tick=8 note the ladder is spent, so however long the wait nothing re-arms, and the escalation pass says so once
+tick=8 apply clock.advance by=1h0m0s now=t+1h9m1s
+tick=8 hold cleared
+tick=8 row=0 write incarnation=3 phase=Failed runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#2{type=Restart step=Drain reason=repair re-armed (attempt 1) after pod svc-a-engine-0-default-0 container main stuck (CrashLoopBackOff) retryCount=1 started=t+7m1s lastProgressAt=t+7m1s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff container=main message=back-off restarting failed container} announced=[RepairRetriesExhausted@op#2] precondition=ok
+tick=8 event Warning RepairRetriesExhausted OMENative component=engine instance=0 repair parked at Failed after 1 re-arm(s): pod svc-a-engine-0-default-0 container main stuck (CrashLoopBackOff); reset the Instance or publish a corrected revision
+tick=8 pass result=after:5s
+tick=9 note a further tick re-arms nothing and announces nothing more
+tick=9 hold cleared
+tick=9 pass result=after:5s

@@ -131,3 +131,6 @@ tests/integration/dep-crds/*/
 # See its SOURCE file.
 !tests/integration/dep-crds/gke-slice/
 !tests/integration/dep-crds/gke-slice/**
+
+# Rendered rollout state machines (make rolloutspec-render).
+hack/rolloutspec/out/

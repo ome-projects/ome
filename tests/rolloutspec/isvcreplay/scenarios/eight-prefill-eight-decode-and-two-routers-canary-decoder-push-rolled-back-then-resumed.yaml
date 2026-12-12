@@ -1,0 +1,128 @@
+scenario: eight-prefill-eight-decode-and-two-routers-canary-decoder-push-rolled-back-then-resumed
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[secondary]/before
+  - canary/Serving/Timed/pod.canaryDeleted[secondary]/before
+  - canary/Serving/Timed/verb.rollback[stableServes]/before
+  - canary/RollingBack/pod.rejectedGone[unit]/before
+  - run/Open/canary.rolledBack[settled]/before
+  - canary/RolledBack/verb.resume[own]/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+  - canary/Staging/Final/capacity.reached[secondary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  eight engines and eight decoders, behind two routers that roll in the same
+  group as the unit's primary under a two-step timed canary (50 then 100
+  percent, a 20-second pause); the decoder alone is pushed; the operator rolls
+  back once the first split serves, then resumes the rollout with the canary
+  revision's hash; the record starts again at step 0 with a RolloutResumed
+  event and the canary walks every step to Stable; a canary pod of the decoder
+  is deleted by hand while step 0 serves; the step keeps its weight through
+  the dip and the workload rebuilds the pod on the canary revision; every
+  Instance of the decoder ends on version 2 serving and the run closes
+  Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/decode:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder, router]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines and eight decoders, behind two routers that roll in the same group as the unit's primary; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2
+    events:
+      - spec.revision[new]: {component: decoder, image: registry.example.com/decode:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 4 Instances of the decoder on the stable revision and stages the rest at 50 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (4 of the decoder on version 2); the split serves at 50 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 5
+    note: the canary pod of decoder Instance 7 is deleted by hand; the step keeps its weight through the dip and the workload rebuilds the pod on the canary revision at once
+    events:
+      - member.capacityLost[newRevision]: {component: decoder, index: 7, gone: true}
+      - member.surgePodCreated: {component: decoder, index: 7}
+  - tick: 6
+    note: the rebuilt pod of decoder Instance 7 is Ready on the canary revision and the Instance serves again
+    events:
+      - member.readyOnTarget: {component: decoder, index: 7}
+      - member.oldPodsGone: {component: decoder, index: 7}
+  - tick: 7
+    note: the operator rolls back once the first split serves; the rejection is recorded, the split goes back to the stable revision and the rejected pods drain
+    events:
+      - clock.advance: 10s
+      - verb.rollback[stableServes]
+  - tick: 8
+    note: the decoder still has four version 2 instances when the controller releases them to roll back
+    events:
+      - ctrl.resync
+  - tick: 9
+    note: the four decoders return to version 1 and the controller reports RolledBack
+    events:
+      - pod.rejectedGone: {component: decoder}
+  - tick: 10
+    note: the run closes RolledBack; the rejected revision is recorded and the stable revision serves everything
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: a minute later the operator resumes the rollout with the canary revision's hash; the rejection is cleared and the record starts again at step 0 toward version 2, with a RolloutResumed event
+    events:
+      - clock.advance: 1m
+      - verb.resume: {component: router}
+  - tick: 12
+    note: the next pass takes the record over into a fresh run and projects step 0's partition again, which keeps 4 Instances of the decoder on the stable revision
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: step 0's staged Instances are Ready (4 of the decoder on version 2); the split serves at 50 percent and the 20-second pause starts
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 14
+    note: the pause elapsed; the record advances to step 1
+    events:
+      - clock.advance: 21s
+      - ctrl.resync
+  - tick: 15
+    note: the next pass projects step 1's partition, which keeps 1 Instance of the decoder on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: the last step's capacity stands (7 of the decoder on version 2); 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: decoder}
+  - tick: 17
+    note: the last step finishes draining and one decoder still serves version 1
+    events:
+      - ctrl.resync
+  - tick: 18
+    note: the controller releases the last version 1 decoder by setting its replica's partition to zero
+    events:
+      - ctrl.resync
+  - tick: 19
+    note: the released decoder moves to version 2 and the controller reports Stable
+    events:
+      - pod.lastStableRolled: {component: decoder}
+  - tick: 20
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: decoder}
+  - tick: 21
+    note: a resync a minute after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

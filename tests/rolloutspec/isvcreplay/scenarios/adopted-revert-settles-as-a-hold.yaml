@@ -1,0 +1,113 @@
+scenario: adopted-revert-settles-as-a-hold
+cells:
+  - run/Closed/spec.revision[new]/before
+  - run/Open/verb.rollback/before
+  - run/Closed/canary.rolledBack[inFlight]/before
+  - run/Adopted/canary.rolledBack[inFlight]/before
+  - run/Adopted/canary.rolledBack[settled]/before
+  - run/RejectedSticky/ctrl.resync/before
+  - run/Adopted/verb.rollback/before
+intentional: >-
+  two engines under an inline canary roll to version 2 and the run closes
+  Completed. Version 3 is pushed and rolled back at the first step; while
+  the revert still drains, the run's record is lost. The pass finds the
+  closed run on file and a revert in flight with no run, and takes the
+  revert over under a new run id, recorded at the rejected revision. The
+  rejected pod leaves, the unit reads RolledBack and the taken-over run
+  closes RolledBack; the engine still targets version 3, which is read as
+  a hold, so no run opens after it
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 10, pause: {}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service; the unit reads Stable with no run
+  - tick: 2
+    note: the first template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and the unit starts at step 0
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged Instance is Ready; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: the operator promotes; the record advances to the final step
+    events:
+      - verb.promote: {component: engine}
+  - tick: 6
+    note: 100% shifts onto version 2; the held stable Instance drains through the window
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the window elapsed; partition 0 is projected
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 8
+    note: the released Instance rolled
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 9
+    note: the replica promotes its current revision and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: the first run closes Completed on the Stable unit
+    events:
+      - member.converged: {component: engine}
+  - tick: 11
+    note: the second template edit lands on the closed service
+    events:
+      - clock.advance: 1m
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v3}
+  - tick: 12
+    note: a second run opens and the unit starts at step 0 toward version 3
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 13
+    note: the staged Instance is Ready on version 3; the split serves at 10% under the manual pause
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 14
+    note: the operator rolls back; the executor records the rejection and the revert starts draining
+    events:
+      - clock.advance: 1m
+      - verb.rollback
+  - tick: 15
+    note: the second run's record is lost while the revert drains; the pass finds the closed first run on file and the revert in flight, and takes it over under a new run id recorded at the rejected revision
+    events:
+      - clock.advance: 1m
+      - run.lost
+  - tick: 16
+    note: the rejected pod is gone and the rows stand on version 2; the dispatch still reads the revert draining, so the taken-over run stays open
+    events:
+      - clock.advance: 1m
+      - pod.rejectedGone: {component: engine}
+  - tick: 17
+    note: the dispatch reports the unit RolledBack; the run layer ran before it and still holds the run
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 18
+    note: the taken-over run closes RolledBack; the engine still targets version 3, which is now a hold
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 19
+    note: a later pass re-reads the hold and opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

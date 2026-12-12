@@ -1,0 +1,93 @@
+scenario: two-engines-timed-canary-pushed-under-a-pause-starts-when-the-pause-is-removed
+cells:
+  - canary/Idle/verb.pause/before
+  - canary/Idle/verb.unpause/before
+  - canary/Idle/target.new[runOpen]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/canary.completed/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+intentional: >-
+  two engines under a two-step timed canary: the operator pauses the rollout
+  on the idle service and then pushes version 2; the run opens and the
+  record starts at step 0, but no split is served and no step moves while
+  the pause stands; forty-five seconds later the operator removes the pause,
+  the staged Instance comes up, the split serves, the wait elapses and the
+  canary completes
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the operator pauses the rollout on the idle service; nothing is held yet
+    events:
+      - spec.pause
+  - tick: 3
+    note: the template edit lands under the pause
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the pass sees the new target under the pause; no split is served and no step moves
+    events:
+      - ctrl.resync
+  - tick: 5
+    note: forty-five seconds later the pause still stands and nothing has moved
+    events:
+      - clock.advance: 45s
+      - ctrl.resync
+  - tick: 6
+    note: the operator removes the pause; the step's capacity wait resumes
+    events:
+      - spec.unpause
+  - tick: 7
+    note: the staged Instances are Ready; the split serves at 50 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: ten seconds in, the timed wait holds
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 9
+    note: the pause elapsed; the record advances to the final step, which keeps one Instance of each member on the stable revision
+    events:
+      - clock.advance: 11s
+      - ctrl.resync
+  - tick: 10
+    note: the final step's capacity stands on every member; 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: the done mark is set; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 12
+    note: partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 13
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 14
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 15
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

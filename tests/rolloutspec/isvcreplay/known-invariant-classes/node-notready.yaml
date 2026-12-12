@@ -1,0 +1,55 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I2/traffic-to-dark-revision[latest,no-pods]"
+    scenarios:
+      - node-notready-four-engines-four-lost-rolling-rebuilt
+      - node-notready-pd-four-four-four-four-one-lost-no-group-rebuilt
+      - node-notready-pd-four-four-four-three-one-lost-no-group-rebuilt
+      - node-notready-pd-four-four-three-four-two-lost-rolling-rebuilt
+      - node-notready-pd-four-four-three-one-two-lost-rolling-rebuilt
+      - node-notready-pd-four-four-three-three-two-lost-rolling-rebuilt
+      - node-notready-pd-two-two-gangs-both-both-one-lost-no-group-rebuilt
+      - node-notready-pd-two-two-gangs-both-both-one-lost-rolling-rebuilt
+      - node-notready-two-engine-gangs-both-lost-no-group-rebuilt
+      - node-notready-two-engine-gangs-both-lost-rolling-rebuilt
+      - node-notready-two-engine-gangs-two-routers-both-one-lost-no-group-rebuilt
+  - class: "I2/traffic-to-dark-revision[latest,pods-not-serving]"
+    scenarios:
+      - node-notready-four-engines-four-lost-rolling-rebuilt
+      - node-notready-four-engines-four-lost-rolling-serve-again
+      - node-notready-pd-four-four-four-four-one-lost-no-group-rebuilt
+      - node-notready-pd-four-four-four-three-one-lost-no-group-rebuilt
+      - node-notready-pd-four-four-four-three-one-lost-no-group-serve-again
+      - node-notready-pd-four-four-four-two-none-lost-rolling-serve-again
+      - node-notready-pd-four-four-four-two-one-lost-no-group-serve-again
+      - node-notready-pd-four-four-three-four-none-lost-rolling-serve-again
+      - node-notready-pd-four-four-three-four-two-lost-rolling-rebuilt
+      - node-notready-pd-four-four-three-one-two-lost-rolling-rebuilt
+      - node-notready-pd-four-four-three-three-two-lost-rolling-rebuilt
+      - node-notready-pd-four-four-two-one-two-lost-no-group-serve-again
+      - node-notready-pd-four-four-two-one-two-lost-rolling-serve-again
+      - node-notready-pd-two-two-gangs-both-both-one-lost-no-group-rebuilt
+      - node-notready-pd-two-two-gangs-both-both-one-lost-no-group-serve-again
+      - node-notready-pd-two-two-gangs-both-both-one-lost-rolling-rebuilt
+      - node-notready-pd-two-two-gangs-both-both-one-lost-rolling-serve-again
+      - node-notready-two-engine-gangs-both-lost-no-group-rebuilt
+      - node-notready-two-engine-gangs-both-lost-no-group-serve-again
+      - node-notready-two-engine-gangs-both-lost-rolling-rebuilt
+      - node-notready-two-engine-gangs-both-lost-rolling-serve-again
+      - node-notready-two-engine-gangs-two-routers-both-one-lost-no-group-rebuilt
+      - node-notready-two-engine-gangs-two-routers-both-one-lost-no-group-serve-again

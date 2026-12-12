@@ -1,0 +1,157 @@
+scenario: four-instances-recreate-scaled-to-five-then-runtime-edit-as-the-new-pod-starts
+cells:
+  - instance/Ready/spec.replicasUp/before
+  - instance/Create/CreatePods/spec.revision/before
+intentional: >-
+  Four single-pod Instances serve version 1 under RecreatePod with maxSurge 0
+  and maxUnavailable 1. The service sets no restart policy, so the engine applies its default for
+  single pods, None. The walk keeps the pace of a cluster: the pods are 20 s old and have been
+  Ready for 5 s when the fault lands. The operator scales the Component from 4 to 5, and the engine
+  creates the pod of Instance 4 on version 1. The runtime edit lands 2 s later, while that pod is
+  up and not yet Ready. The operator edits the image of the runtime the service inherits, which
+  makes version 2. A new runner argument takes the same path under this strategy, which replaces
+  the pod for any change. The engine gives up the start on version 1, deletes that pod and builds
+  Instance 4 once on version 2. OME starts updating Instance 0 while Instance 4 still boots. The
+  original four can sustain one outage. Once Instance 4 serves, four of the five must stay up. OME
+  updates Instances 1, 2 and 3 in order. All five are Ready on version 2 94 s after the edit. The
+  replica runs at most five pods at once.
+initial:
+  spec:
+    replicas: 4
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "The four pods were created 15 s ago and have just reported Ready on version 1. Nothing rolls."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The fleet has been Ready for 5 s when the fault lands. The operator scales the Component from 4 to 5. The engine adds Instance 4 and creates the version 1 pod of Instance 4."
+    events:
+      - clock.advance: 5s
+      - spec.replicasUp: {to: 5}
+  - tick: 3
+    note: "The operator changes the runtime image while Instance 4 is two seconds old and still starting. OME restarts its create on version 2 and drains Instance 0."
+    events:
+      - clock.advance: 2s
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 4
+    note: "The engine's own writes bring its next pass 1 s later. The engine deletes the version 1 pod it had created for Instance 4."
+    events:
+      - clock.advance: 1s
+  - tick: 5
+    note: "The version 1 pod of Instance 4 is gone. The engine creates the version 2 pod of Instance 4."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 4}}
+  - tick: 6
+    note: "The version 2 pod of Instance 4 reports Ready and enters the endpoints. The new Instance 4 is Ready on version 2. The engine marks the version 2 pod of Instance 4 as serving."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+  - tick: 7
+    note: "Instance 4 now serves version 2. Instance 0 is already updating, so it uses the one allowed outage."
+    events:
+      - clock.advance: 1s
+  - tick: 8
+    note: "The version 1 pod of Instance 0 leaves the endpoints. The engine deletes the version 1 pod of Instance 0."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 9
+    note: "The version 1 pod of Instance 0 is gone. The engine creates the version 2 pod of Instance 0."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 10
+    note: "The version 2 pod of Instance 0 reports Ready and enters the endpoints. Instance 0 now runs version 2. The engine marks the version 2 pod of Instance 0 as serving."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 11
+    note: "The engine's own writes bring its next pass 1 s later. The engine starts Instance 1 toward version 2 and takes the version 1 pod of Instance 1 out of rotation."
+    events:
+      - clock.advance: 1s
+  - tick: 12
+    note: "The version 1 pod of Instance 1 leaves the endpoints. The engine deletes the version 1 pod of Instance 1."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 13
+    note: "The version 1 pod of Instance 1 is gone. The engine creates the version 2 pod of Instance 1."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 1}}
+  - tick: 14
+    note: "The version 2 pod of Instance 1 reports Ready and enters the endpoints. Instance 1 now runs version 2. The engine marks the version 2 pod of Instance 1 as serving."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 15
+    note: "The engine's own writes bring its next pass 1 s later. The engine starts Instance 2 toward version 2 and takes the version 1 pod of Instance 2 out of rotation."
+    events:
+      - clock.advance: 1s
+  - tick: 16
+    note: "The version 1 pod of Instance 2 leaves the endpoints. The engine deletes the version 1 pod of Instance 2."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 17
+    note: "The version 1 pod of Instance 2 is gone. The engine creates the version 2 pod of Instance 2."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 2}}
+  - tick: 18
+    note: "The version 2 pod of Instance 2 reports Ready and enters the endpoints. Instance 2 now runs version 2. The engine marks the version 2 pod of Instance 2 as serving."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 19
+    note: "The engine's own writes bring its next pass 1 s later. The engine starts Instance 3 toward version 2 and takes the version 1 pod of Instance 3 out of rotation."
+    events:
+      - clock.advance: 1s
+  - tick: 20
+    note: "The version 1 pod of Instance 3 leaves the endpoints. The engine deletes the version 1 pod of Instance 3."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+  - tick: 21
+    note: "The version 1 pod of Instance 3 is gone. The engine creates the version 2 pod of Instance 3."
+    events:
+      - clock.advance: 2s
+      - pod.deleted[source]: {pod: {index: 3}}
+  - tick: 22
+    note: "The version 2 pod of Instance 3 reports Ready and enters the endpoints. Instance 3 now runs version 2. The engine marks the version 2 pod of Instance 3 as serving."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+  - tick: 23
+    note: "A last pass on the settled Component changes nothing."
+    events:
+      - clock.advance: 5s

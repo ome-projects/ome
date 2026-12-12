@@ -1,0 +1,614 @@
+tick=1 note The three pods have served version 1 for 105 s, longer than the window of 90 s. Nothing rolls.
+tick=1 apply clock.advance by=1m45s now=t+1m45s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note 5 s later the operator pushes version 2. Its runner exits 20 s after its containers are ready, every time the kubelet starts it. The engine starts Instance 0 toward version 2 and takes the version 1 pod of Instance 0 out of rotation.
+tick=2 apply clock.advance by=5s now=t+1m50s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+1m50s
+tick=2 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Drain target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc strategy=RecreatePod started=t+1m50s lastProgressAt=t+1m50s deadline=t+4m50s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc, incarnation=2)
+tick=2 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note 1 s later the version 1 pod of Instance 0 leaves the endpoints. The engine deletes the version 1 pod of Instance 0.
+tick=3 apply clock.advance by=1s now=t+1m51s
+tick=3 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+1m51s
+tick=3 row=0 write no-op precondition=no-change
+tick=3 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note 2 s later the version 1 pod of Instance 0 is gone. The engine creates the version 2 pod of Instance 0.
+tick=4 apply clock.advance by=2s now=t+1m53s
+tick=4 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+1m53s
+tick=4 row=0 write no-op precondition=no-change
+tick=4 pod create name=svc-a-engine-0-default-0 revision=c500c9bc incarnation=2 ordinal=0
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note 1 s later the scheduler binds the version 2 pod of Instance 0 to a node. The engine writes nothing.
+tick=5 apply clock.advance by=1s now=t+1m54s
+tick=5 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-3 now=t+1m54s
+tick=5 row=0 write no-op precondition=no-change
+tick=5 hold cleared
+tick=5 pass result=after:5s
+tick=6 note 14 s later the containers of the version 2 pod of Instance 0 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 2 pod of Instance 0.
+tick=6 apply clock.advance by=14s now=t+2m8s
+tick=6 apply pod.containersReady[source] pod=svc-a-engine-0-default-0 now=t+2m8s
+tick=6 row=0 write no-op precondition=no-change
+tick=6 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=6 hold cleared
+tick=6 pass result=after:5s
+tick=7 note 1 s later the version 2 pod of Instance 0 reports Ready and enters the endpoints. The engine writes nothing: the roll waits until the new pod has been Ready for 90 s.
+tick=7 apply clock.advance by=1s now=t+2m9s
+tick=7 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+2m9s
+tick=7 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+2m9s
+tick=7 row=0 write no-op precondition=no-change
+tick=7 hold cleared
+tick=7 pass result=after:5s
+tick=8 note 18 s later the engine passes again, 19 s after the containers of the version 2 pod of Instance 0 were ready. The runner is still up, and the pod has been Ready for 18 s. The engine writes nothing: the pod counts only after 90 s of Ready.
+tick=8 apply clock.advance by=18s now=t+2m27s
+tick=8 row=0 write no-op precondition=no-change
+tick=8 hold cleared
+tick=8 pass result=after:5s
+tick=9 note 1 s later the runner of the version 2 pod of Instance 0 exits, 20 s after the containers were ready. The kubelet starts it again at once. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=9 apply clock.advance by=1s now=t+2m28s
+tick=9 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+2m28s
+tick=9 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+2m28s
+tick=9 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+2m28s
+tick=9 row=0 write no-op precondition=no-change
+tick=9 hold cleared
+tick=9 pass result=after:5s
+tick=10 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing.
+tick=10 apply clock.advance by=15s now=t+2m43s
+tick=10 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+2m43s
+tick=10 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+2m43s
+tick=10 row=0 write no-op precondition=no-change
+tick=10 hold cleared
+tick=10 pass result=after:5s
+tick=11 note 20 s later the runner of the version 2 pod of Instance 0 exits again. The kubelet waits 10 s before it starts it again. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=11 apply clock.advance by=20s now=t+3m3s
+tick=11 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+3m3s
+tick=11 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+3m3s
+tick=11 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+3m3s
+tick=11 row=0 write no-op precondition=no-change
+tick=11 hold cleared
+tick=11 pass result=after:5s
+tick=12 note 10 s later the kubelet starts the runner of the version 2 pod of Instance 0 again. The engine writes nothing.
+tick=12 apply clock.advance by=10s now=t+3m13s
+tick=12 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+3m13s
+tick=12 row=0 write no-op precondition=no-change
+tick=12 hold cleared
+tick=12 pass result=after:5s
+tick=13 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing.
+tick=13 apply clock.advance by=15s now=t+3m28s
+tick=13 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+3m28s
+tick=13 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+3m28s
+tick=13 row=0 write no-op precondition=no-change
+tick=13 hold cleared
+tick=13 pass result=after:5s
+tick=14 note 20 s later the runner of the version 2 pod of Instance 0 exits again. The kubelet waits 20 s before it starts it again. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=14 apply clock.advance by=20s now=t+3m48s
+tick=14 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+3m48s
+tick=14 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+3m48s
+tick=14 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+3m48s
+tick=14 row=0 write no-op precondition=no-change
+tick=14 hold cleared
+tick=14 pass result=after:5s
+tick=15 note 20 s later the kubelet starts the runner of the version 2 pod of Instance 0 again. The engine writes nothing.
+tick=15 apply clock.advance by=20s now=t+4m8s
+tick=15 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+4m8s
+tick=15 row=0 write no-op precondition=no-change
+tick=15 hold cleared
+tick=15 pass result=after:5s
+tick=16 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing.
+tick=16 apply clock.advance by=15s now=t+4m23s
+tick=16 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+4m23s
+tick=16 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+4m23s
+tick=16 row=0 write no-op precondition=no-change
+tick=16 hold cleared
+tick=16 pass result=after:5s
+tick=17 note 20 s later the runner of the version 2 pod of Instance 0 exits again. The kubelet waits 40 s before it starts it again. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=17 apply clock.advance by=20s now=t+4m43s
+tick=17 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+4m43s
+tick=17 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+4m43s
+tick=17 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+4m43s
+tick=17 row=0 write no-op precondition=no-change
+tick=17 hold cleared
+tick=17 pass result=after:5s
+tick=18 note 8 s later the engine passes again. The try has run for 180 s, the Instance ready timeout, and the new pod never held Ready for 90 s. The engine ends the try, writes Instance 0 Failed and records InstanceFailed. The retry record of version 2 reads Backoff: 1 try failed, and the next may start in 60 s.
+tick=18 apply clock.advance by=8s now=t+4m51s
+tick=18 row=0 write no-op precondition=no-change
+tick=18 hold cleared
+tick=18 row=0 write no-op precondition=no-change
+tick=18 retryblock target=svc-a-engine-c500c9bc persist nil→{state=Backoff attempts=1 nextRetryAt=t+5m51s reason=Error}
+tick=18 row=0 write incarnation=2 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Parked target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc waiting=RetryBlock strategy=RecreatePod started=t+1m50s lastProgressAt=t+1m50s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=18 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=18 pass result=after:5s
+tick=19 note 1 s later the engine passes again, after its own writes. The status says why the roll waits: version 2 is in backoff after 1 failed try.
+tick=19 apply clock.advance by=1s now=t+4m52s
+tick=19 hold gate=RetryBlock target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc in backoff after 1 failed attempt(s): Error
+tick=19 row=1 write no-op precondition=no-change
+tick=19 row=2 write no-op precondition=no-change
+tick=19 pass result=after:5s
+tick=20 note 31 s later the kubelet starts the runner of the version 2 pod of Instance 0 again. The engine writes nothing.
+tick=20 apply clock.advance by=31s now=t+5m23s
+tick=20 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+5m23s
+tick=20 hold gate=RetryBlock target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc in backoff after 1 failed attempt(s): Error
+tick=20 row=1 write no-op precondition=no-change
+tick=20 row=2 write no-op precondition=no-change
+tick=20 pass result=after:5s
+tick=21 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The row of Instance 0 reads Updating while its pod is Ready, and no new try has started.
+tick=21 apply clock.advance by=15s now=t+5m38s
+tick=21 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+5m38s
+tick=21 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+5m38s
+tick=21 hold gate=RetryBlock target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc in backoff after 1 failed attempt(s): Error
+tick=21 row=1 write no-op precondition=no-change
+tick=21 row=2 write no-op precondition=no-change
+tick=21 row=0 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Parked target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc waiting=RetryBlock strategy=RecreatePod started=t+1m50s lastProgressAt=t+1m50s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=21 pass result=after:13s
+tick=22 note 13 s later the engine passes again on its own timer. The backoff is over. The engine starts the second try of Instance 0 toward version 2 and takes the version 2 pod of Instance 0 out of rotation.
+tick=22 apply clock.advance by=13s now=t+5m51s
+tick=22 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=22 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=Drain target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc strategy=RecreatePod started=t+5m51s lastProgressAt=t+5m51s deadline=t+8m51s} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=22 retryblock target=svc-a-engine-c500c9bc persist {state=Backoff attempts=1 nextRetryAt=t+5m51s reason=Error}→{state=RetryInProgress attempts=1 nextRetryAt=t+5m51s reason=Error}
+tick=22 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc, incarnation=3)
+tick=22 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=22 hold cleared
+tick=22 pass result=after:5s
+tick=23 note 1 s later the version 2 pod of Instance 0 leaves the endpoints. The engine deletes the failed version 2 pod of Instance 0.
+tick=23 apply clock.advance by=1s now=t+5m52s
+tick=23 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+5m52s
+tick=23 row=0 write no-op precondition=no-change
+tick=23 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=23 hold cleared
+tick=23 pass result=after:5s
+tick=24 note 2 s later the version 2 pod of Instance 0 is gone. The engine creates the version 2 pod of Instance 0.
+tick=24 apply clock.advance by=2s now=t+5m54s
+tick=24 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+5m54s
+tick=24 row=0 write no-op precondition=no-change
+tick=24 pod create name=svc-a-engine-0-default-0 revision=c500c9bc incarnation=3 ordinal=0
+tick=24 hold cleared
+tick=24 pass result=after:5s
+tick=25 note 1 s later the scheduler binds the version 2 pod of Instance 0 to a node. The engine writes nothing.
+tick=25 apply clock.advance by=1s now=t+5m55s
+tick=25 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-3 now=t+5m55s
+tick=25 row=0 write no-op precondition=no-change
+tick=25 hold cleared
+tick=25 pass result=after:5s
+tick=26 note 14 s later the containers of the version 2 pod of Instance 0 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 2 pod of Instance 0.
+tick=26 apply clock.advance by=14s now=t+6m9s
+tick=26 apply pod.containersReady[source] pod=svc-a-engine-0-default-0 now=t+6m9s
+tick=26 row=0 write no-op precondition=no-change
+tick=26 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=26 hold cleared
+tick=26 pass result=after:5s
+tick=27 note 1 s later the version 2 pod of Instance 0 reports Ready and enters the endpoints. The engine writes nothing.
+tick=27 apply clock.advance by=1s now=t+6m10s
+tick=27 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+6m10s
+tick=27 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+6m10s
+tick=27 row=0 write no-op precondition=no-change
+tick=27 hold cleared
+tick=27 pass result=after:5s
+tick=28 note 18 s later the engine passes again, 19 s after the containers of the version 2 pod of Instance 0 were ready. The runner is still up, and the pod has been Ready for 18 s. The engine writes nothing: the pod counts only after 90 s of Ready.
+tick=28 apply clock.advance by=18s now=t+6m28s
+tick=28 row=0 write no-op precondition=no-change
+tick=28 hold cleared
+tick=28 pass result=after:5s
+tick=29 note 1 s later the runner of the version 2 pod of Instance 0 exits, 20 s after the containers were ready. The kubelet starts it again at once. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=29 apply clock.advance by=1s now=t+6m29s
+tick=29 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+6m29s
+tick=29 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+6m29s
+tick=29 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+6m29s
+tick=29 row=0 write no-op precondition=no-change
+tick=29 hold cleared
+tick=29 pass result=after:5s
+tick=30 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing.
+tick=30 apply clock.advance by=15s now=t+6m44s
+tick=30 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+6m44s
+tick=30 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+6m44s
+tick=30 row=0 write no-op precondition=no-change
+tick=30 hold cleared
+tick=30 pass result=after:5s
+tick=31 note 20 s later the runner of the version 2 pod of Instance 0 exits again. The kubelet waits 10 s before it starts it again. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=31 apply clock.advance by=20s now=t+7m4s
+tick=31 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+7m4s
+tick=31 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+7m4s
+tick=31 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+7m4s
+tick=31 row=0 write no-op precondition=no-change
+tick=31 hold cleared
+tick=31 pass result=after:5s
+tick=32 note 10 s later the kubelet starts the runner of the version 2 pod of Instance 0 again. The engine writes nothing.
+tick=32 apply clock.advance by=10s now=t+7m14s
+tick=32 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+7m14s
+tick=32 row=0 write no-op precondition=no-change
+tick=32 hold cleared
+tick=32 pass result=after:5s
+tick=33 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing.
+tick=33 apply clock.advance by=15s now=t+7m29s
+tick=33 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+7m29s
+tick=33 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+7m29s
+tick=33 row=0 write no-op precondition=no-change
+tick=33 hold cleared
+tick=33 pass result=after:5s
+tick=34 note 20 s later the runner of the version 2 pod of Instance 0 exits again. The kubelet waits 20 s before it starts it again. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=34 apply clock.advance by=20s now=t+7m49s
+tick=34 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+7m49s
+tick=34 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+7m49s
+tick=34 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+7m49s
+tick=34 row=0 write no-op precondition=no-change
+tick=34 hold cleared
+tick=34 pass result=after:5s
+tick=35 note 20 s later the kubelet starts the runner of the version 2 pod of Instance 0 again. The engine writes nothing.
+tick=35 apply clock.advance by=20s now=t+8m9s
+tick=35 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+8m9s
+tick=35 row=0 write no-op precondition=no-change
+tick=35 hold cleared
+tick=35 pass result=after:5s
+tick=36 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing.
+tick=36 apply clock.advance by=15s now=t+8m24s
+tick=36 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+8m24s
+tick=36 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+8m24s
+tick=36 row=0 write no-op precondition=no-change
+tick=36 hold cleared
+tick=36 pass result=after:5s
+tick=37 note 20 s later the runner of the version 2 pod of Instance 0 exits again. The kubelet waits 40 s before it starts it again. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=37 apply clock.advance by=20s now=t+8m44s
+tick=37 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+8m44s
+tick=37 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+8m44s
+tick=37 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+8m44s
+tick=37 row=0 write no-op precondition=no-change
+tick=37 hold cleared
+tick=37 pass result=after:5s
+tick=38 note 8 s later the engine passes again. The second try ends the same way, 180 s after it started. The engine ends the try, writes Instance 0 Failed and records InstanceFailed. The retry record of version 2 reads Backoff: 2 tries failed, and the next may start in 120 s.
+tick=38 apply clock.advance by=8s now=t+8m52s
+tick=38 row=0 write no-op precondition=no-change
+tick=38 hold cleared
+tick=38 row=0 write no-op precondition=no-change
+tick=38 retryblock target=svc-a-engine-c500c9bc persist {state=RetryInProgress attempts=1 nextRetryAt=t+5m51s reason=Error}→{state=Backoff attempts=2 nextRetryAt=t+10m52s reason=Error}
+tick=38 row=0 write incarnation=3 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=Parked target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc waiting=RetryBlock strategy=RecreatePod started=t+5m51s lastProgressAt=t+5m51s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=38 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=38 pass result=after:5s
+tick=39 note 1 s later the engine passes again, after its own writes. The status says why the roll waits: version 2 is in backoff after 2 failed tries.
+tick=39 apply clock.advance by=1s now=t+8m53s
+tick=39 hold gate=RetryBlock target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc in backoff after 2 failed attempt(s): Error
+tick=39 row=1 write no-op precondition=no-change
+tick=39 row=2 write no-op precondition=no-change
+tick=39 pass result=after:5s
+tick=40 note 31 s later the kubelet starts the runner of the version 2 pod of Instance 0 again. The engine writes nothing.
+tick=40 apply clock.advance by=31s now=t+9m24s
+tick=40 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+9m24s
+tick=40 hold gate=RetryBlock target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc in backoff after 2 failed attempt(s): Error
+tick=40 row=1 write no-op precondition=no-change
+tick=40 row=2 write no-op precondition=no-change
+tick=40 pass result=after:5s
+tick=41 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The row of Instance 0 reads Updating while its pod is Ready, and no new try has started.
+tick=41 apply clock.advance by=15s now=t+9m39s
+tick=41 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+9m39s
+tick=41 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+9m39s
+tick=41 hold gate=RetryBlock target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc in backoff after 2 failed attempt(s): Error
+tick=41 row=1 write no-op precondition=no-change
+tick=41 row=2 write no-op precondition=no-change
+tick=41 row=0 write incarnation=3 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=Parked target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc waiting=RetryBlock strategy=RecreatePod started=t+5m51s lastProgressAt=t+5m51s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=41 pass result=after:1m13s
+tick=42 note 20 s later the runner of the version 2 pod of Instance 0 exits again. The kubelet waits 80 s before it starts it again. The pod leaves readiness and the endpoints. The row of Instance 0 reads Failed again.
+tick=42 apply clock.advance by=20s now=t+9m59s
+tick=42 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+9m59s
+tick=42 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+9m59s
+tick=42 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+9m59s
+tick=42 hold gate=RetryBlock target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc in backoff after 2 failed attempt(s): Error
+tick=42 row=1 write no-op precondition=no-change
+tick=42 row=2 write no-op precondition=no-change
+tick=42 row=0 write incarnation=3 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#2{type=Update step=Parked target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc waiting=RetryBlock strategy=RecreatePod started=t+5m51s lastProgressAt=t+5m51s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=42 pass result=after:5s
+tick=43 note 54 s later the engine passes again. The backoff is over. The engine starts the third try of Instance 0 toward version 2 and takes the failed version 2 pod of Instance 0 out of rotation and deletes it.
+tick=43 apply clock.advance by=54s now=t+10m53s
+tick=43 row=0 write incarnation=4 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#3{type=Update step=Drain target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc strategy=RecreatePod started=t+10m53s lastProgressAt=t+10m53s deadline=t+13m53s} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=43 retryblock target=svc-a-engine-c500c9bc persist {state=Backoff attempts=2 nextRetryAt=t+10m52s reason=Error}→{state=RetryInProgress attempts=2 nextRetryAt=t+10m52s reason=Error}
+tick=43 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc, incarnation=4)
+tick=43 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=43 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=43 hold cleared
+tick=43 pass result=after:5s
+tick=44 note 2 s later the version 2 pod of Instance 0 is gone. The engine creates the version 2 pod of Instance 0.
+tick=44 apply clock.advance by=2s now=t+10m55s
+tick=44 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+10m55s
+tick=44 row=0 write no-op precondition=no-change
+tick=44 pod create name=svc-a-engine-0-default-0 revision=c500c9bc incarnation=4 ordinal=0
+tick=44 hold cleared
+tick=44 pass result=after:5s
+tick=45 note 1 s later the scheduler binds the version 2 pod of Instance 0 to a node. The engine writes nothing.
+tick=45 apply clock.advance by=1s now=t+10m56s
+tick=45 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-3 now=t+10m56s
+tick=45 row=0 write no-op precondition=no-change
+tick=45 hold cleared
+tick=45 pass result=after:5s
+tick=46 note 14 s later the containers of the version 2 pod of Instance 0 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 2 pod of Instance 0.
+tick=46 apply clock.advance by=14s now=t+11m10s
+tick=46 apply pod.containersReady[source] pod=svc-a-engine-0-default-0 now=t+11m10s
+tick=46 row=0 write no-op precondition=no-change
+tick=46 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=46 hold cleared
+tick=46 pass result=after:5s
+tick=47 note 1 s later the version 2 pod of Instance 0 reports Ready and enters the endpoints. The engine writes nothing.
+tick=47 apply clock.advance by=1s now=t+11m11s
+tick=47 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+11m11s
+tick=47 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+11m11s
+tick=47 row=0 write no-op precondition=no-change
+tick=47 hold cleared
+tick=47 pass result=after:5s
+tick=48 note 18 s later the engine passes again, 19 s after the containers of the version 2 pod of Instance 0 were ready. The runner is still up, and the pod has been Ready for 18 s. The engine writes nothing: the pod counts only after 90 s of Ready.
+tick=48 apply clock.advance by=18s now=t+11m29s
+tick=48 row=0 write no-op precondition=no-change
+tick=48 hold cleared
+tick=48 pass result=after:5s
+tick=49 note 1 s later the runner of the version 2 pod of Instance 0 exits, 20 s after the containers were ready. The kubelet starts it again at once. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=49 apply clock.advance by=1s now=t+11m30s
+tick=49 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+11m30s
+tick=49 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+11m30s
+tick=49 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+11m30s
+tick=49 row=0 write no-op precondition=no-change
+tick=49 hold cleared
+tick=49 pass result=after:5s
+tick=50 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing.
+tick=50 apply clock.advance by=15s now=t+11m45s
+tick=50 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+11m45s
+tick=50 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+11m45s
+tick=50 row=0 write no-op precondition=no-change
+tick=50 hold cleared
+tick=50 pass result=after:5s
+tick=51 note 20 s later the runner of the version 2 pod of Instance 0 exits again. The kubelet waits 10 s before it starts it again. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=51 apply clock.advance by=20s now=t+12m5s
+tick=51 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+12m5s
+tick=51 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+12m5s
+tick=51 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+12m5s
+tick=51 row=0 write no-op precondition=no-change
+tick=51 hold cleared
+tick=51 pass result=after:5s
+tick=52 note 10 s later the kubelet starts the runner of the version 2 pod of Instance 0 again. The engine writes nothing.
+tick=52 apply clock.advance by=10s now=t+12m15s
+tick=52 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+12m15s
+tick=52 row=0 write no-op precondition=no-change
+tick=52 hold cleared
+tick=52 pass result=after:5s
+tick=53 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing.
+tick=53 apply clock.advance by=15s now=t+12m30s
+tick=53 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+12m30s
+tick=53 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+12m30s
+tick=53 row=0 write no-op precondition=no-change
+tick=53 hold cleared
+tick=53 pass result=after:5s
+tick=54 note 20 s later the runner of the version 2 pod of Instance 0 exits again. The kubelet waits 20 s before it starts it again. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=54 apply clock.advance by=20s now=t+12m50s
+tick=54 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+12m50s
+tick=54 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+12m50s
+tick=54 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+12m50s
+tick=54 row=0 write no-op precondition=no-change
+tick=54 hold cleared
+tick=54 pass result=after:5s
+tick=55 note 20 s later the kubelet starts the runner of the version 2 pod of Instance 0 again. The engine writes nothing.
+tick=55 apply clock.advance by=20s now=t+13m10s
+tick=55 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+13m10s
+tick=55 row=0 write no-op precondition=no-change
+tick=55 hold cleared
+tick=55 pass result=after:5s
+tick=56 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The engine writes nothing.
+tick=56 apply clock.advance by=15s now=t+13m25s
+tick=56 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+13m25s
+tick=56 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+13m25s
+tick=56 row=0 write no-op precondition=no-change
+tick=56 hold cleared
+tick=56 pass result=after:5s
+tick=57 note 20 s later the runner of the version 2 pod of Instance 0 exits again. The kubelet waits 40 s before it starts it again. The pod leaves readiness and the endpoints. The engine writes nothing.
+tick=57 apply clock.advance by=20s now=t+13m45s
+tick=57 apply pod.containersNotReady[source] pod=svc-a-engine-0-default-0 now=t+13m45s
+tick=57 apply pod.waiting[CrashLoopBackOff] pod=svc-a-engine-0-default-0 reason=CrashLoopBackOff now=t+13m45s
+tick=57 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+13m45s
+tick=57 row=0 write no-op precondition=no-change
+tick=57 hold cleared
+tick=57 pass result=after:5s
+tick=58 note 9 s later the engine passes again. The third try ends the same way, 180 s after it started. The engine ends the try, writes Instance 0 Failed and records InstanceFailed. The retry record of version 2 reads Held after 3 failed tries, and the engine records RetryHeld.
+tick=58 apply clock.advance by=9s now=t+13m54s
+tick=58 row=0 write no-op precondition=no-change
+tick=58 hold cleared
+tick=58 row=0 write no-op precondition=no-change
+tick=58 retryblock target=svc-a-engine-c500c9bc persist {state=RetryInProgress attempts=2 nextRetryAt=t+10m52s reason=Error}→{state=Held attempts=3 reason=Error}
+tick=58 warn retryHeld target=svc-a-engine-c500c9bc attempts=3 reason=Error
+tick=58 row=0 write incarnation=4 phase=Failed runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#3{type=Update step=Parked target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc waiting=Held strategy=RecreatePod started=t+10m53s lastProgressAt=t+10m53s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=58 warn instanceFailed index=0 pod=nil reason=DeadlineExceeded: Update/Drain exceeded InstanceReadyTimeout: attempt disposed terminal (no workload-caused evidence, relocation unavailable) and counted on the revision's retry ladder
+tick=58 pass result=after:5s
+tick=59 note 1 s later the engine passes again, after its own writes. The status says version 2 is held after 3 failed tries: nothing more starts toward it until another version is pushed.
+tick=59 apply clock.advance by=1s now=t+13m55s
+tick=59 hold gate=Held target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc held after 3 failed attempt(s): Error
+tick=59 row=1 write no-op precondition=no-change
+tick=59 row=2 write no-op precondition=no-change
+tick=59 pass result=after:5s
+tick=60 note 30 s later the kubelet starts the runner of the version 2 pod of Instance 0 again. The engine writes nothing.
+tick=60 apply clock.advance by=30s now=t+14m25s
+tick=60 apply pod.containerRestart pod=svc-a-engine-0-default-0 container=ome-container reason=Error now=t+14m25s
+tick=60 hold gate=Held target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc held after 3 failed attempt(s): Error
+tick=60 row=1 write no-op precondition=no-change
+tick=60 row=2 write no-op precondition=no-change
+tick=60 pass result=after:5s
+tick=61 note 15 s later the runner of the version 2 pod of Instance 0 is up again. The pod reports Ready and returns to the endpoints. The row of Instance 0 reads Updating while its pod is Ready, and no new try has started.
+tick=61 apply clock.advance by=15s now=t+14m40s
+tick=61 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+14m40s
+tick=61 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+14m40s
+tick=61 hold gate=Held target=svc-a-engine-c500c9bc reason=update to svc-a-engine-c500c9bc held after 3 failed attempt(s): Error
+tick=61 row=1 write no-op precondition=no-change
+tick=61 row=2 write no-op precondition=no-change
+tick=61 row=0 write incarnation=4 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#3{type=Update step=Parked target=svc-a-engine-c500c9bc reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-c500c9bc waiting=Held strategy=RecreatePod started=t+10m53s lastProgressAt=t+10m53s deadline=nil} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=61 pass result=none
+tick=62 note 2 s later the operator pushes the fix, which is version 3. Its runner stays up. The engine drops the retry record of version 2 and starts Instance 0 toward version 3. The engine takes the version 2 pod of Instance 0 out of rotation.
+tick=62 apply clock.advance by=2s now=t+14m42s
+tick=62 apply spec.revision image=registry.example.com/runtime:v3 generation=2 now=t+14m42s
+tick=62 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=62 row=0 write incarnation=5 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-a3dc9719 readySince=t+0s op=op#4{type=Update step=Drain target=svc-a-engine-a3dc9719 reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-a3dc9719 strategy=RecreatePod started=t+14m42s lastProgressAt=t+14m42s deadline=t+17m42s} lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=62 event Normal RecreateUpdateStarted OMENative component=engine instance=0 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-a3dc9719, incarnation=5)
+tick=62 pod status-patch name=svc-a-engine-0-default-0 serving=True→False
+tick=62 hold cleared
+tick=62 retryblock target=svc-a-engine-c500c9bc remove {state=Held attempts=3 reason=Error}→nil
+tick=62 pass result=after:5s
+tick=63 note 1 s later the version 2 pod of Instance 0 leaves the endpoints. The engine deletes the version 2 pod of Instance 0.
+tick=63 apply clock.advance by=1s now=t+14m43s
+tick=63 apply endpoint.rotationOut[source] pod=svc-a-engine-0-default-0 now=t+14m43s
+tick=63 row=0 write no-op precondition=no-change
+tick=63 pod delete name=svc-a-engine-0-default-0 grace=default
+tick=63 hold cleared
+tick=63 pass result=after:5s
+tick=64 note 2 s later the version 2 pod of Instance 0 is gone. The engine creates the version 3 pod of Instance 0.
+tick=64 apply clock.advance by=2s now=t+14m45s
+tick=64 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+14m45s
+tick=64 row=0 write no-op precondition=no-change
+tick=64 pod create name=svc-a-engine-0-default-0 revision=a3dc9719 incarnation=5 ordinal=0
+tick=64 hold cleared
+tick=64 pass result=after:5s
+tick=65 note 1 s later the scheduler binds the version 3 pod of Instance 0 to a node. The engine writes nothing.
+tick=65 apply clock.advance by=1s now=t+14m46s
+tick=65 apply pod.scheduled[source] pod=svc-a-engine-0-default-0 node=node-3 now=t+14m46s
+tick=65 row=0 write no-op precondition=no-change
+tick=65 hold cleared
+tick=65 pass result=after:5s
+tick=66 note 14 s later the containers of the version 3 pod of Instance 0 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 3 pod of Instance 0.
+tick=66 apply clock.advance by=14s now=t+15m0s
+tick=66 apply pod.containersReady[source] pod=svc-a-engine-0-default-0 now=t+15m0s
+tick=66 row=0 write no-op precondition=no-change
+tick=66 pod status-patch name=svc-a-engine-0-default-0 serving=absent→True
+tick=66 hold cleared
+tick=66 pass result=after:5s
+tick=67 note 1 s later the version 3 pod of Instance 0 reports Ready and enters the endpoints. The engine writes nothing: the roll waits until the new pod has been Ready for 90 s.
+tick=67 apply clock.advance by=1s now=t+15m1s
+tick=67 apply pod.ready[source] pod=svc-a-engine-0-default-0 now=t+15m1s
+tick=67 apply endpoint.rotationIn[source] pod=svc-a-engine-0-default-0 now=t+15m1s
+tick=67 row=0 write no-op precondition=no-change
+tick=67 hold cleared
+tick=67 pass result=after:5s
+tick=68 note 89 s later the engine passes again, 89 s after the version 3 pod of Instance 0 reported Ready. The engine writes nothing: the pod is 1 s short of the 90 s it needs.
+tick=68 apply clock.advance by=1m29s now=t+16m30s
+tick=68 row=0 write no-op precondition=no-change
+tick=68 hold cleared
+tick=68 pass result=after:1s
+tick=69 note 1 s later the engine passes again, 90 s after the version 3 pod of Instance 0 reported Ready. The new pod has been Ready for 90 s, so Instance 0 now runs version 3.
+tick=69 apply clock.advance by=1s now=t+16m31s
+tick=69 row=0 write no-op precondition=no-change
+tick=69 row=0 write incarnation=5 phase=Ready runningRevision=svc-a-engine-a3dc9719 readySince=t+16m31s op=nil lastFailure={pod=svc-a-engine-0-default-0 reason=Error container=ome-container exitCode=1} precondition=ok
+tick=69 event Normal RecreateUpdateCompleted OMENative component=engine instance=0 recreate to revision svc-a-engine-a3dc9719 complete
+tick=69 hold cleared
+tick=69 pass result=after:3s
+tick=70 note 1 s later the engine passes again, after its own writes. The engine starts Instance 1 toward version 3 and takes the version 1 pod of Instance 1 out of rotation.
+tick=70 apply clock.advance by=1s now=t+16m32s
+tick=70 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=70 row=1 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-a3dc9719 readySince=t+0s op=op#5{type=Update step=Drain target=svc-a-engine-a3dc9719 reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-a3dc9719 strategy=RecreatePod started=t+16m32s lastProgressAt=t+16m32s deadline=t+19m32s} precondition=ok
+tick=70 event Normal RecreateUpdateStarted OMENative component=engine instance=1 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-a3dc9719, incarnation=2)
+tick=70 pod status-patch name=svc-a-engine-1-default-0 serving=True→False
+tick=70 hold cleared
+tick=70 pass result=after:5s
+tick=71 note 1 s later the version 1 pod of Instance 1 leaves the endpoints. The engine deletes the version 1 pod of Instance 1.
+tick=71 apply clock.advance by=1s now=t+16m33s
+tick=71 apply endpoint.rotationOut[source] pod=svc-a-engine-1-default-0 now=t+16m33s
+tick=71 row=1 write no-op precondition=no-change
+tick=71 pod delete name=svc-a-engine-1-default-0 grace=default
+tick=71 hold cleared
+tick=71 pass result=after:5s
+tick=72 note 2 s later the version 1 pod of Instance 1 is gone. The engine creates the version 3 pod of Instance 1.
+tick=72 apply clock.advance by=2s now=t+16m35s
+tick=72 apply pod.deleted[source] pod=svc-a-engine-1-default-0 now=t+16m35s
+tick=72 row=1 write no-op precondition=no-change
+tick=72 pod create name=svc-a-engine-1-default-0 revision=a3dc9719 incarnation=2 ordinal=0
+tick=72 hold cleared
+tick=72 pass result=after:5s
+tick=73 note 1 s later the scheduler binds the version 3 pod of Instance 1 to a node. The engine writes nothing.
+tick=73 apply clock.advance by=1s now=t+16m36s
+tick=73 apply pod.scheduled[source] pod=svc-a-engine-1-default-0 node=node-4 now=t+16m36s
+tick=73 row=1 write no-op precondition=no-change
+tick=73 hold cleared
+tick=73 pass result=after:5s
+tick=74 note 14 s later the containers of the version 3 pod of Instance 1 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 3 pod of Instance 1.
+tick=74 apply clock.advance by=14s now=t+16m50s
+tick=74 apply pod.containersReady[source] pod=svc-a-engine-1-default-0 now=t+16m50s
+tick=74 row=1 write no-op precondition=no-change
+tick=74 pod status-patch name=svc-a-engine-1-default-0 serving=absent→True
+tick=74 hold cleared
+tick=74 pass result=after:5s
+tick=75 note 1 s later the version 3 pod of Instance 1 reports Ready and enters the endpoints. The engine writes nothing: the roll waits until the new pod has been Ready for 90 s.
+tick=75 apply clock.advance by=1s now=t+16m51s
+tick=75 apply pod.ready[source] pod=svc-a-engine-1-default-0 now=t+16m51s
+tick=75 apply endpoint.rotationIn[source] pod=svc-a-engine-1-default-0 now=t+16m51s
+tick=75 row=1 write no-op precondition=no-change
+tick=75 hold cleared
+tick=75 pass result=after:5s
+tick=76 note 89 s later the engine passes again, 89 s after the version 3 pod of Instance 1 reported Ready. The engine writes nothing: the pod is 1 s short of the 90 s it needs.
+tick=76 apply clock.advance by=1m29s now=t+18m20s
+tick=76 row=1 write no-op precondition=no-change
+tick=76 hold cleared
+tick=76 pass result=after:1s
+tick=77 note 1 s later the engine passes again, 90 s after the version 3 pod of Instance 1 reported Ready. The new pod has been Ready for 90 s, so Instance 1 now runs version 3.
+tick=77 apply clock.advance by=1s now=t+18m21s
+tick=77 row=1 write no-op precondition=no-change
+tick=77 row=1 write incarnation=2 phase=Ready runningRevision=svc-a-engine-a3dc9719 readySince=t+18m21s op=nil precondition=ok
+tick=77 event Normal RecreateUpdateCompleted OMENative component=engine instance=1 recreate to revision svc-a-engine-a3dc9719 complete
+tick=77 hold cleared
+tick=77 pass result=after:3s
+tick=78 note 1 s later the engine passes again, after its own writes. The engine starts Instance 2 toward version 3 and takes the version 1 pod of Instance 2 out of rotation.
+tick=78 apply clock.advance by=1s now=t+18m22s
+tick=78 gate consult strategy=RecreatePod surge=0 unavail=0 verdict=allow
+tick=78 row=2 write incarnation=2 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-a3dc9719 readySince=t+0s op=op#6{type=Update step=Drain target=svc-a-engine-a3dc9719 reason=revision svc-a-engine-8aa14b8b -> svc-a-engine-a3dc9719 strategy=RecreatePod started=t+18m22s lastProgressAt=t+18m22s deadline=t+21m22s} precondition=ok
+tick=78 event Normal RecreateUpdateStarted OMENative component=engine instance=2 recreate (revision svc-a-engine-8aa14b8b -> svc-a-engine-a3dc9719, incarnation=2)
+tick=78 pod status-patch name=svc-a-engine-2-default-0 serving=True→False
+tick=78 hold cleared
+tick=78 pass result=after:5s
+tick=79 note 1 s later the version 1 pod of Instance 2 leaves the endpoints. The engine deletes the version 1 pod of Instance 2.
+tick=79 apply clock.advance by=1s now=t+18m23s
+tick=79 apply endpoint.rotationOut[source] pod=svc-a-engine-2-default-0 now=t+18m23s
+tick=79 row=2 write no-op precondition=no-change
+tick=79 pod delete name=svc-a-engine-2-default-0 grace=default
+tick=79 hold cleared
+tick=79 pass result=after:5s
+tick=80 note 2 s later the version 1 pod of Instance 2 is gone. The engine creates the version 3 pod of Instance 2.
+tick=80 apply clock.advance by=2s now=t+18m25s
+tick=80 apply pod.deleted[source] pod=svc-a-engine-2-default-0 now=t+18m25s
+tick=80 row=2 write no-op precondition=no-change
+tick=80 pod create name=svc-a-engine-2-default-0 revision=a3dc9719 incarnation=2 ordinal=0
+tick=80 hold cleared
+tick=80 pass result=after:5s
+tick=81 note 1 s later the scheduler binds the version 3 pod of Instance 2 to a node. The engine writes nothing.
+tick=81 apply clock.advance by=1s now=t+18m26s
+tick=81 apply pod.scheduled[source] pod=svc-a-engine-2-default-0 node=node-5 now=t+18m26s
+tick=81 row=2 write no-op precondition=no-change
+tick=81 hold cleared
+tick=81 pass result=after:5s
+tick=82 note 14 s later the containers of the version 3 pod of Instance 2 are ready. The pod does not report Ready yet, because OME has not opened the serving gate. The engine opens the serving gate of the version 3 pod of Instance 2.
+tick=82 apply clock.advance by=14s now=t+18m40s
+tick=82 apply pod.containersReady[source] pod=svc-a-engine-2-default-0 now=t+18m40s
+tick=82 row=2 write no-op precondition=no-change
+tick=82 pod status-patch name=svc-a-engine-2-default-0 serving=absent→True
+tick=82 hold cleared
+tick=82 pass result=after:5s
+tick=83 note 1 s later the version 3 pod of Instance 2 reports Ready and enters the endpoints. The engine writes nothing: the roll waits until the new pod has been Ready for 90 s.
+tick=83 apply clock.advance by=1s now=t+18m41s
+tick=83 apply pod.ready[source] pod=svc-a-engine-2-default-0 now=t+18m41s
+tick=83 apply endpoint.rotationIn[source] pod=svc-a-engine-2-default-0 now=t+18m41s
+tick=83 row=2 write no-op precondition=no-change
+tick=83 hold cleared
+tick=83 pass result=after:5s
+tick=84 note 89 s later the engine passes again, 89 s after the version 3 pod of Instance 2 reported Ready. The engine writes nothing: the pod is 1 s short of the 90 s it needs.
+tick=84 apply clock.advance by=1m29s now=t+20m10s
+tick=84 row=2 write no-op precondition=no-change
+tick=84 hold cleared
+tick=84 pass result=after:1s
+tick=85 note 1 s later the engine passes again, 90 s after the version 3 pod of Instance 2 reported Ready. The new pod has been Ready for 90 s, so Instance 2 now runs version 3.
+tick=85 apply clock.advance by=1s now=t+20m11s
+tick=85 row=2 write no-op precondition=no-change
+tick=85 row=2 write incarnation=2 phase=Ready runningRevision=svc-a-engine-a3dc9719 readySince=t+20m11s op=nil precondition=ok
+tick=85 event Normal RecreateUpdateCompleted OMENative component=engine instance=2 recreate to revision svc-a-engine-a3dc9719 complete
+tick=85 hold cleared
+tick=85 pass result=requeue
+tick=86 note 5 s later a last pass changes nothing.
+tick=86 apply clock.advance by=5s now=t+20m16s
+tick=86 hold cleared
+tick=86 row=0 write no-op precondition=no-change
+tick=86 row=1 write no-op precondition=no-change
+tick=86 row=2 write no-op precondition=no-change
+tick=86 pass result=none

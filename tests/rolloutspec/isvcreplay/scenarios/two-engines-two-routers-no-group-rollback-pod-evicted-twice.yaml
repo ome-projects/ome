@@ -1,0 +1,83 @@
+scenario: two-engines-two-routers-no-group-rollback-pod-evicted-twice
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  two engines behind two routers with no rollout group serve version 1. The lane
+  models single-pod Instances, so each engine Instance here stands for a gang of
+  a leader and one worker. The operator pushes version 2 on the engine alone,
+  and the engine starts a surge roll (maxSurge 1, maxUnavailable 0). While the
+  first new pod is not yet Ready, the operator sets the engine back to version
+  1. As the rollback lands, the leader of the old gang of engine Instance 0 is
+  evicted through the Eviction API, as a node drain would. Intent: the engine
+  drops the version 2 pod and rebuilds Instance 0 on version 1. Once Instance 0
+  serves again, its pod is evicted once more, and the engine rebuilds it again.
+  Every engine Instance ends Ready on version 1, the routers are never pushed
+  and keep every pod, no run opens, and nothing is left held.
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "A settled service: two engines behind two routers serve version 1. No group is declared and no run is open."
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "The operator pushes version 2 on the engine alone. The routers are not pushed."
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "The pass reads the push with no group to coordinate it. No run opens."
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: "The engine surges a replacement for Instance 0 beside the old pod."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 5
+    note: "The operator sets the engine back to version 1 while the first version 2 pod is not yet Ready. As the rollback lands, the leader of the old gang of engine Instance 0 is evicted through the Eviction API and is gone. Instance 0 stops serving."
+    events:
+      - clock.advance: 5s
+      - spec.revision[revert]: {component: engine, image: registry.example.com/runtime:v1}
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 6
+    note: "The pass carries version 1 back to the engine. No run is involved."
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "The engine deletes the version 2 pod of Instance 0 and rebuilds the Instance on version 1: a new pod, not yet Ready."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 8
+    note: "The rebuilt pod is Ready on version 1, and all two engines serve again."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 9
+    note: "With Instance 0 serving again, its pod is evicted once more and is gone."
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+  - tick: 10
+    note: "The engine rebuilds Instance 0 on version 1 again: a new pod, not yet Ready."
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 11
+    note: "The rebuilt pod is Ready on version 1, and all two engines serve again."
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 12
+    note: "A resync on the settled service changes nothing. The routers still hold the pods they started with."
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

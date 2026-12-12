@@ -1,0 +1,52 @@
+scenario: prefill-decode-four-four-no-group-highest-engine-crashing-paused-while-its-repair-runs-then-unpaused
+cells:
+  - run/NoRun/ctrl.resync/before
+intentional: >-
+  4 engines and 4 decoders behind two routers with no rollout group serve
+  version 1; the engine's Instance 3 crashes at every start and its row reads
+  Failed; the operator pauses the service while the repair of that Instance is
+  in flight; the repair finishes under the pause and Instance 3 serves again
+  on its running revision; after the unpause nothing moves: every Instance
+  keeps serving its running revision and no run is open; the routers keep
+  their pods throughout; every row ends Ready with no operation open
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 4, image: registry.example.com/runtime:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: "a settled service: 4 engines and 4 decoders behind two routers serve version 1; no run is open"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the engine's Instance 3 crashes at every start: its row reads Failed naming CrashLoopBackOff"
+    events:
+      - clock.advance: 5s
+      - member.failed: {component: engine, index: 3, reason: CrashLoopBackOff}
+  - tick: 3
+    note: "the operator pauses the service while the repair of the broken Instance is in flight"
+    events:
+      - clock.advance: 5s
+      - spec.pause
+  - tick: 4
+    note: "the repair of the engine's Instance 3 finishes under the pause: the row reads Ready again on its running revision"
+    events:
+      - clock.advance: 5s
+      - member.recovered: {component: engine, index: 3}
+  - tick: 5
+    note: "the service is held paused for two minutes; nothing moves"
+    events:
+      - clock.advance: 2m
+  - tick: 6
+    note: "the operator removes the pause"
+    events:
+      - clock.advance: 5s
+      - spec.unpause
+  - tick: 7
+    note: "a resync after the unpause changes nothing: every row Ready with no operation open and no run open"
+    events:
+      - clock.advance: 5s
+      - ctrl.resync

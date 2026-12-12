@@ -1,0 +1,142 @@
+scenario: four-instances-runtime-edit-surge-whose-first-pod-exits-once-after-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+intentional: >-
+  four Instances serve version 1 under SurgeThenDrain with maxSurge 1 and
+  maxUnavailable 0; the runtime edit's first pushed pod breaks once: its
+  runner exits once after Ready and the kubelet starts it again; the roll
+  completes with no hold behind it: nothing escalates the one break to Failed,
+  the Instance ends Ready and serving on the edited revision, every Instance
+  rolls and every row settles
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    restartPolicy: None
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: four Instances have served version 1 for two minutes; nothing rolls
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "the runtime's image changes to version 2; the roll takes Instance 0 first"
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 3
+    note: the replacement reports Ready and enters rotation, so the old set of Instance 0 leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 4
+    note: the old pod of Instance 0 leaves rotation, so the old set is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 5
+    note: the old set of Instance 0 is gone, so Instance 0 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 6
+    note: "the promoted pod's runner exits once after Ready and the kubelet backs off before starting it again; Instance 0 serves nothing meanwhile and the budget holds the next start"
+    events:
+      - clock.advance: 20s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+      - pod.waiting[CrashLoopBackOff]: {pod: {index: 0, ordinal: 1}, message: "back-off restarting failed container"}
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 7
+    note: the kubelet starts the runner again and it reports Ready and re-enters rotation; the row keeps the restart on record
+    events:
+      - clock.advance: 10s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+      - pod.ready[source]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 8
+    note: a minute on, the set that came back has held Ready for the window, so Instance 0 counts as serving again and the budget admits Instance 1
+    events:
+      - clock.advance: 1m
+  - tick: 9
+    note: "with the published counters caught up, the budget admits Instance 1: a replacement on version 2 is created beside its serving pod"
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: the replacement reports Ready and enters rotation, so the old set of Instance 1 leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 1, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 11
+    note: the old pod of Instance 1 leaves rotation, so the old set is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 12
+    note: the old set of Instance 1 is gone, so Instance 1 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 1, ordinal: 0}}
+  - tick: 13
+    note: "with the published counters caught up, the budget admits Instance 2: a replacement on version 2 is created beside its serving pod"
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: the replacement reports Ready and enters rotation, so the old set of Instance 2 leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 2, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 2, ordinal: 1}}
+  - tick: 15
+    note: the old pod of Instance 2 leaves rotation, so the old set is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 16
+    note: the old set of Instance 2 is gone, so Instance 2 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 2, ordinal: 0}}
+  - tick: 17
+    note: "with the published counters caught up, the budget admits Instance 3: a replacement on version 2 is created beside its serving pod"
+    events:
+      - clock.advance: 5s
+  - tick: 18
+    note: the replacement reports Ready and enters rotation, so the old set of Instance 3 leaves the serving gate
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 3, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 3, ordinal: 1}}
+  - tick: 19
+    note: the old pod of Instance 3 leaves rotation, so the old set is deleted
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 20
+    note: the old set of Instance 3 is gone, so Instance 3 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 3, ordinal: 0}}
+  - tick: 21
+    note: "a quiet pass: every Instance serves version 2; nothing is held and no row is mid-operation"
+    events:
+      - clock.advance: 5s

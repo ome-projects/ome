@@ -1,0 +1,151 @@
+scenario: prefill-decode-surge-twelve-eight-endpoints-listed-after-45s
+cells:
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.surgePodCreated/before
+  - coordination/Surging/member.readyOnTarget/before
+intentional: >-
+  the whole-service view of a prefill/decode surge roll whose endpoints
+  controller runs 45 s behind the kubelet: 12 prefill beside 8 decode with a
+  surge budget of 10 percent on each side; every new pod turns Ready and is
+  listed in its revision's routed Service only 45 s later. The traffic split
+  counts a revision by its listed pods, so a new revision carries no weight
+  while its pods are Ready and unlisted, the TrafficEndpointsReady condition
+  names the revision and the counts it waits for, and the share moves on the
+  tick the controller lists the pods: one decode pod among nine reads 89/11,
+  two prefill pods among fourteen read 86/14. The old pods leave after the
+  listing, as the engine deletes them when the endpoints drop them
+initial:
+  service:
+    components:
+      engine: {replicas: 12, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {maxSurge: "10%", maxUnavailable: 0}
+  config: {requeue: 10s, parkedRequeue: 1m, ratioTolerancePercent: 10}
+timeline:
+  - tick: 1
+    note: a settled service; twelve prefill pods and eight decode pods serve version 1 and the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on both templates; the group reads Surging and the replica specs move
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+      - spec.revision[new]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens and pins the plan; no replacement starts before the pin
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: the decode side moves first; new decode pod 0 is created beside old decode pod 0, which keeps serving
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: decoder, index: 0}
+  - tick: 5
+    note: new decode pod 0 is starting
+    events:
+      - clock.advance: 5s
+  - tick: 6
+    note: still starting
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: new decode pod 0 turns Ready, but the endpoints controller lags 45 s behind the kubelet and has not listed it; the decode split stays on version 1 and the status names the wait
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: decoder, index: 0, listedAfter: 45s}
+  - tick: 8
+    note: the controller has still not listed new decode pod 0; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the controller has still not listed new decode pod 0; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 10
+    note: the controller has still not listed new decode pod 0; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: the controller has still not listed new decode pod 0; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 12
+    note: the controller has still not listed new decode pod 0; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: the controller has still not listed new decode pod 0; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 14
+    note: the controller has still not listed new decode pod 0; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 15
+    note: the controller has still not listed new decode pod 0; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 16
+    note: 45 s after it turned Ready the controller lists new decode pod 0; the decode split moves onto version 2 by the one listed pod among nine and the wait clears
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: the endpoints drop old decode pod 0 and the engine deletes it; decode Instance 0 serves version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: decoder, index: 0}
+  - tick: 18
+    note: "the prefill side takes its batch of 2: new prefill pods 0 and 1 are created beside the old pods, which keep serving"
+    events:
+      - clock.advance: 5s
+      - member.surgePodCreated: {component: engine, index: 0}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 19
+    note: both new prefill pods turn Ready; the controller lists neither for 45 s, so the prefill split stays on version 1 and the status counts the two pods it waits for
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0, listedAfter: 45s}
+      - member.readyOnTarget: {component: engine, index: 1, listedAfter: 45s}
+  - tick: 20
+    note: the controller has still not listed the new prefill pods; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: the controller has still not listed the new prefill pods; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 22
+    note: the controller has still not listed the new prefill pods; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 23
+    note: the controller has still not listed the new prefill pods; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 24
+    note: the controller has still not listed the new prefill pods; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: the controller has still not listed the new prefill pods; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 26
+    note: the controller has still not listed the new prefill pods; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 27
+    note: the controller has still not listed the new prefill pods; the split does not move
+    events:
+      - clock.advance: 5s
+  - tick: 28
+    note: 45 s after they turned Ready the controller lists both new prefill pods; the prefill split moves onto version 2 by two listed pods among fourteen and the wait clears
+    events:
+      - clock.advance: 5s
+  - tick: 29
+    note: the endpoints drop the old prefill pods 0 and 1 and the engine deletes them; version 2 runs 2 prefill beside 1 decode
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+      - member.oldPodsGone: {component: engine, index: 1}

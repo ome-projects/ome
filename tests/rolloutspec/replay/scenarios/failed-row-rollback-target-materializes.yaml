@@ -1,0 +1,62 @@
+# A single-pod surge cannot pull the new image and is ended with the new
+# revision held; the broken replacement is collected and the source pod is
+# lost too, so the row rests Failed with no pod and no operation, because a
+# fresh start at the held revision is refused. The roll is then rolled back
+# to the stored first revision, a different subject than the held one, and
+# the Create pass rebuilds the Instance at the target revision.
+scenario: failed-row-rollback-target-materializes
+arrows:
+  - T-empty-create
+  - T-create-ready
+  - T-ready-surge
+  - T-surge-stuck
+cells:
+  - instance/Failed/spec.rollbackTarget[set]/before
+initial:
+  spec:
+    replicas: 1
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 3, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the source becomes Ready and enters rotation
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 3
+    note: the pod template changes, so the rollout surges a replacement
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the replacement is still booting two minutes on, which is longer than the grace but proves nothing on its own
+    events:
+      - clock.advance: 2m
+  - tick: 5
+    note: the pull wedges on a replacement already older than the grace, so the escalation disposes the surge and holds the revision
+    events:
+      - pod.waiting[ImagePullBackOff]: {pod: {index: 0, ordinal: 1}, message: "manifest unknown"}
+  - tick: 6
+    note: the wedged replacement is collected; the held revision admits no fresh surge, so the Failed row keeps its serving source alone
+    events:
+      - pod.deleted[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 7
+    note: the source pod is lost too; a fresh start at the held revision is refused, so the row rests Failed with no pod and no operation
+    events:
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 0}}
+  - tick: 8
+    note: the roll is pinned back to the stored first revision, a different subject than the held one, so the Create pass rebuilds the Instance at the pinned revision
+    events:
+      - spec.rollbackTarget[set]: {image: registry.example.com/runtime:v1}
+  - tick: 9
+    note: the rebuilt pod reports Ready and enters rotation, so the Instance is Ready again on the pinned revision
+    events:
+      - pod.ready[source]: {pod: {index: 0, ordinal: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, ordinal: 0}}

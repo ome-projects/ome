@@ -1,0 +1,116 @@
+# The decode side of a 12 prefill and 8 decode service rolls by recreate
+# with one Instance allowed down on both layers, under restart policy
+# RecreateInstanceOnPodRestart. The first Instance is rebuilt on version 2
+# and serves; the operator pauses the roll and its repairs. Instance 5 then loses
+# its only pod; the pause holds the repair, and the truth pass writes the row Pending
+# with its revision kept. When the pause clears, the row is off the roll
+# target, so the restart pass leaves it to the roll; Instance 5 is the one
+# Instance down, so the budget of one holds the next start on a serving
+# Instance, and the Create pass rebuilds Instance 5 straight onto version 2 in
+# that same pass, under the slot its own outage holds; the hold names
+# Instance 5 until its pod serves, and the roll goes on.
+scenario: ready-podless-under-a-pause-of-repairs-rebuilt-when-the-roll-resumes
+arrows:
+  - T-ready-recreate
+  - T-drain-ready
+  - T-pending-create
+  - T-create-ready
+cells:
+  - instance/Pending/spec.unpause/boundary@T-pending-create
+  - instance/Pending/gate.deny[Budget]/boundary@T-pending-create
+  - instance/Create/CreatePods/gate.deny[Budget]/before
+  - instance/Ready/spec.unpause/before
+  - instance/Ready/gate.deny[Budget]/before
+initial:
+  spec:
+    replicas: 8
+    strategy: RecreatePod
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    groupMaxUnavailable: "1"
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: "eight decode pods serve version 1; nothing rolls"
+  - tick: 2
+    note: "version 2 is pushed; the budget of one admits the first Instance, whose pod leaves the serving gate, and holds the rest"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the first Instance's old pod leaves rotation, so it is deleted"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "the old pod is gone, so the first Instance is rebuilt on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the rebuilt pod reports Ready and enters rotation, so the first Instance promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "the operator pauses the roll before the next start; nothing is in flight"
+    events:
+      - clock.advance: 5s
+      - spec.pauseFreeze: {}
+  - tick: 7
+    note: "Instance 5's only pod is deleted by hand; the pause holds the repair too, so the truth pass writes the row Pending with its revision kept"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 5}}
+  - tick: 8
+    note: "a further paused pass writes nothing; the service runs seven of eight"
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: "the operator clears the pause: Instance 5 is down outside the roll, so the per-Component budget of one holds the next start on a serving Instance and the hold stands, while the Create pass rebuilds Instance 5 straight onto version 2 in the same pass, under the slot its own outage holds"
+    events:
+      - clock.advance: 5s
+      - spec.unpause: {}
+  - tick: 10
+    note: "Instance 5's rebuilt pod is still coming up, so the budget's hold stands and names it; its Create attempt is driven on regardless"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "the rebuilt pod reports Ready and enters rotation, so Instance 5 promotes on version 2"
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 5}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+  - tick: 12
+    note: "the counters the last pass published still count Instance 5 as not serving, so the group gate holds the next start for one pass"
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: "the counters catch up, so the second Instance's recreate opens and the roll goes on in plan order"
+    events:
+      - clock.advance: 5s

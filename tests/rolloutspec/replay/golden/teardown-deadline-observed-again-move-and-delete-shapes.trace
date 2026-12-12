@@ -1,0 +1,17 @@
+tick=1 note the owner was deleted and its teardown deadline has elapsed before this pass observes either, so the release runs ahead of any pass and every row and record goes with the owner
+tick=1 apply spec.teardown[deleted] teardown=true now=t+0s
+tick=1 apply timer.teardownDeadline to=t+10m1s now=t+10m1s
+tick=1 event Warning TeardownDeadlineExceeded teardown deadline 10m exceeded (5 owned pod(s) observed; selector: parent="svc-a", component="engine"); releasing the teardown finalizer to background GC
+tick=1 row=0 remove incarnation=1 phase=Deleting runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#1{type=Delete step=Drain started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=1 remove incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#2{type=Migrate step=CreateSurge surgeIndex=2 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=2 remove incarnation=1 phase=Creating runningRevision=nil readySince=nil op=op#3{type=Migrate step=CreateSurge surgeIndex=1 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=3 remove incarnation=1 phase=Migrating runningRevision=svc-a-engine-882059bb readySince=t+0s op=op#4{type=Migrate step=CreateSurge surgeIndex=4 started=t+0s lastProgressAt=t+0s deadline=t+30m0s} precondition=ok
+tick=1 row=4 remove incarnation=1 phase=Failed runningRevision=nil readySince=nil op=op#4{type=Migrate step=CreateSurge surgeIndex=3 started=t+0s lastProgressAt=t+0s deadline=nil} precondition=ok
+tick=1 owner deleted rows=5
+tick=1 pass result=none
+tick=2 note the deadline is observed again on an owner that is gone as the draining pod and the moving source leave by other hands; the finalizer was removed once, no slot holds a row, and nothing reconciles
+tick=2 apply timer.teardownDeadline to=t+10m1s now=t+10m1s
+tick=2 apply pod.deleted[source] pod=svc-a-engine-0-default-0 now=t+10m1s
+tick=2 apply pod.deleted[source] pod=svc-a-engine-1-default-0 now=t+10m1s
+tick=2 owner gone; nothing reconciles
+tick=2 pass result=none

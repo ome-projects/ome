@@ -982,6 +982,8 @@ func TestDispose_Terminal(t *testing.T) {
 // or cleared the attempt. A row re-opened under another attempt is not
 // the observed attempt's to end either (the wave it earns is pinned by
 // TestDispose_AttemptReopenedSinceObservedIsNotHeld).
+//
+// Cells: instance/Update/InPlace/timer.operationDeadline/boundary@T-inplace-ready
 func TestDispose_RowThatMovedOnSinceTheObservationIsLeftAlone(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	observed := types.InstanceStatus{
@@ -1165,6 +1167,8 @@ func TestEscalateStuckPodFailures_DisposesSinglePodWorkloadCaused(t *testing.T) 
 // path of the escalation pass records a relocation directive for a
 // single-pod attempt refused a start on one node while the revision
 // serves on a sibling.
+//
+// Cells: instance/Update/Drain/pod.waiting[RunContainerError]/before, instance/Update/Drain/timer.operationDeadline/before
 func TestExpireOperations_SinglePodNodeFaultRecordsDirective(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(t0)
@@ -1222,6 +1226,8 @@ func TestExpireOperations_SinglePodNodeFaultRecordsDirective(t *testing.T) {
 // mirror, no AutoMigrationTriggered event — because a container that
 // keeps exiting is the workload's fault wherever it runs. The row goes
 // Failed with the crash named on it.
+//
+// Cells: instance/Update/Drain/pod.waiting[CrashLoopBackOff]/before, instance/Update/Drain/timer.operationDeadline/before
 func TestExpireOperations_SinglePodCrashLoopRecordsNoDirective(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(t0)
@@ -1274,6 +1280,8 @@ func TestExpireOperations_SinglePodCrashLoopRecordsNoDirective(t *testing.T) {
 // a reason to. The pass disposes the attempt terminal with no record
 // row, the crash named on the row and the wave counted on the
 // revision's ladder, the same as the single-pod shape.
+//
+// Cells: instance/Create/CreatePods/pod.waiting[CrashLoopBackOff]/before, instance/Create/CreatePods/timer.operationDeadline/before
 func TestExpireOperations_GangLeaderCrashLoopRecordsNoDirective(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(t0)
@@ -1344,6 +1352,8 @@ func readyPodOnNode(name, node string) *corev1.Pod {
 // RetryBlock on the owner's UpdateRevision + Operation cleared + Failed
 // (a Failed-no-Operation gang create rebuilds via the ordinary trigger
 // through the RetryBlock gate).
+//
+// Cells: instance/Create/CreatePods/timer.operationDeadline/before
 func TestExpireOperations_GangCreateDisposed(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(t0)
@@ -1612,6 +1622,8 @@ func stuckSurgeAttempt(fc *clocktesting.FakeClock, targetRev string, policy *typ
 // reason) before the Operation is cleared, exactly as a workload-caused
 // wave does, and the wave that reaches MaxAttempts Holds the revision
 // with one RetryHeld warning.
+//
+// Cells: instance/Update/Surge/pod.waiting[CrashLoopBackOff]/before, instance/Create/CreatePods/pod.waiting[CrashLoopBackOff]/before
 func TestDispose_Terminal_WaveCountsOnTheLadder(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(t0)
@@ -1671,6 +1683,8 @@ func TestDispose_Terminal_WaveCountsOnTheLadder(t *testing.T) {
 // elapsed deadline with no pod evidence is still an attempt at the target
 // that failed, so it counts on the ladder with the deadline as its
 // reason.
+//
+// Cells: instance/Update/Surge/timer.operationDeadline/before
 func TestDispose_Terminal_DeadlineWaveCountsOnTheLadder(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(t0)
@@ -1711,6 +1725,8 @@ func TestDispose_Terminal_NoRetryPolicyWritesNoBlock(t *testing.T) {
 // TestDispose_RelocationDirective_DoesNotCountOnTheLadder pins that one
 // wave counts once: an attempt the relocation branch claims is counted in
 // the relocation record alone and writes no block.
+//
+// Cells: instance/Update/Surge/pod.waiting[RunContainerError]/before
 func TestDispose_RelocationDirective_DoesNotCountOnTheLadder(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(t0)
@@ -1743,6 +1759,8 @@ func TestDispose_RelocationDirective_DoesNotCountOnTheLadder(t *testing.T) {
 // updateRetry.maxAttempts like any other failure. A revision that
 // failed on that many nodes in a row was not the node's fault; one held
 // wrongly is released by the operator with the release annotation.
+//
+// Cells: instance/Update/Surge/pod.waiting[RunContainerError]/before
 func TestDispose_RelocationBudgetRunsOutBeforeTheRetryScheduleHolds(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(t0)
@@ -1903,6 +1921,8 @@ func unschedulableRebuild(name, excluded, message string, since time.Time) *core
 // whichever face of the crash loop the pass happens to see: the
 // container parked in CrashLoopBackOff, or Running again between two
 // crashes with the restarts on its status.
+//
+// Cells: instance/Update/Drain/pod.waiting[CrashLoopBackOff]/before, instance/Update/Drain/timer.operationDeadline/before
 func TestDispose_CrashLoopOnUnservedRevisionBlamesNoNode(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -1978,6 +1998,8 @@ func TestDispose_CrashLoopOnUnservedRevisionBlamesNoNode(t *testing.T) {
 // the wave counts on the revision's ladder with the crash named on the
 // row, under either face of the loop, exactly as any other workload
 // fault's wave does.
+//
+// Cells: instance/Update/Drain/pod.waiting[CrashLoopBackOff]/before, instance/Create/CreatePods/pod.waiting[CrashLoopBackOff]/before
 func TestDispose_CrashLoopOnServedRevisionTakesTheLadder(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	for _, shape := range []struct {
@@ -2069,6 +2091,8 @@ func TestDispose_CrashLoopOnServedRevisionTakesTheLadder(t *testing.T) {
 // spent, the waves count on the revision's block alone, and the bound
 // Holds the revision with one RetryHeld warning. No attempt number and
 // no ladder state earns the crash loop a node to be steered off.
+//
+// Cells: instance/Update/Surge/pod.waiting[CrashLoopBackOff]/before
 func TestDispose_CrashLoopLadderHoldsWithNoRelocation(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(t0)
@@ -2126,6 +2150,8 @@ func TestDispose_CrashLoopLadderHoldsWithNoRelocation(t *testing.T) {
 // of the loop: no directive, the crash named on the row, the wave
 // counted on the revision's ladder — the same reading as the single-pod
 // shape.
+//
+// Cells: instance/Create/CreatePods/pod.waiting[CrashLoopBackOff]/before, instance/Update/Drain/pod.waiting[CrashLoopBackOff]/before
 func TestDispose_GangLeaderCrashLoopBlamesNoNode(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	for _, shape := range []struct {
@@ -2200,6 +2226,8 @@ func TestDispose_GangLeaderCrashLoopBlamesNoNode(t *testing.T) {
 // reporting it, each on one resolvable node under Auto with budget,
 // record a directive against that node, charge no ladder and announce
 // the relocation once.
+//
+// Cells: instance/Update/Drain/pod.waiting[RunContainerError]/before, instance/Update/Drain/pod.nodeLost[NodeNotReady]/before, instance/Update/Drain/timer.operationDeadline/before
 func TestDispose_NodeFaultStillRelocates(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -2279,6 +2307,8 @@ func podOnLostNode(name, node string, now time.Time) *corev1.Pod {
 // nothing: the request's row stays the only row and stays in flight, no
 // directive or status mirror is written for the crashing Instance, and
 // its wave counts on the revision's ladder.
+//
+// Cells: instance/Update/Drain/pod.waiting[CrashLoopBackOff]/before
 func TestDispose_CrashLoopLeavesARequestedMoveAlone(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	fc := clocktesting.NewFakeClock(t0)
@@ -2339,6 +2369,8 @@ func TestDispose_CrashLoopLeavesARequestedMoveAlone(t *testing.T) {
 // placement, so the disposition releases it: the next rebuild renders
 // without it, the relocation budget already spent stays spent, no
 // further directive is recorded, and one Normal event says why.
+//
+// Cells: instance/Create/CreatePods/pod.unschedulable[source]/before
 func TestDispose_UnschedulableRebuildReleasesNodeExclusion(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	const message = "0/2 nodes are available: 1 node(s) didn't match Pod's node affinity/selector, 1 Insufficient nvidia.com/gpu"
@@ -2426,6 +2458,8 @@ func TestDispose_UnschedulableRebuildReleasesNodeExclusion(t *testing.T) {
 // down, the failure is recorded and the ladder is charged exactly as for
 // a cleared attempt. An attempt whose pods are gone, or whose wave no
 // ladder counts, is cleared.
+//
+// Cells: instance/Update/Drain/timer.operationDeadline/before, instance/Update/Drain/pod.waiting[CrashLoopBackOff]/before, instance/Update/InPlace/pod.waiting[CreateContainerConfigError]/before, instance/Update/Drain/pod.waiting[ImagePullBackOff]/before
 func TestDispose_LiveSetParksTheAttempt(t *testing.T) {
 	ladder := &types.RetryPolicy{MaxAttempts: 3, InitialDelay: time.Minute, MaxDelay: 30 * time.Minute, Multiplier: 2}
 	for _, tc := range []struct {
@@ -2526,6 +2560,8 @@ func TestDispose_LiveSetParksTheAttempt(t *testing.T) {
 // the same one - is neither parked with the old attempt's wait nor
 // cleared: a fresh attempt is not the disposition's to end. The wave is
 // still counted on the expired attempt's revision.
+//
+// Cells: instance/Update/Drain/timer.operationDeadline/before
 func TestDispose_AttemptReopenedSinceObservedIsNotHeld(t *testing.T) {
 	ladder := &types.RetryPolicy{MaxAttempts: 3, InitialDelay: time.Minute, MaxDelay: 30 * time.Minute, Multiplier: 2}
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
@@ -2580,6 +2616,8 @@ func TestDispose_AttemptReopenedSinceObservedIsNotHeld(t *testing.T) {
 // is left as it is, and the attempt ends as a terminal wave does — a
 // surge or a Create cleared at Failed, a recreate parked behind the hold
 // with its live pod — under either face of the loop.
+//
+// Cells: instance/Update/Surge/timer.operationDeadline/before, instance/Update/Surge/pod.waiting[CrashLoopBackOff]/before, instance/Update/Drain/timer.operationDeadline/before, instance/Update/Drain/pod.waiting[CrashLoopBackOff]/before, instance/Create/CreatePods/timer.operationDeadline/before, instance/Create/CreatePods/pod.waiting[CrashLoopBackOff]/before
 func TestDispose_HeldRevisionBlamesNoNode(t *testing.T) {
 	t0 := time.Date(2026, 7, 22, 12, 0, 0, 0, time.UTC)
 	for _, shape := range []struct {

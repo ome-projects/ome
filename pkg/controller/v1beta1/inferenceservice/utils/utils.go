@@ -3,10 +3,12 @@ package utils
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -177,6 +179,13 @@ func (e *ServicePortError) Error() string {
 
 func (e *ServicePortError) Unwrap() error { return e.Err }
 
+var errServiceHasNoPort = errors.New("declares no port")
+
+// WaitingForPort reports whether creating the Service or adding a port can satisfy this read.
+func (e *ServicePortError) WaitingForPort() bool {
+	return apierrors.IsNotFound(e.Err) || errors.Is(e.Err, errServiceHasNoPort)
+}
+
 // ResolveServicePort reads the first port of the named Service.
 func ResolveServicePort(ctx context.Context, c client.Client, namespace, serviceName string) (int32, error) {
 	key := types.NamespacedName{Namespace: namespace, Name: constants.ServiceObjectName(serviceName)}
@@ -188,7 +197,7 @@ func ResolveServicePort(ctx context.Context, c client.Client, namespace, service
 		return 0, &ServicePortError{Service: key, Err: err}
 	}
 	if len(ports) == 0 {
-		return 0, &ServicePortError{Service: key, Err: fmt.Errorf("declares no port")}
+		return 0, &ServicePortError{Service: key, Err: errServiceHasNoPort}
 	}
 	return ports[0].Port, nil
 }

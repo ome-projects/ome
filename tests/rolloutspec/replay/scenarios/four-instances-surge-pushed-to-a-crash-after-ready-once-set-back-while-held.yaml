@@ -1,0 +1,115 @@
+scenario: four-instances-surge-pushed-to-a-crash-after-ready-once-set-back-while-held
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-surge
+  - instance/Ready/pod.containerRestart/before
+intentional: >-
+  four single-pod Instances under SurgeThenDrain, maxSurge 1, maxUnavailable
+  0: version 2 is pushed, and the runner of the push's first pod is stopped
+  once by hand after it turned Ready and served; a replacement is surged
+  beside the old pod and the old pod drains once the replacement serves; the
+  replacement of Instance 0 turns Ready on version 2 and is promoted, and
+  while it still looks healthy the roll surges a pod of version 2 beside
+  Instance 1; then the promoted pod's runner is stopped once and the kubelet
+  restarts it, so Instance 0 no longer serves and the status names the surge
+  budget that holds the roll, with the surge beside Instance 1 still in flight;
+  version 1 is set back as soon as the restart shows; the surge beside Instance
+  1 is given up and its pod of version 2 removed before it ever turned Ready,
+  then Instance 0 is surged back onto version 1 and its crashed pod removed;
+  the fault stops the runner the moment the pod is Ready, so on a cluster the
+  stop reaches the engine after the promotion, which is the order this walk
+  stages, or before it, which the mid-surge walk stages; nothing of version 2
+  is created after the set-back; every Instance ends Ready and serving on
+  version 1 with no pod of version 2 left, the live pods never exceed the
+  ceiling, and nothing is held or left mid-operation
+initial:
+  spec:
+    replicas: 4
+    strategy: SurgeThenDrain
+    maxSurge: "1"
+    maxUnavailable: "0"
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 90s
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+    - {index: 3, ready: true, serving: true, routed: true, node: node-3}
+timeline:
+  - tick: 1
+    note: "all four Instances serve version 1; nothing rolls"
+    events:
+      - clock.advance: 2m
+  - tick: 2
+    note: "version 2 is pushed; the break is put on its first pod by hand, once"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: "the first pod of version 2 reports Ready and enters rotation"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationIn[target]: {pod: {index: 0, ordinal: 1}}
+  - tick: 4
+    note: "the pod of Instance 0 leaves rotation"
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: "the pod of Instance 0 on version 1 is gone"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "the engine has seen nothing of the stop yet: the pass opens the update of Instance 1 toward version 2 and creates its surge pod"
+    events:
+      - clock.advance: 5s
+  - tick: 7
+    note: "the runner of the promoted pod of version 2 is stopped once and the kubelet restarts it: the restart is counted and the pod leaves rotation; Instance 1's pod of version 2 is still starting"
+    events:
+      - clock.advance: 5s
+      - pod.containerRestart: {pod: {index: 0, ordinal: 1}, message: Error}
+      - pod.containersNotReady[source]: {pod: {index: 0, ordinal: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 8
+    note: "version 1 is set back as soon as the break shows"
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 9
+    note: "the pod of Instance 1 on version 2 is gone"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[target]: {pod: {index: 1, ordinal: 1}}
+  - tick: 10
+    note: "no event: the pass opens the update of Instance 0 toward version 1 and creates its surge pod"
+    events:
+      - clock.advance: 5s
+  - tick: 11
+    note: "Instance 0 comes back on version 1: its pod reports Ready and enters rotation"
+    events:
+      - clock.advance: 5s
+      - pod.ready[target]: {pod: {index: 0}}
+      - endpoint.rotationIn[target]: {pod: {index: 0}}
+  - tick: 12
+    note: "the pod of Instance 0 on version 2 is gone"
+    events:
+      - clock.advance: 5s
+      - pod.deleted[source]: {pod: {index: 0, ordinal: 1}}
+  - tick: 13
+    note: "a quiet pass; nothing is left to drive"
+    events:
+      - clock.advance: 5s

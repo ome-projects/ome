@@ -1,0 +1,51 @@
+scenario: runtime-edit-on-one-piece-rolls-one-side
+cells:
+  - revision/Settled/replica.targetBumped[runtime]/before
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - run/Open/ir.converged/before
+intentional: >-
+  12 prefill and 8 decode Instances in one rollingUpdate group, both sides
+  rendering the runtime the service names. The runtime's decoder piece alone
+  changes its image: the decode side gets a new template and the prefill side
+  none, so the run records the prefill side at the revision it runs, the eight
+  decoders surge and converge while no prefill pod moves, and the run closes
+  Completed
+initial:
+  service:
+    runtime: {image: registry.example.com/runtime:v1}
+    components:
+      engine: {replicas: 12}
+      decoder: {replicas: 8}
+    groups:
+      - components: [engine, decoder]
+        rollingUpdate: {}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled prefill/decode service records no run and an idle group
+  - tick: 2
+    note: the runtime's decoder piece changes its image; the decode side's projected template moves and the prefill side's stands, at the service's unchanged generation
+    events:
+      - replica.targetBumped[runtime]: {component: decoder, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the decode replica records the projected template as its update revision; the run opens with the prefill side recorded at its own revision and the group reads Surging
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the new decode pods exist but are not Ready; every prefill pod keeps serving its revision
+    events:
+      - member.surgePodCreated: {component: decoder}
+  - tick: 5
+    note: every decode Instance stands Ready on the target and the old decode pods are gone; the decode replica has not promoted its current revision yet
+    events:
+      - member.readyOnTarget: {component: decoder}
+      - member.oldPodsGone: {component: decoder}
+  - tick: 6
+    note: the decode replica promotes its current revision; the group reads Idle and the run closes Completed with the prefill side on the revision it started on
+    events:
+      - member.converged: {component: decoder}
+  - tick: 7
+    note: a resync after the close changes nothing
+    events:
+      - ctrl.resync

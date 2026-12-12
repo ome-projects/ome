@@ -1,0 +1,88 @@
+scenario: two-engines-timed-canary-run-lost-while-staging-is-taken-over-in-place
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/ctrl.runLost/before
+  - canary/Staging/run.adopted/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/NoRun/spec.revision[new]/before
+  - run/Open/canary.completed/before
+  - canary/Serving/Timed/timer.pauseElapsed[elapsed]/before
+intentional: >-
+  two engines under a two-step timed canary: the recorded run is lost while
+  the first step waits for its canary Instance; the same pass finds the
+  record in flight with no run and takes it over in place under a new run
+  id, with no reset and no traffic movement, and the canary serves, waits
+  and completes under the taken-over run
+initial:
+  service:
+    components:
+      engine: {replicas: 2, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "50%", traffic: 50, pause: {duration: 20s}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of two engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template edit lands
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 and the unit starts at step 0, which holds one engine Instance on the stable revision and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the recorded run is lost while the first step waits; the same pass takes the record over in place under a new run id, with no reset and no traffic movement
+    events:
+      - clock.advance: 5s
+      - run.lost
+  - tick: 5
+    note: the next pass finds the taken-over run and the step where it was
+    events:
+      - clock.advance: 5s
+      - ctrl.resync
+  - tick: 6
+    note: the staged Instances are Ready; the split serves at 50 percent and the timed wait starts
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 7
+    note: ten seconds in, the timed wait holds
+    events:
+      - clock.advance: 10s
+      - ctrl.resync
+  - tick: 8
+    note: the pause elapsed; the record advances to the final step, which keeps one Instance of each member on the stable revision
+    events:
+      - clock.advance: 11s
+      - ctrl.resync
+  - tick: 9
+    note: the final step's capacity stands on every member; 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 10
+    note: the done mark is set; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 11
+    note: partition 0 is projected and the released Instances rolled; every Instance stands on version 2 while the replicas still name version 1 as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 12
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 14
+    note: a resync after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

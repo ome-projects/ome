@@ -1,0 +1,110 @@
+scenario: three-instances-in-place-image-edit-rolls-every-instance-recreate-on-restart
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+intentional: >-
+  Three single-pod Instances serve version 1 under InPlaceIfPossible with
+  maxSurge 0, maxUnavailable 1 and restart policy
+  RecreateInstanceOnPodRestart. The walk keeps the pace of a cluster: the
+  pods are 20 s old and have been Ready for 5 s when the fault lands. Nothing
+  breaks. The operator edits the image of the runtime every Component
+  inherits, which makes version 2. The engine patches Instance 0, Instance 1
+  and Instance 2 one at a time, and every Instance is Ready on version 2 53 s
+  after the edit. This is the Component no fault touches when a service has
+  two sides and the fault lands on the other one. The live pods never exceed
+  3, and at least 2 Instances serve throughout.
+initial:
+  spec:
+    replicas: 3
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "1"
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    containerName: ome-container
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 5s
+    stuckPodGrace: 1m
+    unschedulableGrace: 15m
+    updateRetry: {maxAttempts: 3, initialDelay: 1m, maxDelay: 30m, multiplier: 2}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 15s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 15s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 1, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 2, ready: true, serving: true, routed: true, node: node-2}
+timeline:
+  - tick: 1
+    note: "The three pods were created 15 s ago and have just reported Ready on version 1. Nothing rolls."
+    events:
+      - clock.advance: 15s
+  - tick: 2
+    note: "The fleet has been Ready for 5 s when the fault lands. The operator edits the runtime every Component inherits: a new image, which is version 2. The engine starts Instance 0 toward version 2 and takes the version 1 pod of Instance 0 out of rotation."
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2, renderedFrom: runtime}
+  - tick: 3
+    note: "The version 1 pod of Instance 0 leaves the endpoints. The engine annotates the pod of Instance 0 with the image it is about to set."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 4
+    note: "The engine's own writes bring its next pass 1 s later. The engine patches the pod of Instance 0 to the version 2 image."
+    events:
+      - clock.advance: 1s
+  - tick: 5
+    note: "The kubelet has started the patched container of Instance 0, which reports Ready on version 2. Instance 0 now runs version 2. The engine marks the version 2 pod of Instance 0 as serving and removes that annotation from the pod of Instance 0."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 0}}
+  - tick: 6
+    note: "The endpoint of Instance 0 follows its pod back in. The engine starts Instance 1 toward version 2 and takes the version 1 pod of Instance 1 out of rotation."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 7
+    note: "The version 1 pod of Instance 1 leaves the endpoints. The engine annotates the pod of Instance 1 with the image it is about to set."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+  - tick: 8
+    note: "The engine's own writes bring its next pass 1 s later. The engine patches the pod of Instance 1 to the version 2 image."
+    events:
+      - clock.advance: 1s
+  - tick: 9
+    note: "The kubelet has started the patched container of Instance 1, which reports Ready on version 2. Instance 1 now runs version 2. The engine marks the version 2 pod of Instance 1 as serving and removes that annotation from the pod of Instance 1."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 1}}
+  - tick: 10
+    note: "The endpoint of Instance 1 follows its pod back in. The engine starts Instance 2 toward version 2 and takes the version 1 pod of Instance 2 out of rotation."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+  - tick: 11
+    note: "The version 1 pod of Instance 2 leaves the endpoints. The engine annotates the pod of Instance 2 with the image it is about to set."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+  - tick: 12
+    note: "The engine's own writes bring its next pass 1 s later. The engine patches the pod of Instance 2 to the version 2 image."
+    events:
+      - clock.advance: 1s
+  - tick: 13
+    note: "The kubelet has started the patched container of Instance 2, which reports Ready on version 2. Instance 2 now runs version 2. The engine marks the version 2 pod of Instance 2 as serving and removes that annotation from the pod of Instance 2."
+    events:
+      - clock.advance: 15s
+      - pod.ready[source]: {pod: {index: 2}}
+  - tick: 14
+    note: "The endpoint of Instance 2 follows its pod back in."
+    events:
+      - clock.advance: 1s
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+  - tick: 15
+    note: "A last pass on the settled Component changes nothing."
+    events:
+      - clock.advance: 5s

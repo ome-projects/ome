@@ -1,0 +1,34 @@
+scenario: reference-prefill-decode-bluegreen-ratio-drain100-five-five-with-two-routers-prefill-scaled-down-to-four
+cells:
+  - coordination/Idle/spec.replicas[down]/before
+intentional: >-
+  a reference shape seen whole: 5 prefill Instances drain-first at
+  maxUnavailable 100%, 5 decode Instances drain-first at maxUnavailable 100%,
+  2 router Instances surging at maxSurge 10%; the prefill and decode sides
+  roll in one blueGreen group that keeps their ratio within 20 percent; the
+  engine side is scaled from 5 to 4 at steady state; the highest Instance goes
+  and the survivors keep their pods and keep serving; no side falls below its
+  serving minimum and no side runs more pods than its ceiling
+initial:
+  service:
+    components:
+      engine: {replicas: 5, image: registry.example.com/runtime:v1}
+      decoder: {replicas: 5, image: registry.example.com/decode:v1}
+      router: {replicas: 2, image: registry.example.com/router:v1}
+    groups:
+      - components: [engine, decoder]
+        blueGreen: {}
+        maintainRatio: {tolerance: 20}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; 5 prefill, 5 decode, 2 router pods serve version 1; the group reads Idle
+  - tick: 2
+    note: the operator scales the prefill side from 5 to 4 at steady state; the highest Instance goes; the group reads Idle
+    events:
+      - clock.advance: 5s
+      - spec.replicas[down]: {component: engine, to: 4}
+  - tick: 3
+    note: a quiet pass on the settled service; the group reads Idle
+    events:
+      - clock.advance: 5s

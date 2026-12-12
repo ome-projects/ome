@@ -1,0 +1,120 @@
+# Four engine gangs of a leader and one worker roll to version 2 under InPlaceIfPossible
+# in one rollingUpdate group that names maxUnavailable 1; the Component's own budget is
+# 25%, no narrower, so the group's binds: 1 engine at a time. The operator moves the
+# group's maxUnavailable to 25% once the run has opened and before any Instance has
+# moved: the plan is re-recorded, the attempts already open finish as they are and every
+# later batch is 1 engine wide. The edit mints no revision, the run opened at the push
+# stays the same run and closes once, Completed, with every Instance of the pushed sides
+# on version 2 serving. The service lane models each gang as one row; a gang cannot
+# patch one pod, so each rebuild takes the whole gang down and brings it back on version
+# 2.
+scenario: four-engine-gangs-rolling-group-in-place-max-unavailable-one-to-twenty-five-percent-as-the-push-lands
+cells:
+  - run/NoRun/spec.revision[new]/before
+  - coordination/Idle/member.targetChanged[first]/before
+  - coordination/Surging/member.readyOnTarget/before
+  - run/Open/spec.planEdit[pacing]/before
+intentional: >-
+  the group's budget is read from the recorded plan on every pass, so the
+  attempts open at the edit finish as they are and every later batch is
+  sized by the new budget; the edit mints no revision, the run stays the
+  same run and closes once, Completed, with every Instance of the pushed
+  sides on version 2 serving
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        rollingUpdate: {maxUnavailable: 1}
+  config: {requeue: 10s, parkedRequeue: 1m}
+timeline:
+  - tick: 1
+    note: a settled service; four gangs serve version 1; the group is first observed Idle
+  - tick: 2
+    note: version 2 is pushed on the engine template; the replica spec moves and the group reads Surging
+    events:
+      - clock.advance: 5s
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: a pass with nothing new to stage; the run opens and records the plan
+    events:
+      - clock.advance: 5s
+  - tick: 4
+    note: once the run has opened and before any Instance has moved, the operator lowers the rollingUpdate group's maxUnavailable from 1 to 25%; the plan is re-recorded with the budget, the attempts already open finish as they are and the next batch of each side answers to it (1 engine at a time)
+    events:
+      - clock.advance: 5s
+      - spec.planEdit[pacing]: {groups: [{components: [engine], rollingUpdate: {maxUnavailable: "25%"}}]}
+  - tick: 5
+    note: gang 0 is taken down, its old pod gone and the new one starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 0, gone: true}
+      - member.surgePodCreated: {component: engine, index: 0}
+  - tick: 6
+    note: the new pod of gang 0 is Ready and serves
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 0}
+  - tick: 7
+    note: gang 0 stands on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 0}
+  - tick: 8
+    note: gang 1 is taken down, its old pod gone and the new one starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 1, gone: true}
+      - member.surgePodCreated: {component: engine, index: 1}
+  - tick: 9
+    note: the new pod of gang 1 is Ready and serves
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 1}
+  - tick: 10
+    note: gang 1 stands on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 1}
+  - tick: 11
+    note: gang 2 is taken down, its old pod gone and the new one starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 2, gone: true}
+      - member.surgePodCreated: {component: engine, index: 2}
+  - tick: 12
+    note: the new pod of gang 2 is Ready and serves
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 2}
+  - tick: 13
+    note: gang 2 stands on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 2}
+  - tick: 14
+    note: gang 3 is taken down, its old pod gone and the new one starting
+    events:
+      - clock.advance: 5s
+      - member.capacityLost[oldRevision]: {component: engine, index: 3, gone: true}
+      - member.surgePodCreated: {component: engine, index: 3}
+  - tick: 15
+    note: the new pod of gang 3 is Ready and serves
+    events:
+      - clock.advance: 5s
+      - member.readyOnTarget: {component: engine, index: 3}
+  - tick: 16
+    note: gang 3 stands on version 2
+    events:
+      - clock.advance: 5s
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 17
+    note: every pushed replica promotes its current revision; the group reads Idle again and the run closes Completed
+    events:
+      - clock.advance: 5s
+      - member.converged: {component: engine}
+  - tick: 18
+    note: a quiet pass after the promotion changes nothing
+    events:
+      - clock.advance: 5s

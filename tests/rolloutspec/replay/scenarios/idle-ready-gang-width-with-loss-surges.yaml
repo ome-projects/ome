@@ -1,0 +1,38 @@
+# A Ready gang is widened as one of its workers is deleted, under a restart
+# policy that never claims the row. The width is a new revision, so the roll
+# takes the row: a replacement gang of the new width is surged beside what
+# is left of the source, and the drain removes the rest.
+scenario: idle-ready-gang-width-with-loss-surges
+arrows:
+  - T-ready-surge
+  - T-empty-gang-surge-target
+cells:
+  - instance/Ready/pod.deleted[source]/boundary@T-ready-surge
+  - instance/Ready/spec.gangWidth[grow]/before
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    restartPolicy: None
+    topologyKey: topology.example.com/fabric-domain
+    strategy: SurgeThenDrain
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-1}
+timeline:
+  - tick: 1
+    note: the Ready gang is steady on its two serving members
+  - tick: 2
+    note: the gang is widened by one worker as its existing worker is deleted; the width mints a new revision, so the roll claims a replacement gang of the new width and leaves the loss to the drain
+    events:
+      - spec.gangWidth[grow]: {to: 2}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 3
+    note: the replacement's three members are created at the new revision beside the surviving leader

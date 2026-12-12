@@ -1,0 +1,93 @@
+# This file lists finding classes of the operator invariants over this
+# lane's replay corpus. This directory holds one file per family, and the
+# lane reads them together as one record. Under each class stand the
+# scenarios of this family that the goldens show the class in. The
+# lane's invariant test fails on a finding whose class is not listed. It
+# fails on a class seen in a scenario not listed under it, and on a listed
+# scenario the class no longer shows. So the record states what the corpus
+# shows and allows nothing wider. A scenario is listed by one family file.
+# A class this file alone lists carries its means line here, one line
+# saying what the class means. The file shared.yaml holds the means line
+# of every reading and of every class more than one family file lists. The
+# flag -update-known-classes on that test rewrites the scenario lists from
+# a run, each family's in its own file. A scenario no file lists goes to
+# the family that the flag -known-classes-family names. The means lines
+# are written by hand. A change to a file here is a change in what the
+# engine does on those scenarios, and the pull request explains it.
+classes:
+  - class: "I4/failed-row-serving[Update/Surge]"
+    scenarios:
+      - three-gangs-of-two-surge-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-one-down-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-one-down-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-one-down-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-one-down-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+  - class: "I4/failed-row-serving[no-operation]"
+    scenarios:
+      - three-instances-surge-one-down-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-instances-surge-one-down-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed-while-the-pod-is-up
+      - three-instances-surge-one-down-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-instances-surge-one-down-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed-while-the-pod-is-up
+      - three-instances-surge-one-down-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-instances-surge-one-down-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed-while-the-pod-is-up
+      - three-instances-surge-one-down-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-instances-surge-one-down-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed-while-the-pod-is-up
+  - class: "I4/podcount-differs[Create/CreatePods]"
+    scenarios:
+      - three-instances-recreate-ninety-second-window-scaled-up-to-four
+      - three-instances-recreate-thirty-second-window-scaled-up-to-four
+  - class: "I4/podcount-differs[Update/Drain]"
+    scenarios:
+      - three-gangs-of-two-recreate-ninety-second-window-plain-push
+      - three-gangs-of-two-recreate-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-gangs-of-two-recreate-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed-while-the-gang-is-up
+      - three-gangs-of-two-recreate-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-gangs-of-two-recreate-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed-while-the-gang-is-up
+      - three-gangs-of-two-recreate-thirty-second-window-plain-push
+      - three-gangs-of-two-recreate-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-gangs-of-two-recreate-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed-while-the-gang-is-up
+      - three-gangs-of-two-recreate-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-gangs-of-two-recreate-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed-while-the-gang-is-up
+      - three-instances-recreate-ninety-second-window-plain-push
+      - three-instances-recreate-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-instances-recreate-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed-while-the-pod-is-up
+      - three-instances-recreate-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-instances-recreate-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed-while-the-pod-is-up
+      - three-instances-recreate-thirty-second-window-plain-push
+      - three-instances-recreate-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-instances-recreate-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed-while-the-pod-is-up
+      - three-instances-recreate-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-instances-recreate-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed-while-the-pod-is-up
+  - class: "I4/podcount-differs[Update/GangSurgeTarget]"
+    scenarios:
+      - three-gangs-of-two-surge-ninety-second-window-plain-push
+      - three-gangs-of-two-surge-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-one-down-ninety-second-window-plain-push
+      - three-gangs-of-two-surge-one-down-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-one-down-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-one-down-no-window-plain-push
+      - three-gangs-of-two-surge-one-down-thirty-second-window-plain-push
+      - three-gangs-of-two-surge-one-down-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-one-down-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-thirty-second-window-plain-push
+      - three-gangs-of-two-surge-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-gangs-of-two-surge-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+  - class: "I4/podcount-differs[Update/Surge]"
+    scenarios:
+      - three-instances-surge-ninety-second-window-plain-push
+      - three-instances-surge-one-down-ninety-second-window-plain-push
+      - three-instances-surge-one-down-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-instances-surge-one-down-ninety-second-window-push-exits-five-seconds-after-ready-then-fixed-while-the-pod-is-up
+      - three-instances-surge-one-down-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-instances-surge-one-down-ninety-second-window-push-exits-twenty-seconds-after-ready-then-fixed-while-the-pod-is-up
+      - three-instances-surge-one-down-no-window-plain-push
+      - three-instances-surge-one-down-thirty-second-window-plain-push
+      - three-instances-surge-one-down-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed
+      - three-instances-surge-one-down-thirty-second-window-push-exits-five-seconds-after-ready-then-fixed-while-the-pod-is-up
+      - three-instances-surge-one-down-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed
+      - three-instances-surge-one-down-thirty-second-window-push-exits-twenty-seconds-after-ready-then-fixed-while-the-pod-is-up
+      - three-instances-surge-thirty-second-window-plain-push

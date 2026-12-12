@@ -1,0 +1,133 @@
+scenario: eight-engines-six-analysis
+cells:
+  - canary/Idle/target.new[runOpen]/before
+  - run/NoRun/spec.revision[new]/before
+  - canary/Staging/capacity.reached[primary]/before
+  - canary/Serving/Analysis/analysis.sample[passBaked]/before
+  - canary/Staging/pass.resync/before
+  - canary/Serving/Analysis/capacity.reached[primary]/before
+  - canary/Staging/Final/capacity.reached[primary]/before
+  - canary/Draining/timer.drainElapsed/before
+  - canary/Done/Rolling/pod.lastStableRolled[full]/before
+  - run/Open/canary.completed/before
+intentional: >-
+  eight engines under a six-step canary (5, 10, 25, 50, 75 and 100 percent)
+  with a metric gate at every step but the last; version 2 is pushed; no
+  operator action lands; every Instance of the engine ends on version 2
+  serving and the run closes Completed
+initial:
+  service:
+    components:
+      engine: {replicas: 8, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "5%", traffic: 5, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "10%", traffic: 10, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "25%", traffic: 25, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "50%", traffic: 50, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "75%", traffic: 75, analysis: {interval: 20s, initialDelay: 20s, failureLimit: 1, metrics: [{name: error_rate, query: q, operator: LTE, threshold: "0.05"}]}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of eight engines; the unit reads Stable with no run
+  - tick: 2
+    note: the template changes to version 2
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2; the record starts at step 0, which holds 7 Instances of the engine on the stable revision and stages the rest at 5 percent
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: step 0's staged Instances are Ready (1 of the engine on version 2); the split serves at 5 percent and the metric gate holds for a sample past its initial delay
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 5
+    note: thirty seconds on, the sample of the pushed member passes, past the gate's initial delay; the record advances to step 1
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+  - tick: 6
+    note: the next pass projects step 1's partition, which keeps 7 Instances of the engine on the stable revision; the step's capacity already stands from the step before, so the split serves at 10 percent at once and the metric gate holds for a sample past its initial delay
+    events:
+      - ctrl.resync
+  - tick: 7
+    note: the capacity count confirms step 1 (1 of the engine on version 2); the split stays at 10 percent
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 8
+    note: thirty seconds on, the sample of the pushed member passes, past the gate's initial delay; the record advances to step 2
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+  - tick: 9
+    note: the next pass projects step 2's partition, which keeps 6 Instances of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 10
+    note: step 2's staged Instances are Ready (2 of the engine on version 2); the split serves at 25 percent and the metric gate holds for a sample past its initial delay
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 11
+    note: thirty seconds on, the sample of the pushed member passes, past the gate's initial delay; the record advances to step 3
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+  - tick: 12
+    note: the next pass projects step 3's partition, which keeps 4 Instances of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 13
+    note: step 3's staged Instances are Ready (4 of the engine on version 2); the split serves at 50 percent and the metric gate holds for a sample past its initial delay
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 14
+    note: thirty seconds on, the sample of the pushed member passes, past the gate's initial delay; the record advances to step 4
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+  - tick: 15
+    note: the next pass projects step 4's partition, which keeps 2 Instances of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 16
+    note: step 4's staged Instances are Ready (6 of the engine on version 2); the split serves at 75 percent and the metric gate holds for a sample past its initial delay
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 17
+    note: thirty seconds on, the sample of the pushed member passes, past the gate's initial delay; the record advances to step 5
+    events:
+      - clock.advance: 30s
+      - analysis.sample[passBaked]: {component: engine, outcome: pass}
+  - tick: 18
+    note: the next pass projects step 5's partition, which keeps 1 Instance of the engine on the stable revision; the staged Instances are coming up
+    events:
+      - ctrl.resync
+  - tick: 19
+    note: the last step's capacity stands (7 of the engine on version 2); 100 percent shifts onto version 2 and the held Instances drain with no window
+    events:
+      - capacity.reached: {component: engine}
+  - tick: 20
+    note: the done mark is set and partition 0 is projected; the unit keeps Promoting until the held Instances have rolled
+    events:
+      - ctrl.resync
+  - tick: 21
+    note: the released Instances rolled; every Instance of the engine stands on version 2 while the replicas still name the stable revision as current
+    events:
+      - pod.lastStableRolled: {component: engine}
+  - tick: 22
+    note: every member serves on its target alone; the promoted revisions are recorded and the unit reads Stable
+    events:
+      - ctrl.resync
+  - tick: 23
+    note: the replicas promote their current revision; the run closes Completed
+    events:
+      - member.converged: {component: engine}
+  - tick: 24
+    note: a resync a minute after the close opens nothing
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

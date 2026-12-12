@@ -1,0 +1,82 @@
+tick=1 note all four Instances serve version 1; nothing rolls
+tick=1 apply clock.advance by=2m0s now=t+2m0s
+tick=1 hold cleared
+tick=1 row=0 write no-op precondition=no-change
+tick=1 row=1 write no-op precondition=no-change
+tick=1 row=2 write no-op precondition=no-change
+tick=1 row=3 write no-op precondition=no-change
+tick=1 pass result=none
+tick=2 note the operator pushes version 2; the roll takes Instance 0 by surge; the engine creates a replacement for Instance 0
+tick=2 apply clock.advance by=5s now=t+2m5s
+tick=2 apply spec.revision image=registry.example.com/runtime:v2 generation=1 now=t+2m5s
+tick=2 gate consult strategy=SurgeThenDrain surge=0 unavail=0 verdict=allow
+tick=2 row=0 write incarnation=1 phase=Updating runningRevision=svc-a-engine-8aa14b8b targetRevision=svc-a-engine-c500c9bc readySince=t+0s op=op#1{type=Update step=Surge target=svc-a-engine-c500c9bc strategy=SurgeThenDrain started=t+2m5s lastProgressAt=t+2m5s deadline=t+32m5s} precondition=ok
+tick=2 event Normal RecreateUpdateStarted OMENative component=engine instance=0 surge to revision svc-a-engine-c500c9bc (newOrdinal=1)
+tick=2 pod create name=svc-a-engine-0-default-1 revision=c500c9bc incarnation=1 ordinal=1
+tick=2 hold cleared
+tick=2 pass result=after:5s
+tick=3 note the replacement of Instance 0 reports Ready and enters rotation; version 1 is applied again as the first pod of version 2 enters rotation; the apiserver stops reaching the pod admission webhook, so every pod create fails closed with the webhook named in the error; the engine deletes the pod of Instance 0
+tick=3 apply clock.advance by=5s now=t+2m10s
+tick=3 apply pod.ready[target] pod=svc-a-engine-0-default-1 now=t+2m10s
+tick=3 apply endpoint.rotationIn[target] pod=svc-a-engine-0-default-1 now=t+2m10s
+tick=3 apply spec.revision image=registry.example.com/runtime:v1 generation=2 now=t+2m10s
+tick=3 apply api.admissionUnavailable verb=create resource=pods until=api.admissionRestored now=t+2m10s
+tick=3 pod delete name=svc-a-engine-0-default-1 grace=default
+tick=3 hold cleared
+tick=3 pass result=after:5s
+tick=4 note the old pod of Instance 0 is gone; Instance 0 is Ready with no operation open
+tick=4 apply clock.advance by=5s now=t+2m15s
+tick=4 apply pod.deleted[target] pod=svc-a-engine-0-default-1 now=t+2m15s
+tick=4 row=0 write incarnation=1 phase=Ready runningRevision=svc-a-engine-8aa14b8b readySince=t+2m15s op=nil precondition=ok
+tick=4 event Normal SurgeAbandoned OMENative component=engine instance=0 abandoned surge to withdrawn revision svc-a-engine-c500c9bc; the Instance stays on revision svc-a-engine-8aa14b8b
+tick=4 hold cleared
+tick=4 pass result=after:5s
+tick=5 note a pass that writes nothing
+tick=5 apply clock.advance by=5s now=t+2m20s
+tick=5 hold cleared
+tick=5 row=0 write no-op precondition=no-change
+tick=5 row=1 write no-op precondition=no-change
+tick=5 row=2 write no-op precondition=no-change
+tick=5 row=3 write no-op precondition=no-change
+tick=5 pass result=none
+tick=6 note a pass under the outage: every row Ready on version 1, nothing is created and nothing is refused
+tick=6 apply clock.advance by=5s now=t+2m25s
+tick=6 hold cleared
+tick=6 row=0 write no-op precondition=no-change
+tick=6 row=1 write no-op precondition=no-change
+tick=6 row=2 write no-op precondition=no-change
+tick=6 row=3 write no-op precondition=no-change
+tick=6 pass result=none
+tick=7 note a pass under the outage: every row Ready on version 1, nothing is created and nothing is refused
+tick=7 apply clock.advance by=5s now=t+2m30s
+tick=7 hold cleared
+tick=7 row=0 write no-op precondition=no-change
+tick=7 row=1 write no-op precondition=no-change
+tick=7 row=2 write no-op precondition=no-change
+tick=7 row=3 write no-op precondition=no-change
+tick=7 pass result=none
+tick=8 note the webhook answers again, so the next pod create goes through admission; nothing was refused, since the revert created nothing
+tick=8 apply clock.advance by=5s now=t+2m35s
+tick=8 apply api.admissionRestored cleared=1 now=t+2m35s
+tick=8 hold cleared
+tick=8 row=0 write no-op precondition=no-change
+tick=8 row=1 write no-op precondition=no-change
+tick=8 row=2 write no-op precondition=no-change
+tick=8 row=3 write no-op precondition=no-change
+tick=8 pass result=none
+tick=9 note a quiet pass: every row Ready with no operation open, nothing held and no pod of the roll left over
+tick=9 apply clock.advance by=5s now=t+2m40s
+tick=9 hold cleared
+tick=9 row=0 write no-op precondition=no-change
+tick=9 row=1 write no-op precondition=no-change
+tick=9 row=2 write no-op precondition=no-change
+tick=9 row=3 write no-op precondition=no-change
+tick=9 pass result=none
+tick=10 note a further pass changes nothing: every row Ready with no operation open and no hold
+tick=10 apply clock.advance by=5s now=t+2m45s
+tick=10 hold cleared
+tick=10 row=0 write no-op precondition=no-change
+tick=10 row=1 write no-op precondition=no-change
+tick=10 row=2 write no-op precondition=no-change
+tick=10 row=3 write no-op precondition=no-change
+tick=10 pass result=none

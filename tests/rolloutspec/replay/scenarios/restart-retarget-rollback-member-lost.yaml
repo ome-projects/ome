@@ -1,0 +1,91 @@
+# A gang under RecreateInstanceOnPodRestart loses a member and the repair
+# opens; a push lands while the repair has created no pod, so the rebuild
+# follows the pushed revision and the row records it. The pushed set never
+# comes up, the repair fails at its deadline, and the operator rolls back:
+# the roll recreates the gang on the earlier revision and drops the record
+# of a pushed revision the Instance never served, so the row names no
+# revision; the one allowed attempt also fails, so that revision is held and
+# the attempt stopped. When the stopped attempt's set then loses a member, no repair
+# opens: the only revision the row converges to is the held one, and a
+# rebuild answers to the retry record, so the spent attempt stays on the row
+# until an operator releases the hold or pushes a corrected revision.
+scenario: restart-retarget-rollback-member-lost
+arrows:
+  - T-empty-create
+  - T-ready-restart
+  - T-restart-deadline
+  - T-failedrepair-corrective
+  - T-drain-deadline
+cells:
+  - instance/Restart/Drain/spec.revision/before
+  - instance/Failed/Repair/spec.revision/before
+  - instance/Failed/Parked/pod.deleted[source]/before
+intentional: >-
+  the rollback's recreate drops the record of a pushed revision the Instance
+  never served, so nothing names an unheld revision a repair could rebuild
+  behind the held rollback target, and the lost member opens no rebuild of a
+  revision the retry record holds
+initial:
+  spec:
+    replicas: 1
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: RecreatePod
+    restartPolicy: RecreateInstanceOnPodRestart
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    stuckPodGrace: 1m
+    updateRetry: {maxAttempts: 1, initialDelay: 1h, maxDelay: 2h, multiplier: 2}
+timeline:
+  - tick: 1
+    note: the gang's PodGroup is announced before its first member, and the Create pass materializes both
+  - tick: 2
+    note: both members report Ready and the leader enters rotation, so the Instance promotes as one
+    events:
+      - pod.ready[source]: {pod: {index: 0, runner: leader}}
+      - pod.ready[source]: {pod: {index: 0, runner: worker}}
+      - endpoint.rotationIn[source]: {pod: {index: 0, runner: leader}}
+  - tick: 3
+    note: a minute on, the worker is deleted by another hand and the Ready row reads its pod count short, so a repair opens and takes the leader out of serving to drain it
+    events:
+      - clock.advance: 1m
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 4
+    note: the leader leaves rotation as the template moves to a pushed revision; the repair has created no pod yet, so it is driven on and deletes the drained leader
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0, runner: leader}}
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 5
+    note: the leader is gone; the rebuild follows the pushed revision, so the row records it and both members are created from its template
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+  - tick: 6
+    note: the pushed set never comes up and the repair's deadline elapses, so the row fails with the repair kept and still naming the pushed revision
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 7
+    note: the operator rolls back to the earlier template; the row is off the roll target, so the roll replaces the failed repair with a recreate attempt that deletes the pushed set, and the row stops naming a pushed revision it never served
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v1}
+  - tick: 8
+    note: the pushed set is gone, so the recreate rebuilds both members on the rollback target while the row names no revision until a promote
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 9
+    note: the rollback set never comes up either and the attempt's deadline elapses; the ladder's one attempt is spent, so the rollback target is held and the attempt is parked with the row Failed
+    events:
+      - timer.operationDeadline: {slack: 1s}
+  - tick: 10
+    note: the booting worker is deleted by another hand; the only revision the row converges to is the held rollback target, so no repair opens over the spent attempt and the row keeps it with the surviving leader
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: worker}}
+  - tick: 11
+    note: the leader is deleted too; with no pod left nothing opens either while the hold stands, so the Instance waits for an operator to release the held revision or push a corrected one
+    events:
+      - pod.deleted[source]: {pod: {index: 0, runner: leader}}

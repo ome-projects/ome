@@ -1,0 +1,474 @@
+# Twenty-four single-pod Instances roll to version 2 under InPlaceIfPossible,
+# 6 patched at a time (maxUnavailable 25%).
+# The operator lowers the Component's own maxUnavailable from 25% to 1 as the first version 2 pods serve.
+# The engine reads the budget from the spec on every pass: 6 Instance(s) before the
+# edit, 1 after it. The attempts open at the edit finish as they are, no new start
+# opens while the attempts in flight reach the new budget, and once those attempts have
+# landed the roll keeps within the new budget to the end.
+# No Instance starts twice, and the walk ends with every Instance settled on version 2
+# and nothing held.
+scenario: twenty-four-in-place-max-unavailable-twenty-five-percent-to-one-at-the-first-new-pod
+arrows:
+  - T-ready-inplace
+  - T-inplace-ready
+cells:
+  - instance/Ready/spec.revision/boundary@T-ready-inplace
+  - instance/Update/InPlace/pod.ready[source]/boundary@T-inplace-ready
+  - instance/Ready/spec.strategy/before
+  - instance/Update/InPlace/spec.strategy/before
+intentional: >-
+  the budget is read from the spec on every pass, so the 0 attempt(s) open
+  at the edit finish under the budget they were admitted under while every
+  later start answers to the new one: a raise fills the new budget beside
+  the open attempts in the pass that reads it, a lowering opens nothing
+  until the attempts in flight fit the new budget
+initial:
+  spec:
+    replicas: 24
+    strategy: InPlaceIfPossible
+    maxSurge: "0"
+    maxUnavailable: "25%"
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 2, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 3, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 4, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 5, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 6, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 7, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 8, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 9, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 10, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 11, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 12, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 13, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 14, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 15, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 16, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 17, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 18, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 19, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 20, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 21, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 22, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 23, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, ready: true, serving: true, routed: true}
+    - {index: 1, ready: true, serving: true, routed: true}
+    - {index: 2, ready: true, serving: true, routed: true}
+    - {index: 3, ready: true, serving: true, routed: true}
+    - {index: 4, ready: true, serving: true, routed: true}
+    - {index: 5, ready: true, serving: true, routed: true}
+    - {index: 6, ready: true, serving: true, routed: true}
+    - {index: 7, ready: true, serving: true, routed: true}
+    - {index: 8, ready: true, serving: true, routed: true}
+    - {index: 9, ready: true, serving: true, routed: true}
+    - {index: 10, ready: true, serving: true, routed: true}
+    - {index: 11, ready: true, serving: true, routed: true}
+    - {index: 12, ready: true, serving: true, routed: true}
+    - {index: 13, ready: true, serving: true, routed: true}
+    - {index: 14, ready: true, serving: true, routed: true}
+    - {index: 15, ready: true, serving: true, routed: true}
+    - {index: 16, ready: true, serving: true, routed: true}
+    - {index: 17, ready: true, serving: true, routed: true}
+    - {index: 18, ready: true, serving: true, routed: true}
+    - {index: 19, ready: true, serving: true, routed: true}
+    - {index: 20, ready: true, serving: true, routed: true}
+    - {index: 21, ready: true, serving: true, routed: true}
+    - {index: 22, ready: true, serving: true, routed: true}
+    - {index: 23, ready: true, serving: true, routed: true}
+timeline:
+  - tick: 1
+    note: all 24 Instances serve version 1; nothing rolls
+  - tick: 2
+    note: version 2 is pushed; only the image changed, so the drain budget of 6 admits Instances 0 to 5 in place and holds the rest
+    events:
+      - clock.advance: 5s
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: Instances 0 to 5 leave rotation, so the engine records the in-place transition on their pods
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+      - endpoint.rotationOut[source]: {pod: {index: 1}}
+      - endpoint.rotationOut[source]: {pod: {index: 2}}
+      - endpoint.rotationOut[source]: {pod: {index: 3}}
+      - endpoint.rotationOut[source]: {pod: {index: 4}}
+      - endpoint.rotationOut[source]: {pod: {index: 5}}
+  - tick: 4
+    note: the image patch lands on Instances 0 to 5 and their revision labels move to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 5
+    note: the kubelet has rolled the containers of Instances 0 to 5 and they pass readiness, so Instances 0 to 5 promote onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 0}}
+      - pod.ready[source]: {pod: {index: 1}}
+      - pod.ready[source]: {pod: {index: 2}}
+      - pod.ready[source]: {pod: {index: 3}}
+      - pod.ready[source]: {pod: {index: 4}}
+      - pod.ready[source]: {pod: {index: 5}}
+  - tick: 6
+    note: the operator lowers maxUnavailable from 25% to 1 as the first version 2 pods serve; the engine reads 1 Instance(s) where it read 6; the budget admits Instance 6 in place beside them; Instances 0 to 5 are back in rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 1}}
+      - endpoint.rotationIn[source]: {pod: {index: 2}}
+      - endpoint.rotationIn[source]: {pod: {index: 3}}
+      - endpoint.rotationIn[source]: {pod: {index: 4}}
+      - endpoint.rotationIn[source]: {pod: {index: 5}}
+      - spec.strategy: {maxUnavailable: "1"}
+  - tick: 7
+    note: Instance 6 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 6}}
+  - tick: 8
+    note: the image patch lands on Instance 6 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 9
+    note: the kubelet has rolled the container of Instance 6 and it passes readiness, so Instance 6 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 6}}
+  - tick: 10
+    note: Instance 6 is back in rotation; the budget admits Instance 7 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 6}}
+  - tick: 11
+    note: Instance 7 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 7}}
+  - tick: 12
+    note: the image patch lands on Instance 7 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 13
+    note: the kubelet has rolled the container of Instance 7 and it passes readiness, so Instance 7 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 7}}
+  - tick: 14
+    note: Instance 7 is back in rotation; the budget admits Instance 8 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 7}}
+  - tick: 15
+    note: Instance 8 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 8}}
+  - tick: 16
+    note: the image patch lands on Instance 8 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 17
+    note: the kubelet has rolled the container of Instance 8 and it passes readiness, so Instance 8 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 8}}
+  - tick: 18
+    note: Instance 8 is back in rotation; the budget admits Instance 9 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 8}}
+  - tick: 19
+    note: Instance 9 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 9}}
+  - tick: 20
+    note: the image patch lands on Instance 9 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 21
+    note: the kubelet has rolled the container of Instance 9 and it passes readiness, so Instance 9 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 9}}
+  - tick: 22
+    note: Instance 9 is back in rotation; the budget admits Instance 10 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 9}}
+  - tick: 23
+    note: Instance 10 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 10}}
+  - tick: 24
+    note: the image patch lands on Instance 10 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 25
+    note: the kubelet has rolled the container of Instance 10 and it passes readiness, so Instance 10 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 10}}
+  - tick: 26
+    note: Instance 10 is back in rotation; the budget admits Instance 11 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 10}}
+  - tick: 27
+    note: Instance 11 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 11}}
+  - tick: 28
+    note: the image patch lands on Instance 11 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 29
+    note: the kubelet has rolled the container of Instance 11 and it passes readiness, so Instance 11 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 11}}
+  - tick: 30
+    note: Instance 11 is back in rotation; the budget admits Instance 12 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 11}}
+  - tick: 31
+    note: Instance 12 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 12}}
+  - tick: 32
+    note: the image patch lands on Instance 12 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 33
+    note: the kubelet has rolled the container of Instance 12 and it passes readiness, so Instance 12 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 12}}
+  - tick: 34
+    note: Instance 12 is back in rotation; the budget admits Instance 13 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 12}}
+  - tick: 35
+    note: Instance 13 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 13}}
+  - tick: 36
+    note: the image patch lands on Instance 13 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 37
+    note: the kubelet has rolled the container of Instance 13 and it passes readiness, so Instance 13 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 13}}
+  - tick: 38
+    note: Instance 13 is back in rotation; the budget admits Instance 14 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 13}}
+  - tick: 39
+    note: Instance 14 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 14}}
+  - tick: 40
+    note: the image patch lands on Instance 14 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 41
+    note: the kubelet has rolled the container of Instance 14 and it passes readiness, so Instance 14 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 14}}
+  - tick: 42
+    note: Instance 14 is back in rotation; the budget admits Instance 15 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 14}}
+  - tick: 43
+    note: Instance 15 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 15}}
+  - tick: 44
+    note: the image patch lands on Instance 15 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 45
+    note: the kubelet has rolled the container of Instance 15 and it passes readiness, so Instance 15 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 15}}
+  - tick: 46
+    note: Instance 15 is back in rotation; the budget admits Instance 16 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 15}}
+  - tick: 47
+    note: Instance 16 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 16}}
+  - tick: 48
+    note: the image patch lands on Instance 16 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 49
+    note: the kubelet has rolled the container of Instance 16 and it passes readiness, so Instance 16 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 16}}
+  - tick: 50
+    note: Instance 16 is back in rotation; the budget admits Instance 17 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 16}}
+  - tick: 51
+    note: Instance 17 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 17}}
+  - tick: 52
+    note: the image patch lands on Instance 17 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 53
+    note: the kubelet has rolled the container of Instance 17 and it passes readiness, so Instance 17 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 17}}
+  - tick: 54
+    note: Instance 17 is back in rotation; the budget admits Instance 18 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 17}}
+  - tick: 55
+    note: Instance 18 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 18}}
+  - tick: 56
+    note: the image patch lands on Instance 18 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 57
+    note: the kubelet has rolled the container of Instance 18 and it passes readiness, so Instance 18 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 18}}
+  - tick: 58
+    note: Instance 18 is back in rotation; the budget admits Instance 19 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 18}}
+  - tick: 59
+    note: Instance 19 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 19}}
+  - tick: 60
+    note: the image patch lands on Instance 19 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 61
+    note: the kubelet has rolled the container of Instance 19 and it passes readiness, so Instance 19 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 19}}
+  - tick: 62
+    note: Instance 19 is back in rotation; the budget admits Instance 20 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 19}}
+  - tick: 63
+    note: Instance 20 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 20}}
+  - tick: 64
+    note: the image patch lands on Instance 20 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 65
+    note: the kubelet has rolled the container of Instance 20 and it passes readiness, so Instance 20 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 20}}
+  - tick: 66
+    note: Instance 20 is back in rotation; the budget admits Instance 21 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 20}}
+  - tick: 67
+    note: Instance 21 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 21}}
+  - tick: 68
+    note: the image patch lands on Instance 21 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 69
+    note: the kubelet has rolled the container of Instance 21 and it passes readiness, so Instance 21 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 21}}
+  - tick: 70
+    note: Instance 21 is back in rotation; the budget admits Instance 22 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 21}}
+  - tick: 71
+    note: Instance 22 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 22}}
+  - tick: 72
+    note: the image patch lands on Instance 22 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 73
+    note: the kubelet has rolled the container of Instance 22 and it passes readiness, so Instance 22 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 22}}
+  - tick: 74
+    note: Instance 22 is back in rotation; the budget admits Instance 23 in place
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 22}}
+  - tick: 75
+    note: Instance 23 leaves rotation, so the engine records the in-place transition on its pod
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationOut[source]: {pod: {index: 23}}
+  - tick: 76
+    note: the image patch lands on Instance 23 and its revision label moves to version 2
+    events:
+      - clock.advance: 5s
+  - tick: 77
+    note: the kubelet has rolled the container of Instance 23 and it passes readiness, so Instance 23 promotes onto version 2
+    events:
+      - clock.advance: 5s
+      - pod.ready[source]: {pod: {index: 23}}
+  - tick: 78
+    note: Instance 23 is back in rotation
+    events:
+      - clock.advance: 5s
+      - endpoint.rotationIn[source]: {pod: {index: 23}}
+  - tick: 79
+    note: a quiet pass; every Instance serves version 2 and nothing is held
+    events:
+      - clock.advance: 5s

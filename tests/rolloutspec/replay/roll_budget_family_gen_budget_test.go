@@ -1,0 +1,111 @@
+// The gen-budget family's rows of the table, written from the walks' facts.
+
+package replay_test
+
+// The percent-budget walks of the Instance lane: four and eight single pods
+// and four and eight gangs under maxSurge or maxUnavailable at 10, 25 and 50
+// percent, pushed plain, pushed with the highest Instance crashing at start
+// under restart policy None, and pushed under a four-step canary. A surge
+// peaks at the count plus the step the percent resolves to and never serves
+// fewer than the count; a drain-first roll peaks at the count and serves the
+// count less that step. The crashing Instance serves nothing from the push
+// until its replacement does, so a crash walk dips one more under a surge
+// and is counted within the drain budget under a drain-first roll. A canary
+// step releases only the Instances its partition frees, so a wide budget
+// peaks at what the widest step releases.
+var rollBudgetScenariosGenBudget = []rollBudget{
+	{"surge-four-instances-max-surge-ten-percent", 5, 4},
+	{"surge-four-instances-max-surge-twenty-five-percent", 5, 4},
+	{"surge-four-instances-max-surge-fifty-percent", 6, 4},
+	{"recreate-four-instances-max-unavailable-ten-percent", 4, 3},
+	{"recreate-four-instances-max-unavailable-twenty-five-percent", 4, 3},
+	{"recreate-four-instances-max-unavailable-fifty-percent", 4, 2},
+	{"surge-eight-instances-max-surge-ten-percent", 9, 8},
+	{"surge-eight-instances-max-surge-twenty-five-percent", 10, 8},
+	{"surge-eight-instances-max-surge-fifty-percent", 12, 8},
+	{"recreate-eight-instances-max-unavailable-ten-percent", 8, 7},
+	{"recreate-eight-instances-max-unavailable-twenty-five-percent", 8, 6},
+	{"recreate-eight-instances-max-unavailable-fifty-percent", 8, 4},
+	{"gang-surge-four-gangs-max-surge-ten-percent", 5, 4},
+	{"gang-surge-four-gangs-max-surge-twenty-five-percent", 5, 4},
+	{"gang-surge-four-gangs-max-surge-fifty-percent", 6, 4},
+	{"gang-recreate-four-gangs-max-unavailable-ten-percent", 4, 3},
+	{"gang-recreate-four-gangs-max-unavailable-twenty-five-percent", 4, 3},
+	{"gang-recreate-four-gangs-max-unavailable-fifty-percent", 4, 2},
+	{"gang-surge-eight-gangs-max-surge-ten-percent", 9, 8},
+	{"gang-surge-eight-gangs-max-surge-twenty-five-percent", 10, 8},
+	{"gang-surge-eight-gangs-max-surge-fifty-percent", 12, 8},
+	{"gang-recreate-eight-gangs-max-unavailable-ten-percent", 8, 7},
+	{"gang-recreate-eight-gangs-max-unavailable-twenty-five-percent", 8, 6},
+	{"gang-recreate-eight-gangs-max-unavailable-fifty-percent", 8, 4},
+	{"four-instances-surge-ten-percent-crashing-at-start-restart-none", 5, 3},
+	{"four-instances-surge-twenty-five-percent-crashing-at-start-restart-none", 5, 3},
+	{"four-instances-surge-fifty-percent-crashing-at-start-restart-none", 6, 3},
+	{"four-instances-recreate-ten-percent-crashing-at-start-restart-none", 4, 3},
+	{"four-instances-recreate-twenty-five-percent-crashing-at-start-restart-none", 4, 3},
+	{"four-instances-recreate-fifty-percent-crashing-at-start-restart-none", 4, 2},
+	{"eight-instances-surge-ten-percent-crashing-at-start-restart-none", 9, 7},
+	{"eight-instances-surge-twenty-five-percent-crashing-at-start-restart-none", 10, 7},
+	{"eight-instances-surge-fifty-percent-crashing-at-start-restart-none", 12, 7},
+	{"eight-instances-recreate-ten-percent-crashing-at-start-restart-none", 8, 7},
+	{"eight-instances-recreate-twenty-five-percent-crashing-at-start-restart-none", 8, 6},
+	{"eight-instances-recreate-fifty-percent-crashing-at-start-restart-none", 8, 4},
+	{"four-gangs-surge-ten-percent-leader-crashing-at-start-restart-none", 5, 3},
+	{"four-gangs-surge-twenty-five-percent-leader-crashing-at-start-restart-none", 5, 3},
+	{"four-gangs-surge-fifty-percent-leader-crashing-at-start-restart-none", 6, 3},
+	{"four-gangs-recreate-ten-percent-leader-crashing-at-start-restart-none", 4, 3},
+	{"four-gangs-recreate-twenty-five-percent-leader-crashing-at-start-restart-none", 4, 3},
+	{"four-gangs-recreate-fifty-percent-leader-crashing-at-start-restart-none", 4, 2},
+	{"eight-gangs-surge-ten-percent-leader-crashing-at-start-restart-none", 9, 7},
+	{"eight-gangs-surge-twenty-five-percent-leader-crashing-at-start-restart-none", 10, 7},
+	{"eight-gangs-surge-fifty-percent-leader-crashing-at-start-restart-none", 12, 7},
+	{"eight-gangs-recreate-ten-percent-leader-crashing-at-start-restart-none", 8, 7},
+	{"eight-gangs-recreate-twenty-five-percent-leader-crashing-at-start-restart-none", 8, 6},
+	{"eight-gangs-recreate-fifty-percent-leader-crashing-at-start-restart-none", 8, 4},
+	{"four-instances-surge-ten-percent-four-step-timed-canary", 5, 4},
+	{"four-instances-surge-twenty-five-percent-four-step-timed-canary", 5, 4},
+	{"four-instances-surge-fifty-percent-four-step-timed-canary", 5, 4},
+	{"four-instances-recreate-ten-percent-four-step-timed-canary", 4, 3},
+	{"four-instances-recreate-twenty-five-percent-four-step-timed-canary", 4, 3},
+	{"four-instances-recreate-fifty-percent-four-step-timed-canary", 4, 3},
+	{"eight-instances-surge-ten-percent-four-step-timed-canary", 9, 8},
+	{"eight-instances-surge-twenty-five-percent-four-step-timed-canary", 10, 8},
+	{"eight-instances-surge-fifty-percent-four-step-timed-canary", 11, 8},
+	{"eight-instances-recreate-ten-percent-four-step-timed-canary", 8, 7},
+	{"eight-instances-recreate-twenty-five-percent-four-step-timed-canary", 8, 6},
+	{"eight-instances-recreate-fifty-percent-four-step-timed-canary", 8, 5},
+	{"four-gangs-surge-ten-percent-four-step-timed-canary", 5, 4},
+	{"four-gangs-surge-twenty-five-percent-four-step-timed-canary", 5, 4},
+	{"four-gangs-surge-fifty-percent-four-step-timed-canary", 5, 4},
+	{"four-gangs-recreate-ten-percent-four-step-timed-canary", 4, 3},
+	{"four-gangs-recreate-twenty-five-percent-four-step-timed-canary", 4, 3},
+	{"four-gangs-recreate-fifty-percent-four-step-timed-canary", 4, 3},
+	{"gen-budget-four-recreate-ten-percent-crash-as-the-push-lands", 4, 2},
+	{"gen-budget-four-recreate-ten-percent-crash-once-the-roll-runs", 4, 2},
+	{"gen-budget-eight-gangs-recreate-fifty-percent-crash-as-the-push-lands", 8, 3},
+	{"gen-budget-eight-gangs-recreate-fifty-percent-crash-once-the-roll-runs", 8, 3},
+	{"gen-budget-eight-gangs-recreate-ten-percent-crash-as-the-push-lands", 8, 6},
+	{"gen-budget-eight-gangs-recreate-ten-percent-crash-once-the-roll-runs", 8, 6},
+	{"gen-budget-eight-gangs-recreate-twenty-five-percent-crash-as-the-push-lands", 8, 5},
+	{"gen-budget-eight-gangs-recreate-twenty-five-percent-crash-once-the-roll-runs", 8, 5},
+	{"gen-budget-eight-recreate-fifty-percent-crash-as-the-push-lands", 8, 3},
+	{"gen-budget-eight-recreate-fifty-percent-crash-once-the-roll-runs", 8, 3},
+	{"gen-budget-eight-recreate-ten-percent-crash-as-the-push-lands", 8, 6},
+	{"gen-budget-eight-recreate-ten-percent-crash-once-the-roll-runs", 8, 6},
+	{"gen-budget-eight-recreate-twenty-five-percent-crash-as-the-push-lands", 8, 5},
+	{"gen-budget-eight-recreate-twenty-five-percent-crash-once-the-roll-runs", 8, 5},
+	{"gen-budget-four-gangs-recreate-fifty-percent-crash-as-the-push-lands", 4, 1},
+	{"gen-budget-four-gangs-recreate-fifty-percent-crash-once-the-roll-runs", 4, 1},
+	{"gen-budget-four-gangs-recreate-ten-percent-crash-as-the-push-lands", 4, 2},
+	{"gen-budget-four-gangs-recreate-ten-percent-crash-once-the-roll-runs", 4, 2},
+	{"gen-budget-four-gangs-recreate-twenty-five-percent-crash-as-the-push-lands", 4, 2},
+	{"gen-budget-four-gangs-recreate-twenty-five-percent-crash-once-the-roll-runs", 4, 2},
+	{"gen-budget-four-recreate-fifty-percent-crash-as-the-push-lands", 4, 1},
+	{"gen-budget-four-recreate-fifty-percent-crash-once-the-roll-runs", 4, 1},
+	{"gen-budget-four-recreate-twenty-five-percent-crash-as-the-push-lands", 4, 2},
+	{"gen-budget-four-recreate-twenty-five-percent-crash-once-the-roll-runs", 4, 2},
+}
+
+func init() {
+	rollBudgetScenarios = append(rollBudgetScenarios, rollBudgetScenariosGenBudget...)
+}

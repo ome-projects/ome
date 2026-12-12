@@ -1,0 +1,58 @@
+# A gang Instance retired by a scale-down whose two pods have been Terminating
+# longer than the force-delete slack, each still held by its kubelet's
+# acknowledgement. The worker's kubelet then vanishes, leaving the pod with
+# nothing to remove it. The pod is already overdue, so the sweep force-deletes
+# it on the pass that first reads it gone, while the leader keeps draining
+# under its own kubelet and the row stays in its Delete operation.
+scenario: delete-force-gang-worker-overdue-when-its-kubelet-vanishes
+arrows:
+  - T-ready-scaledown
+  - T-delete-force
+  - T-delete-done
+cells:
+  - instance/Delete/Drain/pod.stuckTerminating/before
+initial:
+  spec:
+    replicas: 2
+    workers: 1
+    topologyKey: topology.example.com/fabric-domain
+    gangScheduling: true
+    schedulerName: gang-scheduler
+    strategy: SurgeThenDrain
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+    scaleDownRequeueInterval: 30s
+    forceDelete: {overdueSlack: 1m, nodeUnreachableThreshold: 5m}
+  rows:
+    - {index: 0, phase: Ready, runningRevision: current, readySince: 0s}
+    - {index: 1, phase: Ready, runningRevision: current, readySince: 0s}
+  pods:
+    - {index: 0, runner: leader, ready: true, serving: true, routed: true, node: node-0}
+    - {index: 0, runner: worker, ready: true, serving: true, node: node-0}
+    - {index: 1, runner: leader, ready: true, serving: true, routed: true, node: node-1}
+    - {index: 1, runner: worker, ready: true, serving: true, node: node-1}
+timeline:
+  - tick: 1
+    note: the operator halves the replica count, and the retired gang is admitted into a Delete operation
+    events:
+      - spec.replicasDown: {to: 1}
+  - tick: 2
+    note: the retired leader leaves rotation, so the wave deletes both members, each held by its kubelet's acknowledgement
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 1, runner: leader}}
+  - tick: 3
+    note: two minutes pass with both members Terminating under their kubelets, longer than the slack; a pod another party still holds is reported, never force-deleted
+    events:
+      - clock.advance: 2m
+  - tick: 4
+    note: the worker's kubelet vanishes and leaves the pod with nothing to remove it; the pod is already overdue, so the sweep force-deletes it on this pass while the leader keeps draining and the row stays
+    events:
+      - pod.stuckTerminating: {pod: {index: 1, runner: worker}}
+  - tick: 5
+    note: the leader's kubelet finishes the drain, so the row is removed
+    events:
+      - pod.deleted[source]: {pod: {index: 1, runner: leader}}

@@ -126,88 +126,143 @@ type orderedStartConsults struct {
 	err       error
 }
 
+// A startQuestion is one request a replica asks its group before starting
+// an update, with the budget answer the group gave it.
+type startQuestion struct {
+	rows           []types.InstanceStatus
+	targetRevision string
+	sourceRevision string
+	strategy       types.UpdateStrategyType
+	surge          int32
+	unavailable    int32
+	budget         startTimeHold
+}
+
+// answer checks one question against the next recorded entry. The first
+// error is kept and returned for every later question.
 func (list *orderedStartConsults) answer(rows []types.InstanceStatus, target, from string, strategy types.UpdateStrategyType, surge, unavailable int32, budget startTimeHold) startTimeHold {
+	question := startQuestion{
+		rows: rows, targetRevision: target, sourceRevision: from,
+		strategy: strategy, surge: surge, unavailable: unavailable, budget: budget,
+	}
 	if list.err != nil {
 		return startTimeHold{reason: list.err.Error()}
 	}
 	if len(list.remaining) == 0 {
-		list.err = fmt.Errorf("unexpected start request for %s with %d surges and %d unavailable", strategy, surge, unavailable)
+		list.err = fmt.Errorf("unexpected start request for %s with %d surges and %d unavailable", question.strategy, question.surge, question.unavailable)
 		return startTimeHold{reason: list.err.Error()}
 	}
 	want := list.remaining[0]
-	if err := want.check(rows, target, from, strategy, surge, unavailable, budget); err != nil {
-		list.err = err
-		return startTimeHold{reason: err.Error()}
+	if requestError := want.checkStartRequest(question); requestError != nil {
+		list.err = requestError
+		return startTimeHold{reason: requestError.Error()}
 	}
 	list.remaining = list.remaining[1:]
 	return startTimeHold{gate: types.RolloutHoldGate(want.Gate), reason: want.Reason}
 }
 
-func (want StartConsult) check(rows []types.InstanceStatus, target, from string, strategy types.UpdateStrategyType, surge, unavailable int32, budget startTimeHold) error {
-	if want.Strategy != string(strategy) || want.Surge != surge || want.Unavailable != unavailable {
+func (want StartConsult) checkStartRequest(question startQuestion) error {
+	if want.Strategy != string(question.strategy) || want.Surge != question.surge || want.Unavailable != question.unavailable {
 		return fmt.Errorf("expected %s with %d surges and %d unavailable, got %s with %d surges and %d unavailable",
-			want.Strategy, want.Surge, want.Unavailable, strategy, surge, unavailable)
+			want.Strategy, want.Surge, want.Unavailable, question.strategy, question.surge, question.unavailable)
 	}
-	i := indexPosition(rows, want.SourceIndex)
-	if i < 0 || rows[i].RunningRevision != from {
-		return fmt.Errorf("source row %d does not run the requested revision %q", want.SourceIndex, from)
+	sourcePosition := indexPosition(question.rows, want.SourceIndex)
+	if sourcePosition < 0 || question.rows[sourcePosition].RunningRevision != question.sourceRevision {
+		return fmt.Errorf("source row %d does not run the requested revision %q", want.SourceIndex, question.sourceRevision)
 	}
+	updates := rowsUpdatingTo(question.rows, question.targetRevision)
+	if !slices.Equal(want.UpdateRows, updates) {
+		return fmt.Errorf("expected update rows %v before the request, got %v", want.UpdateRows, updates)
+	}
+	return want.checkAnswer(question.budget)
+}
+
+// rowsUpdatingTo lists the indexes of rows with an update operation to
+// the target revision, in rising order.
+func rowsUpdatingTo(rows []types.InstanceStatus, targetRevision string) []int32 {
 	var updates []int32
 	for _, row := range rows {
-		if op := row.Operation; op != nil && op.Type == types.InstanceOperationUpdate && op.TargetRevision == target {
+		if operation := row.Operation; operation != nil && operation.Type == types.InstanceOperationUpdate && operation.TargetRevision == targetRevision {
 			updates = append(updates, row.Index)
 		}
 	}
 	slices.Sort(updates)
-	if !slices.Equal(want.UpdateRows, updates) {
-		return fmt.Errorf("expected update rows %v before the request, got %v", want.UpdateRows, updates)
-	}
-	return want.checkAnswer(budget)
+	return updates
 }
 
+// A budgetReasonCheck says how a gate's refusal reads the budget answer.
+type budgetReasonCheck int
+
+const (
+	budgetReasonUnchecked budgetReasonCheck = iota
+	budgetReasonMustMatch
+	budgetMustAllow
+)
+
+// Every group gate requires a recorded reason. Its entry selects the budget check.
+var groupGateBudgetChecks = map[types.RolloutHoldGate]budgetReasonCheck{
+	types.RolloutHoldGateRatio:      budgetReasonUnchecked,
+	types.RolloutHoldGatePairing:    budgetReasonUnchecked,
+	types.RolloutHoldGateHeld:       budgetReasonUnchecked,
+	types.RolloutHoldGateSequential: budgetMustAllow,
+	types.RolloutHoldGateBudget:     budgetReasonMustMatch,
+}
+
+// checkAnswer checks a recorded admission or refusal against the budget
+// answer. A refusal reads the budget before its own gate and reason.
 func (want StartConsult) checkAnswer(budget startTimeHold) error {
 	if want.Allow {
-		if want.Gate != "" || want.Reason != "" {
-			return fmt.Errorf("an admitted request also declares a refusal under %q with reason %q", want.Gate, want.Reason)
-		}
-		if budget.reason != "" {
-			return fmt.Errorf("the request expects admission while %s refuses it: %s", budget.gate, budget.reason)
-		}
+		return want.checkAdmission(budget)
+	}
+	budgetCheck, isGroupGate := groupGateBudgetChecks[types.RolloutHoldGate(want.Gate)]
+	if budgetError := want.checkBudgetReason(budgetCheck, budget); budgetError != nil {
+		return budgetError
+	}
+	if isGroupGate && want.Reason != "" {
 		return nil
-	}
-	if budget.gate == types.RolloutHoldGateBudget {
-		if err := want.checkBudgetRefusal(budget.reason); err != nil {
-			return err
-		}
-	}
-	switch types.RolloutHoldGate(want.Gate) {
-	case types.RolloutHoldGateRatio, types.RolloutHoldGatePairing, types.RolloutHoldGateHeld, types.RolloutHoldGateSequential, types.RolloutHoldGateBudget:
-		if want.Reason != "" {
-			return nil
-		}
 	}
 	return fmt.Errorf("a refused request needs a group gate and its reason, got %q and %q", want.Gate, want.Reason)
 }
 
-// The service can also name the instances it counts as unavailable.
-// Both replay drivers read the same budget and counts before that explanation.
-func (want StartConsult) checkBudgetRefusal(reason string) error {
-	switch types.RolloutHoldGate(want.Gate) {
-	case types.RolloutHoldGateBudget:
-		if reason == "" {
+func (want StartConsult) checkAdmission(budget startTimeHold) error {
+	if want.Gate != "" || want.Reason != "" {
+		return fmt.Errorf("an admitted request also declares a refusal under %q with reason %q", want.Gate, want.Reason)
+	}
+	if budget.reason != "" {
+		return fmt.Errorf("the request expects admission while %s refuses it: %s", budget.gate, budget.reason)
+	}
+	return nil
+}
+
+// checkBudgetReason applies one gate's budget check. Only an answer from
+// the budget gate is read, and an unchecked gate reads nothing.
+func (want StartConsult) checkBudgetReason(budgetCheck budgetReasonCheck, budget startTimeHold) error {
+	if budget.gate != types.RolloutHoldGateBudget {
+		return nil
+	}
+	switch budgetCheck {
+	case budgetReasonMustMatch:
+		if budget.reason == "" {
 			return fmt.Errorf("the group budget allows the request, but the ordered answer names Budget")
 		}
-		local, _, _ := strings.Cut(reason, ";")
-		staged, _, _ := strings.Cut(want.Reason, ";")
-		if local != staged {
-			return fmt.Errorf("the group budget reports %q, but the ordered answer says %q", local, staged)
+		reported := budgetReasonCounts(budget.reason)
+		recorded := budgetReasonCounts(want.Reason)
+		if reported != recorded {
+			return fmt.Errorf("the group budget reports %q, but the ordered answer says %q", reported, recorded)
 		}
-	case types.RolloutHoldGateSequential:
-		if reason != "" {
-			return fmt.Errorf("the group budget refuses the request before the sequential check: %s", reason)
+	case budgetMustAllow:
+		if budget.reason != "" {
+			return fmt.Errorf("the group budget refuses the request before the sequential check: %s", budget.reason)
 		}
 	}
 	return nil
+}
+
+// The service can also name the instances it counts as unavailable.
+// Both replay drivers read the same budget and counts before that explanation.
+func budgetReasonCounts(reason string) string {
+	counts, _, _ := strings.Cut(reason, ";")
+	return counts
 }
 
 func (list orderedStartConsults) finish(tick int) error {

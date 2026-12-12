@@ -1,0 +1,81 @@
+scenario: push-back-to-the-stable-while-an-instance-rebuilds-ends-the-canary
+cells:
+  - run/Open/spec.revision[revert]/before
+  - canary/Staging/target.new[backToStable]/before
+  - revision/Pinned/Stable/run.retarget[moved]/before
+  - revision/Pinned/Stable/run.close[completed]/before
+  - run/Closed/ctrl.resync/before
+intentional: >-
+  four engines under a canary whose first step pauses ten minutes; version 2
+  is pushed, the run opens and the staged engine's old pods are gone while
+  its new pods build. The operator sets the template back to version 1 while
+  that engine rebuilds. The engine turns back toward version 1, and because
+  it trails the run reopens toward version 1 with version 1 as the stable:
+  the run offers the unit no target, so the bind leaves the record alone and
+  the executor ends it on the same pass with a CanaryTargetReverted event.
+  The unit keeps no record and reads RollingBack while the engine still
+  runs version 2, the next pass projects partition 0 so that engine is free
+  to roll back with no canary step, the unit reads Stable once it lands,
+  and the run closes Completed on the pass after, when the replica reports
+  its revision pair settled, eleven minutes on; a pass a minute after the
+  close reads the closed run and the Stable unit, and nothing moves: no run
+  opens, no step and no pause and no event
+initial:
+  service:
+    components:
+      engine: {replicas: 4, image: registry.example.com/runtime:v1}
+    groups:
+      - components: [engine]
+        canary:
+          steps:
+            - {capacity: "25%", traffic: 10, pause: {duration: 10m}}
+            - {capacity: "100%", traffic: 100}
+  config: {requeue: 10s, parkedRequeue: 1m, defaultReadyTimeout: 10m}
+timeline:
+  - tick: 1
+    note: a settled service of four engines; the unit reads Stable with no run
+  - tick: 2
+    note: version 2 is pushed
+    events:
+      - spec.revision[new]: {component: engine, image: registry.example.com/runtime:v2}
+  - tick: 3
+    note: the run opens toward version 2 with version 1 as the stable; the bind starts the unit at step 0, which holds three engines on version 1 and stages one
+    events:
+      - ctrl.resync
+  - tick: 4
+    note: the staged engine's new pod is created on version 2 and its old pods are gone while the new one builds
+    events:
+      - clock.advance: 1m
+      - member.surgePodCreated: {component: engine, index: 3}
+      - member.oldPodsGone: {component: engine, index: 3}
+  - tick: 5
+    note: the operator sets the template back to version 1 while that engine rebuilds
+    events:
+      - clock.advance: 1m
+      - member.rollback: {component: engine}
+  - tick: 6
+    note: the pass reads the target back on version 1 with one engine still rebuilding; the first run is closed as replaced and a fresh run opens toward version 1 with version 1 as the stable; the bind leaves the record alone, the executor ends it with a CanaryTargetReverted event, the unit keeps no record and reads RollingBack while the rebuilding engine still runs version 2, and the traffic rests on the three engines serving version 1
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 7
+    note: the next pass projects partition 0 onto the replica, since the run records the unit at its stable revision and the unit reads RollingBack with no record, so the trailing engine is free to roll back; the run stays open while it does
+    events:
+      - clock.advance: 1m
+      - ctrl.resync
+  - tick: 8
+    note: the rebuilt engine is Ready on version 1 and every engine runs it; the unit reads Stable with no record; the replica still reports no current revision while the pair settles, so the run stays open one more pass
+    events:
+      - clock.advance: 1m
+      - capacity.reached: {component: engine}
+      - ctrl.resync
+  - tick: 9
+    note: the replica reports its revision pair settled on version 1 and the run closes Completed; step 0's partition returns to the replica as the hold the next push lands on; eleven minutes later nothing else has moved, no run opens and no step or pause is counted
+    events:
+      - clock.advance: 11m
+      - ctrl.resync
+  - tick: 10
+    note: a pass one minute after the close reads a Stable unit with no record and a closed run; no run opens, no step or pause is counted and no event is raised
+    events:
+      - clock.advance: 1m
+      - ctrl.resync

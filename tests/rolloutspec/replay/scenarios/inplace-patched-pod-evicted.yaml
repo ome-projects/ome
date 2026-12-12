@@ -1,0 +1,51 @@
+# An in-place attempt whose patch has been issued when the node evicts the
+# pod under pressure. The evicted pod is terminal, so the attempt deletes it to free its name
+# and, with no pod left to patch, re-resolves to a recreate at the target.
+scenario: inplace-patched-pod-evicted
+arrows:
+  - T-ready-inplace
+  - T-inplace-podlost-recreate
+cells:
+  - instance/Update/InPlace/pod.evicted/before
+initial:
+  spec:
+    replicas: 1
+    strategy: InPlaceIfPossible
+    containerName: ome-container
+    image: registry.example.com/runtime:v1
+    instanceReadyTimeout: 30m
+  config:
+    requeueOperation: 5s
+    requeueGate: 3s
+timeline:
+  - tick: 1
+    note: cold start
+  - tick: 2
+    note: the pod is bound to node-0, becomes Ready and enters rotation
+    events:
+      - pod.scheduled[source]: {pod: {index: 0}, message: node-0}
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}
+  - tick: 3
+    note: only the image changed, so the update is eligible to run in place
+    events:
+      - spec.revision: {image: registry.example.com/runtime:v2}
+  - tick: 4
+    note: the pod leaves rotation, so the transition annotation is written
+    events:
+      - endpoint.rotationOut[source]: {pod: {index: 0}}
+  - tick: 5
+    note: the next pass issues the image patch and rewrites the revision label
+  - tick: 6
+    note: the node evicts the patched pod under pressure; a terminal pod holds its name, so the attempt deletes it to free its name
+    events:
+      - pod.evicted: {pod: {index: 0}, message: "The node was low on resource: memory"}
+  - tick: 7
+    note: that delete is observed; with no pod left to patch, the attempt re-resolves to a recreate and builds the Instance at the target
+    events:
+      - pod.deleted[source]: {pod: {index: 0}}
+  - tick: 8
+    note: the rebuilt pod reports Ready on the target and enters rotation, so the attempt promotes
+    events:
+      - pod.ready[source]: {pod: {index: 0}}
+      - endpoint.rotationIn[source]: {pod: {index: 0}}

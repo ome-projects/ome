@@ -40,6 +40,7 @@ func heldUnderTolerance() (batchGroupFixture, map[v1beta1.ComponentType]batchMem
 // group's own tolerance plans the batches.
 var ruleOn = GroupDefaults{PrefillDecode: PrefillDecodeRules{KeepRatio: true}}
 
+// Cells: run/Open/spec.planEdit[pacing]/before, coordination/ScalingDown/spec.groupEdited[policyChanged]/before
 func TestEvaluateUpdateGate_ARaisedToleranceReachesTheNextStart(t *testing.T) {
 	t.Parallel()
 	eng := v1beta1.EngineComponent
@@ -97,6 +98,7 @@ func marksAsPictures(marks []int32) []rollPicture {
 	return out
 }
 
+// Cells: run/Open/spec.planEdit[pacing]/before, coordination/ScalingDown/spec.groupEdited[policyChanged]/before
 func TestEvaluateUpdateGate_ARemovedRatioRuleLeavesEachSideOnItsOwnStep(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
@@ -152,6 +154,7 @@ func TestEvaluateUpdateGate_ARemovedRatioRuleLeavesEachSideOnItsOwnStep(t *testi
 	})
 }
 
+// Cells: run/Open/spec.planEdit[allGroupsRemoved]/before, run/Open/spec.planEdit[groupShape]/before, coordination/ScalingDown/spec.groupEdited[groupRemoved]/before
 func TestEvaluateUpdateGate_ARemovedGroupLetsBothSidesRollOnTheirOwnBudgets(t *testing.T) {
 	t.Parallel()
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
@@ -211,6 +214,7 @@ func TestEvaluateUpdateGate_ARemovedGroupLetsBothSidesRollOnTheirOwnBudgets(t *t
 	})
 }
 
+// Cells: run/Open/spec.planEdit[membersChanged]/before, coordination/ScalingDown/spec.groupEdited[memberAdded]/before, coordination/ScalingDown/spec.groupEdited[memberRemoved]/before
 func TestEvaluateUpdateGate_AMemberEditMidRunKeepsTheRecordedMembers(t *testing.T) {
 	t.Parallel()
 	eng, dec, rtr := v1beta1.EngineComponent, v1beta1.DecoderComponent, v1beta1.RouterComponent
@@ -249,6 +253,7 @@ func TestEvaluateUpdateGate_AMemberEditMidRunKeepsTheRecordedMembers(t *testing.
 	}
 }
 
+// Cells: run/Open/spec.planEdit[pacing]/before, coordination/Surging/spec.groupEdited[policyChanged]/before
 func TestEvaluateUpdateGate_ALoweredGroupBudgetSizesTheNextBatchWhileTheOpenAttemptsFinish(t *testing.T) {
 	t.Parallel()
 	eng, dec := v1beta1.EngineComponent, v1beta1.DecoderComponent
