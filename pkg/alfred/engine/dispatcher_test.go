@@ -664,3 +664,49 @@ func TestDispatcherUncertainWriteStaysPendingAndLateStatusResolves(t *testing.T)
 		t.Fatalf("new UUID submitted after uncertain write: %d", cl.patches)
 	}
 }
+
+// The pass that observes a terminal request reports the reason the journal
+// records. Neither a candidate for the moved source nor the reported request
+// itself is preflighted again in that pass.
+func TestDispatcherReportsTerminalRequestWithJournalReason(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		stale bool
+	}{
+		{name: "no candidate"},
+		{name: "candidate from an older snapshot", stale: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+			d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+			_, j, err := loadDispatchJournal(context.Background(), cl.Client, "ome")
+			if err != nil || len(j.Entries) != 1 {
+				t.Fatalf("missing submitted request: %+v %v", j, err)
+			}
+			id := j.Entries[0].UUID
+			var ir v1beta1.InferenceReplica
+			if err := cl.Client.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
+				t.Fatal(err)
+			}
+			now := testNow.Add(10 * time.Second)
+			d.Now = func() time.Time { return now }
+			done, success := metav1.NewTime(now), true
+			ir.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: id, Trigger: v1beta1.MigrationTriggerManual, SourceInstance: 0, FromNode: "source", Phase: v1beta1.MigrationPhaseCompleted, StartedAt: metav1.NewTime(testNow), Deadline: metav1.NewTime(testNow.Add(time.Hour)), CompletedAt: &done, Succeeded: &success}}
+			if err := cl.Client.Update(context.Background(), &ir); err != nil {
+				t.Fatal(err)
+			}
+			var candidates []policy.Candidate
+			if tc.stale {
+				candidates = []policy.Candidate{c}
+			}
+			_, decisions := d.Execute(context.Background(), snap, candidates, cfg, a)
+			got := decisionFor(t, decisions, "prod/a")
+			if got.DispatchStatus != "completed" || got.RequestUUID != id || got.DispatchReason != "TerminalStatusObserved" {
+				t.Fatalf("terminal request reported as %s (%s) uuid=%s, want completed (TerminalStatusObserved) uuid=%s", got.DispatchStatus, got.DispatchReason, got.RequestUUID, id)
+			}
+			if cl.patches != 1 {
+				t.Fatalf("submitted another request: patches=%d", cl.patches)
+			}
+		})
+	}
+}

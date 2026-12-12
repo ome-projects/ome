@@ -145,7 +145,9 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	}
 	for i := range decisions {
 		candidate := decisions[i].Candidate
-		if !decisions[i].Admitted || !candidate.Executable || candidate.Mode != constants.OMENative {
+		// A row that reports a journaled request is not a fresh candidate, and
+		// preflighting it would replace the reason the journal records.
+		if decisions[i].RequestUUID != "" || !decisions[i].Admitted || !candidate.Executable || candidate.Mode != constants.OMENative {
 			continue
 		}
 		evidence, reason := d.preflight(ctx, observed, candidate, cfg, arbiter, j, nil)
