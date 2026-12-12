@@ -496,10 +496,11 @@ func TestQuantizationConfig_ToHFQuantConfig_RealFixtures(t *testing.T) {
 	// Each fixture path is the SHIPPING config.json from a real HF
 	// repo; if the schema upstream changes, this test lights up.
 	tests := []struct {
-		name               string
-		path               string
-		wantQuantAlgo      string
-		wantExcludeNonZero bool
+		name                 string
+		path                 string
+		wantQuantAlgo        string
+		wantExcludeNonZero   bool
+		wantPackedWeightBits int
 	}{
 		{
 			name:               "mxfp4 with glob exclude (gpt-oss)",
@@ -529,16 +530,23 @@ func TestQuantizationConfig_ToHFQuantConfig_RealFixtures(t *testing.T) {
 			wantExcludeNonZero: false,
 		},
 		{
-			name: "compressed-tensors recognized as quant_method (per-tensor scheme not unpacked yet)",
+			name: "compressed-tensors FP8 recognized as quant_method, nothing packed",
 			path: filepath.Join("testdata", "quant", "compressed-tensors-llama-3-1-8b", "config.json"),
-			// We surface the producer name even though the actual FP8/INT8
-			// scheme lives in nested config_groups — downstream pieces
-			// (QuantPackingFactor, QuantAlgoToOMEEnum) return their
-			// unknown-default and the safetensors counting falls back to
-			// naive. Documented limitation; follow-up to deep-parse
-			// config_groups.
+			// We surface the producer name; the FP8 scheme lives in
+			// config_groups with format naive-quantized, so no weight
+			// is packed and the count stays one parameter per element.
 			wantQuantAlgo:      "compressed-tensors",
-			wantExcludeNonZero: false,
+			wantExcludeNonZero: true,
+		},
+		{
+			name: "compressed-tensors W4A16 pack-quantized carries 4-bit packing",
+			path: filepath.Join("testdata", "quant", "compressed-tensors-qwen2-5-7b-w4a16", "config.json"),
+			// config_groups.group_0.weights is int, num_bits 4, under
+			// format pack-quantized: weight_packed is I32 with 8 weights
+			// per element.
+			wantQuantAlgo:        "compressed-tensors",
+			wantExcludeNonZero:   true,
+			wantPackedWeightBits: 4,
 		},
 	}
 	for _, tc := range tests {
@@ -552,6 +560,7 @@ func TestQuantizationConfig_ToHFQuantConfig_RealFixtures(t *testing.T) {
 			hfQuant := model.GetHFQuantConfig()
 			require.NotNil(t, hfQuant, "quantization_config block should produce a synthesized HFQuantConfig")
 			assert.Equal(t, tc.wantQuantAlgo, hfQuant.Quantization.QuantAlgo)
+			assert.Equal(t, tc.wantPackedWeightBits, hfQuant.Quantization.PackedWeightBits)
 			if tc.wantExcludeNonZero {
 				assert.NotEmpty(t, hfQuant.Quantization.ExcludeModules,
 					"%s carries modules_to_not_convert which must propagate to ExcludeModules", tc.name)
@@ -588,4 +597,140 @@ func TestGenericModelConfig_GetHFQuantConfig_NilForUnquantized(t *testing.T) {
 	model, err := ParseModelConfig(ModelConfigInput{Path: "config.json", Data: data})
 	require.NoError(t, err)
 	assert.Nil(t, model.GetHFQuantConfig())
+}
+
+// ─── compressed-tensors pack-quantized ───────────────────────────────
+
+func TestQuantizationConfig_PackedWeightBits(t *testing.T) {
+	intWeights := func(bits int) *CompressedTensorsQuantArgs {
+		return &CompressedTensorsQuantArgs{NumBits: bits, Type: "int"}
+	}
+	tests := []struct {
+		name string
+		cfg  *QuantizationConfig
+		want int
+	}{
+		{"nil config", nil, 0},
+		{"no config groups", &QuantizationConfig{QuantMethod: "compressed-tensors", CompressionFormat: "pack-quantized"}, 0},
+		{
+			"W4A16 under top-level pack-quantized",
+			&QuantizationConfig{
+				CompressionFormat: "pack-quantized",
+				ConfigGroups:      map[string]CompressedTensorsConfigGroup{"group_0": {Weights: intWeights(4)}},
+			},
+			4,
+		},
+		{
+			"W8A16 under top-level pack-quantized",
+			&QuantizationConfig{
+				CompressionFormat: "pack-quantized",
+				ConfigGroups:      map[string]CompressedTensorsConfigGroup{"group_0": {Weights: intWeights(8)}},
+			},
+			8,
+		},
+		{
+			"int8 under naive-quantized is stored unpacked",
+			&QuantizationConfig{
+				CompressionFormat: "naive-quantized",
+				ConfigGroups:      map[string]CompressedTensorsConfigGroup{"group_0": {Weights: intWeights(8)}},
+			},
+			0,
+		},
+		{
+			"float weights are never int32 packed",
+			&QuantizationConfig{
+				CompressionFormat: "pack-quantized",
+				ConfigGroups: map[string]CompressedTensorsConfigGroup{
+					"group_0": {Weights: &CompressedTensorsQuantArgs{NumBits: 8, Type: "float"}},
+				},
+			},
+			0,
+		},
+		{
+			"group format overrides the top-level format",
+			&QuantizationConfig{
+				CompressionFormat: "mixed-precision",
+				ConfigGroups: map[string]CompressedTensorsConfigGroup{
+					"group_0": {Format: "pack-quantized", Weights: intWeights(4)},
+					"group_1": {Format: "float-quantized", Weights: &CompressedTensorsQuantArgs{NumBits: 8, Type: "float"}},
+				},
+			},
+			4,
+		},
+		{
+			"packed groups with different widths keep the unpacked count",
+			&QuantizationConfig{
+				CompressionFormat: "pack-quantized",
+				ConfigGroups: map[string]CompressedTensorsConfigGroup{
+					"group_0": {Weights: intWeights(4)},
+					"group_1": {Weights: intWeights(8)},
+				},
+			},
+			0,
+		},
+		{
+			"group without weights is ignored",
+			&QuantizationConfig{
+				CompressionFormat: "pack-quantized",
+				ConfigGroups: map[string]CompressedTensorsConfigGroup{
+					"group_0": {Weights: intWeights(4)},
+					"group_1": {},
+				},
+			},
+			4,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.cfg.packedWeightBits())
+		})
+	}
+}
+
+func TestInt32PackingFactor(t *testing.T) {
+	assert.Equal(t, int64(8), int32PackingFactor(4, "I32"))
+	assert.Equal(t, int64(4), int32PackingFactor(8, "I32"))
+	assert.Equal(t, int64(16), int32PackingFactor(2, "U32"))
+	assert.Equal(t, int64(1), int32PackingFactor(4, "BF16"), "only int32 storage is packed")
+	assert.Equal(t, int64(1), int32PackingFactor(0, "I32"), "no declared width means no packing")
+	assert.Equal(t, int64(1), int32PackingFactor(3, "I32"), "widths that do not divide 32 are not guessed")
+	assert.Equal(t, int64(1), int32PackingFactor(32, "I32"))
+}
+
+func TestIsScaleTensor_CompressedTensorsPackMetadata(t *testing.T) {
+	assert.True(t, IsScaleTensor("model.layers.0.mlp.down_proj.weight_g_idx"))
+	assert.True(t, IsScaleTensor("model.layers.0.mlp.down_proj.weight_shape"))
+	assert.False(t, IsScaleTensor("model.layers.0.mlp.down_proj.weight_packed"),
+		"weight_packed holds the real weights")
+}
+
+func TestParseSafetensorsHeaderQuantAware_CompressedTensorsW4A16(t *testing.T) {
+	// Layer 0 names, dtypes and shapes from the
+	// RedHatAI/Qwen2.5-7B-Instruct-quantized.w4a16 shard headers (see
+	// testdata/quant/compressed-tensors-qwen2-5-7b-w4a16/tensor_sample.txt).
+	header := safetensorsHeaderForTest(t, map[string]map[string]any{
+		"lm_head.weight":                                {"shape": []int64{152064, 3584}, "dtype": "BF16", "data_offsets": []int64{0, 0}},
+		"model.layers.0.self_attn.q_proj.bias":          {"shape": []int64{3584}, "dtype": "BF16", "data_offsets": []int64{0, 0}},
+		"model.layers.0.self_attn.q_proj.weight_packed": {"shape": []int64{3584, 448}, "dtype": "I32", "data_offsets": []int64{0, 0}},
+		"model.layers.0.self_attn.q_proj.weight_scale":  {"shape": []int64{3584, 28}, "dtype": "BF16", "data_offsets": []int64{0, 0}},
+		"model.layers.0.self_attn.q_proj.weight_g_idx":  {"shape": []int64{3584}, "dtype": "I32", "data_offsets": []int64{0, 0}},
+		"model.layers.0.self_attn.q_proj.weight_shape":  {"shape": []int64{2}, "dtype": "I64", "data_offsets": []int64{0, 0}},
+		"model.layers.0.mlp.down_proj.weight_packed":    {"shape": []int64{3584, 2368}, "dtype": "I32", "data_offsets": []int64{0, 0}},
+		"model.layers.0.mlp.down_proj.weight_scale":     {"shape": []int64{3584, 148}, "dtype": "BF16", "data_offsets": []int64{0, 0}},
+		"model.layers.0.mlp.down_proj.weight_g_idx":     {"shape": []int64{18944}, "dtype": "I32", "data_offsets": []int64{0, 0}},
+		"model.layers.0.mlp.down_proj.weight_shape":     {"shape": []int64{2}, "dtype": "I64", "data_offsets": []int64{0, 0}},
+	})
+
+	data, err := os.ReadFile(filepath.Join("testdata", "quant", "compressed-tensors-qwen2-5-7b-w4a16", "config.json"))
+	require.NoError(t, err)
+	model, err := ParseModelConfig(ModelConfigInput{Path: "config.json", Data: data})
+	require.NoError(t, err)
+
+	count, err := ParseSafetensorsHeaderQuantAware(header[8:], "test", model.GetHFQuantConfig())
+	require.NoError(t, err)
+	// lm_head is ignored by the scheme and stays BF16; q_proj is
+	// 3584x3584 and down_proj 3584x18944 int4 weights.
+	want := int64(152064*3584 + 3584 + 3584*3584 + 3584*18944)
+	assert.Equal(t, want, count,
+		"weight_packed I32 must count 8 int4 weights per element; g_idx, shape and scales are not parameters")
 }

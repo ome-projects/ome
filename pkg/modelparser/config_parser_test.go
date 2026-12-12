@@ -754,6 +754,66 @@ func TestParseModelConfigFromFiles_EmbeddedQuantConfigDrivesParameterCount(t *te
 		"sanity: spec.Quantization should also be set from the embedded block")
 }
 
+func TestParseModelConfigFromFiles_CompressedTensorsPackedInt4Count(t *testing.T) {
+	// compressed-tensors W4A16 declares its weight width only inside
+	// config_groups. weight_packed is I32 holding 8 int4 weights per
+	// element, so the logical count is 8x the stored one.
+	logger := zap.NewNop().Sugar()
+	parser := &ModelConfigParser{
+		logger:          logger,
+		loadModelConfig: modelconfig.LoadModelConfig,
+	}
+
+	// Tensors:
+	//   lm_head.weight:                       BF16 [4, 8] = 32 params, ignored → naive
+	//   model.layers.0.mlp.down_proj.weight_packed: I32 [8, 2] = 16 storage → ×8 = 128
+	//   model.layers.0.mlp.down_proj.weight_scale:  BF16 [8, 1], skipped
+	//   model.layers.0.mlp.down_proj.weight_shape:  I64 [2], skipped
+	// Quant-aware total: 32 + 128 = 160.
+	safetensorsBytes := safetensorsHeaderBytesForTest(t, map[string]map[string]any{
+		"lm_head.weight": {
+			"shape": []int64{4, 8}, "dtype": "BF16", "data_offsets": []int64{0, 64},
+		},
+		"model.layers.0.mlp.down_proj.weight_packed": {
+			"shape": []int64{8, 2}, "dtype": "I32", "data_offsets": []int64{64, 128},
+		},
+		"model.layers.0.mlp.down_proj.weight_scale": {
+			"shape": []int64{8, 1}, "dtype": "BF16", "data_offsets": []int64{128, 144},
+		},
+		"model.layers.0.mlp.down_proj.weight_shape": {
+			"shape": []int64{2}, "dtype": "I64", "data_offsets": []int64{144, 160},
+		},
+	})
+
+	files := []ModelConfigFileInput{
+		{Path: DefaultConfigFileName, Data: []byte(`{
+			"model_type": "qwen2",
+			"architectures": ["Qwen2ForCausalLM"],
+			"torch_dtype": "bfloat16",
+			"quantization_config": {
+				"quant_method": "compressed-tensors",
+				"format": "pack-quantized",
+				"ignore": ["lm_head"],
+				"config_groups": {
+					"group_0": {
+						"targets": ["Linear"],
+						"weights": {"num_bits": 4, "type": "int", "strategy": "group", "group_size": 128}
+					}
+				}
+			}
+		}`)},
+		{Path: "model.safetensors", Data: safetensorsBytes},
+	}
+
+	metadata, err := parser.ParseModelConfigFromFiles(context.Background(), files, nil, nil)
+	require.NoError(t, err)
+	require.NotNil(t, metadata)
+
+	assert.Equal(t, modelconfig.FormatParamCount(160), metadata.ModelParameterSize)
+	assert.Equal(t, v1beta1.ModelQuantizationCompressedTensors, metadata.Quantization,
+		"the label stays the container format")
+}
+
 func TestParseModelConfigFromFiles_HFQuantConfigUnknownAlgoLeavesEmpty(t *testing.T) {
 	// hf_quant_config.json with a quant_algo OME doesn't recognize
 	// (e.g., a future format) → metadata.Quantization stays empty.
