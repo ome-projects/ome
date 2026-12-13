@@ -3,10 +3,13 @@ package engine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 	"unicode"
 
@@ -22,6 +25,10 @@ import (
 const (
 	dispatchStateName = "alfred-dispatch-state"
 	dispatchStateKey  = "state.json"
+	// dispatchBreakerAnnotation checkpoints the circuit breaker on the
+	// journal ConfigMap. It is an annotation, not a journal field, because
+	// the journal decodes strictly and an older Alfred would reject it.
+	dispatchBreakerAnnotation = "alfred.ome.io/circuit-breaker"
 
 	dispatchPrepared     = "prepared"
 	dispatchSubmitted    = "submitted"
@@ -100,11 +107,120 @@ func loadDispatchJournal(
 	return cm, journal, nil
 }
 
+// breakerCheckpoint is the circuit breaker's state as of one journal write.
+// Journal is the digest of the journal data written with it: a writer that
+// does not know the checkpoint, such as an older Alfred, changes the data
+// without updating it, and the checkpoint is then ignored.
+type breakerCheckpoint struct {
+	// Outcomes is the window, oldest first: S for completed, F for failed.
+	Outcomes string     `json:"outcomes"`
+	Until    *time.Time `json:"until,omitempty"`
+	Journal  string     `json:"journal"`
+}
+
+func journalDigest(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+func newBreakerCheckpoint(s breakerState, raw string) breakerCheckpoint {
+	cp := breakerCheckpoint{Journal: journalDigest(raw)}
+	for _, ok := range s.outcomes {
+		if ok {
+			cp.Outcomes += "S"
+		} else {
+			cp.Outcomes += "F"
+		}
+	}
+	if !s.til.IsZero() {
+		until := s.til
+		cp.Until = &until
+	}
+	return cp
+}
+
+func encodeBreakerCheckpoint(cp breakerCheckpoint) (string, error) {
+	raw, err := json.Marshal(cp)
+	return string(raw), err
+}
+
+// decodeBreakerCheckpoint parses an annotation value strictly.
+func decodeBreakerCheckpoint(raw string) (breakerCheckpoint, bool) {
+	var cp breakerCheckpoint
+	decoder := json.NewDecoder(bytes.NewBufferString(raw))
+	decoder.DisallowUnknownFields()
+	if raw == "" || decoder.Decode(&cp) != nil || ensureJSONEOF(decoder) != nil {
+		return breakerCheckpoint{}, false
+	}
+	if len(cp.Outcomes) > breakerWindow || strings.Trim(cp.Outcomes, "SF") != "" || len(cp.Journal) != sha256.Size*2 {
+		return breakerCheckpoint{}, false
+	}
+	return cp, true
+}
+
+// checkpointedBreaker returns the breaker state checkpointed with the
+// journal data cm holds. ok is false when there is none, it is malformed, or
+// it was written with other data.
+func checkpointedBreaker(cm *corev1.ConfigMap) (s breakerState, ok bool) {
+	if cm == nil {
+		return breakerState{}, false
+	}
+	cp, ok := decodeBreakerCheckpoint(cm.Annotations[dispatchBreakerAnnotation])
+	if !ok || cp.Journal != journalDigest(cm.Data[dispatchStateKey]) {
+		return breakerState{}, false
+	}
+	for _, c := range cp.Outcomes {
+		s.outcomes = append(s.outcomes, c == 'S')
+	}
+	if cp.Until != nil {
+		s.til = *cp.Until
+	}
+	return s, true
+}
+
+// restoredBreaker is checkpointedBreaker for a new leader. It also rejects a
+// pause that ends later than a trip at now could set, so that a bad
+// checkpoint cannot hold execution.
+func restoredBreaker(cm *corev1.ConfigMap, now time.Time) (breakerState, bool) {
+	s, ok := checkpointedBreaker(cm)
+	if !ok || s.til.After(now.Add(breakerPause)) {
+		return breakerState{}, false
+	}
+	return s, true
+}
+
+// saveDispatchJournal writes the journal. A breaker checkpoint valid for the
+// data it replaces is carried forward to the new data unchanged.
 func saveDispatchJournal(
 	ctx context.Context,
 	writer client.Client,
 	cm *corev1.ConfigMap,
 	journal *dispatchJournal,
+) error {
+	if breaker, ok := checkpointedBreaker(cm); ok {
+		return writeDispatchJournal(ctx, writer, cm, journal, &breaker)
+	}
+	return writeDispatchJournal(ctx, writer, cm, journal, nil)
+}
+
+// saveDispatchJournalWithBreaker writes the journal and checkpoints the
+// breaker state in the same update, so the two cannot diverge.
+func saveDispatchJournalWithBreaker(
+	ctx context.Context,
+	writer client.Client,
+	cm *corev1.ConfigMap,
+	journal *dispatchJournal,
+	breaker breakerState,
+) error {
+	return writeDispatchJournal(ctx, writer, cm, journal, &breaker)
+}
+
+func writeDispatchJournal(
+	ctx context.Context,
+	writer client.Client,
+	cm *corev1.ConfigMap,
+	journal *dispatchJournal,
+	breaker *breakerState,
 ) error {
 	if cm == nil {
 		return errors.New("dispatch state ConfigMap is required")
@@ -131,6 +247,16 @@ func saveDispatchJournal(
 		updated.Data = make(map[string]string)
 	}
 	updated.Data[dispatchStateKey] = string(raw)
+	if breaker != nil {
+		checkpoint, err := encodeBreakerCheckpoint(newBreakerCheckpoint(*breaker, string(raw)))
+		if err != nil {
+			return errors.New("circuit breaker checkpoint cannot be encoded")
+		}
+		if updated.Annotations == nil {
+			updated.Annotations = make(map[string]string)
+		}
+		updated.Annotations[dispatchBreakerAnnotation] = checkpoint
+	}
 	if err := writer.Update(ctx, updated); err != nil {
 		return fmt.Errorf("update dispatch state ConfigMap: %w", err)
 	}
