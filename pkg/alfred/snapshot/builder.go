@@ -71,6 +71,10 @@ type Options struct {
 	DefaultMovable *bool
 	// OMENativeExecutor is the structured executor capability observation.
 	OMENativeExecutor OMENativeExecutorState
+	// KueueReader lists Kueue's queues when a TPU pod names one. It must be
+	// lossless (manager.GetAPIReader()), never Alfred's cache. Nil leaves
+	// every queue unresolved.
+	KueueReader client.Reader
 	// Now overrides the clock (tests); nil means time.Now.
 	Now func() time.Time
 }
@@ -171,6 +175,7 @@ func Build(ctx context.Context, r client.Reader, opts Options) (*ClusterSnapshot
 
 	resolveModels(ctx, r, s)
 	attributePendingPools(s)
+	s.Kueue = observeKueue(ctx, opts.KueueReader, podEvidence, s.Workloads)
 	return s, nil
 }
 
@@ -237,6 +242,7 @@ func ingestPod(s *ClusterSnapshot, pod *corev1.Pod, podEvidence *[]PodInfo, opts
 		if a := pod.Spec.Affinity; a != nil && a.NodeAffinity != nil && a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution != nil {
 			info.RequiredNodeAffinity = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.DeepCopy()
 		}
+		info.KueueQueue = pod.Labels[constants.KueueQueueLabelKey]
 	}
 	if pod.Status.StartTime != nil {
 		t := pod.Status.StartTime.Time

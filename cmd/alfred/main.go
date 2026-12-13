@@ -29,6 +29,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
+	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/engine"
@@ -63,6 +64,9 @@ const (
 func init() {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(v1beta1.AddToScheme(scheme))
+	// Kueue's queues are only ever listed through the API reader, never the
+	// cache, so a cluster without Kueue does not stall cache start.
+	utilruntime.Must(kueuev1beta2.AddToScheme(scheme))
 }
 
 func decisionPolicies() []policy.Policy {
@@ -199,10 +203,11 @@ func main() {
 	}
 
 	observationLoop := &observer.Loop{
-		Reader:  mgr.GetClient(),
-		Store:   store,
-		Metrics: alfredMetrics,
-		Log:     ctrl.Log.WithName("alfred-observer"),
+		Reader:      mgr.GetClient(),
+		KueueReader: mgr.GetAPIReader(),
+		Store:       store,
+		Metrics:     alfredMetrics,
+		Log:         ctrl.Log.WithName("alfred-observer"),
 		Scorer: func(snap *snapshot.ClusterSnapshot, cfg *config.Config, m *metrics.Metrics) {
 			defrag.PublishScores(snap, cfg, m)
 			tpudefrag.PublishPartitions(snap, cfg, m)

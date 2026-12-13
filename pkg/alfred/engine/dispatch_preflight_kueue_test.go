@@ -1,0 +1,88 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
+
+	"sigs.k8s.io/ome/pkg/alfred/config"
+	"sigs.k8s.io/ome/pkg/alfred/snapshot"
+	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
+)
+
+// TestPolicyReplayReadsKueueLosslessly: the snapshots the dispatcher replays
+// policies on before a submission carry Kueue's queues, read through the
+// lossless reader even when the rest comes from the cache, which must never
+// list Kueue's types.
+func TestPolicyReplayReadsKueueLosslessly(t *testing.T) {
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{clientgoscheme.AddToScheme, v1beta1.AddToScheme, kueue.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "a-engine-0", Labels: map[string]string{constants.KueueQueueLabelKey: "lq"}},
+		Spec: corev1.PodSpec{NodeName: "tpu-1", Containers: []corev1.Container{{Name: "main", Resources: corev1.ResourceRequirements{
+			Limits: corev1.ResourceList{constants.GoogleTPUResourceType: resource.MustParse("4")},
+		}}}},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	active := []metav1.Condition{{Type: "Active", Status: metav1.ConditionTrue, Reason: "Ready"}}
+	lq := &kueue.LocalQueue{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "lq"},
+		Spec: kueue.LocalQueueSpec{ClusterQueue: "cq"}, Status: kueue.LocalQueueStatus{Conditions: active}}
+	cq := &kueue.ClusterQueue{ObjectMeta: metav1.ObjectMeta{Name: "cq"},
+		Spec: kueue.ClusterQueueSpec{ResourceGroups: []kueue.ResourceGroup{{
+			CoveredResources: []corev1.ResourceName{constants.GoogleTPUResourceType},
+			Flavors: []kueue.FlavorQuotas{{Name: "tpu7x", Resources: []kueue.ResourceQuota{
+				{Name: constants.GoogleTPUResourceType, NominalQuota: resource.MustParse("16")},
+			}}},
+		}}},
+		Status: kueue.ClusterQueueStatus{Conditions: active, FlavorsReservation: []kueue.FlavorUsage{{Name: "tpu7x",
+			Resources: []kueue.ResourceUsage{{Name: constants.GoogleTPUResourceType, Total: resource.MustParse("4")}}}}}}
+	lossless := fake.NewClientBuilder().WithScheme(scheme).
+		WithObjects(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "tpu-1"}}, pod, lq, cq,
+			&kueue.ResourceFlavor{ObjectMeta: metav1.ObjectMeta{Name: "tpu7x"}}).Build()
+	cachedKueueLists := 0
+	cache := interceptor.NewClient(lossless, interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			switch list.(type) {
+			case *kueue.LocalQueueList, *kueue.ClusterQueueList, *kueue.CohortList, *kueue.ResourceFlavorList:
+				cachedKueueLists++
+				return errors.New("Kueue listed through the cache")
+			}
+			return c.List(ctx, list, opts...)
+		},
+	})
+	d := &Dispatcher{Reader: lossless, CacheReader: cache, Now: func() time.Time { return testNow }}
+	for name, observe := range map[string]func(context.Context, *config.Config) (*snapshot.ClusterSnapshot, error){
+		"TPU slice move": d.sliceObservation,
+		"simulated move": d.freshObservation,
+	} {
+		t.Run(name, func(t *testing.T) {
+			snap, err := observe(context.Background(), config.Default())
+			if err != nil {
+				t.Fatal(err)
+			}
+			queue, _, resolved := snap.Kueue.ClusterQueue("prod", "lq")
+			if chips := snap.Kueue.TPUHeadroom(queue, []snapshot.PodInfo{{TPUs: 4}}, &snapshot.KueueTemplate{}, ""); snap.Kueue.Error != "" || chips != 12 || !resolved {
+				t.Fatalf("Kueue = %+v; headroom %d, %v; want 12 chips resolved", snap.Kueue, chips, resolved)
+			}
+		})
+	}
+	if cachedKueueLists != 0 {
+		t.Fatalf("listed Kueue's queues through the cache %d times", cachedKueueLists)
+	}
+}

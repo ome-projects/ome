@@ -245,7 +245,7 @@ that its candidate still holds. So the work splits like this:
 |---|---|---|
 | TPU defragmentation policy | new policy, pure | Reads the snapshot, including fence annotations. Returns *drain intents* (cubes to fence) and, for drains whose fence is proven, one move candidate per remaining Instance. |
 | Defragmentation fencer | new engine component, next to the maintenance cordoner | Turns drain intents into cordons and annotations, proves the fence, and removes or passes on the fence when a drain ends. It is the only writer of the annotation. |
-| Snapshot | changed | Carries each node's fence annotation and TPU pod id. For the quota check, it also carries each pod's Kueue queue label and the quota status of the queues those labels name. |
+| Snapshot | changed | Carries each node's fence annotation and TPU pod id. For the quota check, it also carries each TPU pod's Kueue queue label and each ClusterQueue's admission headroom, computed from Kueue's queues and cohorts. |
 | Dispatcher | changed | Maps TPU defragmentation moves to their own policy name in the journal. Skips the GPU placement re-check for them, and runs the TPU feasibility re-check instead. |
 | Arbiter | unchanged | Applies the existing caps, cooldowns and priority rule. |
 
@@ -516,13 +516,59 @@ keeps the replacement's pods waiting, so the move waits out its ready timeout
 and fails. Enough failures trip the circuit breaker, which stops health
 evacuations too.
 
-Therefore the policy treats a Component as movable only if its ClusterQueue has
-unused quota of at least one Instance's chips, read from the queue's status.
-This needs read access to Kueue's `clusterqueues` and `localqueues`, granted
-in Alfred's main ClusterRole, because recommend-only mode makes the same check
-when it plans drains. If a queue's status cannot be read, a Component whose
-pods name that queue is not movable. A Component whose pods carry no queue
-label needs no check.
+Therefore the policy treats a Component as movable only if its ClusterQueue
+can admit one more Instance's chips (the TPU requests of the pods that name the
+queue) in a single flavor. A pod names its queue with the
+`kueue.x-k8s.io/queue-name` label: a LocalQueue in its namespace, which feeds
+one ClusterQueue. Pods whose LocalQueues feed the same ClusterQueue draw on the
+same headroom, so their chips are added up per ClusterQueue.
+
+Only a flavor that Kueue could assign to the replacement counts. As in Kueue's
+flavor assigner, the flavor's `nodeLabels` must match each pod's node selector
+and required node affinity on the label keys that flavor sets, and the pods,
+with the flavor's own tolerations, must tolerate its `NoSchedule` and
+`NoExecute` `nodeTaints`. Room in another TPU generation's flavor does not
+admit the replacement. These fields come from the pod templates of the
+ControllerRevision the Instance runs, which the replacement renders from: a
+move needs its Component on one revision. The running pods are no substitute,
+because Kueue adds the admitted flavor's node labels and tolerations to a pod
+when it admits it. A gang's workers use the revision's worker template when it
+has one. A template that names a RuntimeClass also takes that class's
+`scheduling` node selector and tolerations, which Kubernetes adds to the pod it
+creates, before Kueue assigns a flavor. OME provisions a slice-provisioned replacement a new slice with a
+name not yet known, so a flavor whose `nodeLabels` name a slice does not count
+for it.
+
+What a queue can admit is not its nominal quota minus its usage: many queues
+admit only by borrowing from their cohort, and a check of their own quota alone
+would never move them. Alfred computes headroom the way Kueue's scheduler does,
+from each queue's reserved quota (`status.flavorsReservation`) and the whole
+cohort tree: Cohort objects with their own quota and parents, borrowing limits
+and lending limits. An inactive queue admits nothing. Admission by preempting
+other workloads is not counted. Nor is Topology-Aware Scheduling, nor any
+resource other than TPU chips. Two ClusterQueues that an Instance's pods name
+are checked separately, so if both borrow from one cohort, its unused quota may
+be counted twice; pods of one Instance seldom name more than one queue.
+
+This needs read access to Kueue's `clusterqueues`, `localqueues`, `cohorts`
+and `resourceflavors`, and `get` on `controllerrevisions` and `runtimeclasses`,
+granted in Alfred's
+main ClusterRole, because recommend-only mode makes the same check when it
+plans drains. Alfred lists the Kueue objects through the API reader, not its
+cache, on each snapshot in which a TPU pod names a queue, so a cluster without
+Kueue does not hold up start-up, and gets the revision of each Instance whose
+pods name a queue, and the RuntimeClasses its templates name, the same way. The reads share a 30-second deadline, so a
+request that never answers cannot stall observation. If the queues cannot be
+read in time, the named LocalQueue or ClusterQueue does not exist, or the
+Instance's revision or a RuntimeClass it names cannot be read or applied, a
+Component whose pods name that queue is
+not movable (`QuotaUnresolved`); nor is one whose queue lacks headroom
+(`NoQuotaHeadroom`). A Component whose pods carry no queue label
+needs no check.
+
+The check holds wherever the policy judges a move: when it picks a drain's
+partitions, on each move of an open drain, and when the dispatcher re-runs the
+policy on a fresh snapshot before each submission.
 
 ### Permissions
 
@@ -598,6 +644,10 @@ written as two windows.
     selects a cube with a non-movable, non-OMENative or unhealthy occupant, or
     a Component without quota headroom; respects
     `maxMovesPerWorkloadPerDrain`; returns nothing under `minGap`.
+  - Quota: headroom matches Kueue's own computation on flat and hierarchical
+    cohorts with borrowing and lending limits; a full queue that may not
+    borrow blocks the move, a queue with room in its cohort does not, and an
+    unreadable queue fails closed.
   - Prediction: matches the best-fit rule on hand-built trees, including a
     replacement that would land in another TPU pod and a case where the only
     placement breaks a wholly free cube (drain rejected).

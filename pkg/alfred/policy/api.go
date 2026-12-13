@@ -81,6 +81,15 @@ const (
 	// AdvisoryTPUDrainFenceSettling: the partition is fenced, but the fence
 	// is incomplete or has not stood for the settle interval yet.
 	AdvisoryTPUDrainFenceSettling = "TPUDrainFenceSettling"
+	// AdvisoryNoQuotaHeadroom: the Instance's pods name a Kueue queue that
+	// cannot admit one more Instance's TPU chips, borrowing included. A move
+	// starts the replacement before it stops the original, so the
+	// replacement would wait unadmitted until the move times out.
+	AdvisoryNoQuotaHeadroom = "NoQuotaHeadroom"
+	// AdvisoryQuotaUnresolved: the Instance's pods name a Kueue queue whose
+	// quota could not be read: Kueue's queues could not be listed, or the
+	// LocalQueue or its ClusterQueue does not exist.
+	AdvisoryQuotaUnresolved = "QuotaUnresolved"
 )
 
 // ComponentWideInstance marks a Candidate that addresses a whole component
