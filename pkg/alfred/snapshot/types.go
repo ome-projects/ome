@@ -45,6 +45,37 @@ type ClusterSnapshot struct {
 	// Kueue is the admission headroom of Kueue's queues, read when a TPU pod
 	// names one.
 	Kueue KueueQuota
+
+	// MoveHoldoffs maps each workload, by name and then InferenceService UID,
+	// to the instant defragmentation may move it again after a failed move.
+	// Build leaves it empty: the holdoffs live in the dispatch journal, and
+	// the engine adds them with WithMoveHoldoffs.
+	MoveHoldoffs map[types.NamespacedName]map[types.UID]time.Time
+	// MoveHoldoffsUnknown is set when the engine could not read the
+	// holdoffs, so an Instance that is held off may look movable.
+	MoveHoldoffsUnknown bool
+}
+
+// WithMoveHoldoffs returns a copy of s with the given holdoffs. known is false
+// when they could not be read.
+func (s *ClusterSnapshot) WithMoveHoldoffs(holdoffs map[types.NamespacedName]map[types.UID]time.Time, known bool) *ClusterSnapshot {
+	derived := *s
+	derived.MoveHoldoffs = holdoffs
+	derived.MoveHoldoffsUnknown = !known
+	return &derived
+}
+
+// MoveHeldOff reports whether defragmentation must leave the workload alone
+// at now after a failed move. uid is the observed InferenceService's UID; a
+// holdoff applies only to the object whose move failed. An empty uid, from an
+// observation without one, matches any object of that name.
+func (s *ClusterSnapshot) MoveHeldOff(workload types.NamespacedName, uid types.UID, now time.Time) bool {
+	for failedUID, until := range s.MoveHoldoffs[workload] {
+		if (uid == "" || uid == failedUID) && now.Before(until) {
+			return true
+		}
+	}
+	return false
 }
 
 // OMENativeExecutorState retains the compatibility observation shape. Available

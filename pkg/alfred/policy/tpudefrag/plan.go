@@ -23,7 +23,22 @@ const (
 	OutcomeFenceNotHonored = "fence_not_honored"
 	OutcomeCordonFailed    = "cordon_failed"
 	OutcomeAborted         = "aborted"
+	// OutcomeUnmovable: no partition of the drain that still holds a slice
+	// can empty, because an Instance on each cannot move for a lasting
+	// reason (lastingReasons).
+	OutcomeUnmovable = "unmovable"
 )
+
+// lastingReasons are the reasons an Instance cannot move that hold for longer
+// than a drain: its queue cannot admit the replacement, or its last move
+// failed. A partition holding such an Instance cannot empty, so a drain
+// releases it instead of keeping it fenced to the deadline. Any other reason,
+// such as a rollout or a move in flight or quota that could not be read, may
+// clear within the drain, which waits for it.
+var lastingReasons = map[string]bool{
+	policy.AdvisoryNoQuotaHeadroom:  true,
+	policy.AdvisoryRecentMoveFailed: true,
+}
 
 // InstanceKey names one OMENative Instance.
 type InstanceKey struct {
@@ -76,6 +91,11 @@ type OpenDrain struct {
 	// Empty lists partitions that hold no slice any more. The fencer removes
 	// their fence at once.
 	Empty []string
+	// Blocked lists partitions that still hold a slice but cannot empty: an
+	// Instance on each cannot move for a lasting reason. The fencer removes
+	// their fence at once, and their Instances are not moved. When every
+	// partition left is blocked, the drain ends unmovable instead.
+	Blocked []string
 	// End is the outcome that ends the drain now; empty while it continues.
 	End string
 	// Unhonored lists, when End is fence_not_honored, the fenced hosts that
@@ -113,7 +133,9 @@ func Build(snap *snapshot.ClusterSnapshot, cfg *config.Config, now time.Time, ba
 		return plan
 	}
 	plan.Unit = unit.name
-	if !Enabled(cfg) {
+	// Without the holdoffs a partition holding a held-off Instance would look
+	// drainable, so no drain opens until they are known again.
+	if !Enabled(cfg) || snap.MoveHoldoffsUnknown {
 		return plan
 	}
 	// One open drain per cluster. A drain's replacements may be predicted to
@@ -232,31 +254,47 @@ func openDrains(snap *snapshot.ClusterSnapshot, cfg *config.Config, l *layout, n
 		sort.Strings(d.Partitions)
 		busy := map[string]bool{}
 		for name, pid := range part {
+			d.Hosts = append(d.Hosts, name)
 			if l.hosts[name].busy {
 				busy[pid] = true
 			}
 		}
+		sort.Strings(d.Hosts)
+		partitionOf := func(name string) string { return part[name] }
 		emptied := map[string]bool{}
-		complete := true
 		for _, pid := range d.Partitions {
 			if !busy[pid] {
 				emptied[pid] = true
 				d.Empty = append(d.Empty, pid)
-				continue
 			}
+		}
+		// done holds the partitions the drain no longer works on: emptied, or
+		// blocked by an Instance that cannot move for a lasting reason.
+		done := map[string]bool{}
+		for pid := range emptied {
+			done[pid] = true
+		}
+		_, remaining := occupants(snap, l, d.Hosts, partitionOf, emptied)
+		for _, m := range remaining {
+			if reason, _ := movableReason(snap, cfg, m.Key); lastingReasons[reason] && !done[m.Partition] {
+				done[m.Partition] = true
+				d.Blocked = append(d.Blocked, m.Partition)
+			}
+		}
+		sort.Strings(d.Blocked)
+		complete := true
+		for _, pid := range d.Partitions {
 			// A partition that lost a host cannot become a whole free one, so
 			// its moves wait until the host returns or the drain ends.
-			if p := l.parts[d.Unit][pid]; p == nil || !l.complete(p) {
+			if p := l.parts[d.Unit][pid]; !done[pid] && (p == nil || !l.complete(p)) {
 				complete = false
 			}
 		}
 		for name, pid := range part {
-			d.Hosts = append(d.Hosts, name)
-			if !fenced[name] && !emptied[pid] {
+			if !fenced[name] && !done[pid] {
 				d.Missing = append(d.Missing, name)
 			}
 		}
-		sort.Strings(d.Hosts)
 		sort.Strings(d.Missing)
 		d.Settled = complete && len(d.Missing) == 0 && now.Sub(latest[id]) >= td.FenceSettle()
 		for _, name := range d.Fenced {
@@ -265,7 +303,13 @@ func openDrains(snap *snapshot.ClusterSnapshot, cfg *config.Config, l *layout, n
 			}
 		}
 		d.End, d.Unhonored = drainEnd(snap, cfg, l, d, now)
-		d.Busy, d.Moves = occupants(snap, l, d.Hosts, func(name string) string { return part[name] }, emptied)
+		if d.End == "" && len(d.Blocked) > 0 && len(d.Empty)+len(d.Blocked) == len(d.Partitions) {
+			d.End = OutcomeUnmovable
+		}
+		if d.End != "" {
+			d.Blocked = nil
+		}
+		d.Busy, d.Moves = occupants(snap, l, d.Hosts, partitionOf, done)
 		out = append(out, d)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -384,6 +428,11 @@ func movableReason(snap *snapshot.ClusterSnapshot, cfg *config.Config, key Insta
 	}
 	if cfg.OMENativeMigrationEnabled == nil || !*cfg.OMENativeMigrationEnabled {
 		return policy.AdvisoryMigrationSurfaceDisabled, nil
+	}
+	// A lasting reason goes before the brief ones below, so a held-off
+	// Instance in the middle of a rollout still ends its drain.
+	if snap.MoveHeldOff(key.Workload, workloadUID(w), snap.Timestamp) {
+		return policy.AdvisoryRecentMoveFailed, nil
 	}
 	if reason := policy.OMENativeEligibility(snap, w, comp, inst); reason != "" {
 		return reason, nil
@@ -624,4 +673,13 @@ func sortedHostNames(l *layout) []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// workloadUID is the observed InferenceService's UID, empty when the
+// observation has none.
+func workloadUID(w *snapshot.Workload) types.UID {
+	if w == nil || w.ISVC == nil {
+		return ""
+	}
+	return w.ISVC.UID
 }

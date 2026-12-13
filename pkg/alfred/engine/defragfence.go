@@ -103,6 +103,25 @@ func (f *DefragmentationFencer) Reconcile(ctx context.Context, snap *snapshot.Cl
 				continue
 			}
 		}
+		if len(d.Blocked) > 0 {
+			release := map[string]bool{}
+			for _, pid := range d.Blocked {
+				release[pid] = true
+			}
+			var hosts []string
+			for _, name := range d.Fenced {
+				if release[partitionOf(snap, cfg, d, name)] {
+					hosts = append(hosts, name)
+				}
+			}
+			removed, err := f.unfenceAll(ctx, snap, cfg, d.ID, hosts, tpudefrag.OutcomeUnmovable)
+			fenced -= removed
+			if err != nil {
+				f.Log.Error(err, "releasing TPU partitions that cannot empty", "drain", d.ID, "partitions", d.Blocked)
+				continue
+			}
+			f.Log.Info("released TPU partitions that cannot empty", "drain", d.ID, "partitions", d.Blocked)
+		}
 		if len(d.Missing) > 0 && f.mayFence(snap, cfg, now) {
 			added, err := f.fenceAll(ctx, snap, cfg, &d.Drain, d.Missing, now)
 			fenced += added

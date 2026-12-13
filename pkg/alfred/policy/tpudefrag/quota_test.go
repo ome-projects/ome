@@ -107,7 +107,9 @@ func TestBuildDrainsOnlyWhereQuotaAdmitsTheReplacement(t *testing.T) {
 // TestEvaluateWithholdsDrainMovesWithoutQuota: a settled drain's move is
 // executable only while its queue can admit the replacement. The dispatcher
 // replays Evaluate on a fresh snapshot before each submission, so a queue that
-// fills up after the drain opened withholds the move there too.
+// fills up after the drain opened withholds the move there too. A full queue
+// is a lasting reason: the partition cannot empty, so the drain ends
+// unmovable and emits no move.
 func TestEvaluateWithholdsDrainMovesWithoutQuota(t *testing.T) {
 	for _, tt := range quotaCases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -122,6 +124,12 @@ func TestEvaluateWithholdsDrainMovesWithoutQuota(t *testing.T) {
 			}
 			snap.Kueue = tt.kueue
 			got := (&Policy{}).Evaluate(snap, executeConfig())
+			if lastingReasons[tt.want] {
+				if end := Build(snap, executeConfig(), now, nil).Open[0].End; len(got) != 0 || end != OutcomeUnmovable {
+					t.Fatalf("candidates = %+v, End = %q; want none and %s", got, end, OutcomeUnmovable)
+				}
+				return
+			}
 			if len(got) != 1 {
 				t.Fatalf("candidates = %+v, want one", got)
 			}

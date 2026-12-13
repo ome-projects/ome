@@ -120,6 +120,11 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	if err != nil {
 		return empty, "ObservationUnavailable"
 	}
+	// The replay sees the holdoffs Execute just read from the journal, as the
+	// pass's own Evaluate did.
+	if arbiter.Ledger != nil {
+		fresh = fresh.WithMoveHoldoffs(arbiter.Ledger.MoveHoldoffs())
+	}
 	current, ok := d.freshCandidate(fresh, c, cfg)
 	if !ok || (current.TPUSlice != nil) != sliceMove {
 		return empty, "PolicyNoLongerEligible"
