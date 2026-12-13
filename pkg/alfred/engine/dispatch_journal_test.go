@@ -356,7 +356,7 @@ func TestDispatchJournalPruneRetainsUnresolvedAndOneHourHistory(t *testing.T) {
 	}
 	journal := &dispatchJournal{Version: "v1", Entries: entries, BackoffUntil: &backoff}
 
-	journal.prune(now)
+	journal.prune(now, nil)
 
 	wantUUIDs := []string{"prepared", "submitted", "acknowledged", "stalled", "completed-boundary", "failed-recent"}
 	gotUUIDs := make([]string, 0, len(journal.Entries))

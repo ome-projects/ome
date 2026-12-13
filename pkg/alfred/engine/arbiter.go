@@ -4,6 +4,8 @@ import (
 	"sort"
 	"time"
 
+	"k8s.io/apimachinery/pkg/types"
+
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
@@ -21,6 +23,7 @@ const (
 	RejectWorkloadBusy          = "WorkloadBusy"
 	RejectAutoscalerActive      = "AutoscalerActive"
 	RejectCooldown              = "Cooldown"
+	RejectRecentMoveFailed      = "RecentMoveFailed"
 	RejectPlacementCooldown     = "PlacementCooldown"
 	RejectNodeCooldown          = "NodeCooldown"
 	RejectTargetUnderEvac       = "TargetUnderEvacuation"
@@ -123,6 +126,23 @@ func candidatePriority(c policy.Candidate) int {
 	default:
 		return 0
 	}
+}
+
+// defragmentationCause reports a routine GPU or TPU defragmentation move.
+func defragmentationCause(reason string) bool {
+	return reason == policy.ReasonFragmentation || reason == policy.ReasonTPUFragmentation
+}
+
+// workloadUID is the observed InferenceService's UID, or "" when the snapshot
+// does not carry it.
+func workloadUID(snap *snapshot.ClusterSnapshot, workload types.NamespacedName) types.UID {
+	if snap == nil {
+		return ""
+	}
+	if w := snap.Workloads[workload]; w != nil && w.ISVC != nil {
+		return w.ISVC.UID
+	}
+	return ""
 }
 
 // admitState is the per-pass arbitration bookkeeping.
@@ -270,6 +290,13 @@ func (st *admitState) decide(c policy.Candidate) Decision {
 		} else if age < window {
 			return Decision{Candidate: c, Reason: RejectCooldown}
 		}
+	}
+	// A move that failed tends to fail again (a deleted image, no quota).
+	// Defragmentation is optional, so it leaves the workload alone for the
+	// holdoff; evacuations still retry.
+	if defragmentationCause(c.Reason) && st.arbiter.Ledger != nil &&
+		st.arbiter.Ledger.RecentMoveFailed(c.Workload, workloadUID(st.snap, c.Workload), st.now) {
+		return Decision{Candidate: c, Reason: RejectRecentMoveFailed}
 	}
 	// Placement cooldown, authorship-blind: a freshly scheduled pod means
 	// someone just placed this instance — operator, scheduler, or Alfred.

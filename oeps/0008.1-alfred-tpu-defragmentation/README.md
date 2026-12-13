@@ -271,7 +271,9 @@ revision), so it skips that Component's Instances until scaling ends. If the
 drain's deadline passes first, the remaining cubes are uncordoned.
 
 **Story 4: a replacement never becomes ready.** OMENative fails the move at its
-ready timeout and the original Instance keeps serving. The drain marks that cube
+ready timeout and the original Instance keeps serving. Alfred makes no
+defragmentation move of that InferenceService for 24 hours, because the cause,
+such as a deleted image, usually persists. The drain marks that cube
 as not freeable and removes its fence. Repeated failures trip the arbiter's
 circuit breaker, which stops all moves for an hour.
 
