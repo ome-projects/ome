@@ -1,0 +1,23 @@
+# Source: RedHatAI/Qwen2.5-7B-Instruct-quantized.w4a16 (compressed-tensors, pack-quantized, W4A16)
+# Layer 0 tensors from the shard safetensors headers.
+# Format: tensor_name dtype shape
+lm_head.weight BF16 [152064, 3584]
+model.layers.0.mlp.down_proj.weight_g_idx I32 [18944]
+model.layers.0.mlp.down_proj.weight_packed I32 [3584, 2368]
+model.layers.0.mlp.down_proj.weight_scale BF16 [3584, 148]
+model.layers.0.mlp.down_proj.weight_shape I64 [2]
+model.layers.0.self_attn.q_proj.bias BF16 [3584]
+model.layers.0.self_attn.q_proj.weight_g_idx I32 [3584]
+model.layers.0.self_attn.q_proj.weight_packed I32 [3584, 448]
+model.layers.0.self_attn.q_proj.weight_scale BF16 [3584, 28]
+model.layers.0.self_attn.q_proj.weight_shape I64 [2]
+model.norm.weight BF16 [3584]
+#
+# Totals over all 2 shards (storage elements per basename and dtype):
+#   weight        BF16  1090199040
+#   bias          BF16      129024
+#   weight_packed I32    815661056  (x8 = 6525288448 int4 weights)
+#   weight_scale  BF16    50978816
+#   weight_g_idx  I32      1132544
+#   weight_shape  I64          392
+# Logical parameter count: 1090199040 + 129024 + 6525288448 = 7615616512
