@@ -27,13 +27,17 @@ spec:
       - key: "nvidia.com/gpu"
         operator: "Exists"
         effect: "NoSchedule"
+      - key: "kubernetes.io/arch"
+        operator: "Equal"
+        value: "arm64"
+        effect: "NoSchedule"
     volumes:
       - name: dshm
         emptyDir:
           medium: Memory
     runner:
       name: ome-container
-      image: docker.io/lmsysorg/sglang:v0.5.5.post3-cu129-amd64
+      image: docker.io/lmsysorg/sglang:v0.5.5.post3
       ports:
         - containerPort: 8080
           name: http1
