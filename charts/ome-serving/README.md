@@ -45,7 +45,7 @@ models:
 ```yaml
 # Global defaults for sglang runtime
 defaults:
-  image: docker.io/lmsysorg/sglang:v0.5.5.post3-cu129-amd64
+  image: docker.io/lmsysorg/sglang:v0.5.5.post3
   routerImage: fra.ocir.io/idqj093njucb/smg:v0.2.3.post1-dev
   memFrac: "0.9"
   minReplicas: 1
