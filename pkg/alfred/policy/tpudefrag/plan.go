@@ -435,11 +435,11 @@ func movableReason(snap *snapshot.ClusterSnapshot, cfg *config.Config, key Insta
 	if cfg.OMENativeMigrationEnabled == nil || !*cfg.OMENativeMigrationEnabled {
 		return policy.AdvisoryMigrationSurfaceDisabled, nil
 	}
-	// A full queue is judged only once the Instance is eligible to move: a
+	// A full queue is judged only once the Instance passes this check: a
 	// rollout or a move in flight may itself fill the queue, and an invalid
-	// or stale observation says nothing reliable about it. A workload set to
-	// migrationPolicy Never after its drain opened stays ineligible, so its
-	// drain waits for another end rule.
+	// or stale observation says nothing reliable about it. A workload opted
+	// out of moves or paused after its drain opened stays ineligible, so a
+	// full queue behind it does not release its partition.
 	if reason := policy.OMENativeEligibility(snap, w, comp, inst); reason != "" {
 		return reason, nil
 	}
