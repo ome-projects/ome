@@ -622,6 +622,12 @@ func TestOpenDrainEndsWhenAnInstanceCannotMove(t *testing.T) {
 			s.Workloads[key("prod/a", 0).Workload].ModelKey = snapshot.ModelKey{Kind: "BaseModel", Namespace: "prod", Name: "unobserved"}
 			return heldOff(s, "prod/a", now.Add(time.Hour))
 		}, OutcomeUnmovable, ""},
+		{"queue full with its model unresolved", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			queued(s, "prod/a")
+			s.Kueue = headroom(0)
+			s.Workloads[key("prod/a", 0).Workload].ModelKey = snapshot.ModelKey{Kind: "BaseModel", Namespace: "prod", Name: "unobserved"}
+			return s
+		}, OutcomeUnmovable, ""},
 		{"no free slice", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
 			return noFreeSlice(s)
 		}, "", policy.AdvisoryNoTPUSliceCapacity},

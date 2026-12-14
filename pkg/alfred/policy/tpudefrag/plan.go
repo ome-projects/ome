@@ -432,20 +432,23 @@ func movableReason(snap *snapshot.ClusterSnapshot, cfg *config.Config, key Insta
 	if snap.MoveHeldOff(key.Workload, workloadUID(w), snap.Timestamp) {
 		return policy.AdvisoryRecentMoveFailed, nil
 	}
-	if reason := policy.ModelAdvisoryReason(snap, w); reason != "" {
-		return reason, nil
-	}
 	if cfg.OMENativeMigrationEnabled == nil || !*cfg.OMENativeMigrationEnabled {
 		return policy.AdvisoryMigrationSurfaceDisabled, nil
 	}
+	// A rollout or a move in flight may itself fill the queue, so a full
+	// queue is judged only once neither is.
 	if reason := policy.OMENativeEligibility(snap, w, comp, inst); reason != "" {
 		return reason, nil
 	}
-	// A full queue is lasting, and blocks the move whether or not a slice is
-	// free, so it goes before the capacity check. Unreadable quota is brief.
+	// A full queue is lasting, and blocks the move whatever the model's state
+	// and whether or not a slice is free, so it goes before those checks.
+	// Unreadable quota is brief.
 	quota := quotaReason(snap, inst, cfg.TPUSlicePartitions.SliceLabel)
 	if lastingReasons[quota] {
 		return quota, nil
+	}
+	if reason := policy.ModelAdvisoryReason(snap, w); reason != "" {
+		return reason, nil
 	}
 	plan, reason := policy.PlanTPUSliceReplacement(snap, cfg, inst)
 	if reason != "" {

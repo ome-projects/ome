@@ -459,7 +459,9 @@ the drain, and against the observed slice after each move.
    failed within the last 24 hours (`RecentMoveFailed`, Story 4). Any other
    reason, such as a rollout or a move in flight, an unresolved model, no free
    slice, or quota that could not be read, may clear within the drain, which
-   waits for it. A lasting reason counts even while a brief one also holds.
+   waits for it. A lasting reason counts even while a brief one also holds,
+   except that a full queue is not judged during a rollout or a move in
+   flight, which may itself fill the queue.
    While the reason holds, the cube is not drainable, so no later drain picks
    it again. The cube's Events say it left the drain, which goes on.
 
