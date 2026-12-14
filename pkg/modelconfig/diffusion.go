@@ -2,10 +2,12 @@ package modelconfig
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -25,6 +27,13 @@ type DiffusionPipelineSpec struct {
 	Transformer          *DiffusionComponentSpec
 	VAE                  *DiffusionComponentSpec
 	AdditionalComponents map[string]DiffusionComponentSpec
+
+	components []diffusionComponentDir
+}
+
+type diffusionComponentDir struct {
+	name            string
+	requiresWeights bool
 }
 
 // LoadDiffusionPipelineSpec loads and parses a diffusers model_index.json file.
@@ -64,11 +73,11 @@ func ParseDiffusionPipelineSpec(data []byte) (*DiffusionPipelineSpec, error) {
 	}
 
 	additional := map[string]DiffusionComponentSpec{}
-	for key, value := range raw {
+	for _, key := range slices.Sorted(maps.Keys(raw)) {
 		if strings.HasPrefix(key, "_") {
 			continue
 		}
-		component, ok := parseDiffusersComponent(value)
+		component, ok := parseDiffusersComponent(raw[key])
 		if !ok {
 			continue
 		}
@@ -76,6 +85,12 @@ func ParseDiffusionPipelineSpec(data []byte) (*DiffusionPipelineSpec, error) {
 			setter(component)
 		} else {
 			additional[key] = *component
+		}
+		// Keep the manifest's directory name, including unet and numbered text encoders.
+		required := key == "unet" || key == "transformer" || key == "vae" || key == "text_encoder" ||
+			strings.HasPrefix(key, "text_encoder_") || strings.Contains(component.Type, "Model")
+		if key != "scheduler" && key != "tokenizer" {
+			pipeline.components = append(pipeline.components, diffusionComponentDir{name: key, requiresWeights: required})
 		}
 	}
 	if len(additional) > 0 {
@@ -110,6 +125,9 @@ func parseDiffusersComponent(raw json.RawMessage) (*DiffusionComponentSpec, bool
 		case 1:
 			return &DiffusionComponentSpec{Type: parts[0]}, true
 		default:
+			if parts[0] == "" && parts[1] == "" { // [null, null] disables the component.
+				return nil, false
+			}
 			return &DiffusionComponentSpec{Library: parts[0], Type: parts[1]}, true
 		}
 	}
@@ -159,85 +177,68 @@ func (c *GenericDiffusionModelConfig) GetDiffusionModel() *DiffusionPipelineSpec
 	return c.DiffusionPipeline
 }
 
-// requiredDiffusionComponents lists the three component sub-directories
-// every diffusion pipeline must have for a valid parameter count.
-// transformer/ falls back to unet/ because older SD1.x/SD2.x checkpoints
-// use the UNet naming.
-var requiredDiffusionComponents = []string{"text_encoder", "transformer", "vae"}
-
-// GetParameterCount sums safetensors counts across each required
-// diffusion component plus any AdditionalComponents in the pipeline.
-// Returns 0 if any required component fails to load — diffusion params
-// are best-effort estimates, and a partial total is worse than no
-// total.
+// GetParameterCount sums the declared model components and returns zero on error.
 func (c *GenericDiffusionModelConfig) GetParameterCount() int64 {
-	if c.ConfigPath == "" {
-		return 0
-	}
+	weights, _ := c.ComponentWeights(nil)
+	return weights.ParameterCount
+}
 
+// ComponentWeights reads weights beside each component config on disk, or from
+// supplied in-memory headers. Each component can have an independent shard index.
+func (c *GenericDiffusionModelConfig) ComponentWeights(files []SafetensorsFileInput) (SafetensorsWeights, error) {
+	if c.ConfigPath == "" || c.DiffusionPipeline == nil {
+		return SafetensorsWeights{}, fmt.Errorf("missing diffusion pipeline configuration")
+	}
 	baseDir := filepath.Dir(c.ConfigPath)
-	var total int64
-
-	for _, name := range requiredDiffusionComponents {
-		configPath := componentConfigPath(baseDir, name)
-		count, ok := safetensorsCountForComponent(configPath)
-		if !ok {
-			return 0
-		}
-		if total > math.MaxInt64-count {
-			return 0
-		}
-		total += count
+	byDir := make(map[string][]SafetensorsFileInput)
+	for _, f := range files {
+		dir := filepath.Dir(f.Path)
+		byDir[dir] = append(byDir[dir], f)
 	}
-
-	// AdditionalComponents (safety_checker, image_encoder, ...) are
-	// optional: a missing or unparsable sub-directory contributes 0
-	// rather than zeroing out the entire total.
-	for name := range c.DiffusionPipeline.AdditionalComponents {
-		configPath := filepath.Join(baseDir, name, "config.json")
-		if count, ok := safetensorsCountForComponent(configPath); ok {
-			if total > math.MaxInt64-count {
-				return 0
+	readComponent := func(component diffusionComponentDir) (SafetensorsWeights, error) {
+		dir := filepath.Join(baseDir, component.name)
+		if files == nil {
+			if _, err := os.Stat(dir); err != nil {
+				if !component.requiresWeights && os.IsNotExist(err) {
+					return SafetensorsWeights{}, errNoSafetensors
+				}
+				return SafetensorsWeights{}, err
 			}
-			total += count
+			return ReadSafetensorsWeights(filepath.Join(dir, "config.json"), nil)
 		}
+		if len(byDir[dir]) == 0 {
+			return SafetensorsWeights{}, errNoSafetensors
+		}
+		return ReadSafetensorsWeightsFromFiles(byDir[dir], nil)
 	}
 
-	return total
-}
-
-// componentConfigPath returns the path to <baseDir>/<name>/config.json,
-// substituting unet/ for transformer/ on older SD checkpoints that
-// pre-date the diffusers transformer-naming convention.
-func componentConfigPath(baseDir, name string) string {
-	primary := filepath.Join(baseDir, name, "config.json")
-	if name == "transformer" {
-		if _, err := os.Stat(primary); err != nil {
-			unet := filepath.Join(baseDir, "unet", "config.json")
-			if _, err := os.Stat(unet); err == nil {
-				return unet
+	total := SafetensorsWeights{completeOffsets: true}
+	hasSafetensors := len(files) > 0
+	var missingRequired string
+	for _, component := range c.DiffusionPipeline.components {
+		weights, err := readComponent(component)
+		if errors.Is(err, errNoSafetensors) {
+			if component.requiresWeights && missingRequired == "" {
+				missingRequired = component.name
 			}
+			continue
+		}
+		if err != nil {
+			return SafetensorsWeights{}, fmt.Errorf("read diffusion component %s: %w", component.name, err)
+		}
+		hasSafetensors = true
+		if err := total.add(weights); err != nil {
+			return SafetensorsWeights{}, err
 		}
 	}
-	return primary
-}
-
-// safetensorsCountForComponent returns (count, true) on success and
-// (0, false) when the sub-directory is missing or unparsable. The bool
-// lets the caller distinguish "no params" from "couldn't load" without
-// printing to stdout from inside library code.
-func safetensorsCountForComponent(configPath string) (int64, bool) {
-	if configPath == "" {
-		return 0, false
+	// A .bin-only pipeline can still supply metadata. A partial Safetensors total is misleading.
+	if !hasSafetensors {
+		return SafetensorsWeights{}, nil
 	}
-	if _, err := os.Stat(configPath); err != nil {
-		return 0, false
+	if missingRequired != "" {
+		return SafetensorsWeights{}, fmt.Errorf("read diffusion component %s: %w", missingRequired, errNoSafetensors)
 	}
-	count, err := FindAndParseSafetensors(configPath)
-	if err != nil {
-		return 0, false
-	}
-	return count, true
+	return total, nil
 }
 
 func (c *GenericDiffusionModelConfig) GetQuantizationType() string {
@@ -273,11 +274,8 @@ func (c *GenericDiffusionModelConfig) GetContextLength() int {
 }
 
 func (c *GenericDiffusionModelConfig) GetModelSizeBytes() int64 {
-	paramCount := c.GetParameterCount()
-	if paramCount == 0 {
-		return 0
-	}
-	return EstimateModelSizeBytes(paramCount, c.TorchDtype)
+	weights, _ := c.ComponentWeights(nil)
+	return weights.EstimateSizeBytes(c.TorchDtype, nil)
 }
 
 func (c *GenericDiffusionModelConfig) HasVision() bool {
