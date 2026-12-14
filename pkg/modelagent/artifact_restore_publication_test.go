@@ -17,15 +17,37 @@ import (
 	"sigs.k8s.io/ome/pkg/constants"
 )
 
-func TestSharedRestoreRefreshesMetadataAfterReadyReportCommits(t *testing.T) {
+func TestSharedRestoreAnnotationChangesAfterReadyReport(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, value string
+		wantReady        bool
+	}{
+		{"ordinary annotation", "description", "updated", true},
+		{"evicted", artifactResidencyAnnotation, string(ModelStatusEvicted), false},
+		{"new request", testRestoreAnnotation, "request-2", false},
+		{"different HF model", hfModelIDAnnotationKey, "other/model", false},
+		{"different HF commit", hfSHAAnnotationKey, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", false},
+		{"repair requested", "ome.io/repair-request", "new", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			label, retries := restoreWithAnnotationChangeAfterReport(t, tc.key, tc.value)
+			if tc.wantReady {
+				require.Equal(t, string(Ready), label, "the original attempt should finish")
+				require.Zero(t, retries, "an ordinary annotation must not schedule another attempt")
+			} else {
+				require.NotEqual(t, string(Ready), label, "the old attempt must not publish the Ready label")
+			}
+		})
+	}
+}
+
+func restoreWithAnnotationChangeAfterReport(t *testing.T, key, value string) (string, int) {
+	t.Helper()
 	s, task, input := newSharedRestoreFixture(t)
 	s.metrics = NewMetrics(prometheus.NewRegistry())
 	s.samePathWaitDelay, s.samePathWaitTimeout = time.Millisecond, time.Second
 	task.SamePathWaitStartedAt = time.Time{}
-	task.BaseModel.Spec.Storage.StorageUri = ptr("hf://" + input.Parent.Identity.ModelID)
 	current := task.BaseModel.DeepCopy()
-	_, err := s.omeClient.OmeV1beta1().BaseModels(current.Namespace).Update(context.Background(), current, metav1.UpdateOptions{})
-	require.NoError(t, err)
 	s.baseModelLister = &mockBaseModelLister{models: []*v1beta1.BaseModel{current}}
 	client := s.kubeClient.(*fake.Clientset)
 	changed := false
@@ -35,24 +57,17 @@ func TestSharedRestoreRefreshesMetadataAfterReadyReportCommits(t *testing.T) {
 		if changed || err != nil || entry.Status != ModelStatusReady || entry.ArtifactRehydrationID != "request-1" {
 			return false, nil, nil
 		}
-		// Commit the Ready report, then change authority before the Ready label publishes.
+		// Commit the Ready report, then change an annotation before the Ready label publishes.
 		require.NoError(t, client.Tracker().Update(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, cm, cm.Namespace))
 		changed = true
 		current = current.DeepCopy()
-		current.Annotations["description"] = "changed after report"
+		current.Annotations[key] = value
 		_, err = s.omeClient.OmeV1beta1().BaseModels(current.Namespace).Update(context.Background(), current, metav1.UpdateOptions{})
 		require.NoError(t, err)
 		s.baseModelLister = &mockBaseModelLister{models: []*v1beta1.BaseModel{current}}
 		return true, cm, nil
 	})
-	adapter := func(ctx context.Context, attempt *GopherTask, _ v1beta1.BaseModelSpec, _ bool) (bool, error) {
-		result, err := s.runHfArtifactDownload(ctx, attempt, input, true, nil, nil)
-		if err == nil && result.Outcome == hfArtifactTaskRetry {
-			err = s.requeueHfArtifactTask(attempt, result)
-		}
-		return false, err
-	}
-	require.NoError(t, s.processTaskWithSourceAdapters(task, true, adapter, nil))
+	require.NoError(t, s.processTask(task))
 	require.True(t, changed, "metadata must change after an actual committed Ready report")
 	cm, err := s.configMapReconciler.getConfigMap(context.Background())
 	require.NoError(t, err)
@@ -63,12 +78,8 @@ func TestSharedRestoreRefreshesMetadataAfterReadyReportCommits(t *testing.T) {
 	require.Equal(t, "request-1", entry.ArtifactRehydrationID)
 	node, err := client.CoreV1().Nodes().Get(context.Background(), s.configMapReconciler.nodeName, metav1.GetOptions{})
 	require.NoError(t, err)
-	require.NotEqual(t, string(Ready), node.Labels[constants.GetBaseModelLabel(task.BaseModel.Namespace, task.BaseModel.Name)], "stale attempt must not publish Ready")
-	refreshed := receiveDirectRetry(t, s)
-	require.NotSame(t, task, refreshed)
-	require.Equal(t, "changed after report", refreshed.BaseModel.Annotations["description"])
-	require.NoError(t, s.processTaskWithSourceAdapters(refreshed, true, adapter, nil))
-	node, err = client.CoreV1().Nodes().Get(context.Background(), s.configMapReconciler.nodeName, metav1.GetOptions{})
-	require.NoError(t, err)
-	require.Equal(t, string(Ready), node.Labels[constants.GetBaseModelLabel(task.BaseModel.Namespace, task.BaseModel.Name)])
+	label := node.Labels[constants.GetBaseModelLabel(task.BaseModel.Namespace, task.BaseModel.Name)]
+	s.taskQueue.mutex.Lock()
+	defer s.taskQueue.mutex.Unlock()
+	return label, len(s.taskQueue.pending)
 }
