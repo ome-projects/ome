@@ -120,11 +120,15 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	if err != nil {
 		return empty, "ObservationUnavailable"
 	}
-	// The replay sees the holdoffs Execute just read from the journal, as the
+	// Both replays see the holdoffs Execute just read from the journal, as the
 	// pass's own Evaluate did.
-	if arbiter.Ledger != nil {
-		fresh = fresh.WithMoveHoldoffs(arbiter.Ledger.MoveHoldoffs())
+	withHoldoffs := func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+		if arbiter.Ledger == nil {
+			return s
+		}
+		return s.WithMoveHoldoffs(arbiter.Ledger.MoveHoldoffs())
 	}
+	fresh = withHoldoffs(fresh)
 	current, ok := d.freshCandidate(fresh, c, cfg)
 	if !ok || (current.TPUSlice != nil) != sliceMove {
 		return empty, "PolicyNoLongerEligible"
@@ -222,6 +226,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	if err != nil {
 		return empty, "ObservationUnavailable"
 	}
+	final = withHoldoffs(final)
 	finalCandidate, ok := d.freshCandidate(final, current, cfg)
 	if !ok || (finalCandidate.TPUSlice != nil) != sliceMove {
 		return empty, "PolicyNoLongerEligible"

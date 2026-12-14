@@ -457,9 +457,11 @@ the drain, and against the observed slice after each move.
    Two reasons are lasting: the Instance's queue cannot admit its replacement
    (`NoQuotaHeadroom`), and a defragmentation move of its InferenceService
    failed within the last 24 hours (`RecentMoveFailed`, Story 4). Any other
-   reason, such as a rollout or a move in flight or quota that could not be
-   read, may clear within the drain, which waits for it. While the reason
-   holds, the cube is not drainable, so no later drain picks it again.
+   reason, such as a rollout or a move in flight, an unresolved model, no free
+   slice, or quota that could not be read, may clear within the drain, which
+   waits for it. A lasting reason counts even while a brief one also holds.
+   While the reason holds, the cube is not drainable, so no later drain picks
+   it again. The cube's Events say it left the drain, which goes on.
 
 ### Removing the fence
 
@@ -491,7 +493,10 @@ annotation:
 When the fence was not honored, the hosts that show it are released last,
 after every other host. They are the only record of that outcome, so a
 partial release leaves them in place, and the next pass ends the drain again
-instead of fencing the released hosts.
+instead of fencing the released hosts. An `unmovable` drain releases the
+hosts of its cubes that cannot empty last, for the same reason: otherwise a
+partial release could leave only emptied cubes, and the next pass would count
+the drain `completed`.
 
 *Failure mode this leaves open:* a plain `kubectl cordon` on a host that is
 already fenced changes nothing on the node, so Alfred cannot see it, and

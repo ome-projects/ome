@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -885,9 +886,14 @@ func TestRunOnceOpensNoDrainWithoutTheHoldoffs(t *testing.T) {
 		return c.Get(ctx, key, obj, opts...)
 	}}
 	loop, x := holdoffLoop(t, drainable().build(), funcs)
+	var logged []string
+	loop.Log = funcr.New(func(prefix, args string) { logged = append(logged, args) }, funcr.Options{})
 	loop.RunOnce(context.Background())
 	if x.fencedAny(t, "A") || x.fencedAny(t, "B") {
 		t.Fatal("a drain opened while the holdoffs were unknown")
+	}
+	if !strings.Contains(strings.Join(logged, "\n"), "apiserver unavailable") {
+		t.Fatalf("the unreadable journal was not logged: %q", logged)
 	}
 
 	failing = false
@@ -900,7 +906,7 @@ func TestRunOnceOpensNoDrainWithoutTheHoldoffs(t *testing.T) {
 		t.Fatalf("holdoffs = %v known = %v after a read", holdoffs, known)
 	}
 	failing = true
-	if known := loop.Dispatcher.(*Dispatcher).RefreshHoldoffs(context.Background(), loop.Arbiter.Ledger); !known {
-		t.Fatal("an unreadable journal forgot the holdoffs this leader had read")
+	if known, err := loop.Dispatcher.(*Dispatcher).RefreshHoldoffs(context.Background(), loop.Arbiter.Ledger); !known || err == nil {
+		t.Fatalf("known = %v err = %v: an unreadable journal must keep the holdoffs read and report the error", known, err)
 	}
 }

@@ -563,6 +563,17 @@ func heldOff(snap *snapshot.ClusterSnapshot, workload string, until time.Time) *
 	}, true)
 }
 
+// noFreeSlice leaves no healthy partition outside the drain for a
+// replacement slice.
+func noFreeSlice(snap *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+	for i := 0; i < 4; i++ {
+		for _, shape := range []string{"2x2x1", "2x2x2", "2x2x4"} {
+			snap.Nodes[fmt.Sprintf("E-%d", i)].Labels[stateLabel(shape)] = "UNHEALTHY"
+		}
+	}
+	return snap
+}
+
 // settledDrain is drain d1 on partition A, settled, with prod/a still on A-0
 // and room for it in E.
 func settledDrain(t *testing.T) *snapshot.ClusterSnapshot {
@@ -602,6 +613,22 @@ func TestOpenDrainEndsWhenAnInstanceCannotMove(t *testing.T) {
 		{"held off after a failed move", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
 			return heldOff(s, "prod/a", now.Add(time.Hour))
 		}, OutcomeUnmovable, ""},
+		{"queue full and no free slice", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			queued(s, "prod/a")
+			s.Kueue = headroom(0)
+			return noFreeSlice(s)
+		}, OutcomeUnmovable, ""},
+		{"held off with its model unresolved", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			s.Workloads[key("prod/a", 0).Workload].ModelKey = snapshot.ModelKey{Kind: "BaseModel", Namespace: "prod", Name: "unobserved"}
+			return heldOff(s, "prod/a", now.Add(time.Hour))
+		}, OutcomeUnmovable, ""},
+		{"no free slice", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			return noFreeSlice(s)
+		}, "", policy.AdvisoryNoTPUSliceCapacity},
+		{"model unresolved", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			s.Workloads[key("prod/a", 0).Workload].ModelKey = snapshot.ModelKey{Kind: "BaseModel", Namespace: "prod", Name: "unobserved"}
+			return s
+		}, "", policy.AdvisoryModelUnresolved},
 		{"holdoff over", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
 			return heldOff(s, "prod/a", now)
 		}, "", ""},
@@ -637,8 +664,13 @@ func TestOpenDrainEndsWhenAnInstanceCannotMove(t *testing.T) {
 				t.Fatalf("plan = %+v, want one open drain and no new one", plan)
 			}
 			d := plan.Open[0]
-			if d.End != tt.want || len(d.Blocked) != 0 {
-				t.Fatalf("End = %q Blocked = %v, want End %q and nothing blocked", d.End, d.Blocked, tt.want)
+			// An unmovable drain keeps its blocked partition, released last.
+			var blocked []string
+			if tt.want == OutcomeUnmovable {
+				blocked = []string{"A"}
+			}
+			if d.End != tt.want || !reflect.DeepEqual(d.Blocked, blocked) {
+				t.Fatalf("End = %q Blocked = %v, want End %q Blocked %v", d.End, d.Blocked, tt.want, blocked)
 			}
 			if tt.at != now {
 				return

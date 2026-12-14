@@ -37,7 +37,7 @@ type MigrationDispatcher interface {
 // holdoffRefresher is the optional half of a MigrationDispatcher that reads
 // the holdoffs of failed defragmentation moves into the Ledger.
 type holdoffRefresher interface {
-	RefreshHoldoffs(context.Context, *Ledger) bool
+	RefreshHoldoffs(context.Context, *Ledger) (bool, error)
 }
 
 // DecisionLoop is the leader-only decision Runnable: policies → optional
@@ -271,7 +271,11 @@ func (l *DecisionLoop) withMoveHoldoffs(ctx context.Context, snap *snapshot.Clus
 	if !ok || l.Arbiter == nil || l.Arbiter.Ledger == nil {
 		return snap
 	}
-	known := r.RefreshHoldoffs(ctx, l.Arbiter.Ledger)
+	known, err := r.RefreshHoldoffs(ctx, l.Arbiter.Ledger)
+	if err != nil {
+		// A leader that never read the holdoffs opens no drain; say why.
+		l.Log.Error(err, "reading failed-move holdoffs from the dispatch journal", "holdoffsKnown", known)
+	}
 	holdoffs, _ := l.Arbiter.Ledger.MoveHoldoffs()
 	return snap.WithMoveHoldoffs(holdoffs, known)
 }

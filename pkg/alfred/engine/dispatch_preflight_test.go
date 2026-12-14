@@ -10,6 +10,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -112,5 +113,37 @@ func TestPreflightReplaySeesTheHoldoffs(t *testing.T) {
 	_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
 	if got := decisionFor(t, decisions, "prod/a"); cl.patches != 0 || got.DispatchReason != "PolicyNoLongerEligible" {
 		t.Fatalf("replay ignored the holdoff: %+v patches=%d", got, cl.patches)
+	}
+}
+
+// siblingProbe emits its candidate, executable only while the snapshot holds
+// its sibling off, as a drain's move stays executable only while the drain
+// sees the partition its held-off sibling blocks.
+type siblingProbe struct {
+	c       policy.Candidate
+	sibling types.NamespacedName
+}
+
+func (p siblingProbe) Name() string { return "probe" }
+func (p siblingProbe) Evaluate(s *snapshot.ClusterSnapshot, _ *config.Config) []policy.Candidate {
+	c := p.c
+	if !s.MoveHeldOff(p.sibling, "", s.Timestamp) {
+		c.Executable, c.AdvisoryReason = false, policy.AdvisoryTPUDrainFenceSettling
+	}
+	return []policy.Candidate{c}
+}
+
+// TestPreflightReplaysBothSeeTheHoldoffs: the re-read after simulation is
+// replayed with the same holdoffs as the first read. A move whose drain is
+// settled only because a held-off sibling's partition is blocked, as while
+// that partition's release is partly done, is submitted.
+func TestPreflightReplaysBothSeeTheHoldoffs(t *testing.T) {
+	d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+	sibling := types.NamespacedName{Namespace: "prod", Name: "b"}
+	d.Policies = []policy.Policy{siblingProbe{c: c, sibling: sibling}}
+	saveJournalEntries(t, cl.Client, journalMove(t, "prod/b", "elsewhere", policy.ReasonTPUFragmentation, false, testNow.Add(-50*time.Minute)))
+	_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+	if got := decisionFor(t, decisions, "prod/a"); cl.patches == 0 || got.DispatchReason == "PolicyNoLongerEligible" {
+		t.Fatalf("a replay judged the move without the holdoffs: %+v patches=%d", got, cl.patches)
 	}
 }

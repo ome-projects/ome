@@ -94,7 +94,8 @@ type OpenDrain struct {
 	// Blocked lists partitions that still hold a slice but cannot empty: an
 	// Instance on each cannot move for a lasting reason. The fencer removes
 	// their fence at once, and their Instances are not moved. When every
-	// partition left is blocked, the drain ends unmovable instead.
+	// partition left is blocked, the drain ends unmovable instead, and the
+	// fencer releases the blocked partitions after the others.
 	Blocked []string
 	// End is the outcome that ends the drain now; empty while it continues.
 	End string
@@ -306,7 +307,9 @@ func openDrains(snap *snapshot.ClusterSnapshot, cfg *config.Config, l *layout, n
 		if d.End == "" && len(d.Blocked) > 0 && len(d.Empty)+len(d.Blocked) == len(d.Partitions) {
 			d.End = OutcomeUnmovable
 		}
-		if d.End != "" {
+		// An unmovable drain keeps its blocked partitions: the fencer releases
+		// them last, as they are the only record of that outcome.
+		if d.End != "" && d.End != OutcomeUnmovable {
 			d.Blocked = nil
 		}
 		d.Busy, d.Moves = occupants(snap, l, d.Hosts, partitionOf, done)
@@ -423,26 +426,33 @@ func movableReason(snap *snapshot.ClusterSnapshot, cfg *config.Config, key Insta
 	default:
 		return policy.AdvisoryOMENativeObservationInvalid, nil
 	}
+	// A lasting reason goes before the brief ones below, so a held-off
+	// Instance whose model is unresolved or whose rollout is in flight still
+	// ends its drain.
+	if snap.MoveHeldOff(key.Workload, workloadUID(w), snap.Timestamp) {
+		return policy.AdvisoryRecentMoveFailed, nil
+	}
 	if reason := policy.ModelAdvisoryReason(snap, w); reason != "" {
 		return reason, nil
 	}
 	if cfg.OMENativeMigrationEnabled == nil || !*cfg.OMENativeMigrationEnabled {
 		return policy.AdvisoryMigrationSurfaceDisabled, nil
 	}
-	// A lasting reason goes before the brief ones below, so a held-off
-	// Instance in the middle of a rollout still ends its drain.
-	if snap.MoveHeldOff(key.Workload, workloadUID(w), snap.Timestamp) {
-		return policy.AdvisoryRecentMoveFailed, nil
-	}
 	if reason := policy.OMENativeEligibility(snap, w, comp, inst); reason != "" {
 		return reason, nil
+	}
+	// A full queue is lasting, and blocks the move whether or not a slice is
+	// free, so it goes before the capacity check. Unreadable quota is brief.
+	quota := quotaReason(snap, inst, cfg.TPUSlicePartitions.SliceLabel)
+	if lastingReasons[quota] {
+		return quota, nil
 	}
 	plan, reason := policy.PlanTPUSliceReplacement(snap, cfg, inst)
 	if reason != "" {
 		return reason, nil
 	}
-	if reason := quotaReason(snap, inst, cfg.TPUSlicePartitions.SliceLabel); reason != "" {
-		return reason, nil
+	if quota != "" {
+		return quota, nil
 	}
 	return "", plan
 }
