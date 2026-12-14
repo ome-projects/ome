@@ -115,7 +115,7 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	if arbiter.Ledger != nil {
 		held := journalFailedMoves(j)
 		changed := (len(held) != 0 || len(arbiter.Ledger.failedMoves) != 0) && !reflect.DeepEqual(held, arbiter.Ledger.failedMoves)
-		arbiter.Ledger.failedMoves = held
+		arbiter.Ledger.setFailedMoves(held)
 		if changed {
 			decisions = d.admit(observed, candidates, cfg, arbiter)
 		}
@@ -203,6 +203,29 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 		return out, withholdDecisions(decisions, "SerialDispatchLimit")
 	}
 	return out, decisions
+}
+
+// RefreshHoldoffs reads the holdoffs of failed defragmentation moves from the
+// journal into l, so the fencer and the policies see them before the pass
+// decides anything; Execute refreshes them again after it reconciles. It
+// reports whether l's holdoffs are known, and the error that kept it from
+// reading the journal. An unreadable journal leaves those last read, and a
+// leader that never read them does not know them. Without a journal nothing
+// is ever held off.
+func (d *Dispatcher) RefreshHoldoffs(ctx context.Context, l *Ledger) (bool, error) {
+	if l == nil {
+		return false, nil
+	}
+	if d.Reader == nil || d.Client == nil || d.Namespace == "" {
+		return true, nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	_, j, err := loadDispatchJournal(ctx, d.Reader, d.Namespace)
+	if err == nil {
+		l.setFailedMoves(journalFailedMoves(j))
+	}
+	return l.failedMovesLoaded, err
 }
 
 // restoreBreaker gives a new leader the circuit breaker its predecessors

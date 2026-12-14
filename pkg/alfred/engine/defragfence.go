@@ -90,7 +90,11 @@ func (f *DefragmentationFencer) Reconcile(ctx context.Context, snap *snapshot.Cl
 					hosts = append(hosts, name)
 				}
 			}
-			removed, err := f.unfenceAll(ctx, snap, cfg, d.ID, hosts, tpudefrag.OutcomeCompleted)
+			why := partitionLeft(d.ID, "emptied")
+			if len(d.Empty) == len(d.Partitions) {
+				why = drainEnded(d.ID, tpudefrag.OutcomeCompleted)
+			}
+			removed, err := f.unfenceAll(ctx, snap, cfg, d.ID, hosts, why)
 			fenced -= removed
 			if err != nil {
 				f.Log.Error(err, "releasing emptied TPU partitions", "drain", d.ID, "partitions", d.Empty)
@@ -102,6 +106,25 @@ func (f *DefragmentationFencer) Reconcile(ctx context.Context, snap *snapshot.Cl
 				f.countDrain(tpudefrag.OutcomeCompleted)
 				continue
 			}
+		}
+		if len(d.Blocked) > 0 {
+			release := map[string]bool{}
+			for _, pid := range d.Blocked {
+				release[pid] = true
+			}
+			var hosts []string
+			for _, name := range d.Fenced {
+				if release[partitionOf(snap, cfg, d, name)] {
+					hosts = append(hosts, name)
+				}
+			}
+			removed, err := f.unfenceAll(ctx, snap, cfg, d.ID, hosts, partitionLeft(d.ID, "cannot empty"))
+			fenced -= removed
+			if err != nil {
+				f.Log.Error(err, "releasing TPU partitions that cannot empty", "drain", d.ID, "partitions", d.Blocked)
+				continue
+			}
+			f.Log.Info("released TPU partitions that cannot empty", "drain", d.ID, "partitions", d.Blocked)
 		}
 		if len(d.Missing) > 0 && f.mayFence(snap, cfg, now) {
 			added, err := f.fenceAll(ctx, snap, cfg, &d.Drain, d.Missing, now)
@@ -142,33 +165,44 @@ func (f *DefragmentationFencer) mayFence(snap *snapshot.ClusterSnapshot, cfg *co
 		snap.OMENativeExecutor.Available
 }
 
-// end removes the fence of a drain that ends. The hosts that show its fence
-// was not honored are released last, and only once every other host is: they
-// are the only record of that outcome, so a partial release leaves them, and
-// the next pass ends the drain again instead of fencing the released hosts.
+// end removes the fence of a drain that ends. The hosts that record its
+// outcome are released last, and only once every other host is: those that
+// show its fence was not honored, and those of the partitions an unmovable
+// drain could not empty. A partial release leaves them, so the next pass ends
+// the drain the same way again instead of fencing the released hosts or
+// counting it completed.
 func (f *DefragmentationFencer) end(ctx context.Context, snap *snapshot.ClusterSnapshot, cfg *config.Config, d *tpudefrag.OpenDrain) (int, error) {
-	last := map[string]bool{}
+	last := append([]string(nil), d.Unhonored...)
+	evidence := map[string]bool{}
 	for _, name := range d.Unhonored {
-		last[name] = true
+		evidence[name] = true
+	}
+	blocked := map[string]bool{}
+	for _, pid := range d.Blocked {
+		blocked[pid] = true
 	}
 	var first []string
 	for _, name := range d.Fenced {
-		if !last[name] {
+		switch {
+		case evidence[name]:
+		case blocked[partitionOf(snap, cfg, d, name)]:
+			last = append(last, name)
+		default:
 			first = append(first, name)
 		}
 	}
-	removed, err := f.unfenceAll(ctx, snap, cfg, d.ID, first, d.End)
-	if err != nil || len(d.Unhonored) == 0 {
+	removed, err := f.unfenceAll(ctx, snap, cfg, d.ID, first, drainEnded(d.ID, d.End))
+	if err != nil || len(last) == 0 {
 		return removed, err
 	}
-	more, err := f.unfenceAll(ctx, snap, cfg, d.ID, d.Unhonored, d.End)
+	more, err := f.unfenceAll(ctx, snap, cfg, d.ID, last, drainEnded(d.ID, d.End))
 	return removed + more, err
 }
 
 // abort removes a drain's fence after a cordon failed.
 func (f *DefragmentationFencer) abort(ctx context.Context, snap *snapshot.ClusterSnapshot, cfg *config.Config, id string, hosts []string, cause error) {
 	f.Log.Error(cause, "fencing TPU defragmentation drain failed; removing its fence", "drain", id)
-	if _, err := f.unfenceAll(ctx, snap, cfg, id, hosts, tpudefrag.OutcomeCordonFailed); err != nil {
+	if _, err := f.unfenceAll(ctx, snap, cfg, id, hosts, drainEnded(id, tpudefrag.OutcomeCordonFailed)); err != nil {
 		f.Log.Error(err, "removing the fence of a failed drain; retrying next pass", "drain", id)
 		return
 	}
@@ -245,13 +279,26 @@ func (f *DefragmentationFencer) fence(ctx context.Context, node *snapshot.Node, 
 	return true, nil
 }
 
-// unfenceAll removes drain id's fence from hosts. It returns how many fences
-// it removed and the joined errors.
-func (f *DefragmentationFencer) unfenceAll(ctx context.Context, snap *snapshot.ClusterSnapshot, cfg *config.Config, id string, hosts []string, outcome string) (int, error) {
+// drainEnded says, in a node's Events, that a fence came off because drain id
+// ended with outcome.
+func drainEnded(id, outcome string) string {
+	return fmt.Sprintf("TPU defragmentation drain %s ended (%s)", id, outcome)
+}
+
+// partitionLeft says, in a node's Events, that a fence came off because the
+// node's partition left drain id, which goes on.
+func partitionLeft(id, reason string) string {
+	return fmt.Sprintf("its partition left TPU defragmentation drain %s (%s)", id, reason)
+}
+
+// unfenceAll removes drain id's fence from hosts; why, from drainEnded or
+// partitionLeft, goes in each node's Event. It returns how many fences it
+// removed and the joined errors.
+func (f *DefragmentationFencer) unfenceAll(ctx context.Context, snap *snapshot.ClusterSnapshot, cfg *config.Config, id string, hosts []string, why string) (int, error) {
 	removed := 0
 	var errs []error
 	for _, name := range hosts {
-		wrote, err := f.unfence(ctx, snap.Nodes[name], name, cfg, id, outcome)
+		wrote, err := f.unfence(ctx, snap.Nodes[name], name, cfg, id, why)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("node %s: %w", name, err))
 			continue
@@ -269,7 +316,7 @@ func (f *DefragmentationFencer) unfenceAll(ctx context.Context, snap *snapshot.C
 // that rule's maintenance annotation, as the maintenance cordoner skips nodes
 // that are already cordoned. A node carrying the hold-cordon annotation stays
 // cordoned for the operator. Every other node is uncordoned.
-func (f *DefragmentationFencer) unfence(ctx context.Context, observed *snapshot.Node, name string, cfg *config.Config, id, outcome string) (bool, error) {
+func (f *DefragmentationFencer) unfence(ctx context.Context, observed *snapshot.Node, name string, cfg *config.Config, id, why string) (bool, error) {
 	live, err := f.read(ctx, name)
 	if err != nil || live == nil {
 		return false, err
@@ -301,10 +348,10 @@ func (f *DefragmentationFencer) unfence(ctx context.Context, observed *snapshot.
 	}
 	if keep == "" {
 		f.event(live, corev1.EventTypeNormal, eventNodeUnfenced,
-			"node %s uncordoned: TPU defragmentation drain %s ended (%s)", name, id, outcome)
+			"node %s uncordoned: %s", name, why)
 	} else {
 		f.event(live, corev1.EventTypeNormal, eventNodeFenceReleased,
-			"node %s left cordoned after TPU defragmentation drain %s ended (%s): %s", name, id, outcome, keep)
+			"node %s left cordoned after %s: %s", name, why, keep)
 	}
 	return true, nil
 }

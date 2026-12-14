@@ -90,6 +90,10 @@ const (
 	// quota could not be read: Kueue's queues could not be listed, or the
 	// LocalQueue or its ClusterQueue does not exist.
 	AdvisoryQuotaUnresolved = "QuotaUnresolved"
+	// AdvisoryRecentMoveFailed: a defragmentation move of the workload failed
+	// within the holdoff, and no move of it has succeeded since. The same
+	// move would likely fail again.
+	AdvisoryRecentMoveFailed = "RecentMoveFailed"
 )
 
 // ComponentWideInstance marks a Candidate that addresses a whole component

@@ -274,8 +274,9 @@ drain's deadline passes first, the remaining cubes are uncordoned.
 ready timeout and the original Instance keeps serving. Alfred makes no
 defragmentation move of that InferenceService for 24 hours, because the cause,
 such as a deleted image, usually persists. The drain marks that cube
-as not freeable and removes its fence. Repeated failures trip the arbiter's
-circuit breaker, which stops all moves for an hour.
+as not freeable and removes its fence at once; while the holdoff lasts, no
+drain picks the cube again. Repeated failures trip the arbiter's circuit
+breaker, which stops all moves for an hour.
 
 **Story 5: a service must not move.** Its InferenceService carries
 `alfred.ome.io/movable: "false"`. Any cube holding one of its slices is never
@@ -287,7 +288,7 @@ chosen for a drain.
 |---|---|
 | Each move cold-starts a model server. | Moves are place-then-free, serial, capped per hour, and run only in maintenance windows. The opt-out covers services whose start-up is too slow or costly. |
 | A drain move in flight delays a node-health evacuation, because Alfred dispatches serially. | The delay is at most one move's duration; the health candidate takes the next dispatch. Open Question 1 covers relaxing serial dispatch. |
-| The fence makes free hosts in drained cubes unusable for new work while it runs. | Default drain size is four cubes (64 hosts). Each cube is uncordoned as soon as it empties. A drain ends at its deadline or at the window's close, whichever comes first. |
+| The fence makes free hosts in drained cubes unusable for new work while it runs. | Default drain size is four cubes (64 hosts). Each cube is uncordoned as soon as it empties, or as soon as it cannot empty. A drain ends at its deadline or at the window's close, whichever comes first. |
 | slice-scheduler does not honour cordons (taint filtering off, or a version without it). | Detect it: if any replacement lands inside the fence, end the drain, remove the fence, and stop draining that TPU pod for a backoff period. Emit `FenceNotHonored`. |
 | A replacement cannot start because its queue has no quota left. | Check quota headroom before choosing a cube (see [Quota for the replacement](#quota-for-the-replacement)). |
 | An operator cordons a fenced host by hand during the drain; Alfred cannot tell, and uncordons it at the end. | Accepted and documented. An operator who must hold a fenced host sets `alfred.ome.io/hold-cordon`, which the fencer honours (see [Removing the fence](#removing-the-fence)). |
@@ -450,6 +451,25 @@ the drain, and against the observed slice after each move.
    removes that cube's fence at once, without waiting for the rest of the drain.
    An emptied cube is only ever released: if part of a release fails, its other
    hosts are not fenced again.
+6. **Release cubes that cannot empty.** A cube holding an Instance that cannot
+   move for a lasting reason never empties, so the fencer removes its fence at
+   once, the same way, and the drain moves none of that cube's Instances.
+   Two reasons are lasting: the Instance's queue cannot admit its replacement
+   (`NoQuotaHeadroom`), and a defragmentation move of its InferenceService
+   failed within the last 24 hours (`RecentMoveFailed`, Story 4). Any other
+   reason, such as a rollout or a move in flight, an unresolved model, no free
+   slice, or quota that could not be read, may clear within the drain, which
+   waits for it. A lasting reason counts even while a brief one also holds,
+   except that a full queue is judged only once the Instance passes the
+   shared OMENative eligibility check: a rollout or a move in flight may
+   itself fill the queue, and a stale or invalid observation says nothing
+   reliable about it. Some states that fail that check do not clear on their
+   own, such as a workload opted out of moves or paused after its drain
+   opened. A full queue behind one of them does not release the cube, so
+   unless a failed-move holdoff does, the drain waits for its deadline or the
+   window's close, as before.
+   While the reason holds, the cube is not drainable, so no later drain picks
+   it again. The cube's Events say it left the drain, which goes on.
 
 ### Removing the fence
 
@@ -460,6 +480,8 @@ A drain ends when any of these happens:
   window that opened it closes or is removed, whichever comes first;
 - a replacement lands inside the fence, or someone uncordons a fenced host
   (both end it as `fence_not_honored` and start the backoff);
+- every cube in it that still holds a slice cannot empty (`unmovable`; see
+  step 6 above);
 - a cordon fails during fencing;
 - the mode leaves `execute`, the policy is disabled, or no migration API is
   configured.
@@ -479,7 +501,10 @@ annotation:
 When the fence was not honored, the hosts that show it are released last,
 after every other host. They are the only record of that outcome, so a
 partial release leaves them in place, and the next pass ends the drain again
-instead of fencing the released hosts.
+instead of fencing the released hosts. An `unmovable` drain releases the
+hosts of its cubes that cannot empty last, for the same reason: otherwise a
+partial release could leave only emptied cubes, and the next pass would count
+the drain `completed`.
 
 *Failure mode this leaves open:* a plain `kubectl cordon` on a host that is
 already fenced changes nothing on the node, so Alfred cannot see it, and
@@ -570,7 +595,14 @@ needs no check.
 
 The check holds wherever the policy judges a move: when it picks a drain's
 partitions, on each move of an open drain, and when the dispatcher re-runs the
-policy on a fresh snapshot before each submission.
+policy on a fresh snapshot before each submission. A cube of an open drain
+whose Instance lacks headroom is released (step 6 of the drain).
+
+The 24-hour holdoff after a failed move is judged at the same points. It is
+recorded only in the dispatch journal, so before each decision pass the engine
+reads the journal and gives the holdoffs to the fencer, the policy and the
+dispatcher's re-run alike, on a new leader's first pass too. A leader that has
+not yet read them, because the journal cannot be read, opens no new drain.
 
 ### Permissions
 
@@ -628,7 +660,7 @@ written as two windows.
   scraped series. The engine publishes them from the snapshot even when the
   policy is disabled, so an operator can decide whether to enable it.
 - `alfred_tpu_drains_total{outcome}`: `completed`, `deadline`, `window_closed`,
-  `fence_not_honored`, `cordon_failed`, `aborted`.
+  `fence_not_honored`, `unmovable`, `cordon_failed`, `aborted`.
 - `alfred_tpu_fenced_hosts`: hosts carrying the defragmentation annotation right
   now. Should read 0 outside a drain; an alert on a non-zero value lasting longer
   than the drain deadline catches a leak.

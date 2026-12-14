@@ -9,15 +9,18 @@ import (
 	"time"
 
 	"github.com/go-logr/logr"
+	"github.com/go-logr/logr/funcr"
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
+	"sigs.k8s.io/ome/pkg/alfred/policy/tpudefrag"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
 	"sigs.k8s.io/ome/pkg/constants"
 )
@@ -787,5 +790,123 @@ func receiveSignal(t *testing.T, ch <-chan struct{}, event string) {
 	case <-ch:
 	case <-time.After(time.Second):
 		t.Fatalf("timed out waiting for %s", event)
+	}
+}
+
+const tpuDefragmentationYAML = `
+schemaVersion: 1
+mode: execute
+tpuSliceMigrationEnabled: true
+maintenanceWindows:
+- days: [Thu]
+  start: "00:00"
+  end: "23:59"
+policies:
+  tpuDefragmentation:
+    enabled: true
+    targetShapes: ["2x2x4"]
+    minGap: 1
+    maxBusyHostsPerPartition: 3
+`
+
+// holdoffLoop is a new leader's decision loop over snap: a fresh Ledger, the
+// TPU defragmentation policy and fencer, and a dispatcher whose journal holds
+// entries. funcs intercepts the API calls of the fencer and the dispatcher.
+func holdoffLoop(t *testing.T, snap *snapshot.ClusterSnapshot, funcs interceptor.Funcs, entries ...dispatchEntry) (*DecisionLoop, *fenceFixture) {
+	t.Helper()
+	x := newFenceFixtureWith(snap, nil, funcs)
+	journal := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ome", Name: "alfred-dispatch-state"},
+		Data: map[string]string{"state.json": `{"version":"v1","entries":[]}`}}
+	if err := x.cl.Create(context.Background(), journal); err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) > 0 {
+		saveJournalEntries(t, x.cl, entries...)
+	}
+	store := config.NewStore()
+	if _, err := store.Update([]byte(tpuDefragmentationYAML)); err != nil {
+		t.Fatal(err)
+	}
+	reporter, m, _, _ := newTestReporter(t, recommendationsCM(nil))
+	now := func() time.Time { return fenceNow }
+	return &DecisionLoop{
+		Snapshots:  &stubSource{snap: snap},
+		Store:      store,
+		Policies:   []policy.Policy{&tpudefrag.Policy{}},
+		Dispatcher: &Dispatcher{Reader: x.cl, Client: x.cl, Namespace: "ome", Now: now},
+		Fencer:     x.f,
+		Arbiter:    &Arbiter{Ledger: NewLedger()},
+		Reporter:   reporter,
+		Metrics:    m,
+		Log:        logr.Discard(),
+		Now:        now,
+	}, x
+}
+
+// TestRunOnceEndsADrainHeldOffOnlyInTheJournal: a new leader's ledger is
+// empty, and the failed move of prod/a is known only from the journal. Its
+// first pass already ends the drain unmovable, before the dispatcher runs.
+func TestRunOnceEndsADrainHeldOffOnlyInTheJournal(t *testing.T) {
+	build := func() *snapshot.ClusterSnapshot {
+		return newFenceCluster().partition("A", fenceOn("A", fenceNow.Add(time.Hour))).
+			partition("E").full("C").instance("prod/a", "A-0").build()
+	}
+	failed := journalMove(t, "prod/a", "source", policy.ReasonTPUFragmentation, false, fenceNow.Add(-50*time.Minute))
+	loop, x := holdoffLoop(t, build(), interceptor.Funcs{}, failed)
+	loop.RunOnce(context.Background())
+	if !x.released(t, "A") || x.drains(tpudefrag.OutcomeUnmovable) != 1 {
+		t.Fatalf("first pass did not end the drain: released=%v unmovable=%v", x.released(t, "A"), x.drains(tpudefrag.OutcomeUnmovable))
+	}
+
+	// Without the failed move the same drain goes on.
+	loop, x = holdoffLoop(t, build(), interceptor.Funcs{})
+	loop.RunOnce(context.Background())
+	if x.released(t, "A") || x.drains(tpudefrag.OutcomeUnmovable) != 0 {
+		t.Fatal("a drain with nothing held off ended")
+	}
+
+	// A day after the failure the Instance may move again.
+	loop, x = holdoffLoop(t, build(), interceptor.Funcs{},
+		journalMove(t, "prod/a", "source", policy.ReasonTPUFragmentation, false, fenceNow.Add(-failedMoveHoldoff)))
+	loop.RunOnce(context.Background())
+	if x.released(t, "A") {
+		t.Fatal("an expired holdoff ended the drain")
+	}
+}
+
+// TestRunOnceOpensNoDrainWithoutTheHoldoffs: a new leader that cannot read the
+// journal does not know which Instances are held off, so it opens no drain.
+// Once it has read them, a later unreadable journal keeps those last read.
+func TestRunOnceOpensNoDrainWithoutTheHoldoffs(t *testing.T) {
+	failing := true
+	funcs := interceptor.Funcs{Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+		if _, ok := obj.(*corev1.ConfigMap); ok && failing && key.Name == "alfred-dispatch-state" {
+			return errors.New("apiserver unavailable")
+		}
+		return c.Get(ctx, key, obj, opts...)
+	}}
+	loop, x := holdoffLoop(t, drainable().build(), funcs)
+	var logged []string
+	loop.Log = funcr.New(func(prefix, args string) { logged = append(logged, args) }, funcr.Options{})
+	loop.RunOnce(context.Background())
+	if x.fencedAny(t, "A") || x.fencedAny(t, "B") {
+		t.Fatal("a drain opened while the holdoffs were unknown")
+	}
+	if !strings.Contains(strings.Join(logged, "\n"), "apiserver unavailable") {
+		t.Fatalf("the unreadable journal was not logged: %q", logged)
+	}
+
+	failing = false
+	loop.RunOnce(context.Background())
+	if !x.fencedAny(t, "A") {
+		t.Fatal("no drain opened once the journal was read")
+	}
+
+	if holdoffs, known := loop.Arbiter.Ledger.MoveHoldoffs(); !known || len(holdoffs) != 0 {
+		t.Fatalf("holdoffs = %v known = %v after a read", holdoffs, known)
+	}
+	failing = true
+	if known, err := loop.Dispatcher.(*Dispatcher).RefreshHoldoffs(context.Background(), loop.Arbiter.Ledger); !known || err == nil {
+		t.Fatalf("known = %v err = %v: an unreadable journal must keep the holdoffs read and report the error", known, err)
 	}
 }

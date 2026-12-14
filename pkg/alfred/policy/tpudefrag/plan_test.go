@@ -9,12 +9,15 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/metrics"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
 	"sigs.k8s.io/ome/pkg/alfred/testutil"
+	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
 
 var now = testutil.ReferenceTime
@@ -550,4 +553,210 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+// heldOff holds workload off defragmentation until until, for any
+// InferenceService object of that name.
+func heldOff(snap *snapshot.ClusterSnapshot, workload string, until time.Time) *snapshot.ClusterSnapshot {
+	return snap.WithMoveHoldoffs(map[types.NamespacedName]map[types.UID]time.Time{
+		key(workload, 0).Workload: {"": until},
+	}, true)
+}
+
+// noFreeSlice leaves no healthy partition outside the drain for a
+// replacement slice.
+func noFreeSlice(snap *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+	for i := 0; i < 4; i++ {
+		for _, shape := range []string{"2x2x1", "2x2x2", "2x2x4"} {
+			snap.Nodes[fmt.Sprintf("E-%d", i)].Labels[stateLabel(shape)] = "UNHEALTHY"
+		}
+	}
+	return snap
+}
+
+// settledDrain is drain d1 on partition A, settled, with prod/a still on A-0
+// and room for it in E.
+func settledDrain(t *testing.T) *snapshot.ClusterSnapshot {
+	return newCluster(t).
+		partition("pod-a", "A", func(i int) []testutil.NodeOption {
+			return fenced("d1", "A", now.Add(-2*time.Minute), i != 0)(i)
+		}).
+		partition("pod-a", "E").full("C").
+		instance("prod/a", "A-0").build()
+}
+
+// TestOpenDrainEndsWhenAnInstanceCannotMove: a drain whose remaining Instance
+// cannot move for a lasting reason can never empty its partition, so it ends
+// unmovable at once and emits no move. A brief reason keeps it waiting, and
+// the drain's other end rules keep their precedence.
+func TestOpenDrainEndsWhenAnInstanceCannotMove(t *testing.T) {
+	shortWindow := func() *config.Config {
+		cfg := executeConfig()
+		cfg.MaintenanceWindows = []config.MaintenanceWindow{{Days: []string{"Thu"}, Start: "00:00", End: "12:30"}}
+		return cfg
+	}
+	tests := []struct {
+		name   string
+		at     time.Time
+		cfg    func() *config.Config
+		mutate func(*snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot
+		want   string
+		// advisory is the reason on the drain's move while it continues; ""
+		// means an executable move.
+		advisory string
+	}{
+		{"queue full", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			queued(s, "prod/a")
+			s.Kueue = headroom(0)
+			return s
+		}, OutcomeUnmovable, ""},
+		{"held off after a failed move", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			return heldOff(s, "prod/a", now.Add(time.Hour))
+		}, OutcomeUnmovable, ""},
+		{"queue full and no free slice", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			queued(s, "prod/a")
+			s.Kueue = headroom(0)
+			return noFreeSlice(s)
+		}, OutcomeUnmovable, ""},
+		{"held off with its model unresolved", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			s.Workloads[key("prod/a", 0).Workload].ModelKey = snapshot.ModelKey{Kind: "BaseModel", Namespace: "prod", Name: "unobserved"}
+			return heldOff(s, "prod/a", now.Add(time.Hour))
+		}, OutcomeUnmovable, ""},
+		{"queue full with its model unresolved", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			queued(s, "prod/a")
+			s.Kueue = headroom(0)
+			s.Workloads[key("prod/a", 0).Workload].ModelKey = snapshot.ModelKey{Kind: "BaseModel", Namespace: "prod", Name: "unobserved"}
+			return s
+		}, OutcomeUnmovable, ""},
+		{"no free slice", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			return noFreeSlice(s)
+		}, "", policy.AdvisoryNoTPUSliceCapacity},
+		{"model unresolved", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			s.Workloads[key("prod/a", 0).Workload].ModelKey = snapshot.ModelKey{Kind: "BaseModel", Namespace: "prod", Name: "unobserved"}
+			return s
+		}, "", policy.AdvisoryModelUnresolved},
+		{"holdoff over", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			return heldOff(s, "prod/a", now)
+		}, "", ""},
+		{"holdoff of another object of the name", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			w := s.Workloads[key("prod/a", 0).Workload]
+			w.ISVC = &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "a", UID: "isvc-uid"}}
+			return s.WithMoveHoldoffs(map[types.NamespacedName]map[types.UID]time.Time{
+				key("prod/a", 0).Workload: {"deleted-uid": now.Add(time.Hour)},
+			}, true)
+		}, "", ""},
+		{"queues unreadable", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			queued(s, "prod/a")
+			s.Kueue = snapshot.KueueQuota{Error: "list localqueues: timeout"}
+			return s
+		}, "", policy.AdvisoryQuotaUnresolved},
+		{"rollout in flight", now, executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			_, _, inst := lookup(s, key("prod/a", 0))
+			inst.TargetRevision = "revision-2"
+			return s
+		}, "", policy.AdvisoryOMENativeStateIneligible},
+		{"deadline first", now.Add(time.Hour), executeConfig, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			return heldOff(s, "prod/a", now.Add(2*time.Hour))
+		}, OutcomeDeadline, ""},
+		{"window closed first", now.Add(45 * time.Minute), shortWindow, func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+			return heldOff(s, "prod/a", now.Add(2*time.Hour))
+		}, OutcomeWindowClosed, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			snap := tt.mutate(settledDrain(t))
+			plan := Build(snap, tt.cfg(), tt.at, nil)
+			if len(plan.Open) != 1 || len(plan.Intents) != 0 {
+				t.Fatalf("plan = %+v, want one open drain and no new one", plan)
+			}
+			d := plan.Open[0]
+			// An unmovable drain keeps its blocked partition, released last.
+			var blocked []string
+			if tt.want == OutcomeUnmovable {
+				blocked = []string{"A"}
+			}
+			if d.End != tt.want || !reflect.DeepEqual(d.Blocked, blocked) {
+				t.Fatalf("End = %q Blocked = %v, want End %q Blocked %v", d.End, d.Blocked, tt.want, blocked)
+			}
+			if tt.at != now {
+				return
+			}
+			got := (&Policy{}).Evaluate(snap, tt.cfg())
+			if tt.want != "" {
+				if len(got) != 0 {
+					t.Fatalf("candidates = %+v, want none from an ending drain", got)
+				}
+				return
+			}
+			if len(got) != 1 || got[0].Executable != (tt.advisory == "") || got[0].AdvisoryReason != tt.advisory {
+				t.Fatalf("candidates = %+v, want one with advisory %q", got, tt.advisory)
+			}
+		})
+	}
+}
+
+// TestOpenDrainReleasesOnlyPartitionsThatCannotEmpty: each partition of a
+// drain frees a whole unit on its own, so a partition that cannot empty is
+// released while the drain goes on emptying the others. The drain ends
+// unmovable once no partition that still holds a slice can empty.
+func TestOpenDrainReleasesOnlyPartitionsThatCannotEmpty(t *testing.T) {
+	settled := now.Add(-2 * time.Minute)
+	build := func(onB bool) *snapshot.ClusterSnapshot {
+		c := newCluster(t).
+			// A-3 lost its fence; a blocked partition is not fenced again.
+			partition("pod-a", "A", func(i int) []testutil.NodeOption {
+				if i == 3 {
+					return nil
+				}
+				return fenced("d1", "A", settled, i != 0)(i)
+			}).
+			partition("pod-a", "B", func(i int) []testutil.NodeOption { return fenced("d1", "B", settled, i != 0 || !onB)(i) }).
+			partition("pod-a", "E").partition("pod-a", "F").full("C").
+			instance("prod/a", "A-0")
+		if onB {
+			c.instance("prod/b", "B-0")
+		}
+		return heldOff(c.build(), "prod/a", now.Add(time.Hour))
+	}
+
+	snap := build(true)
+	d := Build(snap, executeConfig(), now, nil).Open[0]
+	if d.End != "" || !reflect.DeepEqual(d.Blocked, []string{"A"}) || len(d.Missing) != 0 || !d.Settled ||
+		len(d.Moves) != 1 || d.Moves[0].Key != key("prod/b", 0) || !reflect.DeepEqual(d.Busy, []string{"B-0"}) {
+		t.Fatalf("open drain = %+v, want A blocked and only prod/b to move", d)
+	}
+	got := (&Policy{}).Evaluate(snap, executeConfig())
+	if len(got) != 1 || got[0].Workload != key("prod/b", 0).Workload || !got[0].Executable {
+		t.Fatalf("candidates = %+v, want only prod/b's move", got)
+	}
+
+	// B emptied: only the blocked partition still holds a slice.
+	if d := Build(build(false), executeConfig(), now, nil).Open[0]; d.End != OutcomeUnmovable {
+		t.Fatalf("End = %q, want %s once only blocked partitions hold slices", d.End, OutcomeUnmovable)
+	}
+}
+
+// TestBuildPlansNoDrainAroundAHeldOffInstance: a partition holding a held-off
+// Instance cannot empty, so no drain is planned over it until the holdoff
+// ends, and none at all while the holdoffs are unknown.
+func TestBuildPlansNoDrainAroundAHeldOffInstance(t *testing.T) {
+	build := func() *snapshot.ClusterSnapshot {
+		snap := newCluster(t).partition("pod-a", "A").partition("pod-a", "B").full("C").full("D").
+			instance("prod/a", "A-0").instance("prod/b", "B-0").build()
+		snap.Workloads[key("prod/b", 0).Workload].Movable = false
+		return snap
+	}
+	if plan := Build(heldOff(build(), "prod/a", now.Add(time.Hour)), testConfig(), now, nil); len(plan.Intents) != 0 {
+		t.Fatalf("intents = %+v, want none while prod/a is held off", plan.Intents)
+	}
+	if reason, _ := movableReason(heldOff(build(), "prod/a", now.Add(time.Hour)), testConfig(), key("prod/a", 0)); reason != policy.AdvisoryRecentMoveFailed {
+		t.Fatalf("movableReason = %q, want %s", reason, policy.AdvisoryRecentMoveFailed)
+	}
+	plan := Build(heldOff(build(), "prod/a", now), testConfig(), now, nil)
+	if len(plan.Intents) != 1 || !reflect.DeepEqual(plan.Intents[0].Partitions, []string{"A"}) {
+		t.Fatalf("intents = %+v, want A drained once the holdoff is over", plan.Intents)
+	}
+	if plan := Build(build().WithMoveHoldoffs(nil, false), testConfig(), now, nil); len(plan.Intents) != 0 {
+		t.Fatalf("intents = %+v, want none while the holdoffs are unknown", plan.Intents)
+	}
 }

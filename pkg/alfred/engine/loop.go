@@ -34,6 +34,12 @@ type MigrationDispatcher interface {
 	Execute(context.Context, *snapshot.ClusterSnapshot, []policy.Candidate, *config.Config, *Arbiter) ([]policy.Candidate, []Decision)
 }
 
+// holdoffRefresher is the optional half of a MigrationDispatcher that reads
+// the holdoffs of failed defragmentation moves into the Ledger.
+type holdoffRefresher interface {
+	RefreshHoldoffs(context.Context, *Ledger) (bool, error)
+}
+
 // DecisionLoop is the leader-only decision Runnable: policies → optional
 // dispatch and arbitration → reporter on the configured cadence.
 // One pass at a time by construction — a single goroutine runs RunOnce, so
@@ -203,6 +209,7 @@ func (l *DecisionLoop) RunOnce(ctx context.Context) {
 		return
 	}
 	cfg := l.Store.Get()
+	snap = l.withMoveHoldoffs(ctx, snap)
 
 	l.Reporter.ReportOMENativeState(snap.OMENativeExecutor.Available)
 	l.Cordoner.Reconcile(ctx, snap, cfg)
@@ -253,4 +260,22 @@ func (l *DecisionLoop) decisionClock() clock.Clock {
 		return clock.RealClock{}
 	}
 	return l.timerClock
+}
+
+// withMoveHoldoffs adds the holdoffs of failed defragmentation moves to snap,
+// so the fencer, the policies and the dispatcher's replay judge a held-off
+// Instance alike, on a new leader's first pass too. Without a dispatcher that
+// keeps a journal, nothing is held off.
+func (l *DecisionLoop) withMoveHoldoffs(ctx context.Context, snap *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+	r, ok := l.Dispatcher.(holdoffRefresher)
+	if !ok || l.Arbiter == nil || l.Arbiter.Ledger == nil {
+		return snap
+	}
+	known, err := r.RefreshHoldoffs(ctx, l.Arbiter.Ledger)
+	if err != nil {
+		// A leader that never read the holdoffs opens no drain; say why.
+		l.Log.Error(err, "reading failed-move holdoffs from the dispatch journal", "holdoffsKnown", known)
+	}
+	holdoffs, _ := l.Arbiter.Ledger.MoveHoldoffs()
+	return snap.WithMoveHoldoffs(holdoffs, known)
 }

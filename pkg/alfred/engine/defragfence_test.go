@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -372,6 +373,55 @@ func TestFencerNeverUncordonsAnotherCordon(t *testing.T) {
 	}
 }
 
+// TestFencerReleasesABlockedPartitionLast: drain d1 ends unmovable over
+// blocked A and emptied B. B is released first; while B-2's release fails, A
+// keeps its fence, the only record of the outcome, so the next pass ends the
+// drain unmovable again instead of completed.
+func TestFencerReleasesABlockedPartitionLast(t *testing.T) {
+	deadline := fenceNow.Add(time.Hour)
+	build := func(bFenced func(int) bool) *snapshot.ClusterSnapshot {
+		return holdOff(newFenceCluster().partition("A", fenceOn("A", deadline)).
+			partition("B", func(i int) []testutil.NodeOption {
+				if bFenced(i) {
+					return fenceOn("B", deadline)(i)
+				}
+				return nil
+			}).
+			partition("E").full("C").instance("prod/a", "A-0").build())
+	}
+	failing := true
+	funcs := interceptor.Funcs{Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+		if failing && obj.GetName() == "B-2" {
+			return errors.New("apiserver unavailable")
+		}
+		return c.Patch(ctx, obj, patch, opts...)
+	}}
+	snap := build(func(int) bool { return true })
+	x := newFenceFixtureWith(snap, nil, funcs)
+	cfg := fenceConfig(config.ModeExecute)
+	x.f.Reconcile(context.Background(), snap, cfg)
+	for i := 0; i < 4; i++ {
+		if node := x.node(t, fmt.Sprintf("A-%d", i)); !node.Spec.Unschedulable || node.Annotations[snapshot.DefragmentationFenceAnnotation] == "" {
+			t.Fatalf("A-%d was released before B: %+v", i, node)
+		}
+	}
+	if got := x.drains(tpudefrag.OutcomeUnmovable) + x.drains(tpudefrag.OutcomeCompleted); got != 0 {
+		t.Fatalf("a drain end was counted while B-2 kept its fence: %v", got)
+	}
+
+	failing = false
+	x.f.Reconcile(context.Background(), build(func(i int) bool { return i == 2 }), cfg)
+	if !x.released(t, "A") || !x.released(t, "B") {
+		t.Fatal("the retry did not release A and B")
+	}
+	if got := x.drains(tpudefrag.OutcomeUnmovable); got != 1 {
+		t.Fatalf("unmovable = %v, want 1", got)
+	}
+	if got := x.drains(tpudefrag.OutcomeCompleted); got != 0 {
+		t.Fatalf("completed = %v, want 0", got)
+	}
+}
+
 // TestFencerNeverRefencesAnEmptiedPartition: releasing emptied partition B
 // failed on B-2 alone last pass. This pass releases B-2, leaves B's other
 // hosts uncordoned, and keeps A fenced.
@@ -387,6 +437,9 @@ func TestFencerNeverRefencesAnEmptiedPartition(t *testing.T) {
 		partition("E").full("C").instance("prod/a", "A-0").build()
 	x := newFenceFixture(snap, nil)
 	x.f.Reconcile(context.Background(), snap, fenceConfig(config.ModeExecute))
+	if events := x.events(); len(events) != 1 || strings.Contains(events[0], "ended") || !strings.Contains(events[0], "partition left TPU defragmentation drain") || !strings.Contains(events[0], "(emptied)") {
+		t.Fatalf("events = %q, want one saying B left the drain because it emptied", events)
+	}
 	for i := 0; i < 4; i++ {
 		if node := x.node(t, fmt.Sprintf("B-%d", i)); node.Spec.Unschedulable || node.Annotations[snapshot.DefragmentationFenceAnnotation] != "" {
 			t.Fatalf("B-%d is fenced after B emptied: %+v", i, node)
@@ -522,5 +575,106 @@ func TestFencerKeepsTheEvidenceUntilEveryOtherHostIsReleased(t *testing.T) {
 	}
 	if got := x.drains(tpudefrag.OutcomeFenceNotHonored); got != 1 {
 		t.Fatalf("fence_not_honored = %v, want 1", got)
+	}
+}
+
+// holdOff holds prod/a off defragmentation for the next hour.
+func holdOff(snap *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+	return snap.WithMoveHoldoffs(map[types.NamespacedName]map[types.UID]time.Time{
+		{Namespace: "prod", Name: "a"}: {"": fenceNow.Add(time.Hour)},
+	}, true)
+}
+
+func (x *fenceFixture) released(t *testing.T, partition string) bool {
+	t.Helper()
+	for i := 0; i < 4; i++ {
+		node := x.node(t, fmt.Sprintf("%s-%d", partition, i))
+		if node.Spec.Unschedulable || node.Annotations[snapshot.DefragmentationFenceAnnotation] != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (x *fenceFixture) fencedAny(t *testing.T, partition string) bool {
+	t.Helper()
+	for i := 0; i < 4; i++ {
+		if x.node(t, fmt.Sprintf("%s-%d", partition, i)).Annotations[snapshot.DefragmentationFenceAnnotation] != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// TestFencerReleasesAPartitionThatCannotEmpty: A holds a held-off Instance, so
+// its fence comes off at once while B, whose Instance can move, stays fenced.
+// No drain has ended yet.
+func TestFencerReleasesAPartitionThatCannotEmpty(t *testing.T) {
+	deadline := fenceNow.Add(time.Hour)
+	snap := holdOff(newFenceCluster().partition("A", fenceOn("A", deadline)).partition("B", fenceOn("B", deadline)).
+		partition("E").partition("F").full("C").instance("prod/a", "A-0").instance("prod/b", "B-0").build())
+	x := newFenceFixture(snap, nil)
+	x.f.Reconcile(context.Background(), snap, fenceConfig(config.ModeExecute))
+	if !x.released(t, "A") {
+		t.Fatal("A was not released though prod/a cannot move")
+	}
+	if node := x.node(t, "B-0"); !node.Spec.Unschedulable || node.Annotations[snapshot.DefragmentationFenceAnnotation] == "" {
+		t.Fatal("B was released though prod/b can still move")
+	}
+	if got := x.drains(tpudefrag.OutcomeUnmovable); got != 0 {
+		t.Fatalf("unmovable = %v while B still drains", got)
+	}
+	// The drain goes on, so A's Events say A left it, not that it ended.
+	events := x.events()
+	if len(events) != 4 {
+		t.Fatalf("events = %q, want four uncordon events", events)
+	}
+	for _, e := range events {
+		if strings.Contains(e, "ended") || !strings.Contains(e, "partition left TPU defragmentation drain") || !strings.Contains(e, "(cannot empty)") {
+			t.Fatalf("event %q, want one saying A left the drain because it cannot empty", e)
+		}
+	}
+}
+
+// events drains the fencer's recorded Events.
+func (x *fenceFixture) events() []string {
+	var out []string
+	for len(x.f.Recorder.(*record.FakeRecorder).Events) > 0 {
+		out = append(out, <-x.f.Recorder.(*record.FakeRecorder).Events)
+	}
+	return out
+}
+
+// TestFencerEndsADrainThatCannotEmpty: the drain's only partition holds a
+// held-off Instance. The drain ends unmovable, its hosts are uncordoned, and
+// the next pass fences other partitions but never A while the holdoff lasts.
+func TestFencerEndsADrainThatCannotEmpty(t *testing.T) {
+	snap := holdOff(newFenceCluster().partition("A", fenceOn("A", fenceNow.Add(time.Hour))).
+		partition("E").full("C").instance("prod/a", "A-0").build())
+	x := newFenceFixture(snap, nil)
+	cfg := fenceConfig(config.ModeExecute)
+	x.f.Reconcile(context.Background(), snap, cfg)
+	if !x.released(t, "A") {
+		t.Fatal("A was not released")
+	}
+	if got := x.drains(tpudefrag.OutcomeUnmovable); got != 1 {
+		t.Fatalf("unmovable = %v, want 1", got)
+	}
+	events := x.events()
+	if len(events) != 4 || !strings.Contains(events[0], "ended ("+tpudefrag.OutcomeUnmovable+")") {
+		t.Fatalf("events = %q, want four uncordon events naming the outcome", events)
+	}
+
+	// After the release, A would be the cheapest drain again.
+	after := func() *snapshot.ClusterSnapshot { return drainable().build() }
+	y := newFenceFixture(after(), nil)
+	y.f.Reconcile(context.Background(), holdOff(after()), cfg)
+	if y.fencedAny(t, "A") {
+		t.Fatal("A was fenced again while prod/a is held off")
+	}
+	z := newFenceFixture(after(), nil)
+	z.f.Reconcile(context.Background(), after(), cfg)
+	if !z.fencedAny(t, "A") {
+		t.Fatal("A was not fenced once nothing holds prod/a off; the check above proves nothing")
 	}
 }

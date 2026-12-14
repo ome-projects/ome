@@ -103,6 +103,10 @@ type Ledger struct {
 	// replaces it from the dispatch journal on every pass that loads the
 	// journal, so it survives failover with the journal.
 	failedMoves map[types.NamespacedName]map[types.UID]time.Time
+	// failedMovesLoaded is set once failedMoves has been read from the
+	// journal. Until then a new leader does not know which workloads are
+	// held off.
+	failedMovesLoaded bool
 }
 
 // breakerState is the circuit breaker's state: the outcome window and the
@@ -166,6 +170,28 @@ func (l *Ledger) RecentMoveFailed(workload types.NamespacedName, uid types.UID, 
 		}
 	}
 	return false
+}
+
+// setFailedMoves replaces the holdoffs with those read from the journal.
+func (l *Ledger) setFailedMoves(held map[types.NamespacedName]map[types.UID]time.Time) {
+	l.failedMoves, l.failedMovesLoaded = held, true
+}
+
+// MoveHoldoffs returns, for the snapshot, the instant each held-off workload
+// may be moved again. known is false until the holdoffs have been read from
+// the journal.
+func (l *Ledger) MoveHoldoffs() (holdoffs map[types.NamespacedName]map[types.UID]time.Time, known bool) {
+	if l == nil {
+		return nil, false
+	}
+	holdoffs = make(map[types.NamespacedName]map[types.UID]time.Time, len(l.failedMoves))
+	for workload, byUID := range l.failedMoves {
+		holdoffs[workload] = make(map[types.UID]time.Time, len(byUID))
+		for uid, at := range byUID {
+			holdoffs[workload][uid] = at.Add(failedMoveHoldoff)
+		}
+	}
+	return holdoffs, l.failedMovesLoaded
 }
 
 // BreakerOpen reports whether the circuit breaker is holding execution.
