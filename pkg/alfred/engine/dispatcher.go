@@ -12,6 +12,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
+	"sigs.k8s.io/ome/pkg/alfred/metrics"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
 	"sigs.k8s.io/ome/pkg/alfred/policy/domaindefrag"
 	"sigs.k8s.io/ome/pkg/alfred/policy/tpudefrag"
@@ -54,6 +55,8 @@ type Dispatcher struct {
 	// an error: a replacement may land on any schedulable node, so moves wait
 	// until the nodes under cordon maintenance rules are cordoned.
 	MaintenanceFence func() error
+	// Metrics, when set, receives the count of unresolved requests.
+	Metrics *metrics.Metrics
 }
 
 func (d *Dispatcher) now() time.Time {
@@ -101,6 +104,7 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	if err != nil {
 		return out, withholdDecisions(decisions, reasonJournalUnavailable)
 	}
+	d.countUnresolved(j)
 	if d.refreshLedger(j, arbiter) {
 		decisions = d.admit(observed, candidates, cfg, arbiter)
 	}
@@ -122,6 +126,7 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	if cm, j, reports, err = d.reconcileLane(ctx, cm, j, arbiter, rest); err != nil {
 		return out, domainLane.withhold(decisions, reasonJournalUnavailable)
 	}
+	d.countUnresolved(j)
 	if d.refreshLedger(j, arbiter) {
 		decisions = readmitDomainMoves(decisions, d.admit(observed, candidates, cfg, arbiter))
 	}
@@ -170,18 +175,60 @@ func pinnedNodes(c policy.Candidate) int {
 	return max(c.Nodes, len(c.HintTargetNodes), 1)
 }
 
-// loadJournal reads the journal.
+// loadJournal reads the journal. A failed read leaves what is unresolved
+// unknown: the gauge of it loses its series until a read succeeds.
 func (d *Dispatcher) loadJournal(ctx context.Context) (*corev1.ConfigMap, *dispatchJournal, error) {
-	return loadDispatchJournal(ctx, d.Reader, d.Namespace)
+	cm, j, err := loadDispatchJournal(ctx, d.Reader, d.Namespace)
+	if err != nil {
+		d.unresolvedUnknown()
+	}
+	return cm, j, err
 }
 
-// saveJournal writes the journal.
+// saveJournal writes the journal. A failed write may have committed, so it
+// leaves what is unresolved unknown too.
 func (d *Dispatcher) saveJournal(ctx context.Context, cm *corev1.ConfigMap, j *dispatchJournal) error {
-	return saveDispatchJournal(ctx, d.Client, cm, j)
+	return d.unknownOnError(saveDispatchJournal(ctx, d.Client, cm, j))
 }
 
 func (d *Dispatcher) saveJournalWithBreakers(ctx context.Context, cm *corev1.ConfigMap, j *dispatchJournal, breaker, domainBreaker breakerState) error {
-	return saveDispatchJournalWithBreakers(ctx, d.Client, cm, j, breaker, domainBreaker)
+	return d.unknownOnError(saveDispatchJournalWithBreakers(ctx, d.Client, cm, j, breaker, domainBreaker))
+}
+
+func (d *Dispatcher) unknownOnError(err error) error {
+	if err != nil {
+		d.unresolvedUnknown()
+	}
+	return err
+}
+
+func (d *Dispatcher) unresolvedUnknown() {
+	if d.Metrics != nil {
+		d.Metrics.DispatchUnresolvedRequests.Reset()
+	}
+}
+
+// countUnresolved publishes how many requests of the journal j just read have
+// not ended, by request schema version; "unknown" counts a payload that does
+// not parse.
+func (d *Dispatcher) countUnresolved(j *dispatchJournal) {
+	if d.Metrics == nil {
+		return
+	}
+	counts := map[string]int{snapshot.MigrationRequestV1: 0, snapshot.MigrationRequestV2: 0, "unknown": 0}
+	for _, e := range j.Entries {
+		if e.terminal() {
+			continue
+		}
+		if req, err := requestForEntry(e); err == nil {
+			counts[req.SchemaVersion]++
+		} else {
+			counts["unknown"]++
+		}
+	}
+	for version, n := range counts {
+		d.Metrics.DispatchUnresolvedRequests.WithLabelValues(version).Set(float64(n))
+	}
 }
 
 // countOutcomes counts the breaker outcome of each entry of es, once per

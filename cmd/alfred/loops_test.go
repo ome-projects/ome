@@ -23,7 +23,7 @@ import (
 // waiting gang signals an early pass.
 func TestBuildLoopsWiresTheGaugesAndTheEarlyPass(t *testing.T) {
 	opts := DefaultOptions()
-	opts.migrationAPIVersion, opts.migrationServiceAccount, opts.enableLeaderElection = snapshot.MigrationRequestV1, "ome-alfred", true
+	opts.migrationAPIVersion, opts.migrationServiceAccount, opts.enableLeaderElection = snapshot.MigrationRequestV2, "ome-alfred", true
 	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
 	store := config.NewStore()
 	if _, err := store.Update([]byte("schemaVersion: 1\nearlyTickOn: [GangWaiting]")); err != nil {

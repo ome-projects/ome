@@ -88,7 +88,7 @@ func TestMigrationStartupRejectsUnsafeOptions(t *testing.T) {
 		name   string
 		change func(*Options)
 	}{
-		{"unsupported API", func(o *Options) { o.migrationAPIVersion = "v2" }},
+		{"unsupported API", func(o *Options) { o.migrationAPIVersion = "v3" }},
 		{"missing account", func(o *Options) { o.migrationServiceAccount = "" }},
 		{"invalid account", func(o *Options) { o.migrationServiceAccount = "Bad_Account" }},
 		{"leader election disabled", func(o *Options) { o.enableLeaderElection = false }},
@@ -114,6 +114,10 @@ func TestMigrationStartupRejectsUnsafeOptions(t *testing.T) {
 	valid.simulationWorkers = ""
 	if err := validateOptions(valid); err != nil {
 		t.Fatalf("dispatch without a simulation worker, for moves that need none, rejected: %v", err)
+	}
+	valid.migrationAPIVersion = "v2"
+	if err := validateOptions(valid); err != nil {
+		t.Fatalf("migration API v2 rejected: %v", err)
 	}
 }
 
@@ -188,6 +192,17 @@ func TestConfigureMigrationReusesWorkerAndChecksGuard(t *testing.T) {
 	}
 	if dispatcher.Guard == nil || dispatcher.Guard(context.Background()) == nil {
 		t.Fatal("missing admission objects must fail the wired dispatcher guard")
+	}
+
+	opts.migrationAPIVersion = "v2"
+	if err := configureMigration(opts, direct, cl, observations, decisions); err != nil {
+		t.Fatal(err)
+	}
+	if got := observations.OMENativeExecutor(context.Background()); !got.Available || got.WireVersion != "v2" {
+		t.Fatalf("executor state with migration API v2 = %+v, want available with wire version v2", got)
+	}
+	if got := decisions.Dispatcher.(*engine.Dispatcher).Options.APIVersion; got != "v2" {
+		t.Fatalf("dispatcher API version = %q, want v2", got)
 	}
 }
 

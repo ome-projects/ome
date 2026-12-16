@@ -124,7 +124,7 @@ func GetOptions() Options {
 	flag.StringVar(&opts.configMapKey, "config-key", opts.configMapKey, "Key inside the ConfigMap holding config.yaml.")
 	flag.StringVar(&opts.simulationWorkers, "simulation-workers", "", "Absolute path to the trusted startup worker registry JSON; empty disables prediction and dispatch of moves that need a simulation.")
 	flag.DurationVar(&opts.simulationTimeout, "simulation-timeout", opts.simulationTimeout, "Whole-process timeout per scheduler prediction (positive, at most 1m).")
-	flag.StringVar(&opts.migrationAPIVersion, "migration-api-version", "", "Operator-confirmed migration API compatibility (v1); empty disables migration dispatch.")
+	flag.StringVar(&opts.migrationAPIVersion, "migration-api-version", "", "Operator-confirmed migration API compatibility: v1, or v2 for a consumer that also accepts version 2 requests; empty disables migration dispatch.")
 	flag.StringVar(&opts.migrationServiceAccount, "migration-service-account", "", "Alfred service account name enforced by the migration admission guard; required with migration-api-version.")
 	flag.BoolVar(&opts.maintenanceCordon, "enable-maintenance-cordon", false, "Let execute mode cordon nodes that a maintenance rule with cordon: true puts under maintenance. Requires node patch permission; Alfred never uncordons.")
 	flag.BoolVar(&opts.defragmentationFence, "enable-defragmentation-fence", false, "Let execute mode cordon the TPU partitions the TPU defragmentation policy drains, and uncordon them when the drain ends. Requires node patch permission; Alfred uncordons only nodes it fenced.")
@@ -252,8 +252,10 @@ func main() {
 }
 
 func validateOptions(opts Options) error {
-	if opts.migrationAPIVersion != "" && opts.migrationAPIVersion != "v1" {
-		return fmt.Errorf("migration-api-version must be empty or v1")
+	switch opts.migrationAPIVersion {
+	case "", snapshot.MigrationRequestV1, snapshot.MigrationRequestV2:
+	default:
+		return fmt.Errorf("migration-api-version must be empty, v1 or v2")
 	}
 	if opts.migrationAckTimeout <= 0 || opts.migrationAckTimeout > time.Hour {
 		return fmt.Errorf("migration-ack-timeout must be positive and at most 1h")
@@ -374,7 +376,7 @@ func configureMigration(opts Options, reader client.Reader, cl client.Client, ob
 			AcknowledgementTimeout: opts.migrationAckTimeout, FailureBackoff: opts.migrationFailureBackoff},
 		// The dispatcher replays the policies before each write; its own
 		// instances publish no gauge, so the gauges show the decision pass.
-		Policies: decisionPolicies(nil), Store: decisions.Store,
+		Policies: decisionPolicies(nil), Store: decisions.Store, Metrics: decisions.Metrics,
 	}
 	if decisions.Cordoner != nil {
 		dispatcher.MaintenanceFence = decisions.Cordoner.Fenced

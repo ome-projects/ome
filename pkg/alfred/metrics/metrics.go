@@ -38,6 +38,10 @@ type Metrics struct {
 	DomainGangPackingBound    *prometheus.GaugeVec // pool, nodes
 	DomainWaitingGangs        *prometheus.GaugeVec // pool, nodes, state
 
+	// DispatchUnresolvedRequests counts the journaled requests that have not
+	// ended, by request schema version.
+	DispatchUnresolvedRequests *prometheus.GaugeVec // version
+
 	// Recommendation / migration counters (Reporter-only).
 	RecommendationsProduced *prometheus.CounterVec // policy, workload, component, reason, executable
 	RecommendationsAccepted *prometheus.CounterVec // policy, workload, component
@@ -135,6 +139,10 @@ func New(reg prometheus.Registerer) *Metrics {
 			Name: "alfred_domain_waiting_gangs",
 			Help: "Gangs of this many nodes that wait for a topology domain per hardware pool, by what the pass does for them: Room, Requested, DomainLimit, NoQuota or NoPlan.",
 		}, []string{"pool", "nodes", "state"}),
+		DispatchUnresolvedRequests: factory.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "alfred_dispatch_unresolved_requests",
+			Help: "Migration requests Alfred journaled that have not ended, by request schema version, from the leader's last journal read. No series: a journal read or write failed since. Roll back to a release without version 2 only while version 2 reads zero.",
+		}, []string{"version"}),
 
 		RecommendationsProduced: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "alfred_recommendations_produced_total",

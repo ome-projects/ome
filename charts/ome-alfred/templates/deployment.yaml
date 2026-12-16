@@ -1,7 +1,7 @@
 {{- if .Values.enabled }}
 {{- if .Values.migration.apiVersion }}
-{{- if ne .Values.migration.apiVersion "v1" }}
-{{- fail "migration.apiVersion must be v1 when enabled" }}
+{{- if not (has .Values.migration.apiVersion (list "v1" "v2")) }}
+{{- fail "migration.apiVersion must be v1 or v2 when enabled" }}
 {{- end }}
 {{- end }}
 # Alfred, the GPU cluster caretaker. Every replica runs the
@@ -52,7 +52,7 @@ spec:
           - "--config-name={{ .Values.configMapName }}"
           - "--config-key=config.yaml"
           {{- if .Values.migration.apiVersion }}
-          - "--migration-api-version=v1"
+          - {{ printf "--migration-api-version=%s" .Values.migration.apiVersion | quote }}
           - "--migration-service-account=ome-alfred"
           - {{ printf "--migration-ack-timeout=%s" .Values.migration.acknowledgementTimeout | quote }}
           - {{ printf "--migration-failure-backoff=%s" .Values.migration.failureBackoff | quote }}

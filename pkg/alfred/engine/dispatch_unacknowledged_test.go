@@ -348,24 +348,3 @@ func TestAnUnreadableReplicaKeepsARequestCharged(t *testing.T) {
 		t.Fatalf("entry %+v once its replica reads, want it failed RequestNotAcknowledged", got)
 	}
 }
-
-func getObject(t *testing.T, c client.Client, namespace, name string, obj client.Object) {
-	t.Helper()
-	if err := c.Get(context.Background(), types.NamespacedName{Namespace: namespace, Name: name}, obj); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func createObject(t *testing.T, c client.Client, obj client.Object) {
-	t.Helper()
-	if err := c.Create(context.Background(), obj); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func updateObject(t *testing.T, c client.Client, obj client.Object) {
-	t.Helper()
-	if err := c.Update(context.Background(), obj); err != nil {
-		t.Fatal(err)
-	}
-}

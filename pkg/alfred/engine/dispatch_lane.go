@@ -301,6 +301,7 @@ func (d *Dispatcher) submit(ctx context.Context, p *lanePass, i int, evidence di
 		p.decisions[i].DispatchReason = reasonJournalUnavailable
 		return false
 	}
+	d.countUnresolved(p.j)
 	// A bounded intent is durable before the first potentially applied write.
 	e = d.attemptDispatch(ctx, p, e, evidence)
 	p.report(e)
