@@ -2,7 +2,7 @@ package engine
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"reflect"
 	"time"
 
@@ -70,7 +70,7 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	defer cancel()
 	cm, j, err := loadDispatchJournal(ctx, d.Reader, d.Namespace)
 	if err != nil {
-		return out, withholdDecisions(decisions, "JournalUnavailable")
+		return out, withholdDecisions(decisions, reasonJournalUnavailable)
 	}
 	if restoreBreaker(arbiter.Ledger, cm, d.now()) {
 		// Admission ran against the empty breaker of a new Ledger. Admitting
@@ -98,7 +98,7 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 			err = saveDispatchJournal(ctx, d.Client, cm, j)
 		}
 		if err != nil {
-			return out, withholdDecisions(decisions, "JournalUnavailable")
+			return out, withholdDecisions(decisions, reasonJournalUnavailable)
 		}
 		if arbiter.Ledger != nil {
 			arbiter.Ledger.setBreaker(breaker)
@@ -106,7 +106,7 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 		// A successful CAS also refreshes resourceVersion for another write below.
 		cm, j, err = loadDispatchJournal(ctx, d.Reader, d.Namespace)
 		if err != nil {
-			return out, withholdDecisions(decisions, "JournalUnavailable")
+			return out, withholdDecisions(decisions, reasonJournalUnavailable)
 		}
 	}
 	// Admission ran before the journal was read. If the journal holds off a
@@ -128,7 +128,7 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	for i, e := range j.Entries {
 		if !e.terminal() {
 			if pending >= 0 {
-				return out, withholdDecisions(decisions, "MultipleUnresolvedRequests")
+				return out, withholdDecisions(decisions, reasonMultipleUnresolvedRequests)
 			}
 			pending = i
 		}
@@ -139,14 +139,14 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 		// An applied annotation, acknowledged or stalled request only waits. A
 		// prepared uncertain attempt may retry the exact UUID after full preflight.
 		if e.Phase != dispatchPrepared {
-			return out, withholdDecisions(decisions, "UnresolvedRequest")
+			return out, withholdDecisions(decisions, reasonUnresolvedRequest)
 		}
 		if err := d.executionEnabled(ctx, cfg); err != nil {
 			return out, withholdDecisions(decisions, err.Error())
 		}
 		req, err := requestForEntry(e)
 		if err != nil {
-			return out, withholdDecisions(decisions, "JournalPayloadInvalid")
+			return out, withholdDecisions(decisions, reasonJournalPayloadInvalid)
 		}
 		c := entryCandidate(e)
 		c.HintTargetNodes = req.HintTargetNodes
@@ -162,10 +162,10 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 		return out, withholdDecisions(decisions, err.Error())
 	}
 	if !observationFresh(observed, d.now()) {
-		return out, withholdDecisions(decisions, "ObservationStale")
+		return out, withholdDecisions(decisions, reasonObservationStale)
 	}
 	if j.BackoffUntil != nil && d.now().Before(*j.BackoffUntil) {
-		return out, withholdDecisions(decisions, "FailureBackoff")
+		return out, withholdDecisions(decisions, reasonFailureBackoff)
 	}
 	for i := range decisions {
 		candidate := decisions[i].Candidate
@@ -182,25 +182,25 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 		recordAcceptedCandidate(out, decisions, evidence.candidate)
 		e, err := newDispatchEntry(evidence.candidate, evidence.owner.UID, evidence.ir.Name, evidence.ir.UID, evidence.fingerprint, d.now())
 		if err != nil {
-			decisions[i].DispatchReason = "InvalidRequest"
+			decisions[i].DispatchReason = reasonInvalidRequest
 			continue
 		}
 		e.Targets = evidence.targets
 		pruneDispatchHistory(j, evidence.historyWindow, d.now())
 		j.Entries = append(j.Entries, e)
 		if err := saveDispatchJournal(ctx, d.Client, cm, j); err != nil {
-			decisions[i].DispatchReason = "JournalUnavailable"
+			decisions[i].DispatchReason = reasonJournalUnavailable
 			return out, decisions
 		}
 		cm, j, err = loadDispatchJournal(ctx, d.Reader, d.Namespace)
 		if err != nil {
-			decisions[i].DispatchReason = "JournalUnavailable"
+			decisions[i].DispatchReason = reasonJournalUnavailable
 			return out, decisions
 		}
 		// A bounded intent is durable before the first potentially applied write.
 		e = d.attemptDispatch(ctx, cm, j, len(j.Entries)-1, evidence, cfg)
 		out, decisions = reportDispatchEntry(out, decisions, e)
-		return out, withholdDecisions(decisions, "SerialDispatchLimit")
+		return out, withholdDecisions(decisions, reasonSerialDispatchLimit)
 	}
 	return out, decisions
 }
@@ -251,7 +251,7 @@ func (d *Dispatcher) admit(observed *snapshot.ClusterSnapshot, candidates []poli
 	for i := range decisions {
 		if decisions[i].Admitted {
 			decisions[i].DispatchStatus = "withheld"
-			decisions[i].DispatchReason = "ExecutionDisabled"
+			decisions[i].DispatchReason = reasonExecutionDisabled
 		}
 	}
 	return decisions
@@ -259,31 +259,31 @@ func (d *Dispatcher) admit(observed *snapshot.ClusterSnapshot, candidates []poli
 
 func (d *Dispatcher) executionEnabled(ctx context.Context, cfg *config.Config) error {
 	if d.Options.APIVersion != "v1" || cfg.Mode != config.ModeExecute || cfg.OMENativeMigrationEnabled == nil || !*cfg.OMENativeMigrationEnabled {
-		return fmt.Errorf("ExecutionDisabled")
+		return errors.New(reasonExecutionDisabled)
 	}
 	if d.Options.AcknowledgementTimeout <= 0 || d.Options.AcknowledgementTimeout > time.Hour || d.Options.FailureBackoff <= 0 || d.Options.FailureBackoff > time.Hour {
-		return fmt.Errorf("InvalidDispatchOptions")
+		return errors.New(reasonInvalidDispatchOptions)
 	}
 	if !dispatchConfigCooldownsValid(cfg) {
-		return fmt.Errorf("InvalidCooldown")
+		return errors.New(reasonInvalidCooldown)
 	}
 	if d.Store != nil && d.Store.Get() != cfg {
-		return fmt.Errorf("ConfigurationChanged")
+		return errors.New(reasonConfigurationChanged)
 	}
 	if len(d.Policies) == 0 {
-		return fmt.Errorf("PolicyReplayUnavailable")
+		return errors.New(reasonPolicyReplayUnavailable)
 	}
 	if ctx.Err() != nil {
-		return fmt.Errorf("DispatchDeadline")
+		return errors.New(reasonDispatchDeadline)
 	}
 	if d.MaintenanceFence != nil && d.MaintenanceFence() != nil {
-		return fmt.Errorf("MaintenanceCordonFailed")
+		return errors.New(reasonMaintenanceCordonFailed)
 	}
 	if d.Guard == nil {
-		return fmt.Errorf("GuardUnavailable")
+		return errors.New(reasonGuardUnavailable)
 	}
 	if err := d.Guard(ctx); err != nil {
-		return fmt.Errorf("GuardUnavailable")
+		return errors.New(reasonGuardUnavailable)
 	}
 	return nil
 }

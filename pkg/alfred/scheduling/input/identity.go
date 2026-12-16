@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 )
 
 // These are public labels stamped on OMENative Pods. They intentionally live
@@ -20,7 +21,6 @@ const (
 	labelInferenceService    = "ome.io/inferenceservice"
 	labelComponent           = "component"
 	labelManagedBy           = "ome.io/managed-by"
-	labelInstanceIndex       = "ome.io/instance-index"
 	labelInstanceIncarnation = "ome.io/instance-incarnation"
 	labelRunner              = "ome.io/runner"
 	labelRevisionHash        = "ome.io/revision-hash"
@@ -31,9 +31,9 @@ const (
 )
 
 var privateIdentityLabels = map[string]bool{
-	labelInstanceIndex:       true,
-	labelInstanceIncarnation: true,
-	labelPodGroup:            true,
+	constants.OMEInstanceIndexLabel: true,
+	labelInstanceIncarnation:        true,
+	labelPodGroup:                   true,
 }
 
 type podMember struct {
@@ -180,7 +180,7 @@ func validatePrivateSelectorScope(selector *metav1.LabelSelector, matchKeys []st
 		return nil
 	}
 	if selectorSelectsValue(selector, labelInferenceService, pod.Labels[labelInferenceService]) &&
-		selectorSelectsValue(selector, labelComponent, pod.Labels[labelComponent]) && selectsPrivate(labelInstanceIndex) {
+		selectorSelectsValue(selector, labelComponent, pod.Labels[labelComponent]) && selectsPrivate(constants.OMEInstanceIndexLabel) {
 		return nil
 	}
 	return fmt.Errorf("private identity selector is not scoped to the source cohort")

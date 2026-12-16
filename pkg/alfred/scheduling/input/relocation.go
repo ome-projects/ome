@@ -18,6 +18,7 @@ import (
 
 	alfredstatus "sigs.k8s.io/ome/pkg/alfred/irstatus"
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
+	"sigs.k8s.io/ome/pkg/constants"
 )
 
 type syntheticIdentity struct {
@@ -47,10 +48,10 @@ func cloneMembers(s *Snapshot, source Source, members []podMember, requestID str
 
 	replacements := make([]corev1.Pod, len(members))
 	rewrite := map[string]string{
-		labelInstanceIndex:                   identity.index,
-		"source:" + labelInstanceIndex:       identity.source[labelInstanceIndex],
-		labelInstanceIncarnation:             identity.incarnation,
-		"source:" + labelInstanceIncarnation: identity.source[labelInstanceIncarnation],
+		constants.OMEInstanceIndexLabel:             identity.index,
+		"source:" + constants.OMEInstanceIndexLabel: identity.source[constants.OMEInstanceIndexLabel],
+		labelInstanceIncarnation:                    identity.incarnation,
+		"source:" + labelInstanceIncarnation:        identity.source[labelInstanceIncarnation],
 	}
 	if identity.group != "" {
 		rewrite[labelPodGroup] = identity.group
@@ -73,7 +74,7 @@ func cloneMembers(s *Snapshot, source Source, members []podMember, requestID str
 		pod.SetSelfLink("")
 		pod.Spec.NodeName = ""
 		pod.Status = corev1.PodStatus{}
-		pod.Labels[labelInstanceIndex] = identity.index
+		pod.Labels[constants.OMEInstanceIndexLabel] = identity.index
 		pod.Labels[labelInstanceIncarnation] = identity.incarnation
 		if identity.group != "" {
 			pod.Labels[labelPodGroup] = identity.group
@@ -114,8 +115,8 @@ func newSyntheticIdentity(s *Snapshot, source Source, members []podMember, reque
 		index: strconv.FormatInt(index, 10), incarnation: strconv.FormatInt(incarnation, 10),
 		podPrefix: "alfred-relocation-" + short, podUID: "alfred-relocation-" + hex.EncodeToString(digest[:]),
 		source: map[string]string{
-			labelInstanceIndex:       members[0].pod.Labels[labelInstanceIndex],
-			labelInstanceIncarnation: members[0].pod.Labels[labelInstanceIncarnation],
+			constants.OMEInstanceIndexLabel: members[0].pod.Labels[constants.OMEInstanceIndexLabel],
+			labelInstanceIncarnation:        members[0].pod.Labels[labelInstanceIncarnation],
 		},
 	}
 	if group := members[0].pod.Labels[labelPodGroup]; group != "" {
@@ -157,7 +158,7 @@ func occupiedInstanceIndexes(s *Snapshot, source Source) (map[string]bool, error
 			return nil, fmt.Errorf("snapshot Pod %d identity: %w", i, err)
 		}
 		if pod.Namespace == source.Namespace && pod.Labels[labelInferenceService] == source.InferenceService && pod.Labels[labelComponent] == string(source.Component) {
-			if value := pod.Labels[labelInstanceIndex]; value != "" {
+			if value := pod.Labels[constants.OMEInstanceIndexLabel]; value != "" {
 				occupied[value] = true
 			}
 		}
@@ -240,7 +241,7 @@ func validateObservedPodGroup(state *sourceState, name string) error {
 	if group.GetLabels()[labelInferenceService] != state.isvc.Name ||
 		group.GetLabels()[labelComponent] != string(state.ir.Spec.Component) ||
 		group.GetLabels()[labelManagedBy] != managedByOMENative ||
-		group.GetLabels()[labelInstanceIndex] != fmt.Sprintf("%d", state.row.Index) {
+		group.GetLabels()[constants.OMEInstanceIndexLabel] != fmt.Sprintf("%d", state.row.Index) {
 		return fmt.Errorf("source PodGroup identity labels disagree")
 	}
 	return nil
@@ -287,7 +288,7 @@ func clonePodGroup(state *sourceState, identity syntheticIdentity) (runtime.RawE
 	group.SetDeletionGracePeriodSeconds(nil)
 	group.SetManagedFields(nil)
 	labels := group.GetLabels()
-	labels[labelInstanceIndex] = identity.index
+	labels[constants.OMEInstanceIndexLabel] = identity.index
 	group.SetLabels(labels)
 	unstructured.RemoveNestedField(group.Object, "status")
 	raw, err := json.Marshal(group)
@@ -390,7 +391,7 @@ func exactLeaderSelector(selector *metav1.LabelSelector, state *sourceState) boo
 	}
 	return selector.MatchLabels[labelInferenceService] == state.isvc.Name &&
 		selector.MatchLabels[labelComponent] == string(state.ir.Spec.Component) &&
-		selector.MatchLabels[labelInstanceIndex] == fmt.Sprintf("%d", state.row.Index) &&
+		selector.MatchLabels[constants.OMEInstanceIndexLabel] == fmt.Sprintf("%d", state.row.Index) &&
 		selector.MatchLabels[labelRunner] == string(v1beta1.RunnerNameLeader)
 }
 

@@ -17,11 +17,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/validation"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	"k8s.io/client-go/tools/record"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/ome/pkg/alfred/guard"
 	"sigs.k8s.io/ome/pkg/alfred/metrics"
 	"sigs.k8s.io/ome/pkg/alfred/observer"
+	"sigs.k8s.io/ome/pkg/alfred/podcache"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
 	"sigs.k8s.io/ome/pkg/alfred/policy/defrag"
 	"sigs.k8s.io/ome/pkg/alfred/policy/nodehealth"
@@ -163,7 +164,7 @@ func main() {
 				// The pod cache is cluster-wide by design (non-OME
 				// GPU occupants count against capacity); the
 				// transform bounds its memory cost.
-				&corev1.Pod{}: {Transform: podCacheTransform},
+				&corev1.Pod{}: {Transform: podcache.Transform},
 			},
 		},
 	})
@@ -202,83 +203,22 @@ func main() {
 		os.Exit(1)
 	}
 
-	observationLoop := &observer.Loop{
-		Reader:      mgr.GetClient(),
-		KueueReader: mgr.GetAPIReader(),
-		Store:       store,
-		Metrics:     alfredMetrics,
-		Log:         ctrl.Log.WithName("alfred-observer"),
-		Scorer: func(snap *snapshot.ClusterSnapshot, cfg *config.Config, m *metrics.Metrics) {
-			defrag.PublishScores(snap, cfg, m)
-			tpudefrag.PublishPartitions(snap, cfg, m)
-		},
-	}
-	if err := mgr.Add(observationLoop); err != nil {
-		setupLog.Error(err, "unable to add observation loop")
-		os.Exit(1)
-	}
-
-	// The leader decides and, when explicitly configured, submits guarded
-	// migration requests through the existing OME migration API.
-	earlyTicker := &engine.EarlyTicker{
-		Cache: mgr.GetCache(),
-		Store: store,
-		Log:   ctrl.Log.WithName("alfred-earlytick"),
-		C:     make(chan struct{}, 1),
-	}
-	if err := mgr.Add(earlyTicker); err != nil {
-		setupLog.Error(err, "unable to add early ticker")
-		os.Exit(1)
-	}
 	predictions, err := predictionStage(ctx, mgr.GetAPIReader(), opts)
 	if err != nil {
 		setupLog.Error(err, "unable to configure recommendation simulation")
 		os.Exit(1)
 	}
-	decisionLoop := &engine.DecisionLoop{
-		Snapshots:   observationLoop,
-		Store:       store,
-		Policies:    decisionPolicies(),
-		Predictions: predictions,
-		Arbiter:     &engine.Arbiter{Ledger: engine.NewLedger()},
-		Reporter: &engine.Reporter{
-			Client:        mgr.GetClient(),
-			DirectReader:  mgr.GetAPIReader(),
-			Recorder:      mgr.GetEventRecorderFor("alfred"),
-			Metrics:       alfredMetrics,
-			Log:           ctrl.Log.WithName("alfred-reporter"),
-			Namespace:     opts.namespace,
-			ConfigMapName: opts.configMapName,
-		},
-		Metrics:   alfredMetrics,
-		Log:       ctrl.Log.WithName("alfred-decision"),
-		EarlyTick: earlyTicker.C,
-	}
-	if opts.maintenanceCordon {
-		decisionLoop.Cordoner = &engine.MaintenanceCordoner{
-			Client:   mgr.GetClient(),
-			Reader:   mgr.GetAPIReader(),
-			Recorder: mgr.GetEventRecorderFor("alfred"),
-			Metrics:  alfredMetrics,
-			Log:      ctrl.Log.WithName("alfred-cordon"),
-		}
-	}
-	if opts.defragmentationFence {
-		decisionLoop.Fencer = &engine.DefragmentationFencer{
-			Client:   mgr.GetClient(),
-			Reader:   mgr.GetAPIReader(),
-			Recorder: mgr.GetEventRecorderFor("alfred"),
-			Metrics:  alfredMetrics,
-			Log:      ctrl.Log.WithName("alfred-defrag-fence"),
-		}
-	}
-	if err := configureMigration(opts, mgr.GetAPIReader(), mgr.GetClient(), observationLoop, decisionLoop); err != nil {
+	loops, err := buildLoops(opts, loopClients{client: mgr.GetClient(), reader: mgr.GetAPIReader(), cache: mgr.GetCache(),
+		recorder: mgr.GetEventRecorderFor("alfred")}, store, alfredMetrics, predictions)
+	if err != nil {
 		setupLog.Error(err, "unable to configure migration dispatch")
 		os.Exit(1)
 	}
-	if err := mgr.Add(decisionLoop); err != nil {
-		setupLog.Error(err, "unable to add decision loop")
-		os.Exit(1)
+	for _, runnable := range []manager.Runnable{loops.observations, loops.earlyTicker, loops.decisions} {
+		if err := mgr.Add(runnable); err != nil {
+			setupLog.Error(err, "unable to add a loop")
+			os.Exit(1)
+		}
 	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
@@ -332,6 +272,76 @@ func validateOptions(opts Options) error {
 	return nil
 }
 
+// loopClients are what the loops read and write through: the manager's
+// cached client, its API reader, its cache and its event recorder.
+type loopClients struct {
+	client   client.Client
+	reader   client.Reader
+	cache    cache.Cache
+	recorder record.EventRecorder
+}
+
+// commandLoops are the loops the command runs.
+type commandLoops struct {
+	observations *observer.Loop
+	earlyTicker  *engine.EarlyTicker
+	decisions    *engine.DecisionLoop
+}
+
+// buildLoops wires the observation loop, the early ticker and the decision
+// loop, which submits guarded migration requests through OME's migration API
+// when opts configure it.
+func buildLoops(opts Options, c loopClients, store *config.Store, m *metrics.Metrics, predictions *engine.PredictionStage) (commandLoops, error) {
+	observations := &observer.Loop{
+		Reader:      c.client,
+		KueueReader: c.reader,
+		Store:       store,
+		Metrics:     m,
+		Log:         ctrl.Log.WithName("alfred-observer"),
+		Scorer: func(snap *snapshot.ClusterSnapshot, cfg *config.Config, m *metrics.Metrics) {
+			defrag.PublishScores(snap, cfg, m)
+			tpudefrag.PublishPartitions(snap, cfg, m)
+		},
+	}
+	earlyTicker := &engine.EarlyTicker{
+		Cache: c.cache,
+		Store: store,
+		Log:   ctrl.Log.WithName("alfred-earlytick"),
+		C:     make(chan struct{}, 1),
+	}
+	decisions := &engine.DecisionLoop{
+		Snapshots:   observations,
+		Store:       store,
+		Policies:    decisionPolicies(),
+		Predictions: predictions,
+		Arbiter:     &engine.Arbiter{Ledger: engine.NewLedger()},
+		Reporter: &engine.Reporter{
+			Client:        c.client,
+			DirectReader:  c.reader,
+			Recorder:      c.recorder,
+			Metrics:       m,
+			Log:           ctrl.Log.WithName("alfred-reporter"),
+			Namespace:     opts.namespace,
+			ConfigMapName: opts.configMapName,
+		},
+		Metrics:   m,
+		Log:       ctrl.Log.WithName("alfred-decision"),
+		EarlyTick: earlyTicker.C,
+	}
+	if opts.maintenanceCordon {
+		decisions.Cordoner = &engine.MaintenanceCordoner{Client: c.client, Reader: c.reader, Recorder: c.recorder, Metrics: m,
+			Log: ctrl.Log.WithName("alfred-cordon")}
+	}
+	if opts.defragmentationFence {
+		decisions.Fencer = &engine.DefragmentationFencer{Client: c.client, Reader: c.reader, Recorder: c.recorder, Metrics: m,
+			Log: ctrl.Log.WithName("alfred-defrag-fence")}
+	}
+	if err := configureMigration(opts, c.reader, c.client, observations, decisions); err != nil {
+		return commandLoops{}, err
+	}
+	return commandLoops{observations: observations, earlyTicker: earlyTicker, decisions: decisions}, nil
+}
+
 func configureMigration(opts Options, reader client.Reader, cl client.Client, observations *observer.Loop, decisions *engine.DecisionLoop) error {
 	if err := validateOptions(opts); err != nil {
 		return err
@@ -364,7 +374,7 @@ func configureMigration(opts Options, reader client.Reader, cl client.Client, ob
 	}
 	decisions.Dispatcher = dispatcher
 	observations.OMENativeExecutor = func(context.Context) snapshot.OMENativeExecutorState {
-		return snapshot.OMENativeExecutorState{Available: true, WireVersion: "v1", Reason: "OperatorConfigured"}
+		return snapshot.ConfiguredExecutor(opts.migrationAPIVersion)
 	}
 	return nil
 }
@@ -397,70 +407,4 @@ func podIdentity() string {
 		return "unknown"
 	}
 	return hostname
-}
-
-// podCacheTransform strips the pod fields the snapshot never reads before
-// they enter the informer cache. Caching every pod in a large cluster is
-// Alfred's dominant memory cost; this keeps only scheduling-relevant state:
-// labels, node name, node selector, container resources, phase, conditions,
-// start/deletion timestamps. A pod that requests TPUs also keeps the
-// slice-provisioning annotation and the required node affinity, which TPU
-// slice moves read.
-func podCacheTransform(obj interface{}) (interface{}, error) {
-	pod, ok := obj.(*corev1.Pod)
-	if !ok {
-		return obj, nil
-	}
-	controllerOwner := metav1.GetControllerOf(pod)
-	tpu := snapshot.PodTPURequest(pod) > 0
-	sliceProvisioning, hasSliceProvisioning := pod.Annotations[constants.TPUSliceProvisioningAnnotationKey]
-	var requiredNodeAffinity *corev1.NodeSelector
-	if a := pod.Spec.Affinity; tpu && a != nil && a.NodeAffinity != nil {
-		requiredNodeAffinity = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
-	}
-	pod.ManagedFields = nil
-	pod.Annotations = nil
-	if tpu && hasSliceProvisioning {
-		pod.Annotations = map[string]string{constants.TPUSliceProvisioningAnnotationKey: sliceProvisioning}
-	}
-	if controllerOwner == nil {
-		pod.OwnerReferences = nil
-	} else {
-		pod.OwnerReferences = []metav1.OwnerReference{*controllerOwner}
-	}
-
-	trimContainers := func(containers []corev1.Container) {
-		for i := range containers {
-			c := &containers[i]
-			c.Command = nil
-			c.Args = nil
-			c.Env = nil
-			c.EnvFrom = nil
-			c.VolumeMounts = nil
-			c.VolumeDevices = nil
-			c.Ports = nil
-			c.Lifecycle = nil
-			c.LivenessProbe = nil
-			c.ReadinessProbe = nil
-			c.StartupProbe = nil
-			c.SecurityContext = nil
-		}
-	}
-	trimContainers(pod.Spec.Containers)
-	trimContainers(pod.Spec.InitContainers)
-	pod.Spec.EphemeralContainers = nil
-	pod.Spec.Volumes = nil
-	pod.Spec.ImagePullSecrets = nil
-	pod.Spec.Affinity = nil
-	if requiredNodeAffinity != nil {
-		pod.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
-			RequiredDuringSchedulingIgnoredDuringExecution: requiredNodeAffinity,
-		}}
-	}
-	pod.Spec.Tolerations = nil
-
-	pod.Status.ContainerStatuses = nil
-	pod.Status.InitContainerStatuses = nil
-	pod.Status.EphemeralContainerStatuses = nil
-	return pod, nil
 }

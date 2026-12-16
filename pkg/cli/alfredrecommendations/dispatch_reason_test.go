@@ -4,39 +4,50 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 
 	"k8s.io/utils/ptr"
 )
 
 // TestEveryDispatchReasonProjects checks the projector accepts every dispatch
-// reason Alfred's dispatcher can write. A reason missing from the whitelist
-// would drop its whole row from the report.
+// reason Alfred's dispatcher declares, and that the dispatcher writes none it
+// does not declare. A reason missing from the whitelist would drop its whole
+// row from the report.
 func TestEveryDispatchReasonProjects(t *testing.T) {
+	source, err := os.ReadFile("../../alfred/engine/dispatch_reasons.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := regexp.MustCompile(`(?m)^\s+reason[A-Za-z]+\s*=\s*"([A-Za-z]+)"`).FindAllSubmatch(source, -1)
+	if len(declared) < 40 {
+		t.Fatalf("found only %d dispatch reasons in engine/dispatch_reasons.go; the scan no longer matches it", len(declared))
+	}
+	for _, m := range declared {
+		if !validDispatchReason(string(m[1])) {
+			t.Errorf("dispatch reason %q is not projected", m[1])
+		}
+	}
 	files, err := filepath.Glob("../../alfred/engine/dispatch*.go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	written := regexp.MustCompile(`(?:fmt\.Errorf\(|return empty, |withholdDecisions\([a-z]+, |DispatchReason = |e\.Reason = )"([A-Z][A-Za-z]+)"`)
-	reasons := map[string]bool{}
+	// A capitalized word in quotes is a reason, wherever it is written,
+	// unless it is one of these: object kinds, and the breaker's outcomes.
+	literal := regexp.MustCompile(`"([A-Z][A-Za-z]+)"`)
+	notReasons := map[string]bool{"InferenceService": true, "Node": true, "Pod": true, "SF": true}
 	for _, file := range files {
-		if matched, _ := filepath.Match("*_test.go", filepath.Base(file)); matched {
+		if strings.HasSuffix(file, "_test.go") || filepath.Base(file) == "dispatch_reasons.go" {
 			continue
 		}
 		source, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range written.FindAllSubmatch(source, -1) {
-			reasons[string(m[1])] = true
-		}
-	}
-	if len(reasons) < 20 {
-		t.Fatalf("found only %d dispatch reasons; the scan no longer matches the dispatcher: %v", len(reasons), reasons)
-	}
-	for reason := range reasons {
-		if !validDispatchReason(reason) {
-			t.Errorf("dispatch reason %q is not projected", reason)
+		for _, m := range literal.FindAllSubmatch(source, -1) {
+			if !notReasons[string(m[1])] {
+				t.Errorf("%s writes the reason %q as a literal, not from engine/dispatch_reasons.go", filepath.Base(file), m[1])
+			}
 		}
 	}
 }

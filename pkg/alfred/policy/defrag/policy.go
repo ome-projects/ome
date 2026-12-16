@@ -155,7 +155,7 @@ func evaluateComponent(ctx *evalCtx, w *snapshot.Workload, comp *snapshot.Compon
 		// LWS-backed groups are unsafe to migrate automatically
 		// (RecreateGroupOnPodRestart tears the group down with no surge
 		// protection) but the opportunity must still surface.
-		if !w.Movable || len(w.ActiveMigrations) > 0 || inCooldown(w, ctx.cfg, ctx.snap.Timestamp) ||
+		if !w.Movable || len(w.ActiveMigrations) > 0 || policy.InCooldown(w, ctx.cfg, ctx.snap.Timestamp) ||
 			!*ctx.cfg.LWSRecommendationsEnabled {
 			return nil
 		}
@@ -169,7 +169,7 @@ func evaluateComponent(ctx *evalCtx, w *snapshot.Workload, comp *snapshot.Compon
 		return nil
 	}
 	if comp.DeploymentMode == constants.RawDeployment {
-		if !w.Movable || len(w.ActiveMigrations) > 0 || inCooldown(w, ctx.cfg, ctx.snap.Timestamp) {
+		if !w.Movable || len(w.ActiveMigrations) > 0 || policy.InCooldown(w, ctx.cfg, ctx.snap.Timestamp) {
 			return nil
 		}
 		return rawAdvisories(ctx, w, comp)
@@ -198,7 +198,7 @@ func evaluateComponent(ctx *evalCtx, w *snapshot.Workload, comp *snapshot.Compon
 				policy.AdvisoryMigrationSurfaceDisabled, primaryNode(inst), 0))
 			continue
 		}
-		if inCooldown(w, ctx.cfg, ctx.snap.Timestamp) {
+		if policy.InCooldown(w, ctx.cfg, ctx.snap.Timestamp) {
 			out = append(out, advisory(w, comp, inst.Index,
 				policy.AdvisoryOMENativeStateIneligible, primaryNode(inst), 0))
 			continue
@@ -357,19 +357,6 @@ func spotPrefersSource(w *snapshot.Workload, cfg *config.Config) bool {
 	default:
 		return *cfg.SpotPolicy.PreferAsSource
 	}
-}
-
-// inCooldown applies the per-workload cooldown from the newest terminal
-// migration, honoring the alfred.ome.io/cooldown-minutes override.
-func inCooldown(w *snapshot.Workload, cfg *config.Config, now time.Time) bool {
-	if w.LastMigration == nil {
-		return false
-	}
-	cooldown := cfg.PerWorkloadCooldown()
-	if w.CooldownOverride != nil {
-		cooldown = *w.CooldownOverride
-	}
-	return now.Sub(*w.LastMigration) < cooldown
 }
 
 // maintenanceOpen reports whether defragmentation may dispatch now: no

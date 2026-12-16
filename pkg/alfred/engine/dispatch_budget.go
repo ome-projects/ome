@@ -20,7 +20,7 @@ import (
 // An unresolved external migration also blocks this conservative serial path.
 func dispatchBudget(s *input.Snapshot, j *dispatchJournal, c policy.Candidate, cfg *config.Config, now time.Time, existing *dispatchEntry) string {
 	if !dispatchConfigCooldownsValid(cfg) {
-		return "InvalidCooldown"
+		return reasonInvalidCooldown
 	}
 	active, hourly := map[string]bool{}, map[string]bool{}
 	workloadWindow := cfg.PerWorkloadCooldown()
@@ -32,7 +32,7 @@ func dispatchBudget(s *input.Snapshot, j *dispatchJournal, c policy.Candidate, c
 	for _, owner := range s.InferenceServices {
 		window, valid := dispatchWorkloadCooldown(&owner, cfg)
 		if !valid {
-			return "InvalidCooldown"
+			return reasonInvalidCooldown
 		}
 		if owner.Namespace == c.Workload.Namespace && owner.Name == c.Workload.Name {
 			workloadWindow = window
@@ -57,11 +57,11 @@ func dispatchBudget(s *input.Snapshot, j *dispatchJournal, c policy.Candidate, c
 			}
 		}
 		if owner == "" && len(ir.Status.Migrations) > 0 {
-			return "MigrationStateInvalid"
+			return RejectMigrationStateInvalid
 		}
 		for _, m := range ir.Status.Migrations {
 			if m.RequestUUID == "" || m.StartedAt.IsZero() || m.StartedAt.After(now) {
-				return "MigrationStateInvalid"
+				return RejectMigrationStateInvalid
 			}
 			k := key(owner, m.RequestUUID)
 			switch m.Phase {
@@ -71,7 +71,7 @@ func dispatchBudget(s *input.Snapshot, j *dispatchJournal, c policy.Candidate, c
 			case v1beta1.MigrationPhaseAccepted, v1beta1.MigrationPhaseSurgePending, v1beta1.MigrationPhaseSurgeReady, v1beta1.MigrationPhaseDraining:
 				active[k] = true
 			default:
-				return "MigrationStateInvalid"
+				return RejectMigrationStateInvalid
 			}
 			if now.Sub(m.StartedAt.Time) <= time.Hour {
 				hourly[k] = true
@@ -90,22 +90,22 @@ func dispatchBudget(s *input.Snapshot, j *dispatchJournal, c policy.Candidate, c
 			continue
 		}
 		if e.Workload == c.Workload && e.CompletedAt != nil && now.Sub(*e.CompletedAt) < workloadWindow {
-			return "Cooldown"
+			return RejectCooldown
 		}
 	}
 	delete(active, own)
 	delete(hourly, own)
 	if len(active) > 0 {
-		return "InFlightCap"
+		return RejectInFlightCap
 	}
 	if len(hourly) >= cfg.MaxMigrationsPerHour {
-		return "HourlyCap"
+		return RejectHourlyCap
 	}
 	if j.BackoffUntil != nil && now.Before(*j.BackoffUntil) {
-		return "FailureBackoff"
+		return reasonFailureBackoff
 	}
 	if c.Reason != policy.ReasonNodeUnhealthy && journalNodeCooling(j, c.FromNode, cfg.PerNodeCooldown(), now, existing) {
-		return "NodeCooldown"
+		return RejectNodeCooldown
 	}
 	return ""
 }

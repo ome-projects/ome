@@ -38,11 +38,11 @@ func (d *Dispatcher) reconcileDispatch(ctx context.Context, e *dispatchEntry) {
 	var owner v1beta1.InferenceService
 	var ir v1beta1.InferenceReplica
 	if err := d.Reader.Get(ctx, e.Workload, &owner); err != nil || owner.UID != e.WorkloadUID {
-		d.stallAfterDeadline(e, "OwnerUnavailable")
+		d.stallAfterDeadline(e, reasonOwnerUnavailable)
 		return
 	}
 	if err := d.Reader.Get(ctx, types.NamespacedName{Namespace: e.Workload.Namespace, Name: e.IRName}, &ir); err != nil || ir.UID != e.IRUID {
-		d.stallAfterDeadline(e, "ReplicaUnavailable")
+		d.stallAfterDeadline(e, reasonReplicaUnavailable)
 		return
 	}
 	owned := false
@@ -52,7 +52,7 @@ func (d *Dispatcher) reconcileDispatch(ctx context.Context, e *dispatchEntry) {
 		}
 	}
 	if !owned || ir.Spec.Component != e.Component {
-		d.stallAfterDeadline(e, "ReplicaIdentityChanged")
+		d.stallAfterDeadline(e, reasonReplicaIdentityChanged)
 		return
 	}
 	var matched *v1beta1.MigrationStatus
@@ -60,7 +60,7 @@ func (d *Dispatcher) reconcileDispatch(ctx context.Context, e *dispatchEntry) {
 		m := &ir.Status.Migrations[i]
 		if m.RequestUUID == e.UUID {
 			if matched != nil {
-				d.stallAfterDeadline(e, "MigrationStatusInvalid")
+				d.stallAfterDeadline(e, reasonMigrationStatusInvalid)
 				return
 			}
 			matched = m
@@ -71,13 +71,13 @@ func (d *Dispatcher) reconcileDispatch(ctx context.Context, e *dispatchEntry) {
 		// metav1.Time is serialized at second precision by the API. The
 		// write-ahead journal retains nanoseconds; compare at wire precision.
 		if m.Trigger != v1beta1.MigrationTriggerManual || m.SourceInstance != e.Instance || m.FromNode != e.FromNode || m.StartedAt.IsZero() || m.StartedAt.After(d.now()) || m.StartedAt.Time.Before(e.CreatedAt.Truncate(time.Second)) {
-			d.stallAfterDeadline(e, "MigrationStatusInvalid")
+			d.stallAfterDeadline(e, reasonMigrationStatusInvalid)
 			return
 		}
 		switch m.Phase {
 		case v1beta1.MigrationPhaseCompleted, v1beta1.MigrationPhaseFailed:
 			if m.CompletedAt == nil || m.CompletedAt.Before(&m.StartedAt) || m.CompletedAt.After(d.now()) {
-				d.stallAfterDeadline(e, "MigrationStatusInvalid")
+				d.stallAfterDeadline(e, reasonMigrationStatusInvalid)
 				return
 			}
 			completed := m.CompletedAt.Time
@@ -96,11 +96,11 @@ func (d *Dispatcher) reconcileDispatch(ctx context.Context, e *dispatchEntry) {
 			if m.Phase == v1beta1.MigrationPhaseFailed {
 				e.Phase = dispatchFailed
 			}
-			e.Reason = "TerminalStatusObserved"
+			e.Reason = reasonTerminalStatusObserved
 			return
 		case v1beta1.MigrationPhaseAccepted, v1beta1.MigrationPhaseSurgePending, v1beta1.MigrationPhaseSurgeReady, v1beta1.MigrationPhaseDraining:
 			if m.Deadline.IsZero() || !m.Deadline.After(m.StartedAt.Time) || m.CompletedAt != nil {
-				d.stallAfterDeadline(e, "MigrationStatusInvalid")
+				d.stallAfterDeadline(e, reasonMigrationStatusInvalid)
 				return
 			}
 			if e.AcknowledgedAt == nil {
@@ -111,34 +111,34 @@ func (d *Dispatcher) reconcileDispatch(ctx context.Context, e *dispatchEntry) {
 				e.AcknowledgedAt = &ack
 			}
 			e.Phase = dispatchAcknowledged
-			e.Reason = "UUIDStatusObserved"
+			e.Reason = reasonUUIDStatusObserved
 			if d.now().After(m.Deadline.Time) {
 				e.Phase = dispatchStalled
-				e.Reason = "ConsumerDeadlineExceeded"
+				e.Reason = reasonConsumerDeadlineExceeded
 			}
 			return
 		default:
-			d.stallAfterDeadline(e, "MigrationStatusInvalid")
+			d.stallAfterDeadline(e, reasonMigrationStatusInvalid)
 			return
 		}
 	}
 	if e.AcknowledgedAt != nil {
 		e.Phase = dispatchStalled
-		e.Reason = "AcknowledgedStatusMissing"
+		e.Reason = reasonAcknowledgedStatusMissing
 		return
 	}
 	if payload, present := owner.Annotations[migrationRequestPrefix+e.UUID]; present {
 		if payload != e.Payload {
 			e.Phase = dispatchStalled
-			e.Reason = "RequestPayloadChanged"
+			e.Reason = reasonRequestPayloadChanged
 			return
 		}
 		if e.Phase != dispatchStalled {
 			e.Phase = dispatchSubmitted
-			e.Reason = "RequestAnnotationObserved"
+			e.Reason = reasonRequestAnnotationObserved
 		}
 	}
-	d.stallAfterDeadline(e, "AcknowledgementTimeout")
+	d.stallAfterDeadline(e, reasonAcknowledgementTimeout)
 }
 
 func (d *Dispatcher) stallAfterDeadline(e *dispatchEntry, reason string) {
@@ -158,15 +158,15 @@ func (d *Dispatcher) attemptDispatch(ctx context.Context, cm *corev1.ConfigMap, 
 	// conditioned on the same source object that passed final preflight.
 	var owner v1beta1.InferenceService
 	if err := d.Reader.Get(ctx, e.Workload, &owner); err != nil || owner.UID != proof.owner.UID || owner.ResourceVersion != proof.owner.ResourceVersion {
-		e.Reason = "OwnerChanged"
+		e.Reason = reasonOwnerChanged
 		return e
 	}
 	now := d.now()
 	e.LastAttempt = &now
-	e.Reason = "SubmissionPrepared"
+	e.Reason = reasonSubmissionPrepared
 	j.Entries[index] = e
 	if err := saveDispatchJournal(ctx, d.Client, cm, j); err != nil {
-		e.Reason = "JournalUnavailable"
+		e.Reason = reasonJournalUnavailable
 		return e
 	}
 	if err := d.executionEnabled(ctx, cfg); err != nil {
@@ -176,9 +176,9 @@ func (d *Dispatcher) attemptDispatch(ctx context.Context, cm *corev1.ConfigMap, 
 	err := submitDispatch(ctx, d.Client, &owner, e)
 	if err == nil {
 		e.Phase = dispatchSubmitted
-		e.Reason = "RequestSubmitted"
+		e.Reason = reasonRequestSubmitted
 	} else {
-		e.Reason = "SubmissionUncertain"
+		e.Reason = reasonSubmissionUncertain
 	}
 	// Failure to persist the response leaves the prior attempted intent durable.
 	// Reconciliation reads the actual annotation/status before considering retry.
@@ -186,7 +186,7 @@ func (d *Dispatcher) attemptDispatch(ctx context.Context, cm *corev1.ConfigMap, 
 	if loadErr == nil && index < len(state.Entries) && state.Entries[index].UUID == e.UUID {
 		state.Entries[index] = e
 		if saveErr := saveDispatchJournal(ctx, d.Client, fresh, state); saveErr != nil {
-			e.Reason = "SubmissionJournalUncertain"
+			e.Reason = reasonSubmissionJournalUncertain
 		}
 	}
 	return e

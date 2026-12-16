@@ -88,6 +88,12 @@ type OMENativeExecutorState struct {
 	Reason      string
 }
 
+// ConfiguredExecutor is the executor state of migration requests of version
+// the operator configured.
+func ConfiguredExecutor(version string) OMENativeExecutorState {
+	return OMENativeExecutorState{Available: true, WireVersion: version, Reason: "OperatorConfigured"}
+}
+
 // NodeHealthState is the placement-safety view of configured failure conditions.
 type NodeHealthState string
 

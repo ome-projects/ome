@@ -84,7 +84,7 @@ func (d *Dispatcher) observationFrom(ctx context.Context, reader client.Reader, 
 	return snapshot.Build(ctx, reader, snapshot.Options{Now: d.now, DefaultMovable: cfg.DefaultMovable, KueueReader: d.Reader,
 		TriggerConditions: cfg.Policies.NodeHealth.TriggerConditions, PreemptibleLabels: cfg.SpotPolicy.PreemptibleLabels,
 		NodeSuspicionWindow: cfg.NodeSuspicionWindow(), MaintenanceTriggers: cfg.Policies.NodeHealth.Maintenance.Triggers,
-		OMENativeExecutor: snapshot.OMENativeExecutorState{Available: true, WireVersion: "v1", Reason: "OperatorConfigured"}})
+		OMENativeExecutor: snapshot.ConfiguredExecutor(d.Options.APIVersion)})
 }
 
 // Fresh policy replay is an additional execution authorization. Merely having
@@ -118,7 +118,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	}
 	fresh, err := observe(ctx, cfg)
 	if err != nil {
-		return empty, "ObservationUnavailable"
+		return empty, reasonObservationUnavailable
 	}
 	// Both replays see the holdoffs Execute just read from the journal, as the
 	// pass's own Evaluate did.
@@ -131,22 +131,22 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	fresh = withHoldoffs(fresh)
 	current, ok := d.freshCandidate(fresh, c, cfg)
 	if !ok || (current.TPUSlice != nil) != sliceMove {
-		return empty, "PolicyNoLongerEligible"
+		return empty, reasonPolicyNoLongerEligible
 	}
 	if !sliceMove && d.Simulator == nil {
-		return empty, "SimulationUnavailable"
+		return empty, reasonSimulationUnavailable
 	}
 	decisions := arbiter.Admit(fresh, []policy.Candidate{current}, cfg, d.now())
 	if len(decisions) != 1 || !decisions[0].Admitted {
 		if len(decisions) == 1 {
 			return empty, decisions[0].Reason
 		}
-		return empty, "NotAdmitted"
+		return empty, reasonNotAdmitted
 	}
 	source := input.Source{Namespace: current.Workload.Namespace, InferenceService: current.Workload.Name, Component: current.Component, Instance: current.Instance, FromNode: current.FromNode}
 	captured, err := d.captureFor(ctx, sliceMove, source)
 	if err != nil {
-		return empty, "SnapshotUnavailable"
+		return empty, reasonSnapshotUnavailable
 	}
 	if reason := dispatchBudget(captured, j, current, cfg, d.now(), existing); reason != "" {
 		return empty, reason
@@ -159,7 +159,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	if existing != nil {
 		req, err := requestForEntry(*existing)
 		if err != nil {
-			return empty, "JournalPayloadInvalid"
+			return empty, reasonJournalPayloadInvalid
 		}
 		hints = req.HintTargetNodes
 	}
@@ -167,7 +167,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	var sourcePods []corev1.Pod
 	if sliceMove {
 		if len(hints) != 0 {
-			return empty, "SourceUnsupported"
+			return empty, reasonSourceUnsupported
 		}
 		sourcePods, err = input.ExecutionSourcePods(captured, source, d.now(), predictionMaxAge)
 	} else {
@@ -175,13 +175,13 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 		sourcePods = request.SourcePods
 	}
 	if err != nil {
-		return empty, "SourceUnsupported"
+		return empty, reasonSourceUnsupported
 	}
 	if !predictionOwnersMatch(fresh, captured, current) || !predictionMembersMatch(fresh, current, sourcePods) {
-		return empty, "SourceChanged"
+		return empty, reasonSourceChanged
 	}
 	if observed != nil && (!predictionOwnersMatch(observed, captured, current) || !predictionMembersMatch(observed, current, sourcePods)) {
-		return empty, "SourceChanged"
+		return empty, reasonSourceChanged
 	}
 	owner := fresh.Workloads[current.Workload].ISVC
 	ir := fresh.Workloads[current.Workload].Components[current.Component].IR
@@ -189,7 +189,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 		// The slice observation may lag; the submit-time fence compares the
 		// owner's ResourceVersion with a direct read, so use the lossless copies.
 		if owner, ir = capturedOwners(captured, current); owner == nil || ir == nil {
-			return empty, "SourceChanged"
+			return empty, reasonSourceChanged
 		}
 	}
 	// Select once so the pre/post-simulation comparison and any durable retry
@@ -198,42 +198,42 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	if existing != nil && !strings.HasPrefix(existing.SourceFingerprint, semanticFingerprintPrefix) {
 		legacy, err := hex.DecodeString(existing.SourceFingerprint)
 		if err != nil || len(legacy) != sha256.Size {
-			return empty, "SourceChanged"
+			return empty, reasonSourceChanged
 		}
 		fingerprintVersion = dispatchFingerprintLegacy
 	}
 	fingerprint, err := dispatchSourceFingerprint(owner, ir, sourcePods, current.Instance, fingerprintVersion)
 	if err != nil {
-		return empty, "SourceChanged"
+		return empty, reasonSourceChanged
 	}
 	if existing != nil && (fingerprint != existing.SourceFingerprint || owner.UID != existing.WorkloadUID || ir.UID != existing.IRUID || ir.Name != existing.IRName) {
-		return empty, "SourceChanged"
+		return empty, reasonSourceChanged
 	}
 	var result scheduling.Result
 	if !sliceMove {
 		result, err = d.Simulator.Evaluate(ctx, request)
 		if err != nil || scheduling.ValidateResult(request, result) != nil || result.Decision != scheduling.DecisionFeasible {
-			return empty, "SimulationNotFeasible"
+			return empty, reasonSimulationNotFeasible
 		}
 	}
 	if !observationFresh(fresh, d.now()) || captured.Validate(d.now(), predictionMaxAge) != nil {
-		return empty, "SimulationStale"
+		return empty, reasonSimulationStale
 	}
 	// Re-read after simulation: source identity and scheduling objects must still
 	// agree. Lists are not a transaction; the final owner CAS fences only the
 	// submission, not future consumer acceptance (v1 has no incarnation fence).
 	final, err := observe(ctx, cfg)
 	if err != nil {
-		return empty, "ObservationUnavailable"
+		return empty, reasonObservationUnavailable
 	}
 	final = withHoldoffs(final)
 	finalCandidate, ok := d.freshCandidate(final, current, cfg)
 	if !ok || (finalCandidate.TPUSlice != nil) != sliceMove {
-		return empty, "PolicyNoLongerEligible"
+		return empty, reasonPolicyNoLongerEligible
 	}
 	finalCapture, err := d.captureFor(ctx, sliceMove, source)
 	if err != nil {
-		return empty, "SnapshotUnavailable"
+		return empty, reasonSnapshotUnavailable
 	}
 	var finalSourcePods []corev1.Pod
 	if sliceMove {
@@ -244,29 +244,29 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 		finalSourcePods = finalRequest.SourcePods
 	}
 	if err != nil {
-		return empty, "SourceChanged"
+		return empty, reasonSourceChanged
 	}
 	if !predictionOwnersMatch(final, finalCapture, current) || !predictionMembersMatch(final, current, finalSourcePods) {
-		return empty, "SourceChanged"
+		return empty, reasonSourceChanged
 	}
 	finalOwner := final.Workloads[current.Workload].ISVC
 	finalIR := final.Workloads[current.Workload].Components[current.Component].IR
 	if sliceMove {
 		if finalOwner, finalIR = capturedOwners(finalCapture, current); finalOwner == nil || finalIR == nil {
-			return empty, "SourceChanged"
+			return empty, reasonSourceChanged
 		}
 	}
 	// A durable retry may cross a fully observed pause/release, but a single
 	// simulation attempt still requires stable owner/replica generations.
 	if finalOwner.Generation != owner.Generation || finalIR.Generation != ir.Generation {
-		return empty, "SourceChanged"
+		return empty, reasonSourceChanged
 	}
 	finalFingerprint, err := dispatchSourceFingerprint(finalOwner, finalIR, finalSourcePods, current.Instance, fingerprintVersion)
 	if err != nil || finalFingerprint != fingerprint {
-		return empty, "SourceChanged"
+		return empty, reasonSourceChanged
 	}
 	if !input.SameSchedulingState(captured, finalCapture) {
-		return empty, "SchedulingStateChanged"
+		return empty, reasonSchedulingStateChanged
 	}
 	if finalCandidate.Policy == defrag.PolicyName {
 		// Build both sides of the capacity calculation from the accepted
@@ -274,15 +274,15 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 		// result still refers to the original request's synthetic identities.
 		scoringSnapshot, err := d.observationFrom(ctx, &dispatchCaptureReader{capture: finalCapture, metadata: d.Reader}, cfg)
 		if err != nil {
-			return empty, "ObservationUnavailable"
+			return empty, reasonObservationUnavailable
 		}
 		placements, err := input.SourcePlacementTargets(request, result)
 		if err != nil {
-			return empty, "SourceChanged"
+			return empty, reasonSourceChanged
 		}
 		finalCandidate, ok = defrag.RevalidatePlacement(scoringSnapshot, cfg, finalCandidate, placements)
 		if !ok {
-			return empty, "PolicyNoLongerEligible"
+			return empty, reasonPolicyNoLongerEligible
 		}
 	}
 	if reason := dispatchBudget(finalCapture, j, finalCandidate, cfg, d.now(), existing); reason != "" {
@@ -290,7 +290,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	}
 	decisions = arbiter.Admit(final, []policy.Candidate{finalCandidate}, cfg, d.now())
 	if len(decisions) != 1 || !decisions[0].Admitted {
-		return empty, "SafetyStateChanged"
+		return empty, reasonSafetyStateChanged
 	}
 	allowed := map[string]bool{}
 	for _, node := range finalCandidate.PlacementTargetNodes {
@@ -305,10 +305,10 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	for _, placement := range result.Placements {
 		node := final.Nodes[placement.NodeName]
 		if !allowed[placement.NodeName] || node.UnavailableAsTarget() || !capturedNodeReady(finalCapture, placement.NodeName) {
-			return empty, "PredictedTargetUnsafe"
+			return empty, reasonPredictedTargetUnsafe
 		}
 		if journalNodeCooling(j, placement.NodeName, cfg.PerNodeCooldown(), d.now(), existing) {
-			return empty, "TargetCooldown"
+			return empty, reasonTargetCooldown
 		}
 		targets[placement.NodeName] = true
 	}
@@ -322,7 +322,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	sort.Strings(names)
 	historyWindow, valid := dispatchHistoryWindow(finalCapture, cfg)
 	if !valid {
-		return empty, "InvalidCooldown"
+		return empty, reasonInvalidCooldown
 	}
 	finalCandidate.HintTargetNodes = append([]string(nil), hints...)
 	return dispatchEvidence{candidate: finalCandidate, owner: finalOwner, ir: finalIR, fingerprint: fingerprint, targets: names,
