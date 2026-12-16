@@ -40,12 +40,17 @@ health conditions and maintenance conditions, labels and taints are configurable
 rule can also ask Alfred to cordon its nodes in execute mode; that needs the
 separate `maintenanceCordon` opt-in, and Alfred never uncordons.
 
-Alfred runs no policy until it has accepted a document from its ConfigMap.
-While the ConfigMap is missing or its first document is rejected, Alfred only
-observes, `/readyz` fails, `alfred_config_loaded` is 0, and a
-`PolicyReloadFailed` Event on the ConfigMap gives the reason. It does not take
-the leader Lease either, so a replica that holds an accepted document goes on
-deciding. Once a document is accepted, a rejected edit keeps it in force.
+Alfred acts only on a document it has accepted from its ConfigMap. A replica
+that has not accepted one, because the ConfigMap is missing or its first
+document is rejected, only observes. It does not take the leader Lease and
+runs no policy. It does not track the migration requests it submitted; OME
+still carries out the ones already submitted. It also leaves the nodes it
+cordoned for TPU defragmentation (`defragmentationFence`) cordoned, even past
+the drain deadline, until a document is accepted. On such a replica `/readyz`
+fails, `alfred_config_loaded` is 0, and a `PolicyReloadFailed` Warning Event
+on the ConfigMap gives the reason. When no replica holds a document, nothing
+decides: alert when `max(alfred_config_loaded) == 0` holds for five minutes.
+Once a replica has accepted a document, a rejected edit keeps it in force.
 
 Execution requires compatible scheduler workers, explicit migration-v1 startup
 configuration, execution policy, admission guards and a retained dispatch
