@@ -44,30 +44,216 @@ hints. Recommendations without that field retain their all-source exclusion
 contract. Update Alfred and its bundled worker together; older workers reject
 this new optional request field.
 
+### Lanes and budgets
+
 Execution is serial: **one unresolved Alfred request at a time**, even with
 larger configured limits. Other active migrations also block new requests.
+Topology-domain moves (`policies.domainDefragmentation`, see the
+[command README](../../../cmd/alfred/README.md#topology-domain-moves)) are the
+exception: they run apart from every other move, up to the domain policy's
+`maxInFlight` and `maxMovesPerHour`, with a circuit breaker and a failure
+backoff of their own. Another requester's migration counts toward their
+`maxInFlight` and blocks only its own workload.
+
+Each pass reconciles and dispatches the other moves first, within at most two
+thirds of the 30 s pass deadline; the domain moves keep the rest, at least ten
+seconds. Neither lane's slow reads spend the other's share. A domain entry is
+read in the domain moves' share only: a workload with an unresolved domain
+request waits a pass for its evacuation, and other evacuations go out first.
+Each domain move costs two fresh observations, two evaluations of every policy
+and three journal writes. So the domain moves one pass sends are bounded by
+their share of the pass deadline, whatever `maxInFlight` allows; the rest wait
+for the next pass (`DispatchDeadline`).
+
+Before a domain move is journaled, and again before a journaled request is
+retried, its beneficiary gang is read on the lossless reader. A gang whose
+InferenceService is gone or being deleted, whose Instance has no pod, or one
+of whose pods does not wait for room (bound, being deleted, gated, nominated
+to a node, or not yet tried by the scheduler) gets no request
+(`BeneficiaryGone`); nor does a beneficiary that names no Instance
+(`BeneficiaryInvalid`). A failed read withholds the move
+(`BeneficiaryUnavailable`).
+
+A health or maintenance evacuation whose simulation refuses while a pod group
+is pending (`PendingPodGroup`) holds new domain requests (`EvacuationWaiting`),
+and retries of domain requests not stored yet, while another domain move of
+Alfred's may still have an unbound replacement: written and not yet
+acknowledged, or acknowledged, or stalled with a status of its migration still
+shown, before `SurgeReady`. Those bind or fail within their placement timeout.
+A stalled request that only its annotation shows has no replacement and holds
+nothing. With none left, domain moves go on even while the evacuation is
+refused: the pending group is then the waiting gang, or another's.
+
+### When a request ends
+
 The journal persists the UUID, exact payload and source fingerprint before a
-write attempt. Uncertain retries reuse that intent; only the matching current
-InferenceReplica UUID status acknowledges it. Annotation disappearance is not
-completion. Default acknowledgement timeout is two minutes
-(`migration.acknowledgementTimeout`), and failure backoff is five minutes
-(`migration.failureBackoff`); both must be positive and at most one hour.
-A timeout becomes `stalled`, remains unresolved and blocks new requests. Late
-terminal status can resolve it. No automatic cancellation, annotation deletion
-or replacement UUID is performed. Preserve the journal across upgrades and
-leader changes; do not clear it merely because a request timed out. If status
-was lost or an owner was recreated, an operator must reconcile the request
-with the owning controller before repairing that state.
+write attempt. Uncertain retries reuse that intent (`SubmissionUncertain`);
+only the matching current InferenceReplica UUID status acknowledges it.
+Annotation disappearance is not completion. Default acknowledgement timeout is
+two minutes (`migration.acknowledgementTimeout`), and failure backoff is five
+minutes (`migration.failureBackoff`); both must be positive and at most one
+hour.
+
+- Not acknowledged: a request seen written that no status acknowledges in that
+  time is stalled as `AcknowledgementTimeout` and counts one failure for its
+  breaker. While its annotation or a status row for its UUID remains on any
+  replica of its owner it stays `stalled` and keeps its slot, and a late status
+  is taken as usual. Only when reads show both gone (a consumer that does not
+  support its schema version rejects it that way) does it end as `failed`,
+  reason `RequestNotAcknowledged`. A
+  replica that cannot be read keeps it charged. So does a replica that is gone
+  or replaced, into whose replacement the consumer may import the request:
+  the wait is the one of an acknowledged request, below.
+- Refused: a write the API server's admission refuses (`Forbidden`, as an older
+  consumer's validating webhook answers a schema it does not know) stored
+  nothing: the request ends as `failed`, reason `RequestRefused`, counts one
+  failure for its breaker and starts its kind's failure backoff, but charges no
+  beneficiary, takes no hourly slot and holds no workload off.
+- Stalled: a request acknowledged once that then shows no progress becomes
+  `stalled` (`AcknowledgedStatusMissing`, or `ConsumerDeadlineExceeded` past the
+  deadline on its row), remains unresolved and blocks new requests of its kind.
+  Late terminal status can resolve it, from any replica of its component its
+  owner controls.
+- Owner gone: once its owner and its replica are both gone it ends as `failed`,
+  reason `RequestOwnerGone`: no outcome is counted and nothing is held off.
+- Outcome unknown: the consumer ends every migration by the deadline on its
+  status row, which Alfred records in `records.json` when it sees the row. An
+  acknowledged request whose row is gone once that deadline and a minute of
+  clock skew have passed ends `failed`, reason `MigrationOutcomeUnknown`, also
+  with no outcome counted and nothing held off. Before then, or with no
+  recorded deadline, it stays stalled. That holds on the replica that last
+  showed the row. On a replacement replica the consumer first imports
+  unfinished migrations from its audit record, with a fresh deadline, and no
+  status field marks the import done: the request ends there only once the
+  consumer has published the replacement's status and ten minutes have passed
+  since Alfred first read it published. It also ends when the owner's spec no
+  longer has its component and the owner has no replica of it, which nothing
+  can import into.
+- Never sent: a prepared request that was never submitted is retried for ten
+  minutes. One whose write was never attempted is dropped at once when the
+  policy no longer plans it, or when the configured migration API version
+  cannot carry it (`MigrationAPIVersionUnsupported`). Ten minutes after its last
+  write attempt, if neither its annotation nor a status for its UUID exists, it
+  is reported `abandoned` (`SubmissionAbandoned`) and leaves the journal: it
+  blocks nothing. If its write was attempted and its replica is gone or
+  replaced meanwhile, it waits for the replacement as above.
+
+Status times may be up to a minute off Alfred's clock. A migration the cluster
+shows live counts toward the budgets whatever the journal says of its request,
+and holds its workload in both lanes. A request that never ran (given up when
+shown absent, refused, or abandoned before it was sent) starts no cooldown, on
+its workload or its node, and a domain move starts none for an evacuation,
+which waits only for cooldowns of other moves and for a migration in flight on
+its workload. Every other request counts toward its beneficiary and the hourly
+cap from its latest write, which may be the one that stored it, even if the
+journal update that follows the write fails; only a final refusal, or an end
+before any write, releases that count. A domain move whose write the reloaded
+journal does not hold as submitted stops the pass's other domain moves
+(`SubmissionJournalUncertain`); the next pass settles it.
+
+A failed defragmentation move holds its workload off for a day, except one
+whose replacement was not placed within the request's placement timeout
+(status `failureReason: PlacementTimeout`): that says nothing about the
+workload, and holds off the request's required target, as the journal recorded
+it, for an hour instead. A row with that reason but no `allocatedAt` never had
+a replacement to place, as when the Component was paused: it counts as a plain
+failed move. Every request with a required target
+that may be running (written or acknowledged, and not ended) is given to the
+policy, from the journal, with the nodes its replacement takes, so that its
+room stays claimed while the caches lag behind its status. A completed request
+stays there for a minute after Alfred first read it completed, until the pod
+cache shows its replacement: its record in `records.json` keeps that instant
+and what the request claims, also once the journal entry is pruned. A failed
+one leaves at once.
+
+No automatic cancellation, annotation deletion or replacement UUID is
+performed. Preserve the journal across upgrades and leader changes; do not
+clear it merely because a request timed out. If status was lost or an owner was
+recreated, an operator must reconcile the request with the owning controller
+before repairing that state.
+
+### Journal and records
+
+Domain moves hold at most half of the journal's 256 entries. A new domain move
+evicts the oldest finished domain entries that hold no workload off, and waits
+(`DomainJournalFull`) when its half holds nothing else; an evacuation may evict
+any finished domain entry. Other entries stay while their history is needed.
+
+The journal key `state.json` keeps the format and phases the previous release
+reads. What it does not know (the beneficiary of each request, the record of
+requests that left the journal, target holdoffs) is kept under `records.json`
+in the same ConfigMap. New domain moves wait (`DispatchRecordsFull`) while the
+records hold 1,024 requests or their encoding passes half of its 256 KiB limit,
+which leaves the rest to other moves and to live requests. A write that would
+pass the limit drops the oldest records of requests that left the journal
+first, never one whose request the last read showed live. A request whose
+annotation, or unfinished status row, the last lossless read showed keeps its
+record, and so its lane, however old; when such records keep new domain work
+waiting, the lane reads liveness again once per pass before it judges the
+records full.
+
 The Helm journal is retained when execution is disabled or the release is
-uninstalled. Re-enabling execution must adopt its existing state, not initialize
-an empty journal. Retained ConfigMaps may need deliberate ownership/adoption
-handling when moving to a different release. Terminal history is retained for
-at least an hour and for longer configured cooldown windows; size/entry limits
-withhold new work rather than dropping unresolved or still-needed history.
+uninstalled. Re-enabling execution must adopt its existing state, not
+initialize an empty journal. Retained ConfigMaps may need deliberate
+ownership/adoption handling when moving to a different release. Terminal
+history is retained for at least an hour and for longer configured cooldown
+windows; size/entry limits withhold new work rather than dropping unresolved or
+still-needed history.
 
 The journal and recommendation records distinguish `withheld`, `submitted`,
-`acknowledged`, `completed`, `failed`, and `stalled`, with UUIDs and bounded
-reasons. Admission alone is never reported as a submitted migration.
+`acknowledged`, `completed`, `failed`, `stalled` and `abandoned`, with UUIDs
+and bounded reasons. Admission alone is never reported as a submitted
+migration.
+
+### Roll back
+
+To roll back to a release without version 2 requests:
+
+1. Switch domain execution off: `policies.domainDefragmentation.execute: false`,
+   or `mode: recommend-only`.
+2. Wait until the leader's `alfred_dispatch_unresolved_requests` reads 0 for
+   `version="v2"`: no version 2 request prepared, written and not acknowledged,
+   or acknowledged and not ended. The leader sets it from each journal read and
+   each journaled request. No series means unknown (a journal read or write
+   failed since) until a later read succeeds: wait.
+3. Give Alfred the inputs the older release accepts. It exits at startup on
+   `--migration-api-version=v2`: set it back to `v1` (`migration.apiVersion` in
+   the chart). It rejects a configuration document it does not know in full:
+   remove `policies.domainDefragmentation`, and `GangWaiting` and
+   `MigrationEnded` from `earlyTickOn`.
+4. Switch binaries, and keep the journal. Check that the older release
+   accepted the configuration (no `PolicyReloadFailed` Event on its ConfigMap).
+
+The older release ignores `records.json`; an unresolved version 2 request can
+hold its single dispatch lane for good.
+
+### Dispatch reasons
+
+The reasons of the domain lane and of a request's life, and what an operator
+does about each:
+
+| Reason | Meaning | What to do |
+|---|---|---|
+| `InFlightCap`, `HourlyCap` | The kind's caps are spent. | Nothing. |
+| `CircuitBreakerOpen` | Too many recent moves of the kind failed. | Read the failed requests' reasons. |
+| `FailureBackoff` | A move of the kind failed within the backoff. | Nothing. |
+| `DispatchDeadline` | The lane's share of the pass is spent. | Nothing: the next pass goes on. |
+| `EvacuationWaiting` | An evacuation waits for Alfred's pending replacements. | Nothing: bounded by the placement timeout. |
+| `PendingPodGroup` | An evacuation's simulation refuses while a pod group is pending. | Check for a gang that cannot start. |
+| `DomainJournalFull`, `DispatchRecordsFull` | The domain share of the journal or of the records is full. | Look for requests that do not end. |
+| `MigrationAPIVersionUnsupported` | The move needs version 2; the command runs version 1. | Start with `--migration-api-version=v2` once the consumer accepts version 2. |
+| `BeneficiaryGone`, `BeneficiaryInvalid` | The gang the move was for no longer waits, or is not named. | Nothing. |
+| `BeneficiaryUnavailable` | The gang could not be read. | Check reads from the API server. |
+| `SubmissionUncertain`, `SubmissionJournalUncertain` | A write may or may not have been stored. | Nothing: a later pass settles it. |
+| `SubmissionAbandoned`, `EntryChanged` | A request never sent left the journal, or another leader changed it. | Nothing. |
+| `AcknowledgementTimeout`, `RequestNotAcknowledged` | No consumer acknowledged a written request: it is stalled, and failed once it is gone from its owner. | Check that the consumer runs and accepts its version. One it will never take ends once its annotation is removed. |
+| `RequestRefused` | The API server's admission refused the request. | Check the admission webhook against the request version. |
+| `RequestOwnerGone`, `MigrationOutcomeUnknown` | The request can no longer run; its outcome is unknown. | Nothing: nothing is held off. |
+| `PlacementTimeout` | The replacement was not placed in time. | Nothing: its target is held off for an hour. |
+| `AcknowledgedStatusMissing`, `ConsumerDeadlineExceeded` | An acknowledged request shows no progress. | Reconcile it with the owning controller. |
+| `DomainMovePlanned` (advisory) | The domain policy plans the move but does not request it. | None: the plan is a report. With `execute`, Alfred requests only the moves that a waiting gang needs. |
+
+### Accepted limits
 
 Predicted placements and hints are **not reservations**. The scheduler may
 choose other nodes. API v1 also lacks an expected-incarnation/UID field: Alfred
@@ -75,8 +261,56 @@ checks identity before submission, but cannot fence a queued request against
 changes before the consumer accepts it. These are explicit limits of the
 existing API, not guarantees supplied by simulation.
 
+Of requested moves:
+
+- A replaced replica: Alfred ends a request whose replica was replaced, and
+  whose row and annotation are gone, ten minutes after it first reads the
+  replacement's status published, whether or not it ever read the request
+  acknowledged. If the consumer's audit read fails for longer, it can still
+  import the request later, and two moves can run at a cap of one. Closing
+  this needs the consumer to publish that its import for a replica finished.
+- A leader paused after it recorded a write attempt, and resumed after another
+  leader settled that request, can still send it once: the leader lease does
+  not fence writes to the owner.
+- The quota of a move in flight, of any requester, of which the cache shows
+  no pod, neither of its Instance nor of its replacement: the policy requests
+  no move that needs quota until it can size that claim.
+- A completed move holds its receiver for a minute after Alfred first read it
+  completed; a pod cache further behind than that can show the receiver free.
+- Requests are told apart by UUID alone. A request that another requester
+  writes on another InferenceService under the UUID of one of Alfred's, live
+  or ended, is budgeted as Alfred's: do not reuse a request UUID.
+
+Of the domain policy:
+
+- No maintenance window: it requests moves at any time.
+- A target held off after a placement timeout neither receives nor donates for
+  the hour, except as the donor of a domain being finished.
+- Gangs whose pods differ are not matched pod by pod.
+- A gang whose component names another topology key than `topologyKey` is
+  left alone (`NoPlan`); one whose component names none is served by
+  `topologyKey`. The key is read from its InferenceReplica, not from its pods.
+- An Instance with a pod that asks for more GPUs than a whole node of its pool
+  has is not moved, and a gang with such a pod is not served.
+- Movers and gangs that never preempt, and gangs below
+  `reclaimableBelowPriority`, are left alone where free nodes may hold pods.
+- GPU quota: flavor fit and the queue's other resources are not checked, and
+  claims are counted per root cohort.
+- Gangs of different sizes that can only share one donor are served one after
+  the other.
+- Gangs of different sizes, or that may run in different domains, are planned
+  apart: a step for one may move work into a domain that another could have
+  been given.
+- A move of a pair whose target changes after its partner was submitted is
+  refused by the replay and asked again in the next pass.
+- A domain move's own unbound multi-pod replacement delays evacuations for at
+  most its placement timeout.
+
+### Kustomize flags
+
 For Kustomize, add the same worker mount and startup flags:
-`--migration-api-version=v1`, `--migration-service-account=ome-alfred`,
+`--migration-api-version=v1` (`v2` for topology-domain moves, once the
+consumer accepts version 2), `--migration-service-account=ome-alfred`,
 `--migration-ack-timeout=2m`, `--migration-failure-backoff=5m`.
 The base leaves these execution flags absent. If changing namespace or service
 account, update the admission policy's exact username and RBAC subjects along
