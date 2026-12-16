@@ -59,11 +59,12 @@ func (e *EarlyTicker) Start(ctx context.Context) error {
 
 // observe signals when a node's configured observations changed and the trigger is
 // enabled. Enablement is checked at signal time against the live config, so
-// a reload takes effect without re-registering the handler.
+// a reload takes effect without re-registering the handler. Before a
+// configuration is accepted nothing signals: the first pass reads every node.
 func (e *EarlyTicker) observe(oldObj, newObj interface{}) {
 	oldNode, okOld := oldObj.(*corev1.Node)
 	newNode, okNew := newObj.(*corev1.Node)
-	if !okOld || !okNew {
+	if !okOld || !okNew || !e.Store.Loaded() {
 		return
 	}
 	cfg := e.Store.Get()

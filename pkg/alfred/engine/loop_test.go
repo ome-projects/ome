@@ -723,7 +723,7 @@ func TestEarlyTickerObserve(t *testing.T) {
 		}
 	}
 	ticker := &EarlyTicker{
-		Store: config.NewStore(), // default earlyTickOn: [NodeConditionChange]
+		Store: acceptedDefaults(t), // default earlyTickOn: [NodeConditionChange]
 		Log:   logr.Discard(),
 		C:     make(chan struct{}, 1),
 	}
