@@ -235,10 +235,10 @@ func TestAPassThatChangesNothingWritesNothing(t *testing.T) {
 // TestARequestOfARetiredComponentEnds: OME accepted a domain move of
 // prod/a's decoder, with a two-hour deadline, at an in-flight cap of one.
 // The service then drops its decoder, and the decoder's replica goes. A day
-// later the request ends with its outcome unknown, and the next domain move
-// is submitted; so it does when the owner goes too. It keeps its slot while
-// the spec still has the decoder, or while a replacement decoder replica is
-// left.
+// later the request ends with its outcome unknown, its pin goes, and the
+// next domain move is submitted; so it does when the owner goes too. It keeps
+// its slot while the spec still has the decoder, or while a replacement
+// decoder replica is left.
 func TestARequestOfARetiredComponentEnds(t *testing.T) {
 	for _, state := range []string{"retired", "owner gone", "still in the spec", "retired, a replacement left"} {
 		t.Run(state, func(t *testing.T) {
@@ -262,7 +262,7 @@ func TestARequestOfARetiredComponentEnds(t *testing.T) {
 				t.Fatal(err)
 			}
 			e.LastAttempt, e.Phase = &e.CreatedAt, dispatchSubmitted
-			saveJournalEntries(t, cl.Client, e)
+			saveEntryFor(t, cl.Client, e, move.Beneficiary)
 			getObject(t, cl.Client, "prod", "a-decoder", &decoder)
 			decoder.Status.Migrations = []v1beta1.MigrationStatus{{RequestUUID: e.UUID, Trigger: v1beta1.MigrationTriggerManual, SourceInstance: e.Instance, FromNode: e.FromNode,
 				Phase: v1beta1.MigrationPhaseAccepted, StartedAt: metav1.NewTime(now), Deadline: metav1.NewTime(now.Add(2 * time.Hour))}}
@@ -291,17 +291,21 @@ func TestARequestOfARetiredComponentEnds(t *testing.T) {
 			}
 			a = &Arbiter{Ledger: NewLedger()}
 			clockedPass(t, d, cfg, a, &now, 24*time.Hour)
+			fresh := NewLedger()
+			if _, err := d.LoadLedger(ctx, fresh); err != nil {
+				t.Fatal(err)
+			}
 			entry := onlyJournalEntry(t, cl.Client)
 			next := decisionFor(t, clockedPass(t, d, cfg, a, &now, 24*time.Hour+time.Minute, moves[1]), "prod/b")
 			want, ends := map[string]string{"retired": reasonMigrationOutcomeUnknown, "owner gone": reasonRequestOwnerGone}[state]
 			if !ends {
-				if entry.terminal() || next.DispatchStatus == "submitted" {
-					t.Fatalf("decoder's request %+v, next move %+v; want the request still holding its slot", entry, next)
+				if entry.terminal() || len(fresh.PinnedRequests()) != 1 || next.DispatchStatus == "submitted" {
+					t.Fatalf("decoder's request %+v, pins %v, next move %+v; want the request still holding its slot", entry, fresh.PinnedRequests(), next)
 				}
 				return
 			}
-			if !entry.terminal() || entry.Reason != want || next.DispatchStatus != "submitted" {
-				t.Fatalf("decoder's request %+v, next move %+v; want it ended %s, and the next move submitted", entry, next, want)
+			if !entry.terminal() || entry.Reason != want || len(fresh.PinnedRequests()) != 0 || next.DispatchStatus != "submitted" {
+				t.Fatalf("decoder's request %+v, pins %v, next move %+v; want it ended %s, unpinned, and the next move submitted", entry, fresh.PinnedRequests(), next, want)
 			}
 		})
 	}

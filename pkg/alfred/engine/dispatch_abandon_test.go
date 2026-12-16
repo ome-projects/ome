@@ -228,10 +228,10 @@ func TestAPreparedRequestNoLongerWedgesDispatch(t *testing.T) {
 	// The domain move's record keeps its lane for a day after it left.
 	j := r.journal()
 	left := testNow.Add(dispatchAbandonTimeout)
-	if j.settle(left.Add(24*time.Hour - time.Second)); j.records.Requests[stale.UUID].Left == nil {
+	if j.settle(left.Add(beneficiaryMoveWindow - time.Second)); j.records.Requests[stale.UUID].Left == nil {
 		t.Fatal("the abandoned move's record went before a day")
 	}
-	if j.settle(left.Add(24 * time.Hour)); len(j.records.Requests) != 1 {
+	if j.settle(left.Add(beneficiaryMoveWindow)); len(j.records.Requests) != 1 {
 		t.Fatalf("records = %v, want only the evacuation's", j.records.Requests)
 	}
 }

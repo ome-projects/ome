@@ -160,7 +160,11 @@ func (d *Dispatcher) retryPrepared(ctx context.Context, p *lanePass, i int) bool
 	if req.SchemaVersion == snapshot.MigrationRequestV1 || d.Options.APIVersion == snapshot.MigrationRequestV2 {
 		c := entryCandidate(e)
 		c.HintTargetNodes = req.HintTargetNodes
+		c.Beneficiary = p.j.requestRecords()[e.UUID].Beneficiary
 		evidence, reason = d.preflight(ctx, nil, c, p.cfg, p.arbiter, p.j, &e)
+		if reason == "" && p.domain {
+			reason = d.beneficiaryWaits(ctx, c.Beneficiary)
+		}
 	}
 	if reason == "" {
 		recordAcceptedCandidate(p.out, p.decisions, evidence.candidate)
@@ -169,7 +173,7 @@ func (d *Dispatcher) retryPrepared(ctx context.Context, p *lanePass, i int) bool
 	}
 	// A request never sent that is no longer planned, or that the API cannot
 	// carry, is dropped, and the lane goes on with new moves.
-	if e.LastAttempt != nil || !slices.Contains([]string{reasonPolicyNoLongerEligible, RejectMigrationAPIVersion}, reason) {
+	if e.LastAttempt != nil || !slices.Contains([]string{reasonPolicyNoLongerEligible, RejectMigrationAPIVersion, reasonBeneficiaryGone, reasonBeneficiaryInvalid}, reason) {
 		p.wait(reason)
 		return false
 	}
@@ -220,6 +224,11 @@ func (d *Dispatcher) submitNew(ctx context.Context, p *lanePass) {
 			continue
 		}
 		evidence, reason := d.preflight(ctx, p.observed, candidate, p.cfg, p.arbiter, p.j, nil)
+		if reason == "" && p.domain {
+			// The gang is read again before each domain write: an earlier write
+			// of the pass may have outlived it.
+			reason = d.beneficiaryWaits(ctx, evidence.candidate.Beneficiary)
+		}
 		if reason != "" {
 			p.decisions[i].DispatchReason = reason
 			// The caps hold every domain move alike; a move's own reason does not.
@@ -283,7 +292,7 @@ func (d *Dispatcher) submit(ctx context.Context, p *lanePass, i int, evidence di
 	}
 	p.j.Entries = append(p.j.Entries, e)
 	p.j.settle(d.now())
-	p.j.records.Requests[e.UUID] = requestRecord{Domain: p.domain}
+	p.j.records.Requests[e.UUID] = requestRecord{Domain: p.domain, Beneficiary: evidence.candidate.Beneficiary, Nodes: pinnedNodes(evidence.candidate)}
 	if err := d.saveJournal(ctx, p.cm, p.j); err != nil {
 		p.decisions[i].DispatchReason = reasonJournalUnavailable
 		return false

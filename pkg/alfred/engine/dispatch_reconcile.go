@@ -312,11 +312,21 @@ func (d *Dispatcher) observeStatus(e *dispatchEntry, rec *requestRecord, m *v1be
 		}
 		e.CompletedAt = &completed
 		e.acknowledge(m.StartedAt.Time)
+		if rec.CompletedSeen == nil && m.Phase == v1beta1.MigrationPhaseCompleted {
+			now := d.now()
+			rec.CompletedSeen = &now
+			if pin, ok := entryPin(*e, rec.Nodes); ok {
+				rec.Receiver = &pin
+			}
+		}
 		e.Phase = dispatchCompleted
 		if m.Phase == v1beta1.MigrationPhaseFailed {
 			e.Phase = dispatchFailed
 		}
 		e.Reason = reasonTerminalStatusObserved
+		if m.Phase == v1beta1.MigrationPhaseFailed && m.FailureReason == reasonPlacementTimeout && m.AllocatedAt != nil {
+			e.Reason = reasonPlacementTimeout
+		}
 	case v1beta1.MigrationPhaseAccepted, v1beta1.MigrationPhaseSurgePending, v1beta1.MigrationPhaseSurgeReady, v1beta1.MigrationPhaseDraining:
 		if m.Deadline.IsZero() || !m.Deadline.After(m.StartedAt.Time) || m.CompletedAt != nil {
 			d.stallAfterDeadline(e, reasonMigrationStatusInvalid)

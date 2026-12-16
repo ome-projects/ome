@@ -8,6 +8,7 @@
 package engine
 
 import (
+	"maps"
 	"slices"
 	"time"
 
@@ -28,6 +29,11 @@ const (
 // a defragmentation move of it failed. A failed move tends to fail again, and
 // the next maintenance window is usually a day later.
 const failedMoveHoldoff = 24 * time.Hour
+
+// targetHoldoff is how long no move is planned into a required target after a
+// move into it failed for a placement timeout: the room it was planned on was
+// taken, and the plan needs a fresh look at that target.
+const targetHoldoff = time.Hour
 
 // ledgerRetention bounds how long a dispatch record matters: the hourly cap
 // looks back one hour, the node cooldown far less, and the dispatcher's
@@ -115,6 +121,18 @@ type Ledger struct {
 	// moves and the other moves budget apart; a migration missing here is
 	// another requester's.
 	requests map[string]journaledRequest
+
+	// beneficiaryRequests holds when the journal's submitted requests for
+	// each beneficiary were made.
+	beneficiaryRequests map[string][]time.Time
+
+	// targetHoldoffs holds until when each required target is held off, read
+	// from the journal with failedMoves (journalTargetHoldoffs).
+	targetHoldoffs map[string]time.Time
+
+	// pinnedRequests holds the room each request with a required target that
+	// may be running claims, read from the journal (journalPinnedRequests).
+	pinnedRequests map[string]snapshot.PinnedRequest
 }
 
 // journaledRequest is the arbiter's view of one request Alfred journaled.
@@ -194,11 +212,15 @@ func (l *Ledger) RecentMoveFailed(workload types.NamespacedName, uid types.UID, 
 	return false
 }
 
-// load sets what l knows from journal j: the failed moves that hold workloads
-// off, and the journaled requests.
-func (l *Ledger) load(j *dispatchJournal) {
+// load sets what l knows from journal j as of now: the failed moves that hold
+// workloads off, the journaled requests, the requests per beneficiary, the
+// target holdoffs and the pinned requests.
+func (l *Ledger) load(j *dispatchJournal, now time.Time) {
 	l.failedMoves, l.failedMovesLoaded = journalFailedMoves(j), true
 	l.requests = journalRequests(j)
+	l.beneficiaryRequests = beneficiaryRequests(j)
+	l.targetHoldoffs = journalTargetHoldoffs(j)
+	l.pinnedRequests = journalPinnedRequests(j, now)
 }
 
 // MoveHoldoffs returns, for the snapshot, the instant each held-off workload
@@ -216,6 +238,38 @@ func (l *Ledger) MoveHoldoffs() (holdoffs map[types.NamespacedName]map[types.UID
 		}
 	}
 	return holdoffs, l.failedMovesLoaded
+}
+
+// BeneficiaryMoves counts, for the snapshot, the requests submitted for each
+// beneficiary in the day before now.
+func (l *Ledger) BeneficiaryMoves(now time.Time) map[string]int {
+	moves := map[string]int{}
+	for beneficiary, times := range l.beneficiaryRequests {
+		for _, at := range times {
+			if now.Sub(at) < beneficiaryMoveWindow {
+				moves[beneficiary]++
+			}
+		}
+	}
+	return moves
+}
+
+// PinnedRequests returns, for the snapshot, the room each journaled request
+// with a required target claims until it ends, by request UUID.
+func (l *Ledger) PinnedRequests() map[string]snapshot.PinnedRequest {
+	return maps.Clone(l.pinnedRequests)
+}
+
+// TargetHoldoffs returns, for the snapshot, the required targets held off at
+// now, by "<topology key>=<value>", and until when.
+func (l *Ledger) TargetHoldoffs(now time.Time) map[string]time.Time {
+	holdoffs := map[string]time.Time{}
+	for target, until := range l.targetHoldoffs {
+		if now.Before(until) {
+			holdoffs[target] = until
+		}
+	}
+	return holdoffs
 }
 
 // BreakerOpen reports whether the circuit breaker is holding execution of

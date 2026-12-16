@@ -8,11 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
@@ -82,8 +85,9 @@ func (d *Dispatcher) captureFor(ctx context.Context, simulated bool, source inpu
 	return input.CaptureSource(ctx, d.Reader, source, d.now)
 }
 
-// observationFrom builds a snapshot from reader. Kueue's queues are always
-// read through the lossless Reader, even when reader is the cache.
+// observationFrom builds a snapshot from reader; preflight prepares it for the
+// policy replays. Kueue's queues are always read through the lossless Reader,
+// even when reader is the cache.
 func (d *Dispatcher) observationFrom(ctx context.Context, reader client.Reader, cfg *config.Config) (*snapshot.ClusterSnapshot, error) {
 	return snapshot.Build(ctx, reader, d.snapshotOptions(cfg))
 }
@@ -104,7 +108,7 @@ func (d *Dispatcher) freshCandidate(s *snapshot.ClusterSnapshot, c policy.Candid
 	for _, p := range d.Policies {
 		for _, fresh := range p.Evaluate(s, cfg) {
 			if fresh.Executable && fresh.Mode == constants.OMENative && sameDispatchSource(fresh, c) && sameDispatchCause(fresh, c) &&
-				reflect.DeepEqual(fresh.RequiredTarget, c.RequiredTarget) {
+				reflect.DeepEqual(fresh.RequiredTarget, c.RequiredTarget) && fresh.Beneficiary == c.Beneficiary {
 				return fresh, true
 			}
 		}
@@ -139,15 +143,29 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	if err != nil {
 		return empty, reasonObservationUnavailable
 	}
-	// Both replays see the holdoffs Execute just read from the journal, as the
-	// pass's own Evaluate did.
-	withHoldoffs := func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+	// prepare readies an observation for the policy replays as the pass
+	// readied its own: both see the holdoffs, the moves per beneficiary and
+	// the targets held off that Execute just read from the journal.
+	prepare := func(s *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
 		if arbiter.Ledger == nil {
 			return s
 		}
-		return s.WithMoveHoldoffs(arbiter.Ledger.MoveHoldoffs())
+		s = s.WithMoveHoldoffs(arbiter.Ledger.MoveHoldoffs())
+		s.BeneficiaryMoves = arbiter.Ledger.BeneficiaryMoves(d.now())
+		s.TargetHoldoffs = arbiter.Ledger.TargetHoldoffs(d.now())
+		s.PinnedRequests = arbiter.Ledger.PinnedRequests()
+		if existing != nil {
+			// A retry is planned again as if its own write had not been
+			// tried: the room it claims is the room its replacement takes,
+			// and the move charged to its gang is this one.
+			delete(s.PinnedRequests, existing.UUID)
+			if rec := j.requestRecords()[existing.UUID]; rec.chargedAt() != nil {
+				s.BeneficiaryMoves[rec.Beneficiary]--
+			}
+		}
+		return s
 	}
-	fresh = withHoldoffs(fresh)
+	fresh = prepare(fresh)
 	current, ok := d.freshCandidate(fresh, c, cfg)
 	if !ok || (current.TPUSlice != nil) != sliceMove {
 		return empty, reasonPolicyNoLongerEligible
@@ -251,7 +269,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	if err != nil {
 		return empty, reasonObservationUnavailable
 	}
-	final = withHoldoffs(final)
+	final = prepare(final)
 	finalCandidate, ok := d.freshCandidate(final, current, cfg)
 	if !ok || (finalCandidate.TPUSlice != nil) != sliceMove {
 		return empty, reasonPolicyNoLongerEligible
@@ -431,4 +449,33 @@ func capturedNodeReady(s *input.Snapshot, name string) bool {
 		}
 	}
 	return false
+}
+
+// beneficiaryWaits reads the gang a domain move makes room for on the lossless
+// reader, from its beneficiary "<namespace>/<name>/<component>/<index>@<domain>":
+// its InferenceService exists and is not being deleted, and its Instance has
+// pods, none bound to a node, being deleted or held by a scheduling gate. It
+// returns why the move waits, or "".
+func (d *Dispatcher) beneficiaryWaits(ctx context.Context, beneficiary string) string {
+	b, ok := snapshot.ParseBeneficiary(beneficiary)
+	if !ok {
+		return reasonBeneficiaryInvalid
+	}
+	var owner v1beta1.InferenceService
+	switch err := d.Reader.Get(ctx, b.Workload, &owner); {
+	case apierrors.IsNotFound(err), err == nil && owner.DeletionTimestamp != nil:
+		return reasonBeneficiaryGone
+	case err != nil:
+		return reasonBeneficiaryUnavailable
+	}
+	var pods corev1.PodList
+	if err := d.Reader.List(ctx, &pods, client.InNamespace(b.Workload.Namespace), client.MatchingLabels{
+		constants.InferenceServicePodLabelKey: b.Workload.Name, constants.OMEComponentLabel: string(b.Component),
+		constants.OMEInstanceIndexLabel: strconv.Itoa(int(b.Instance))}); err != nil {
+		return reasonBeneficiaryUnavailable
+	}
+	if len(pods.Items) == 0 || slices.ContainsFunc(pods.Items, func(p corev1.Pod) bool { return !snapshot.WaitsForRoom(&p) }) {
+		return reasonBeneficiaryGone
+	}
+	return ""
 }

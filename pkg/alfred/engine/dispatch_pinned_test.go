@@ -340,6 +340,7 @@ func (p *pinnedDomainMoves) Evaluate(snap *snapshot.ClusterSnapshot, cfg *config
 		out[i].Executable, out[i].AdvisoryReason = true, ""
 		out[i].RequiredTarget = &snapshot.MigrationTarget{TopologyKey: key, Values: []string{domain}}
 		out[i].PlacementTimeout = 5 * time.Minute
+		out[i].Beneficiary = domainMoveLoopGang
 	}
 	return out
 }

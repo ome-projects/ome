@@ -11,6 +11,9 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+
+	"sigs.k8s.io/ome/pkg/alfred/snapshot"
+	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
 
 const (
@@ -30,10 +33,14 @@ const (
 type dispatchRecords struct {
 	Version  string                   `json:"version"`
 	Requests map[string]requestRecord `json:"requests"`
+	// Targets maps each held-off required target, `<topology key>=<value>`,
+	// to when its holdoff ends.
+	Targets map[string]time.Time `json:"targets,omitempty"`
 }
 
 type requestRecord struct {
-	Domain bool `json:"domain,omitempty"`
+	Domain      bool   `json:"domain,omitempty"`
+	Beneficiary string `json:"beneficiary,omitempty"`
 	// Stored is when the request was first known stored on its owner.
 	Stored *time.Time `json:"stored,omitempty"`
 	// Attempted is when its request was last written, which may have stored
@@ -55,6 +62,40 @@ type requestRecord struct {
 	// Live marks a request the last lossless read showed live: its
 	// annotation, or a status row of it that has not ended.
 	Live bool `json:"live,omitempty"`
+	// Nodes is how many nodes the replacement of a request with a required
+	// target takes, as the policy planned it; the request's hints may name
+	// fewer.
+	Nodes int `json:"nodes,omitempty"`
+	// CompletedSeen is when Alfred first read the request completed, and
+	// Receiver the room it claims until completedPinSettle after that.
+	CompletedSeen *time.Time   `json:"completedSeen,omitempty"`
+	Receiver      *receiverPin `json:"receiver,omitempty"`
+}
+
+// receiverPin is the room a request with a required target claims.
+type receiverPin struct {
+	Workload    types.NamespacedName  `json:"workload"`
+	Component   v1beta1.ComponentType `json:"component"`
+	Instance    int32                 `json:"instance"`
+	TopologyKey string                `json:"topologyKey"`
+	Values      []string              `json:"values"`
+	Nodes       int                   `json:"nodes"`
+}
+
+func (p receiverPin) pinned() snapshot.PinnedRequest {
+	return snapshot.PinnedRequest{Workload: p.Workload, Component: p.Component, Instance: p.Instance,
+		Target: snapshot.MigrationTarget{TopologyKey: p.TopologyKey, Values: slices.Clone(p.Values)}, Nodes: p.Nodes}
+}
+
+// entryPin is the room entry e's request claims, if it has a required target;
+// nodes is the count its record keeps.
+func entryPin(e dispatchEntry, nodes int) (receiverPin, bool) {
+	req, err := requestForEntry(e)
+	if err != nil || req.RequiredTarget == nil {
+		return receiverPin{}, false
+	}
+	return receiverPin{Workload: e.Workload, Component: e.Component, Instance: e.Instance, TopologyKey: req.RequiredTarget.TopologyKey,
+		Values: slices.Clone(req.RequiredTarget.Values), Nodes: max(nodes, len(req.HintTargetNodes), 1)}, true
 }
 
 func newDispatchRecords() *dispatchRecords {
@@ -83,6 +124,12 @@ func decodeDispatchRecords(cm *corev1.ConfigMap) (*dispatchRecords, error) {
 	if records.Requests == nil {
 		records.Requests = map[string]requestRecord{}
 	}
+	for _, rec := range records.Requests {
+		// A receiver is kept from when its request was read completed.
+		if rec.Receiver != nil && rec.CompletedSeen == nil {
+			return nil, errors.New("dispatch records contain malformed or unsupported JSON")
+		}
+	}
 	return &records, nil
 }
 
@@ -101,7 +148,7 @@ func encodeDispatchRecords(records *dispatchRecords) (string, error) {
 		}
 		var left []string
 		for id, rec := range records.Requests {
-			if rec.Left != nil && !rec.Live {
+			if rec.Left != nil && !rec.Live && rec.Receiver == nil {
 				left = append(left, id)
 			}
 		}
@@ -137,7 +184,8 @@ func (entry dispatchEntry) storedAt() time.Time {
 
 // settle brings the records up to date with the journal's entries at now: a
 // record for every entry, the time each request was first known stored and
-// each entry left, and nothing that no longer matters.
+// each entry left, the target holdoffs of placement timeouts, and nothing
+// that no longer matters.
 func (journal *dispatchJournal) settle(now time.Time) {
 	if journal.records == nil {
 		journal.records = newDispatchRecords()
@@ -160,20 +208,37 @@ func (journal *dispatchJournal) settle(now time.Time) {
 			rec.Attempted = nil
 		}
 		r.Requests[e.UUID] = rec
+		for target, until := range entryTargetHoldoffs(e) {
+			if until.After(r.Targets[target]) {
+				if r.Targets == nil {
+					r.Targets = map[string]time.Time{}
+				}
+				r.Targets[target] = until
+			}
+		}
 	}
 	for id, rec := range r.Requests {
 		if !present[id] && rec.Left == nil {
 			rec.Left = &now
 			r.Requests[id] = rec
 		}
+		if rec.Receiver != nil && !now.Before(rec.CompletedSeen.Add(completedPinSettle)) {
+			rec.Receiver = nil
+			r.Requests[id] = rec
+		}
 		if !present[id] && !rec.matters(now) {
 			delete(r.Requests, id)
 		}
 	}
+	for target, until := range r.Targets {
+		if !now.Before(until) {
+			delete(r.Targets, target)
+		}
+	}
 }
 
-// chargedAt is when the request was charged to the hourly budget: when it
-// was stored, or attempted. Nil releases it.
+// chargedAt is when the request was charged to its beneficiary and the
+// hourly budget: when it was stored, or attempted. Nil releases it.
 func (rec requestRecord) chargedAt() *time.Time {
 	return cmp.Or(rec.Stored, rec.Attempted)
 }
@@ -207,9 +272,9 @@ func (journal *dispatchJournal) record(e dispatchEntry) requestRecord {
 }
 
 // matters reports whether a record whose entry left the journal is still
-// needed at now: a domain request's lane for a day.
+// needed at now: a domain request's lane and charge for a day.
 func (rec requestRecord) matters(now time.Time) bool {
-	return rec.Live || rec.Domain && rec.Left != nil && now.Sub(*rec.Left) < 24*time.Hour
+	return rec.Live || rec.Receiver != nil || rec.Domain && rec.Left != nil && now.Sub(*rec.Left) < beneficiaryMoveWindow
 }
 
 // requestRecords is the journal's records by request UUID; none for a journal
@@ -229,4 +294,15 @@ func (journal *dispatchJournal) recordsFull() bool {
 	}
 	raw, err := json.Marshal(journal.records)
 	return err != nil || len(raw) > dispatchRecordsDomainBytes
+}
+
+// beneficiaryRequests maps each beneficiary to when its stored requests were made.
+func beneficiaryRequests(j *dispatchJournal) map[string][]time.Time {
+	requests := map[string][]time.Time{}
+	for _, rec := range j.requestRecords() {
+		if at := rec.chargedAt(); rec.Beneficiary != "" && at != nil {
+			requests[rec.Beneficiary] = append(requests[rec.Beneficiary], *at)
+		}
+	}
+	return requests
 }

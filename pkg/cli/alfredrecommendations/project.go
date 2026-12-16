@@ -247,7 +247,7 @@ func validDispatchReason(value string) bool {
 		"OwnerUnavailable", "ReplicaUnavailable", "ReplicaIdentityChanged", "MigrationStatusInvalid",
 		"TerminalStatusObserved", "UUIDStatusObserved", "ConsumerDeadlineExceeded", "AcknowledgedStatusMissing",
 		"RequestPayloadChanged", "RequestAnnotationObserved", "AcknowledgementTimeout", "OwnerChanged",
-		"SubmissionPrepared", "RequestSubmitted", "SubmissionUncertain", "SubmissionJournalUncertain", "SubmissionAbandoned", "EntryChanged", "RequestNotAcknowledged", "RequestOwnerGone", "MigrationOutcomeUnknown", "RequestRefused", "PendingPodGroup", "EvacuationWaiting",
+		"SubmissionPrepared", "RequestSubmitted", "SubmissionUncertain", "SubmissionJournalUncertain", "SubmissionAbandoned", "EntryChanged", "RequestNotAcknowledged", "RequestOwnerGone", "MigrationOutcomeUnknown", "RequestRefused", "BeneficiaryGone", "BeneficiaryInvalid", "BeneficiaryUnavailable", "PendingPodGroup", "EvacuationWaiting", "PlacementTimeout",
 		"MaintenanceCordonFailed", "PolicyReplayUnavailable")
 }
 

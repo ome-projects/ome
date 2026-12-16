@@ -161,6 +161,15 @@ func (d *Dispatcher) reconcileLane(ctx context.Context, cm *corev1.ConfigMap, j 
 	return cm, j, reports, err
 }
 
+// pinnedNodes is how many nodes the replacement of a candidate with a required
+// target takes: as the policy counted them, and at least one per hint.
+func pinnedNodes(c policy.Candidate) int {
+	if c.RequiredTarget == nil {
+		return 0
+	}
+	return max(c.Nodes, len(c.HintTargetNodes), 1)
+}
+
 // loadJournal reads the journal.
 func (d *Dispatcher) loadJournal(ctx context.Context) (*corev1.ConfigMap, *dispatchJournal, error) {
 	return loadDispatchJournal(ctx, d.Reader, d.Namespace)
@@ -197,17 +206,17 @@ func countOutcomes(j *dispatchJournal, l *Ledger, es []dispatchEntry, now time.T
 	return breaker, domainBreaker
 }
 
-// refreshLedger reads the holdoffs and the journaled requests from the
-// journal into the arbiter's Ledger. Admission ran before the journal was
-// read: it reports whether the holdoffs or the requests changed, as on a new
-// leader, so that admitting again reports them as admission does.
+// refreshLedger reads the holdoffs, the journaled requests and the counts
+// from the journal into the arbiter's Ledger. Admission ran before the
+// journal was read: it reports whether the holdoffs or the requests changed,
+// as on a new leader, so that admitting again reports them as admission does.
 func (d *Dispatcher) refreshLedger(j *dispatchJournal, arbiter *Arbiter) bool {
 	if arbiter.Ledger == nil {
 		return false
 	}
 	l := arbiter.Ledger
 	held, requests := l.failedMoves, l.requests
-	l.load(j)
+	l.load(j, d.now())
 	heldChanged := (len(held) != 0 || len(l.failedMoves) != 0) && !reflect.DeepEqual(held, l.failedMoves)
 	requestsChanged := (len(requests) != 0 || len(l.requests) != 0) && !reflect.DeepEqual(requests, l.requests)
 	return heldChanged || requestsChanged
@@ -231,13 +240,14 @@ func readmitDomainMoves(decisions, admitted []Decision) []Decision {
 }
 
 // LoadLedger reads into l what the journal says: the holdoffs of failed
-// defragmentation moves, and the journaled requests by kind for the arbiter's
-// budgets. The fencer and the policies so see them before a pass decides
-// anything; Execute loads them again after it reconciles. It reports whether
-// l's holdoffs are known, and the error that kept it from reading the
-// journal: an unreadable journal leaves what was last read, and a leader that
-// never read it does not know them. Without a journal nothing is ever held
-// off.
+// defragmentation moves, the journaled requests by kind for the arbiter's
+// budgets, the requests per beneficiary, the targets held off after a
+// placement timeout, and the pinned requests. The fencer and the policies so
+// see them before a pass decides anything; Execute loads them again after it
+// reconciles. It reports whether l's holdoffs are known, and the error that
+// kept it from reading the journal: an unreadable journal leaves what was last
+// read, and a leader that never read it does not know them. Without a journal
+// nothing is ever held off.
 func (d *Dispatcher) LoadLedger(ctx context.Context, l *Ledger) (bool, error) {
 	if l == nil {
 		return false, nil
@@ -249,7 +259,7 @@ func (d *Dispatcher) LoadLedger(ctx context.Context, l *Ledger) (bool, error) {
 	defer cancel()
 	_, j, err := d.loadJournal(ctx)
 	if err == nil {
-		l.load(j)
+		l.load(j, d.now())
 	}
 	return l.failedMovesLoaded, err
 }

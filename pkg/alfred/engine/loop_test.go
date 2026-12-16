@@ -944,6 +944,7 @@ func domainMoveLoop(t *testing.T, mode string, p policy.Policy) (*DecisionLoop, 
 		t.Fatal(err)
 	}
 
+	addBeneficiaryGang(t, cl.Client, "waiting", "gang")
 	loop, reporter, _ := newTestLoop(t, nil, p)
 	if _, err := loop.Store.Update([]byte(schedulingProfilesYAML + "mode: " + mode + `
 policies:
@@ -998,10 +999,14 @@ func TestRunOnceReportsADomainMoveAndRequestsNothing(t *testing.T) {
 // marked executable.
 type executableDomainMoves struct{ domaindefrag.Policy }
 
+// domainMoveLoopGang is the waiting gang domainMoveLoop's world holds, which
+// the promoted moves serve.
+const domainMoveLoopGang = "waiting/gang/engine/0@source-zone"
+
 func (p *executableDomainMoves) Evaluate(snap *snapshot.ClusterSnapshot, cfg *config.Config) []policy.Candidate {
 	out := p.Policy.Evaluate(snap, cfg)
 	for i := range out {
-		out[i].Executable, out[i].AdvisoryReason = true, ""
+		out[i].Executable, out[i].AdvisoryReason, out[i].Beneficiary = true, "", domainMoveLoopGang
 	}
 	return out
 }

@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -182,6 +183,50 @@ func TestFreshEvaluationSeesTheConfiguredMigrationAPIVersion(t *testing.T) {
 			}
 			if version == "v1" && (got.DispatchReason != "PolicyNoLongerEligible" || cl.patches != 0) {
 				t.Fatalf("migration API v1: %+v patches=%d, want withheld PolicyNoLongerEligible", got, cl.patches)
+			}
+		})
+	}
+}
+
+// beneficiaryLimitProbe emits its candidate, executable only while its beneficiary
+// got fewer moves than limit in the snapshot's counts, as the domain policy
+// gives a gang a bounded number of domains.
+type beneficiaryLimitProbe struct {
+	c     policy.Candidate
+	limit int
+}
+
+func (p beneficiaryLimitProbe) Name() string { return "probe" }
+func (p beneficiaryLimitProbe) Evaluate(s *snapshot.ClusterSnapshot, _ *config.Config) []policy.Candidate {
+	c := p.c
+	c.Executable = s.BeneficiaryMoves[c.Beneficiary] < p.limit
+	return []policy.Candidate{c}
+}
+
+// TestFreshEvaluationSeesTheMovesPerBeneficiary: the policy replay before a
+// submission sees the moves per beneficiary the journal holds, as the pass's
+// own evaluation does.
+func TestFreshEvaluationSeesTheMovesPerBeneficiary(t *testing.T) {
+	earlier := journalMove(t, "prod/other", "n1", policy.ReasonDomainFragmentation, true, testNow.Add(-2*time.Hour))
+	for _, limit := range []int{1, 2} {
+		t.Run(fmt.Sprintf("limit=%d", limit), func(t *testing.T) {
+			d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+			c.Beneficiary = "waiting/gang/engine/0"
+			d.Policies = []policy.Policy{beneficiaryLimitProbe{c: c, limit: limit}}
+			saveEntryFor(t, cl.Client, earlier, c.Beneficiary)
+			if _, err := d.LoadLedger(context.Background(), a.Ledger); err != nil {
+				t.Fatal(err)
+			}
+			if got := a.Ledger.BeneficiaryMoves(testNow)[c.Beneficiary]; got != 1 {
+				t.Fatalf("the ledger counts %d moves for the beneficiary, want 1", got)
+			}
+			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+			got := decisionFor(t, decisions, "prod/a")
+			if limit == 2 && (got.DispatchStatus != "submitted" || cl.patches != 1) {
+				t.Fatalf("one earlier move, a limit of 2: %+v patches=%d, want submitted", got, cl.patches)
+			}
+			if limit == 1 && (got.DispatchReason != "PolicyNoLongerEligible" || cl.patches != 0) {
+				t.Fatalf("one earlier move, a limit of 1: %+v patches=%d, want withheld PolicyNoLongerEligible", got, cl.patches)
 			}
 		})
 	}

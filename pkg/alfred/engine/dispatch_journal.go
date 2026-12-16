@@ -56,9 +56,16 @@ const (
 	// failed in the next pass; a new replica is passed many times while its
 	// pods are created and start.
 	replicaImportSettle = 10 * time.Minute
+	// completedPinSettle is how long a completed request keeps its pin after
+	// Alfred first read it completed: the pods of its replacement may reach
+	// the pod cache later than its status.
+	completedPinSettle = time.Minute
 	// statusClockSkew bounds how far a migration status's times, which the
 	// consumer's clock sets, may run ahead of Alfred's or behind a request.
 	statusClockSkew = time.Minute
+
+	// beneficiaryMoveWindow is how long a stored request counts toward its beneficiary.
+	beneficiaryMoveWindow = 24 * time.Hour
 )
 
 type dispatchEntry struct {
@@ -333,9 +340,9 @@ func (entry dispatchEntry) dead() bool {
 	return entry.Phase == dispatchFailed && (entry.Reason == reasonRequestNotAcknowledged || entry.Reason == reasonRequestRefused)
 }
 
-// charged reports whether e counts toward the hourly budget: its request may
-// have been written, or still may be. Only a final refusal, or an end without
-// any attempt, releases it.
+// charged reports whether e counts toward its beneficiary and the hourly
+// budget: its request may have been written, or still may be. Only a final
+// refusal, or an end without any attempt, releases it.
 func (entry dispatchEntry) charged() bool {
 	return entry.Reason != reasonRequestRefused && (entry.LastAttempt != nil || entry.stored() || !entry.terminal())
 }

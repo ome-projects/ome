@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -14,6 +15,7 @@ import (
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
 	"sigs.k8s.io/ome/pkg/alfred/scheduling/input"
+	"sigs.k8s.io/ome/pkg/alfred/snapshot"
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 )
@@ -321,8 +323,9 @@ const dispatchDomainEntriesMax = dispatchMaxEntries / 2
 // has room for another entry of one kind. Room for a domain move comes only
 // from entries that hold no workload off, within the domain lane's share.
 // Room for any other move may take every terminal domain entry: finished
-// domain moves never withhold an evacuation. Charges live in the records,
-// which keep them. Other entries stay. It reports whether there is room.
+// domain moves never withhold an evacuation. Charges and target holdoffs
+// live in the records, which keep them. Other entries stay. It reports
+// whether there is room.
 func (j *dispatchJournal) makeRoom(l lane, now time.Time) bool {
 	domain := l.domain
 	held := map[string]bool{}
@@ -375,8 +378,10 @@ type workloadObject struct {
 // failedDefragmentationMoves returns, for each workload object, its newest
 // failed defragmentation move when no successful move of the object, of any
 // cause, completed at or after it. A later failed move, an evacuation
-// included, does not end the holdoff. The journaled request keeps the move's
-// cause, so the journal schema is unchanged.
+// included, does not end the holdoff. A move that failed for a placement
+// timeout says nothing about its workload: it holds nothing off, and ends no
+// holdoff either. The journaled request keeps the move's cause, so the journal
+// schema is unchanged.
 func failedDefragmentationMoves(j *dispatchJournal) map[workloadObject]dispatchEntry {
 	failed := map[workloadObject]dispatchEntry{}
 	succeeded := map[workloadObject]time.Time{}
@@ -391,7 +396,7 @@ func failedDefragmentationMoves(j *dispatchJournal) map[workloadObject]dispatchE
 			}
 			continue
 		}
-		if req, err := requestForEntry(e); !e.failedMove() || e.Reason == reasonRequestRefused || err != nil || !defragmentationCause(req.Reason) {
+		if req, err := requestForEntry(e); !e.failedMove() || e.Reason == reasonPlacementTimeout || e.Reason == reasonRequestRefused || err != nil || !defragmentationCause(req.Reason) {
 			continue
 		}
 		if prev, seen := failed[object]; !seen || !e.CompletedAt.Before(*prev.CompletedAt) {
@@ -404,6 +409,63 @@ func failedDefragmentationMoves(j *dispatchJournal) map[workloadObject]dispatchE
 		}
 	}
 	return failed
+}
+
+// entryTargetHoldoffs maps each value of the required target of a move that
+// failed for a placement timeout, as "<topology key>=<value>", to targetHoldoff
+// after that failure.
+func entryTargetHoldoffs(e dispatchEntry) map[string]time.Time {
+	if !e.terminal() || e.Phase != dispatchFailed || e.Reason != reasonPlacementTimeout {
+		return nil
+	}
+	req, err := requestForEntry(e)
+	if err != nil || req.RequiredTarget == nil {
+		return nil
+	}
+	holdoffs := map[string]time.Time{}
+	for _, value := range req.RequiredTarget.Values {
+		holdoffs[snapshot.TargetHoldoffKey(req.RequiredTarget.TopologyKey, value)] = e.CompletedAt.Add(targetHoldoff)
+	}
+	return holdoffs
+}
+
+// journalPinnedRequests maps each request with a required target that may be
+// running to what it claims: written or acknowledged, and not ended, or
+// completed within completedPinSettle of when Alfred read it so, which its
+// record keeps after the entry is pruned.
+func journalPinnedRequests(j *dispatchJournal, now time.Time) map[string]snapshot.PinnedRequest {
+	pinned := map[string]snapshot.PinnedRequest{}
+	for _, e := range j.Entries {
+		if e.terminal() || e.Phase == dispatchPrepared && e.LastAttempt == nil {
+			continue
+		}
+		if pin, ok := entryPin(e, j.requestRecords()[e.UUID].Nodes); ok {
+			pinned[e.UUID] = pin.pinned()
+		}
+	}
+	for id, rec := range j.requestRecords() {
+		if rec.Receiver != nil && now.Sub(*rec.CompletedSeen) < completedPinSettle {
+			pinned[id] = rec.Receiver.pinned()
+		}
+	}
+	return pinned
+}
+
+// journalTargetHoldoffs merges the target holdoffs of the journal's entries
+// and its records: the latest when several moves into a target failed.
+func journalTargetHoldoffs(j *dispatchJournal) map[string]time.Time {
+	holdoffs := map[string]time.Time{}
+	if j.records != nil {
+		maps.Copy(holdoffs, j.records.Targets)
+	}
+	for _, e := range j.Entries {
+		for key, until := range entryTargetHoldoffs(e) {
+			if until.After(holdoffs[key]) {
+				holdoffs[key] = until
+			}
+		}
+	}
+	return holdoffs
 }
 
 // journalFailedMoves is the Ledger's view of failedDefragmentationMoves.

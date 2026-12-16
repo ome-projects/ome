@@ -116,7 +116,7 @@ func TestReporterOutcomeSemantics(t *testing.T) {
 }
 
 func TestPersistedDispatchReasonCodes(t *testing.T) {
-	for _, code := range []string{"OwnerUnavailable", "ReplicaUnavailable", "ReplicaIdentityChanged", "MigrationStatusInvalid", "TerminalStatusObserved", "UUIDStatusObserved", "ConsumerDeadlineExceeded", "AcknowledgedStatusMissing", "RequestPayloadChanged", "RequestAnnotationObserved", "AcknowledgementTimeout", "OwnerChanged", "SubmissionPrepared", "RequestSubmitted", "SubmissionUncertain", "SubmissionJournalUncertain", "SubmissionAbandoned", "RequestNotAcknowledged", "RequestOwnerGone", "RequestRefused"} {
+	for _, code := range []string{"OwnerUnavailable", "ReplicaUnavailable", "ReplicaIdentityChanged", "MigrationStatusInvalid", "TerminalStatusObserved", "UUIDStatusObserved", "ConsumerDeadlineExceeded", "AcknowledgedStatusMissing", "RequestPayloadChanged", "RequestAnnotationObserved", "AcknowledgementTimeout", "OwnerChanged", "SubmissionPrepared", "RequestSubmitted", "SubmissionUncertain", "SubmissionJournalUncertain", "SubmissionAbandoned", "RequestNotAcknowledged", "RequestOwnerGone", "RequestRefused", "PlacementTimeout"} {
 		row := fmt.Sprintf(`{"workload":"prod/chat","component":"engine","instance":0,"policy":"nodehealth","reason":"NodeUnhealthy","outcome":"stalled","dispatchStatus":"stalled","dispatchReason":%q}`, code)
 		got := projectFixture(cycle("[" + row + "]"))
 		if got.Content.Rows != 1 || got.Content.Recommendations[0].DispatchReason != code {

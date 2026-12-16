@@ -43,6 +43,9 @@ const (
 	reasonOwnerChanged            = "OwnerChanged"
 	reasonReplicaUnavailable      = "ReplicaUnavailable"
 	reasonReplicaIdentityChanged  = "ReplicaIdentityChanged"
+	reasonBeneficiaryGone         = "BeneficiaryGone"
+	reasonBeneficiaryInvalid      = "BeneficiaryInvalid"
+	reasonBeneficiaryUnavailable  = "BeneficiaryUnavailable"
 
 	// Reasons a journal entry gives for its request's state.
 	reasonSubmissionPrepared         = "SubmissionPrepared"
@@ -74,4 +77,8 @@ const (
 	// reasonMigrationOutcomeUnknown ends an acknowledged request whose status
 	// is gone after its deadline, by which the consumer ends every migration.
 	reasonMigrationOutcomeUnknown = "MigrationOutcomeUnknown"
+	// reasonPlacementTimeout is the failure the consumer gives a migration
+	// whose replacement was not bound to nodes within the request's placement
+	// timeout.
+	reasonPlacementTimeout = "PlacementTimeout"
 )

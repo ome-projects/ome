@@ -698,7 +698,7 @@ func TestAnAbandonedDomainMoveHoldsNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	left := testNow.Add(-30 * time.Second)
-	j.records.Requests["5f0c6a52-3a5e-4d77-9d8e-6f1c2b7e0a11"] = requestRecord{Domain: true, Left: &left}
+	j.records.Requests["5f0c6a52-3a5e-4d77-9d8e-6f1c2b7e0a11"] = requestRecord{Domain: true, Beneficiary: "prod/g/engine/0@r", Left: &left}
 	if err := saveDispatchJournal(context.Background(), cl.Client, cm, j); err != nil {
 		t.Fatal(err)
 	}
@@ -844,7 +844,7 @@ func TestAPreparedDomainRetryObeysTheInFlightCap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saveJournalEntries(t, cl.Client, prepared)
+	saveEntryFor(t, cl.Client, prepared, c.Beneficiary)
 	for i := 1; i <= 3; i++ {
 		saveJournalEntries(t, cl.Client, unresolvedMove(t, fmt.Sprintf("prod/x%d", i), fmt.Sprintf("n%d", i), policy.ReasonDomainFragmentation))
 	}

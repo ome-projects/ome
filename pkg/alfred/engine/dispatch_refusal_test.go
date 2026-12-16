@@ -68,8 +68,8 @@ func TestARefusedRequestIsAFailedMove(t *testing.T) {
 			if admission.refusals != 4 || got.Reason != RejectCircuitBreakerOpen {
 				t.Fatalf("after %d refusals the next move is %+v, want the fourth to open the breaker", admission.refusals, got)
 			}
-			if len(requestsOn(t, cl.Client, "a")) != 0 {
-				t.Fatalf("requests %v, want nothing stored", requestsOn(t, cl.Client, "a"))
+			if len(requestsOn(t, cl.Client, "a")) != 0 || len(a.Ledger.BeneficiaryMoves(now)) != 0 {
+				t.Fatalf("requests %v, beneficiary counts %v; want nothing stored and nothing charged", requestsOn(t, cl.Client, "a"), a.Ledger.BeneficiaryMoves(now))
 			}
 		})
 	}

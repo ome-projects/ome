@@ -209,7 +209,7 @@ func (l *DecisionLoop) RunOnce(ctx context.Context) {
 		return
 	}
 	cfg := l.Store.Get()
-	snap = l.withMoveHoldoffs(ctx, snap)
+	snap = l.withJournal(ctx, snap)
 
 	l.Reporter.ReportOMENativeState(snap.OMENativeExecutor.Available)
 	l.Cordoner.Reconcile(ctx, snap, cfg)
@@ -262,11 +262,13 @@ func (l *DecisionLoop) decisionClock() clock.Clock {
 	return l.timerClock
 }
 
-// withMoveHoldoffs adds the holdoffs of failed defragmentation moves to snap,
+// withJournal adds the holdoffs of failed defragmentation moves to snap,
 // so the fencer, the policies and the dispatcher's replay judge a held-off
-// Instance alike, on a new leader's first pass too. Without a dispatcher that
-// keeps a journal, nothing is held off.
-func (l *DecisionLoop) withMoveHoldoffs(ctx context.Context, snap *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
+// Instance alike, on a new leader's first pass too, the moves requested for
+// each beneficiary, and the targets held off after a placement timeout.
+// Without a dispatcher that keeps a journal, nothing is held off and nothing
+// was requested.
+func (l *DecisionLoop) withJournal(ctx context.Context, snap *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
 	r, ok := l.Dispatcher.(ledgerLoader)
 	if !ok || l.Arbiter == nil || l.Arbiter.Ledger == nil {
 		return snap
@@ -277,5 +279,9 @@ func (l *DecisionLoop) withMoveHoldoffs(ctx context.Context, snap *snapshot.Clus
 		l.Log.Error(err, "reading failed-move holdoffs from the dispatch journal", "holdoffsKnown", known)
 	}
 	holdoffs, _ := l.Arbiter.Ledger.MoveHoldoffs()
-	return snap.WithMoveHoldoffs(holdoffs, known)
+	snap = snap.WithMoveHoldoffs(holdoffs, known)
+	snap.BeneficiaryMoves = l.Arbiter.Ledger.BeneficiaryMoves(l.now())
+	snap.TargetHoldoffs = l.Arbiter.Ledger.TargetHoldoffs(l.now())
+	snap.PinnedRequests = l.Arbiter.Ledger.PinnedRequests()
+	return snap
 }
