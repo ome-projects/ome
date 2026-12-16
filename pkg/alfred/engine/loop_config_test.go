@@ -404,3 +404,67 @@ func TestRunOnceAfterAReloadDuringItsRefresh(t *testing.T) {
 		})
 	}
 }
+
+// publishingBeforeRead is an observation loop whose Latest first lets the
+// observer publish, as when an observation pass ends between a decision's two
+// reads.
+type publishingBeforeRead struct {
+	*observer.Loop
+	publish func()
+}
+
+func (s publishingBeforeRead) Latest() *snapshot.ClusterSnapshot {
+	s.publish()
+	return s.Loop.Latest()
+}
+
+// TestRunOnceDoesNotActOnASnapshotPublishedAfterAReload: an observation pass
+// starts under a document in execute mode whose maintenance rule cordons. A
+// reload to recommend-only lands, then a node the rule matches appears, and
+// the pass publishes its snapshot, which lists the node and records the old
+// document. The decision reads the snapshot before the configuration, so it
+// sees the two differ and does not cordon the node.
+func TestRunOnceDoesNotActOnASnapshotPublishedAfterAReload(t *testing.T) {
+	ctx := context.Background()
+	loop, _, _ := newTestLoop(t, nil, &stubPolicy{})
+	if _, err := loop.Store.Update([]byte(`schemaVersion: 1
+mode: execute
+policies:
+  nodeHealth:
+    maintenance:
+      triggers: [{name: patch, label: {key: maintenance}, cordon: true}]`)); err != nil {
+		t.Fatal(err)
+	}
+	scheme := dispatchTestScheme(t)
+	if err := v1beta1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	cl := fake.NewClientBuilder().WithScheme(scheme).Build()
+	loop.Cordoner = &MaintenanceCordoner{Client: cl}
+	obs := &observer.Loop{Reader: cl, Store: loop.Store, Metrics: loop.Metrics}
+	loop.Snapshots = publishingBeforeRead{obs, func() {
+		if obs.Latest() == nil {
+			if err := obs.Refresh(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}}
+	// The observation pass has read its configuration and not yet the nodes.
+	obs.OMENativeExecutor = func(context.Context) snapshot.OMENativeExecutorState {
+		if obs.Latest() == nil {
+			if _, err := loop.Store.Update([]byte("schemaVersion: 1\nmode: recommend-only")); err != nil {
+				t.Fatal(err)
+			}
+			node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "leaving", UID: "leaving-uid", Labels: map[string]string{"maintenance": "yes"}}}
+			if err := cl.Create(ctx, node); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return snapshot.OMENativeExecutorState{}
+	}
+	loop.RunOnce(ctx)
+	if node := liveNode(t, cl); node.Spec.Unschedulable {
+		t.Fatalf("a node that appeared in %s mode was cordoned for the rule %q of the document before it",
+			loop.Store.Get().Mode, node.Annotations[CordonedForMaintenanceAnnotation])
+	}
+}

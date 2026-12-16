@@ -277,16 +277,19 @@ func (l *DecisionLoop) RunOnce(ctx context.Context) {
 // under it. The latest snapshot is refreshed first when it was observed under
 // another configuration, such as the built-in defaults before the first
 // accepted document; if the refresh fails, there is nothing to decide on.
+// The snapshot is read before the configuration: a snapshot published after
+// a reload, by a pass that began before it, then never matches.
 func (l *DecisionLoop) observation(ctx context.Context) (*snapshot.ClusterSnapshot, *config.Config, error) {
+	snap := l.Snapshots.Latest()
 	cfg := l.Store.Get()
-	if snap := l.Snapshots.Latest(); snap != nil && snap.Config == cfg {
+	if snap != nil && snap.Config == cfg {
 		return snap, cfg, nil
 	}
 	if err := l.refresh(ctx); err != nil {
 		return nil, nil, err
 	}
+	snap = l.Snapshots.Latest()
 	cfg = l.Store.Get()
-	snap := l.Snapshots.Latest()
 	if snap == nil || snap.Config != cfg {
 		return nil, nil, errors.New("no snapshot observed under the configuration in force")
 	}
