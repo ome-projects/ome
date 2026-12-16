@@ -11,8 +11,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"os"
 	"time"
 
@@ -285,7 +287,7 @@ func main() {
 		setupLog.Error(err, "unable to set up health check")
 		os.Exit(1)
 	}
-	if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+	if err := mgr.AddReadyzCheck("config", configLoaded(store)); err != nil {
 		setupLog.Error(err, "unable to set up ready check")
 		os.Exit(1)
 	}
@@ -307,6 +309,17 @@ func main() {
 	if err := mgr.Start(ctx); err != nil {
 		setupLog.Error(err, "problem running alfred")
 		os.Exit(1)
+	}
+}
+
+// configLoaded fails readiness until a configuration has been accepted, so a
+// rollout does not replace pods that hold one with pods that hold none.
+func configLoaded(store *config.Store) healthz.Checker {
+	return func(*http.Request) error {
+		if !store.Loaded() {
+			return errors.New("no configuration accepted yet")
+		}
+		return nil
 	}
 }
 

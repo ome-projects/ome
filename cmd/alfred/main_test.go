@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"flag"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"testing"
@@ -12,6 +14,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	kueuev1beta2 "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
@@ -484,5 +487,32 @@ func TestPodIdentity(t *testing.T) {
 func TestPtr(t *testing.T) {
 	if v := ptr(42); *v != 42 {
 		t.Fatalf("ptr: %v", *v)
+	}
+}
+
+// TestReadinessFollowsAcceptedConfig: /readyz fails until a configuration has
+// been accepted, and a rejected edit afterwards keeps the pod ready because
+// the accepted configuration stays in force.
+func TestReadinessFollowsAcceptedConfig(t *testing.T) {
+	store := config.NewStore()
+	readyz := &healthz.Handler{Checks: map[string]healthz.Checker{"config": configLoaded(store)}}
+	for _, step := range []struct {
+		name     string
+		document string
+		want     int
+	}{
+		{name: "no document", want: http.StatusInternalServerError},
+		{name: "rejected first document", document: "schemaVersion: 2", want: http.StatusInternalServerError},
+		{name: "accepted document", document: "schemaVersion: 1", want: http.StatusOK},
+		{name: "rejected edit", document: "schemaVersion: 2", want: http.StatusOK},
+	} {
+		if step.document != "" {
+			_, _ = store.Update([]byte(step.document))
+		}
+		rec := httptest.NewRecorder()
+		readyz.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+		if rec.Code != step.want {
+			t.Fatalf("%s: /readyz status = %d, want %d", step.name, rec.Code, step.want)
+		}
 	}
 }
