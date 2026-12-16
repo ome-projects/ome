@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -467,4 +468,27 @@ policies:
 		t.Fatalf("a node that appeared in %s mode was cordoned for the rule %q of the document before it",
 			loop.Store.Get().Mode, node.Annotations[CordonedForMaintenanceAnnotation])
 	}
+}
+
+// TestStartDecidesAtOnceWhenNothingWasObservedYet: a replica is elected with
+// an accepted document before any observation was published. Its first pass
+// refreshes and decides, without waiting for the regular deadline.
+func TestStartDecidesAtOnceWhenNothingWasObservedYet(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		p := &stubPolicy{}
+		loop, _, _ := newTestLoop(t, nil, p)
+		source := loop.Snapshots.(*stubSource)
+		source.refresh = func(context.Context) error {
+			source.snap = scenario().Build()
+			return nil
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		go func() { _ = loop.Start(ctx) }()
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if calls, refreshes := atomic.LoadInt64(&p.calls), source.refreshed.Load(); calls != 1 || refreshes != 1 {
+			t.Fatalf("before the first regular deadline: %d refreshes, %d policy calls; want one of each", refreshes, calls)
+		}
+	})
 }
