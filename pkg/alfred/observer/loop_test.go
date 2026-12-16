@@ -119,6 +119,9 @@ func TestRunOncePublishesSnapshotGauges(t *testing.T) {
 	if snap == nil {
 		t.Fatal("Latest should be set after a pass")
 	}
+	if snap.Config != loop.Store.Get() {
+		t.Fatal("the snapshot does not record the configuration it was observed under")
+	}
 
 	get := func(vec *prometheus.GaugeVec, labels ...string) float64 {
 		return promtestutil.ToFloat64(vec.WithLabelValues(labels...))

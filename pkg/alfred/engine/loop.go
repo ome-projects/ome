@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -166,18 +167,15 @@ func (l *DecisionLoop) Start(ctx context.Context) error {
 // configuration. It returns false if ctx ends before one is accepted.
 func (l *DecisionLoop) firstPass(ctx context.Context) bool {
 	changed := l.Store.Changed()
-	if l.Store.Loaded() {
-		l.RunOnce(ctx)
-		return true
+	if !l.Store.Loaded() {
+		l.Log.Info("no configuration accepted yet; no policy runs until one is")
+		select {
+		case <-ctx.Done():
+			return false
+		case <-changed:
+		}
 	}
-	l.Log.Info("no configuration accepted yet; no policy runs until one is")
-	select {
-	case <-ctx.Done():
-		return false
-	case <-changed:
-	}
-	// Every snapshot so far was observed under the built-in defaults.
-	l.runFreshDecisionLogged(ctx)
+	l.RunOnce(ctx)
 	return true
 }
 
@@ -208,6 +206,14 @@ func (l *DecisionLoop) runFreshDecisionLogged(ctx context.Context) {
 }
 
 func (l *DecisionLoop) runFreshDecision(ctx context.Context) error {
+	if err := l.refresh(ctx); err != nil {
+		return err
+	}
+	l.RunOnce(ctx)
+	return nil
+}
+
+func (l *DecisionLoop) refresh(ctx context.Context) error {
 	refresher, ok := l.Snapshots.(snapshotRefresher)
 	if !ok {
 		return fmt.Errorf("snapshot source does not support refresh")
@@ -215,20 +221,19 @@ func (l *DecisionLoop) runFreshDecision(ctx context.Context) error {
 	if err := refresher.Refresh(ctx); err != nil {
 		return fmt.Errorf("refresh snapshot: %w", err)
 	}
-	l.RunOnce(ctx)
 	return nil
 }
 
-// RunOnce executes one decision pass against the latest snapshot. Exported
-// for tests; Start is its only production caller.
+// RunOnce executes one decision pass against a snapshot observed under the
+// configuration in force. Exported for tests; Start is its only production
+// caller.
 func (l *DecisionLoop) RunOnce(ctx context.Context) {
 	started := l.now()
-	snap := l.Snapshots.Latest()
-	if snap == nil {
-		l.Log.V(1).Info("no snapshot yet; skipping decision pass")
+	snap, cfg, err := l.observation(ctx)
+	if err != nil {
+		l.Log.Error(err, "skipping decision pass")
 		return
 	}
-	cfg := l.Store.Get()
 	snap = l.withMoveHoldoffs(ctx, snap)
 
 	l.Reporter.ReportOMENativeState(snap.OMENativeExecutor.Available)
@@ -266,6 +271,26 @@ func (l *DecisionLoop) RunOnce(ctx context.Context) {
 	l.Reporter.ReportCycle(ctx, candidates, decisions, cfg, l.now(), snap.Timestamp)
 
 	l.Metrics.DecisionLoopDuration.Observe(l.now().Sub(started).Seconds())
+}
+
+// observation returns the configuration in force and a snapshot observed
+// under it. The latest snapshot is refreshed first when it was observed under
+// another configuration, such as the built-in defaults before the first
+// accepted document; if the refresh fails, there is nothing to decide on.
+func (l *DecisionLoop) observation(ctx context.Context) (*snapshot.ClusterSnapshot, *config.Config, error) {
+	cfg := l.Store.Get()
+	if snap := l.Snapshots.Latest(); snap != nil && snap.Config == cfg {
+		return snap, cfg, nil
+	}
+	if err := l.refresh(ctx); err != nil {
+		return nil, nil, err
+	}
+	cfg = l.Store.Get()
+	snap := l.Snapshots.Latest()
+	if snap == nil || snap.Config != cfg {
+		return nil, nil, errors.New("no snapshot observed under the configuration in force")
+	}
+	return snap, cfg, nil
 }
 
 func (l *DecisionLoop) now() time.Time {
