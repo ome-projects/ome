@@ -1,0 +1,96 @@
+{
+  "name": "required-term-with-a-hostname-rule",
+  "template_affinity": {
+    "nodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "kubernetes.io/hostname",
+                "operator": "In",
+                "values": [
+                  "n17",
+                  "n42"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "placement": {
+    "from_node": "n17",
+    "hint_target_nodes": [
+      "n42",
+      "n43"
+    ],
+    "required_target": {
+      "topology_key": "example.com/rack",
+      "values": [
+        "r7"
+      ]
+    }
+  },
+  "pod_affinity": {
+    "nodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "kubernetes.io/hostname",
+                "operator": "In",
+                "values": [
+                  "n17",
+                  "n42"
+                ]
+              },
+              {
+                "key": "kubernetes.io/hostname",
+                "operator": "NotIn",
+                "values": [
+                  "n17"
+                ]
+              },
+              {
+                "key": "example.com/rack",
+                "operator": "In",
+                "values": [
+                  "r7"
+                ]
+              }
+            ],
+            "matchFields": [
+              {
+                "key": "metadata.name",
+                "operator": "NotIn",
+                "values": [
+                  "n17"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "preferredDuringSchedulingIgnoredDuringExecution": [
+        {
+          "weight": 50,
+          "preference": {
+            "matchExpressions": [
+              {
+                "key": "kubernetes.io/hostname",
+                "operator": "In",
+                "values": [
+                  "n42",
+                  "n43"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

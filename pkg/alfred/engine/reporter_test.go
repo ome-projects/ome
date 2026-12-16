@@ -531,3 +531,15 @@ func TestNodeSignalDedup(t *testing.T) {
 		t.Fatalf("a fresh incident after clearing must signal again: %v", got)
 	}
 }
+
+// TestReportCycleNamesAPinnedMovesRequiredTarget: an admitted pinned move has
+// no single target node; its Event names the nodes it may land on instead.
+func TestReportCycleNamesAPinnedMovesRequiredTarget(t *testing.T) {
+	r, _, recorder, _ := newTestReporter(t, recommendationsCM(nil))
+	c := pinnedCandidate("prod/a", "node1", "node2")
+	r.ReportCycle(context.Background(), []policy.Candidate{c}, []Decision{{Candidate: c, Admitted: true}}, config.Default(), testNow)
+	events := drainEvents(recorder)
+	if !hasEvent(events, "(target a node where example.com/rack is r7,") || hasEvent(events, "scheduler's choice") {
+		t.Fatalf("events = %q, want the required target as the target", events)
+	}
+}

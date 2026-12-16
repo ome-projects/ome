@@ -67,8 +67,8 @@ func Capture(ctx context.Context, reader client.Reader, now func() time.Time) (*
 	}, nil)
 }
 
-// CaptureSource is the bounded, lossless capture for a move onto a new TPU
-// slice, which runs no scheduler simulation. It reads every InferenceService
+// CaptureSource is the bounded, lossless capture for a move that runs no
+// scheduler simulation, such as one onto a new TPU slice. It reads every InferenceService
 // and InferenceReplica (in-flight migrations and budgets), the source
 // Instance's Pods, the PodGroups they name, and the source Node: what
 // ExecutionSourcePods and the dispatch checks read. Listing every Pod would not

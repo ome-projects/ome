@@ -13,27 +13,50 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"sigs.k8s.io/ome/pkg/alfred/policy"
+	"sigs.k8s.io/ome/pkg/alfred/snapshot"
 	v1beta1 "sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 )
 
 const migrationRequestPrefix = "ome.io/migration-request-v1-"
 
-// migrationRequest is the existing public v1 wire API. Keeping the wire
-// boundary here avoids linking Alfred to the controller implementation.
+// migrationRequest is the public wire API: version 1, or version 2, which
+// adds a required target and a placement timeout. Keeping the wire boundary
+// here avoids linking Alfred to the controller implementation.
 type migrationRequest struct {
-	SchemaVersion   string   `json:"schemaVersion"`
-	Component       string   `json:"component"`
-	Instance        int32    `json:"instance"`
-	FromNode        string   `json:"from_node"`
-	HintTargetNodes []string `json:"hint_target_nodes,omitempty"`
-	Reason          string   `json:"reason,omitempty"`
-	RequestedAt     string   `json:"requested_at,omitempty"`
-	RequestedBy     string   `json:"requested_by,omitempty"`
+	SchemaVersion           string                   `json:"schemaVersion"`
+	Component               string                   `json:"component"`
+	Instance                int32                    `json:"instance"`
+	FromNode                string                   `json:"from_node"`
+	HintTargetNodes         []string                 `json:"hint_target_nodes,omitempty"`
+	RequiredTarget          *migrationRequiredTarget `json:"required_target,omitempty"`
+	PlacementTimeoutSeconds int64                    `json:"placement_timeout_seconds,omitempty"`
+	Reason                  string                   `json:"reason,omitempty"`
+	RequestedAt             string                   `json:"requested_at,omitempty"`
+	RequestedBy             string                   `json:"requested_by,omitempty"`
+}
+
+// migrationRequiredTarget confines the replacement to the nodes whose label
+// TopologyKey has one of Values.
+type migrationRequiredTarget struct {
+	TopologyKey string   `json:"topology_key"`
+	Values      []string `json:"values"`
+}
+
+// needsMigrationV2 reports whether c can only be requested as version 2.
+func needsMigrationV2(c policy.Candidate) bool {
+	return c.RequiredTarget != nil || c.PlacementTimeout != 0
 }
 
 func newDispatchEntry(c policy.Candidate, owner types.UID, irName string, irUID types.UID, fingerprint string, now time.Time) (dispatchEntry, error) {
-	req := migrationRequest{SchemaVersion: "v1", Component: string(c.Component), Instance: c.Instance, FromNode: c.FromNode,
+	req := migrationRequest{SchemaVersion: snapshot.MigrationRequestV1, Component: string(c.Component), Instance: c.Instance, FromNode: c.FromNode,
 		HintTargetNodes: append([]string(nil), c.HintTargetNodes...), Reason: c.Reason, RequestedAt: now.UTC().Format(time.RFC3339Nano), RequestedBy: "alfred"}
+	if needsMigrationV2(c) {
+		req.SchemaVersion = snapshot.MigrationRequestV2
+		req.PlacementTimeoutSeconds = int64(c.PlacementTimeout / time.Second)
+		if t := c.RequiredTarget; t != nil {
+			req.RequiredTarget = &migrationRequiredTarget{TopologyKey: t.TopologyKey, Values: append([]string(nil), t.Values...)}
+		}
+	}
 	if err := req.validate(); err != nil {
 		return dispatchEntry{}, err
 	}
@@ -45,8 +68,17 @@ func newDispatchEntry(c policy.Candidate, owner types.UID, irName string, irUID 
 		Component: c.Component, Instance: c.Instance, FromNode: c.FromNode, Payload: string(raw), CreatedAt: now, Phase: dispatchPrepared, SourceFingerprint: fingerprint}, nil
 }
 
+// validate checks a request Alfred writes. Its version follows from its
+// fields: version 2 exactly when it carries a version 2 field.
 func (r migrationRequest) validate() error {
-	if r.SchemaVersion != "v1" || r.Instance < 0 || len(validation.IsDNS1123Subdomain(r.FromNode)) != 0 {
+	version := snapshot.MigrationRequestV1
+	if r.RequiredTarget != nil || r.PlacementTimeoutSeconds != 0 {
+		version = snapshot.MigrationRequestV2
+	}
+	if r.SchemaVersion != version {
+		return fmt.Errorf("migration schema version does not match its fields")
+	}
+	if r.Instance < 0 || len(validation.IsDNS1123Subdomain(r.FromNode)) != 0 {
 		return fmt.Errorf("invalid migration source")
 	}
 	switch v1beta1.ComponentType(r.Component) {

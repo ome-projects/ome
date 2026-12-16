@@ -1192,3 +1192,68 @@ func TestAJournalledDomainMoveKeepsItsPolicy(t *testing.T) {
 		t.Fatalf("candidate = policy %q, reason %q; want the domain defragmentation policy and reason", got.Policy, got.Reason)
 	}
 }
+
+// TestDispatcherAcceptsMigrationAPIV2 checks version 2 is a superset of
+// version 1: a v2 dispatcher submits an ordinary move, and its policy replay
+// sees the configured wire version.
+func TestDispatcherAcceptsMigrationAPIV2(t *testing.T) {
+	for _, version := range []string{"v1", "v2", "v3"} {
+		t.Run(version, func(t *testing.T) {
+			d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+			d.Options.APIVersion = version
+			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+			got := decisionFor(t, decisions, "prod/a")
+			if version == "v3" {
+				if got.DispatchReason != "ExecutionDisabled" || cl.patches != 0 {
+					t.Fatalf("unsupported API version: %+v patches=%d, want withheld ExecutionDisabled", got, cl.patches)
+				}
+				return
+			}
+			if got.DispatchStatus != "submitted" || cl.patches != 1 {
+				t.Fatalf("ordinary move with API %s: %+v patches=%d, want submitted once", version, got, cl.patches)
+			}
+			fresh, err := d.freshObservation(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !fresh.OMENativeExecutor.Available || fresh.OMENativeExecutor.WireVersion != version {
+				t.Fatalf("replay executor state = %+v, want available with wire version %s", fresh.OMENativeExecutor, version)
+			}
+		})
+	}
+}
+
+// TestDispatcherRequestsAVersion2MoveOnlyWithMigrationAPIV2: with migration
+// API v1 a move with a required target is rejected and nothing is written;
+// with v2 it is written as a version 2 request.
+func TestDispatcherRequestsAVersion2MoveOnlyWithMigrationAPIV2(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+			c.RequiredTarget = &snapshot.MigrationTarget{TopologyKey: "topology.kubernetes.io/zone", Values: []string{"target-zone"}}
+			c.PlacementTimeout = 5 * time.Minute
+			d.Policies = []policy.Policy{&stubPolicy{out: []policy.Candidate{c}}}
+			d.Options.APIVersion = version
+			snap.OMENativeExecutor = snapshot.OMENativeExecutorState{Available: true, WireVersion: version}
+			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+			got := decisionFor(t, decisions, "prod/a")
+			_, j, err := loadDispatchJournal(context.Background(), cl.Client, "ome")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if version == "v1" {
+				if got.Admitted || got.Reason != RejectMigrationAPIVersion || cl.patches != 0 || cl.journalWrites != 0 || len(j.Entries) != 0 {
+					t.Fatalf("version 2 move with API v1: %+v patches=%d journal writes=%d, want rejected %s and nothing written", got, cl.patches, cl.journalWrites, RejectMigrationAPIVersion)
+				}
+				return
+			}
+			if got.DispatchStatus != "submitted" || cl.patches != 1 || len(j.Entries) != 1 {
+				t.Fatalf("version 2 move with API v2: %+v patches=%d, want submitted once", got, cl.patches)
+			}
+			req, err := requestForEntry(j.Entries[0])
+			if err != nil || req.SchemaVersion != "v2" || req.RequiredTarget == nil || req.RequiredTarget.Values[0] != "target-zone" || req.PlacementTimeoutSeconds != 300 {
+				t.Fatalf("written request = %+v, %v; want version 2 with the required target and timeout", req, err)
+			}
+		})
+	}
+}

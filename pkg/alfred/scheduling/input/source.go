@@ -45,9 +45,9 @@ type sourceState struct {
 	members []podMember
 	groups  []*unstructured.Unstructured
 	pending []corev1.Pod
-	// inlineCSI accepts member Pods with CSI inline volumes. Only a move onto
-	// a new TPU slice sets it: it runs no simulation, and such a volume binds
-	// no PersistentVolume, so it adds no placement constraint.
+	// inlineCSI accepts member Pods with CSI inline volumes. Only a move that
+	// runs no simulation sets it: such a volume binds no PersistentVolume, so
+	// it adds no placement constraint.
 	inlineCSI bool
 }
 

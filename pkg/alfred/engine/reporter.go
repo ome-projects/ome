@@ -248,7 +248,10 @@ func (r *Reporter) reportAdmitted(c policy.Candidate, d Decision, cfg *config.Co
 		reason, note = "RecommendationWithheld", "recommend-only: not dispatched"
 	}
 	target := d.Target
-	if target == "" {
+	switch {
+	case c.RequiredTarget != nil:
+		target = fmt.Sprintf("a node where %s is %s", c.RequiredTarget.TopologyKey, strings.Join(c.RequiredTarget.Values, " or "))
+	case target == "":
 		target = "scheduler's choice"
 	}
 	r.event(c, corev1.EventTypeNormal, reason,

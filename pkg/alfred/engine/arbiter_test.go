@@ -916,3 +916,97 @@ func TestArbiterHoldsOffADomainMoveAfterAFailedMove(t *testing.T) {
 		t.Fatalf("the other workload's domain move: %+v, want admitted", d)
 	}
 }
+
+// TestArbiterRejectsAVersion2MoveUnlessTheMigrationAPIIsVersion2: a move that
+// needs a version 2 request is rejected unless the configured migration API is
+// version 2; a version 1 move is admitted either way.
+func TestArbiterRejectsAVersion2MoveUnlessTheMigrationAPIIsVersion2(t *testing.T) {
+	pinned := pinnedCandidate("prod/a", "node1")
+	timeoutOnly := cand("prod/a", "node1")
+	timeoutOnly.PlacementTimeout = 5 * time.Minute
+	for _, version := range []string{"", "v1", "v2"} {
+		snap := scenario().Build()
+		snap.OMENativeExecutor.WireVersion = version
+		for name, c := range map[string]policy.Candidate{"required target": pinned, "placement timeout": timeoutOnly} {
+			d := admit(t, &Arbiter{}, snap, config.Default(), c)[0]
+			if version == "v2" {
+				if !d.Admitted {
+					t.Fatalf("%s with migration API v2: %+v, want admitted", name, d)
+				}
+			} else if d.Admitted || d.Reason != RejectMigrationAPIVersion {
+				t.Fatalf("%s with migration API %q: %+v, want rejected %s", name, version, d, RejectMigrationAPIVersion)
+			}
+		}
+		if d := admit(t, &Arbiter{}, snap, config.Default(), cand("prod/a", "node1"))[0]; !d.Admitted {
+			t.Fatalf("version 1 move with migration API %q: %+v, want admitted", version, d)
+		}
+	}
+}
+
+// pinnedDomain is a domain of four nodes, each held by a pod a replacement may
+// preempt when occupied, and the nodes the moved Instance runs on.
+func pinnedDomain(occupied bool, moverNodes ...string) *testutil.SnapshotBuilder {
+	b := testutil.NewSnapshot()
+	for i := 1; i <= 4; i++ {
+		node := fmt.Sprintf("domain-%d", i)
+		if b.WithNode(node, "h100", 8); occupied {
+			b.WithOtherOccupant(node, 8)
+		}
+	}
+	for _, node := range moverNodes {
+		b.WithNode(node, "h100", 8)
+	}
+	return b.WithOMENativeExecutor(snapshot.OMENativeExecutorState{Available: true, WireVersion: "v2"})
+}
+
+// TestArbiterAdmitsAPinnedMoveWhoseDomainNodesHoldPreemptiblePods: the policy
+// vouches for a pinned move's room, counting a node held by a pod the
+// replacement may preempt as free. The arbiter claims no node for it, while
+// the same move without a required target has no capacity.
+func TestArbiterAdmitsAPinnedMoveWhoseDomainNodesHoldPreemptiblePods(t *testing.T) {
+	snap := pinnedDomain(true, "source").WithInstance("prod/mover", v1beta1.EngineComponent, constants.OMENative, "source", 8).Build()
+	pinned := pinnedCandidate("prod/mover", "source", "domain-1", "domain-2", "domain-3")
+	pinned.FootprintGPUs = 8
+	d := admit(t, &Arbiter{}, snap, config.Default(), pinned)[0]
+	if !d.Admitted || d.Target != "" {
+		t.Fatalf("pinned move into preemptible nodes: %+v, want admitted with no single target", d)
+	}
+	unpinned := pinned
+	unpinned.RequiredTarget, unpinned.PlacementTimeout = nil, 0
+	if d := admit(t, &Arbiter{}, snap, config.Default(), unpinned)[0]; d.Admitted || d.Reason != RejectNoCapacity {
+		t.Fatalf("the same move without a required target: %+v, want rejected %s", d, RejectNoCapacity)
+	}
+}
+
+// TestArbiterAdmitsAFourNodePinnedMoveWithThreeHints: a pinned gang of four
+// pods needs no listed node per pod; the scheduler places it in the domain.
+func TestArbiterAdmitsAFourNodePinnedMoveWithThreeHints(t *testing.T) {
+	sources := []string{"s1", "s2", "s3", "s4"}
+	snap := pinnedDomain(false, sources...).WithMultiPodInstance("prod/mover", v1beta1.EngineComponent, constants.OMENative, 8, sources...).Build()
+	pinned := pinnedCandidate("prod/mover", "s1", "domain-1", "domain-2", "domain-3")
+	pinned.FootprintGPUs = 32
+	if d := admit(t, &Arbiter{}, snap, config.Default(), pinned)[0]; !d.Admitted {
+		t.Fatalf("four-pod pinned move with three hints: %+v, want admitted", d)
+	}
+	unpinned := pinned
+	unpinned.RequiredTarget, unpinned.PlacementTimeout = nil, 0
+	if d := admit(t, &Arbiter{}, snap, config.Default(), unpinned)[0]; d.Admitted || d.Reason != RejectNoCapacity {
+		t.Fatalf("the same move without a required target: %+v, want rejected %s", d, RejectNoCapacity)
+	}
+	unpinned.HintTargetNodes = append(unpinned.HintTargetNodes, "domain-4")
+	if d := admit(t, &Arbiter{}, snap, config.Default(), unpinned)[0]; !d.Admitted {
+		t.Fatalf("the move without a required target, with a hint per pod: %+v, want admitted", d)
+	}
+}
+
+// TestArbiterKeepsTheSourceCooldownForAPinnedMove: a pinned move claims no
+// target, but its source node still cools.
+func TestArbiterKeepsTheSourceCooldownForAPinnedMove(t *testing.T) {
+	snap := pinnedDomain(true, "source").WithInstance("prod/mover", v1beta1.EngineComponent, constants.OMENative, "source", 8).Build()
+	ledger := NewLedger()
+	ledger.RecordDispatch(DispatchRecord{Workload: types.NamespacedName{Namespace: "prod", Name: "earlier"}, FromNode: "source", At: testNow.Add(-time.Minute)})
+	d := admit(t, &Arbiter{Ledger: ledger}, snap, config.Default(), pinnedCandidate("prod/mover", "source", "domain-1"))[0]
+	if d.Admitted || d.Reason != RejectNodeCooldown {
+		t.Fatalf("pinned move off a cooling source: %+v, want rejected %s", d, RejectNodeCooldown)
+	}
+}

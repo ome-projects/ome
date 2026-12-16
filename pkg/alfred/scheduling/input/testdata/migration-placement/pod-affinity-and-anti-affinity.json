@@ -1,0 +1,148 @@
+{
+  "name": "pod-affinity-and-anti-affinity",
+  "template_affinity": {
+    "nodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "example.com/zone",
+                "operator": "In",
+                "values": [
+                  "z1"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "podAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": [
+        {
+          "labelSelector": {
+            "matchLabels": {
+              "app": "cache"
+            }
+          },
+          "topologyKey": "kubernetes.io/hostname"
+        }
+      ]
+    },
+    "podAntiAffinity": {
+      "preferredDuringSchedulingIgnoredDuringExecution": [
+        {
+          "weight": 100,
+          "podAffinityTerm": {
+            "labelSelector": {
+              "matchLabels": {
+                "app": "llama"
+              }
+            },
+            "topologyKey": "example.com/rack"
+          }
+        }
+      ]
+    }
+  },
+  "placement": {
+    "from_node": "n17",
+    "hint_target_nodes": [
+      "n42",
+      "n43"
+    ],
+    "required_target": {
+      "topology_key": "example.com/rack",
+      "values": [
+        "r7"
+      ]
+    }
+  },
+  "pod_affinity": {
+    "nodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "example.com/zone",
+                "operator": "In",
+                "values": [
+                  "z1"
+                ]
+              },
+              {
+                "key": "kubernetes.io/hostname",
+                "operator": "NotIn",
+                "values": [
+                  "n17"
+                ]
+              },
+              {
+                "key": "example.com/rack",
+                "operator": "In",
+                "values": [
+                  "r7"
+                ]
+              }
+            ],
+            "matchFields": [
+              {
+                "key": "metadata.name",
+                "operator": "NotIn",
+                "values": [
+                  "n17"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "preferredDuringSchedulingIgnoredDuringExecution": [
+        {
+          "weight": 50,
+          "preference": {
+            "matchExpressions": [
+              {
+                "key": "kubernetes.io/hostname",
+                "operator": "In",
+                "values": [
+                  "n42",
+                  "n43"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "podAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": [
+        {
+          "labelSelector": {
+            "matchLabels": {
+              "app": "cache"
+            }
+          },
+          "topologyKey": "kubernetes.io/hostname"
+        }
+      ]
+    },
+    "podAntiAffinity": {
+      "preferredDuringSchedulingIgnoredDuringExecution": [
+        {
+          "weight": 100,
+          "podAffinityTerm": {
+            "labelSelector": {
+              "matchLabels": {
+                "app": "llama"
+              }
+            },
+            "topologyKey": "example.com/rack"
+          }
+        }
+      ]
+    }
+  }
+}

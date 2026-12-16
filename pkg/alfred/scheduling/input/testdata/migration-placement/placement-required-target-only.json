@@ -1,0 +1,56 @@
+{
+  "name": "placement-required-target-only",
+  "template_affinity": {
+    "nodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "example.com/zone",
+                "operator": "In",
+                "values": [
+                  "z1"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "placement": {
+    "required_target": {
+      "topology_key": "example.com/rack",
+      "values": [
+        "r7"
+      ]
+    }
+  },
+  "pod_affinity": {
+    "nodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "example.com/zone",
+                "operator": "In",
+                "values": [
+                  "z1"
+                ]
+              },
+              {
+                "key": "example.com/rack",
+                "operator": "In",
+                "values": [
+                  "r7"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}

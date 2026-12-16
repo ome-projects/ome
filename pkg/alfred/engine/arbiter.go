@@ -32,6 +32,9 @@ const (
 	RejectNoCapacity            = "NoCapacity"
 	RejectInFlightCap           = "InFlightCap"
 	RejectHourlyCap             = "HourlyCap"
+	// RejectMigrationAPIVersion: the move needs a version 2 request, and the
+	// configured migration API is not version 2.
+	RejectMigrationAPIVersion = "MigrationAPIVersionUnsupported"
 )
 
 // AutoscalerIntent is the autoscaler's read-only signal.
@@ -228,6 +231,9 @@ func migrationLoad(snap *snapshot.ClusterSnapshot, ledger *Ledger, now time.Time
 // decide runs one candidate through the gates in order; the first failing
 // gate names the rejection.
 func (st *admitState) decide(c policy.Candidate) Decision {
+	if needsMigrationV2(c) && st.snap.OMENativeExecutor.WireVersion != snapshot.MigrationRequestV2 {
+		return Decision{Candidate: c, Reason: RejectMigrationAPIVersion}
+	}
 	if st.breakerOpen {
 		return Decision{Candidate: c, Reason: RejectCircuitBreakerOpen}
 	}
@@ -350,9 +356,11 @@ func (st *admitState) decide(c policy.Candidate) Decision {
 // and — when nothing fits a surge — a reason distinguishing *why*: a hint
 // under evacuation, a hint already landed on this cycle, or plain capacity.
 func (st *admitState) selectTarget(c policy.Candidate, inst *snapshot.Instance) (string, map[string]int64, string) {
-	if c.TPUSlice != nil {
-		// The slice scheduler places a new OME slice; the policy already
-		// required a free partition. There is no node to pick or GPU to claim.
+	if c.TPUSlice != nil || c.RequiredTarget != nil {
+		// The slice scheduler places a new OME slice, and the scheduler places
+		// a pinned move on any node of its required target, preempting pods it
+		// may preempt. The policy already vouched for the room. There is no
+		// node to pick or GPU to claim.
 		return "", nil, ""
 	}
 	targets := c.PlacementTargetNodes

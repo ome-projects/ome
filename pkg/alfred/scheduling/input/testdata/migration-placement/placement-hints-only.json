@@ -1,0 +1,64 @@
+{
+  "name": "placement-hints-only",
+  "template_affinity": {
+    "nodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "example.com/zone",
+                "operator": "In",
+                "values": [
+                  "z1"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  },
+  "placement": {
+    "hint_target_nodes": [
+      "n42",
+      "n43"
+    ]
+  },
+  "pod_affinity": {
+    "nodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "example.com/zone",
+                "operator": "In",
+                "values": [
+                  "z1"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "preferredDuringSchedulingIgnoredDuringExecution": [
+        {
+          "weight": 50,
+          "preference": {
+            "matchExpressions": [
+              {
+                "key": "kubernetes.io/hostname",
+                "operator": "In",
+                "values": [
+                  "n42",
+                  "n43"
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

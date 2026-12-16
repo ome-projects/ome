@@ -70,7 +70,7 @@ func TestPolicyReplayReadsKueueLosslessly(t *testing.T) {
 	})
 	d := &Dispatcher{Reader: lossless, CacheReader: cache, Now: func() time.Time { return testNow }}
 	for name, observe := range map[string]func(context.Context, *config.Config) (*snapshot.ClusterSnapshot, error){
-		"TPU slice move": d.sliceObservation,
+		"TPU slice move": d.unsimulatedObservation,
 		"simulated move": d.freshObservation,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -145,5 +145,44 @@ func TestPreflightReplaysBothSeeTheHoldoffs(t *testing.T) {
 	_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
 	if got := decisionFor(t, decisions, "prod/a"); cl.patches == 0 || got.DispatchReason == "PolicyNoLongerEligible" {
 		t.Fatalf("a replay judged the move without the holdoffs: %+v patches=%d", got, cl.patches)
+	}
+}
+
+// wireGatedProbe emits its candidate, executable only on a snapshot whose
+// migration API is version 2, as a policy that needs version 2 requests does.
+type wireGatedProbe struct{ c policy.Candidate }
+
+func (p wireGatedProbe) Name() string { return "probe" }
+func (p wireGatedProbe) Evaluate(s *snapshot.ClusterSnapshot, _ *config.Config) []policy.Candidate {
+	c := p.c
+	c.Executable = s.OMENativeExecutor.WireVersion == "v2"
+	return []policy.Candidate{c}
+}
+
+// TestFreshEvaluationSeesTheConfiguredMigrationAPIVersion: the observation the
+// dispatcher replays policies on carries the configured migration API version,
+// so a move executable only with version 2 is found again with v2, not v1.
+func TestFreshEvaluationSeesTheConfiguredMigrationAPIVersion(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			d, cl, snap, c, cfg, a := dispatchFixture(t, false)
+			d.Options.APIVersion = version
+			d.Policies = []policy.Policy{wireGatedProbe{c: c}}
+			fresh, err := d.freshObservation(context.Background(), cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, found := d.freshCandidate(fresh, c, cfg); found != (version == "v2") {
+				t.Fatalf("fresh evaluation found the move = %t with migration API %s", found, version)
+			}
+			_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+			got := decisionFor(t, decisions, "prod/a")
+			if version == "v2" && (got.DispatchStatus != "submitted" || cl.patches != 1) {
+				t.Fatalf("migration API v2: %+v patches=%d, want submitted", got, cl.patches)
+			}
+			if version == "v1" && (got.DispatchReason != "PolicyNoLongerEligible" || cl.patches != 0) {
+				t.Fatalf("migration API v1: %+v patches=%d, want withheld PolicyNoLongerEligible", got, cl.patches)
+			}
+		})
 	}
 }

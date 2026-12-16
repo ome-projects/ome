@@ -233,7 +233,7 @@ func oneOf(value string, allowed ...string) bool {
 }
 
 func validReject(value string) bool {
-	return oneOf(value, "", "CircuitBreakerOpen", "InstanceGone", "NotMovable", "MalformedRequestPending", "MigrationStateInvalid", "InstanceTerminating", "WorkloadBusy", "AutoscalerActive", "Cooldown", "RecentMoveFailed", "PlacementCooldown", "NodeCooldown", "TargetUnderEvacuation", "TargetUnavailable", "TargetNodeBusy", "NoCapacity", "InFlightCap", "HourlyCap")
+	return oneOf(value, "", "CircuitBreakerOpen", "InstanceGone", "NotMovable", "MalformedRequestPending", "MigrationStateInvalid", "InstanceTerminating", "WorkloadBusy", "AutoscalerActive", "Cooldown", "RecentMoveFailed", "PlacementCooldown", "NodeCooldown", "TargetUnderEvacuation", "TargetUnavailable", "TargetNodeBusy", "NoCapacity", "InFlightCap", "HourlyCap", "MigrationAPIVersionUnsupported")
 }
 
 func validDispatchReason(value string) bool {

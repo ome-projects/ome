@@ -26,18 +26,21 @@ type DispatchOptions struct {
 	FailureBackoff         time.Duration
 }
 
-// Dispatcher submits only public migration-v1 requests. One serial leader owns
-// Execute; the persisted write-ahead journal carries uncertainty across leaders.
+// Dispatcher submits public migration requests: version 2 for a move with a
+// required target or a placement timeout, version 1 for every other move. One
+// serial leader owns Execute; the persisted write-ahead journal carries
+// uncertainty across leaders.
 type Dispatcher struct {
 	// Reader is lossless (manager.GetAPIReader()). CacheReader, when set,
-	// serves the policy replay of moves onto new TPU slices instead, so their
-	// preflight lists no Pod cluster-wide from the API server; it may be
-	// Alfred's transformed cache.
+	// serves the policy replay of moves Alfred does not simulate instead (onto
+	// a new TPU slice, or pinned to a required target), so their preflight
+	// lists no Pod cluster-wide from the API server; it may be Alfred's
+	// transformed cache.
 	Reader      client.Reader
 	CacheReader client.Reader
 	Client      client.Client
-	// Simulator is nil without a simulation worker; then only moves onto a new
-	// TPU slice, which need no simulation, can be submitted.
+	// Simulator is nil without a simulation worker; then only moves that need
+	// no simulation, onto a new TPU slice or pinned, can be submitted.
 	Simulator scheduling.Simulator
 	Guard     func(context.Context) error
 	Namespace string
@@ -149,6 +152,11 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 		if err != nil {
 			return out, withholdDecisions(decisions, reasonJournalPayloadInvalid)
 		}
+		// The configured migration API version never carries a request of a
+		// later one.
+		if req.SchemaVersion != snapshot.MigrationRequestV1 && d.Options.APIVersion != snapshot.MigrationRequestV2 {
+			return out, withholdDecisions(decisions, RejectMigrationAPIVersion)
+		}
 		c := entryCandidate(e)
 		c.HintTargetNodes = req.HintTargetNodes
 		evidence, reason := d.preflight(ctx, nil, c, cfg, arbiter, j, &e)
@@ -259,7 +267,7 @@ func (d *Dispatcher) admit(observed *snapshot.ClusterSnapshot, candidates []poli
 }
 
 func (d *Dispatcher) executionEnabled(ctx context.Context, cfg *config.Config) error {
-	if d.Options.APIVersion != "v1" || cfg.Mode != config.ModeExecute || cfg.OMENativeMigrationEnabled == nil || !*cfg.OMENativeMigrationEnabled {
+	if (d.Options.APIVersion != snapshot.MigrationRequestV1 && d.Options.APIVersion != snapshot.MigrationRequestV2) || cfg.Mode != config.ModeExecute || cfg.OMENativeMigrationEnabled == nil || !*cfg.OMENativeMigrationEnabled {
 		return errors.New(reasonExecutionDisabled)
 	}
 	if d.Options.AcknowledgementTimeout <= 0 || d.Options.AcknowledgementTimeout > time.Hour || d.Options.FailureBackoff <= 0 || d.Options.FailureBackoff > time.Hour {
@@ -307,6 +315,10 @@ func entryCandidate(e dispatchEntry) policy.Candidate {
 	if req, err := requestForEntry(e); err == nil {
 		c.Reason = req.Reason
 		c.HintTargetNodes = append([]string(nil), req.HintTargetNodes...)
+		c.PlacementTimeout = time.Duration(req.PlacementTimeoutSeconds) * time.Second
+		if t := req.RequiredTarget; t != nil {
+			c.RequiredTarget = &snapshot.MigrationTarget{TopologyKey: t.TopologyKey, Values: append([]string(nil), t.Values...)}
+		}
 		switch req.Reason {
 		case policy.ReasonNodeUnhealthy, policy.ReasonNodeMaintenance:
 			c.Policy = "nodehealth"

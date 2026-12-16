@@ -352,8 +352,8 @@ func configureMigration(opts Options, reader client.Reader, cl client.Client, ob
 		return nil
 	}
 	// Without simulation-workers, only moves that need no simulation (onto a
-	// new TPU slice) dispatch; the dispatcher withholds the others. Configured
-	// workers must have loaded.
+	// new TPU slice, or pinned to a required target) dispatch; the dispatcher
+	// withholds the others. Configured workers must have loaded.
 	var simulator scheduling.Simulator
 	if opts.simulationWorkers != "" {
 		if decisions.Predictions == nil || decisions.Predictions.Simulator == nil {
@@ -363,8 +363,9 @@ func configureMigration(opts Options, reader client.Reader, cl client.Client, ob
 	}
 	admissionGuard := &guard.Guard{Reader: reader, Namespace: opts.namespace, ServiceAccount: opts.migrationServiceAccount}
 	dispatcher := &engine.Dispatcher{
-		// cl reads through the manager's cache, so a move onto a new TPU slice
-		// replays the policy without listing every Pod from the API server.
+		// cl reads through the manager's cache, so a move Alfred does not
+		// simulate replays the policy without listing every Pod from the API
+		// server.
 		Reader: reader, CacheReader: cl, Client: cl, Simulator: simulator,
 		Guard: admissionGuard.Check, Namespace: opts.namespace,
 		Options: engine.DispatchOptions{APIVersion: opts.migrationAPIVersion,
