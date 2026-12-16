@@ -961,6 +961,11 @@ type MigrationStatus struct {
 	// +optional
 	AllocatedAt *metav1.Time `json:"allocatedAt,omitempty"`
 
+	// PlacedAt is when every pod of the surge replacement was first seen on a node, recorded only
+	// for a move with a placement timeout, which no longer applies from then on.
+	// +optional
+	PlacedAt *metav1.Time `json:"placedAt,omitempty"`
+
 	// FromNode is the node the source is being moved off.
 	// Auto: the excluded node.
 	// +optional
@@ -972,6 +977,17 @@ type MigrationStatus struct {
 	// +optional
 	// +listType=atomic
 	HintTargetNodes []string `json:"hintTargetNodes,omitempty"`
+
+	// RequiredTarget confines every pod of the surge replacement to the nodes it names.
+	// +optional
+	RequiredTarget *MigrationRequiredTarget `json:"requiredTarget,omitempty"`
+
+	// PlacementTimeoutSeconds fails the move when its surge replacement is not on nodes this long after
+	// its first pod was created, never counted from before the allocation, or, while no replacement is
+	// allocated, this long after the request was accepted; a replacement with no pod yet is left to the
+	// deadline. 0 sets no limit.
+	// +optional
+	PlacementTimeoutSeconds int32 `json:"placementTimeoutSeconds,omitempty"`
 
 	// Phase is the migration lifecycle phase. See MigrationPhase for
 	// the Manual chain, the Auto born-terminal rule, and the terminal
@@ -993,6 +1009,10 @@ type MigrationStatus struct {
 	// +optional
 	Message string `json:"message,omitempty"`
 
+	// FailureReason is PlacementTimeout when the request's placement timeout failed the entry, and empty otherwise.
+	// +optional
+	FailureReason string `json:"failureReason,omitempty"`
+
 	// StartedAt is when the entry was created.
 	StartedAt metav1.Time `json:"startedAt"`
 
@@ -1010,6 +1030,16 @@ type MigrationStatus struct {
 	// the relocated Instance next reaches Ready.
 	// +optional
 	Succeeded *bool `json:"succeeded,omitempty"`
+}
+
+// MigrationRequiredTarget admits the nodes whose label TopologyKey holds one of Values.
+type MigrationRequiredTarget struct {
+	// TopologyKey is the node label key.
+	TopologyKey string `json:"topologyKey"`
+
+	// Values are the label values a node may hold.
+	// +listType=atomic
+	Values []string `json:"values"`
 }
 
 func init() {
