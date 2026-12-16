@@ -3,7 +3,7 @@ package engine
 // Dispatch reasons: why the dispatcher withheld a move, and what a journal
 // entry's request came to. The recommendations command projects each one.
 const (
-	// Reasons the pass's moves, or every move after the one in hand, wait for a later pass.
+	// Reasons a lane, or every move after the one in hand, waits for a later pass.
 	reasonExecutionDisabled          = "ExecutionDisabled"
 	reasonGuardUnavailable           = "GuardUnavailable"
 	reasonInvalidDispatchOptions     = "InvalidDispatchOptions"
@@ -15,11 +15,14 @@ const (
 	reasonMaintenanceCordonFailed    = "MaintenanceCordonFailed"
 	reasonJournalUnavailable         = "JournalUnavailable"
 	reasonJournalPayloadInvalid      = "JournalPayloadInvalid"
+	reasonDomainJournalFull          = "DomainJournalFull"
+	reasonDispatchRecordsFull        = "DispatchRecordsFull"
 	reasonMultipleUnresolvedRequests = "MultipleUnresolvedRequests"
 	reasonUnresolvedRequest          = "UnresolvedRequest"
 	reasonFailureBackoff             = "FailureBackoff"
 	reasonSerialDispatchLimit        = "SerialDispatchLimit"
 	reasonDispatchDeadline           = "DispatchDeadline"
+	reasonEvacuationWaiting          = "EvacuationWaiting"
 
 	// Reasons a preflight withholds a move.
 	reasonInvalidRequest          = "InvalidRequest"
@@ -27,6 +30,7 @@ const (
 	reasonPolicyReplayUnavailable = "PolicyReplayUnavailable"
 	reasonSnapshotUnavailable     = "SnapshotUnavailable"
 	reasonSourceUnsupported       = "SourceUnsupported"
+	reasonPendingPodGroup         = "PendingPodGroup"
 	reasonSourceChanged           = "SourceChanged"
 	reasonSimulationUnavailable   = "SimulationUnavailable"
 	reasonSimulationNotFeasible   = "SimulationNotFeasible"
@@ -45,6 +49,8 @@ const (
 	reasonRequestSubmitted           = "RequestSubmitted"
 	reasonSubmissionUncertain        = "SubmissionUncertain"
 	reasonSubmissionJournalUncertain = "SubmissionJournalUncertain"
+	reasonSubmissionAbandoned        = "SubmissionAbandoned"
+	reasonEntryChanged               = "EntryChanged"
 	reasonRequestAnnotationObserved  = "RequestAnnotationObserved"
 	reasonRequestPayloadChanged      = "RequestPayloadChanged"
 	reasonUUIDStatusObserved         = "UUIDStatusObserved"
@@ -53,4 +59,19 @@ const (
 	reasonAcknowledgementTimeout     = "AcknowledgementTimeout"
 	reasonConsumerDeadlineExceeded   = "ConsumerDeadlineExceeded"
 	reasonAcknowledgedStatusMissing  = "AcknowledgedStatusMissing"
+
+	// reasonRequestNotAcknowledged ends a request seen written that no
+	// migration status acknowledged in the acknowledgement timeout, once
+	// reads show it absent. Until then it is stalled as
+	// reasonAcknowledgementTimeout.
+	reasonRequestNotAcknowledged = "RequestNotAcknowledged"
+	// reasonRequestRefused ends a request whose write the API server's
+	// admission refused: nothing was stored.
+	reasonRequestRefused = "RequestRefused"
+	// reasonRequestOwnerGone ends an acknowledged request whose owner and
+	// replica are both gone: nothing can run it, and its outcome is unknown.
+	reasonRequestOwnerGone = "RequestOwnerGone"
+	// reasonMigrationOutcomeUnknown ends an acknowledged request whose status
+	// is gone after its deadline, by which the consumer ends every migration.
+	reasonMigrationOutcomeUnknown = "MigrationOutcomeUnknown"
 )

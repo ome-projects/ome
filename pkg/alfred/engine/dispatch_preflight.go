@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -84,11 +85,16 @@ func (d *Dispatcher) captureFor(ctx context.Context, simulated bool, source inpu
 // observationFrom builds a snapshot from reader. Kueue's queues are always
 // read through the lossless Reader, even when reader is the cache.
 func (d *Dispatcher) observationFrom(ctx context.Context, reader client.Reader, cfg *config.Config) (*snapshot.ClusterSnapshot, error) {
-	return snapshot.Build(ctx, reader, snapshot.Options{Now: d.now, DefaultMovable: cfg.DefaultMovable, KueueReader: d.Reader,
+	return snapshot.Build(ctx, reader, d.snapshotOptions(cfg))
+}
+
+// snapshotOptions are the options of the dispatcher's observations.
+func (d *Dispatcher) snapshotOptions(cfg *config.Config) snapshot.Options {
+	return snapshot.Options{Now: d.now, DefaultMovable: cfg.DefaultMovable, KueueReader: d.Reader,
 		GPUQuota:          cfg.Policies.DomainDefragmentation.Requests(),
 		TriggerConditions: cfg.Policies.NodeHealth.TriggerConditions, PreemptibleLabels: cfg.SpotPolicy.PreemptibleLabels,
 		NodeSuspicionWindow: cfg.NodeSuspicionWindow(), MaintenanceTriggers: cfg.Policies.NodeHealth.Maintenance.Triggers,
-		OMENativeExecutor: snapshot.ConfiguredExecutor(d.Options.APIVersion)})
+		OMENativeExecutor: snapshot.ConfiguredExecutor(d.Options.APIVersion)}
 }
 
 // Fresh policy replay is an additional execution authorization. Merely having
@@ -146,7 +152,11 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	if !ok || (current.TPUSlice != nil) != sliceMove {
 		return empty, reasonPolicyNoLongerEligible
 	}
-	decisions := arbiter.Admit(fresh, []policy.Candidate{current}, cfg, d.now())
+	retry := ""
+	if existing != nil {
+		retry = existing.UUID
+	}
+	decisions := arbiter.admit(fresh, []policy.Candidate{current}, cfg, d.now(), retry)
 	if len(decisions) != 1 || !decisions[0].Admitted {
 		if len(decisions) == 1 {
 			return empty, decisions[0].Reason
@@ -158,6 +168,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 	if err != nil {
 		return empty, reasonSnapshotUnavailable
 	}
+	j.markLive(liveRequests(captured))
 	if reason := dispatchBudget(captured, j, current, cfg, d.now(), existing); reason != "" {
 		return empty, reason
 	}
@@ -183,6 +194,9 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 		sourcePods = request.SourcePods
 	} else {
 		sourcePods, err = input.ExecutionSourcePods(captured, source, d.now(), predictionMaxAge)
+	}
+	if errors.Is(err, input.ErrPendingPodGroup) {
+		return empty, reasonPendingPodGroup
 	}
 	if err != nil {
 		return empty, reasonSourceUnsupported
@@ -267,6 +281,12 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 			return empty, reasonSourceChanged
 		}
 	}
+	// The owner opts out on the object itself, which the observation may not
+	// have seen yet; the write is conditioned on this lossless copy.
+	opts := d.snapshotOptions(cfg)
+	if !opts.WorkloadMovable(finalOwner.Annotations) {
+		return empty, RejectNotMovable
+	}
 	// A durable retry may cross a fully observed pause/release, but a single
 	// simulation attempt still requires stable owner/replica generations.
 	if finalOwner.Generation != owner.Generation || finalIR.Generation != ir.Generation {
@@ -298,10 +318,11 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 			return empty, reasonPolicyNoLongerEligible
 		}
 	}
+	j.markLive(liveRequests(finalCapture))
 	if reason := dispatchBudget(finalCapture, j, finalCandidate, cfg, d.now(), existing); reason != "" {
 		return empty, reason
 	}
-	decisions = arbiter.Admit(final, []policy.Candidate{finalCandidate}, cfg, d.now())
+	decisions = arbiter.admit(final, []policy.Candidate{finalCandidate}, cfg, d.now(), retry)
 	if len(decisions) != 1 || !decisions[0].Admitted {
 		return empty, reasonSafetyStateChanged
 	}
@@ -320,7 +341,7 @@ func (d *Dispatcher) preflight(ctx context.Context, observed *snapshot.ClusterSn
 		if !allowed[placement.NodeName] || node.UnavailableAsTarget() || !capturedNodeReady(finalCapture, placement.NodeName) {
 			return empty, reasonPredictedTargetUnsafe
 		}
-		if journalNodeCooling(j, placement.NodeName, cfg.PerNodeCooldown(), d.now(), existing) {
+		if journalNodeCooling(j, placement.NodeName, cfg.PerNodeCooldown(), d.now(), existing, current.Reason) {
 			return empty, reasonTargetCooldown
 		}
 		targets[placement.NodeName] = true

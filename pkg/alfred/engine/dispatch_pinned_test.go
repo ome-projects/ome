@@ -11,7 +11,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
@@ -118,8 +117,8 @@ func TestPinnedMoveIsSubmittedWhileAGangWaits(t *testing.T) {
 		return feasiblePrediction(r), nil
 	})
 	_, decisions = d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
-	if got := decisionFor(t, decisions, "prod/a"); got.DispatchReason != "SourceUnsupported" || cl.patches != 0 {
-		t.Fatalf("simulated move while a gang waits: %+v patches=%d, want withheld SourceUnsupported", got, cl.patches)
+	if got := decisionFor(t, decisions, "prod/a"); got.DispatchReason != "PendingPodGroup" || cl.patches != 0 {
+		t.Fatalf("simulated move while a gang waits: %+v patches=%d, want withheld PendingPodGroup", got, cl.patches)
 	}
 }
 
@@ -301,7 +300,7 @@ func TestPinnedMoveCoolsOnlyItsSourceNode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(e.Targets) != 0 || !journalNodeCooling(j, "source", cfg.PerNodeCooldown(), testNow, nil) || journalNodeCooling(j, "target", cfg.PerNodeCooldown(), testNow, nil) {
+	if len(e.Targets) != 0 || !journalNodeCooling(j, "source", cfg.PerNodeCooldown(), testNow, nil, policy.ReasonDomainFragmentation) || journalNodeCooling(j, "target", cfg.PerNodeCooldown(), testNow, nil, policy.ReasonDomainFragmentation) {
 		t.Fatalf("targets %v: want none, the source cooling and the hinted node not", e.Targets)
 	}
 
@@ -389,6 +388,22 @@ func TestAPinnedRetryIsNotWrittenWithMigrationAPIV1(t *testing.T) {
 	if got := decisionFor(t, decisions, "prod/a"); cl.patches != 1 || len(ownerRequests(t, cl.Client, "a")) != 0 || got.DispatchReason != RejectMigrationAPIVersion {
 		t.Fatalf("retry with migration API v1: %+v patches=%d requests=%v, want withheld %s and nothing written",
 			got, cl.patches, ownerRequests(t, cl.Client, "a"), RejectMigrationAPIVersion)
+	}
+}
+
+// The domain breaker opens between the two replays of one preflight.
+func TestAPinnedMoveIsArbitratedOnTheFinalReplay(t *testing.T) {
+	d, cl, snap, c, cfg, a := pinnedFixture(t, false)
+	replay := &stubPolicy{out: []policy.Candidate{c}}
+	replay.onEvaluate = func() {
+		if atomic.LoadInt64(&replay.calls) == 2 {
+			tripBreaker(&a.Ledger.domainBreaker)
+		}
+	}
+	d.Policies = []policy.Policy{replay}
+	_, decisions := d.Execute(context.Background(), snap, []policy.Candidate{c}, cfg, a)
+	if got := decisionFor(t, decisions, "prod/a"); got.DispatchReason != "SafetyStateChanged" || cl.patches != 0 {
+		t.Fatalf("pinned move whose breaker opened during its preflight: %+v patches=%d, want withheld SafetyStateChanged", got, cl.patches)
 	}
 }
 
@@ -551,90 +566,4 @@ func TestAJournalEntryKeepsEveryTargetValue(t *testing.T) {
 	if got := entryCandidate(e).RequiredTarget; got == nil || len(got.Values) != 2 || got.Values[1] != "r8" || !strings.Contains(e.Payload, `"values":["r7","r8"]`) {
 		t.Fatalf("entry %s maps to target %+v, want both values", e.Payload, got)
 	}
-}
-
-// frozenCache is a cache that saw the cluster as it is now and sees no later
-// write.
-func frozenCache(t *testing.T, cl client.Client) client.Reader {
-	t.Helper()
-	var nodes corev1.NodeList
-	var pods corev1.PodList
-	var isvcs v1beta1.InferenceServiceList
-	var irs v1beta1.InferenceReplicaList
-	var objects []client.Object
-	for _, list := range []client.ObjectList{&nodes, &pods, &isvcs, &irs} {
-		if err := cl.List(context.Background(), list); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for i := range nodes.Items {
-		objects = append(objects, &nodes.Items[i])
-	}
-	for i := range pods.Items {
-		objects = append(objects, &pods.Items[i])
-	}
-	for i := range isvcs.Items {
-		objects = append(objects, &isvcs.Items[i])
-	}
-	for i := range irs.Items {
-		objects = append(objects, &irs.Items[i])
-	}
-	return fake.NewClientBuilder().WithScheme(cl.Scheme()).WithObjects(objects...).Build()
-}
-
-// addSecondInstance gives prod/a a second Instance, index 1, on node source-1.
-func addSecondInstance(t *testing.T, cl client.Client) {
-	t.Helper()
-	ctx := context.Background()
-	var ir v1beta1.InferenceReplica
-	var pod corev1.Pod
-	var node corev1.Node
-	for key, obj := range map[types.NamespacedName]client.Object{
-		{Namespace: "prod", Name: "a-engine"}: &ir, {Namespace: "prod", Name: "source-pod"}: &pod, {Name: "source"}: &node,
-	} {
-		if err := cl.Get(ctx, key, obj); err != nil {
-			t.Fatal(err)
-		}
-	}
-	row := ir.Status.InstanceStatuses[0]
-	row.Index = 1
-	ir.Status.InstanceStatuses = append(ir.Status.InstanceStatuses, row)
-	if err := cl.Update(ctx, &ir); err != nil {
-		t.Fatal(err)
-	}
-	labels := pod.Labels
-	labels["ome.io/instance-index"] = "1"
-	pod.ObjectMeta = metav1.ObjectMeta{Namespace: "prod", Name: "source-pod-1", UID: "pod-1-uid", Generation: pod.Generation, Labels: labels, OwnerReferences: pod.OwnerReferences}
-	pod.Spec.NodeName = "source-1"
-	node.ObjectMeta = metav1.ObjectMeta{Name: "source-1", UID: "source-1",
-		Labels: map[string]string{"kubernetes.io/hostname": "source-1", "topology.kubernetes.io/zone": "source-zone"}}
-	for _, obj := range []client.Object{&node, &pod} {
-		if err := cl.Create(ctx, obj); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-func ownerRequests(t *testing.T, cl client.Client, workload string) map[string]string {
-	t.Helper()
-	var owner v1beta1.InferenceService
-	if err := cl.Get(context.Background(), types.NamespacedName{Namespace: "prod", Name: workload}, &owner); err != nil {
-		t.Fatal(err)
-	}
-	out := map[string]string{}
-	for key, value := range owner.Annotations {
-		if strings.HasPrefix(key, migrationRequestPrefix) {
-			out[key] = value
-		}
-	}
-	return out
-}
-
-func feasibleSimulator(calls *int) scheduling.Simulator {
-	return simulationFunc(func(_ context.Context, r scheduling.Request) (scheduling.Result, error) {
-		if calls != nil {
-			*calls++
-		}
-		return feasiblePrediction(r), nil
-	})
 }

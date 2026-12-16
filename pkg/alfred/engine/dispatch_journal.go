@@ -29,6 +29,9 @@ const (
 	// journal ConfigMap. It is an annotation, not a journal field, because
 	// the journal decodes strictly and an older Alfred would reject it.
 	dispatchBreakerAnnotation = "alfred.ome.io/circuit-breaker"
+	// domainBreakerAnnotation checkpoints the circuit breaker of domain
+	// defragmentation moves the same way.
+	domainBreakerAnnotation = "alfred.ome.io/domain-circuit-breaker"
 
 	dispatchPrepared     = "prepared"
 	dispatchSubmitted    = "submitted"
@@ -36,11 +39,26 @@ const (
 	dispatchCompleted    = "completed"
 	dispatchFailed       = "failed"
 	dispatchStalled      = "stalled"
+	// dispatchAbandoned reports a prepared request that was never submitted.
+	// Its entry leaves the journal.
+	dispatchAbandoned = "abandoned"
 
 	dispatchStateMaxBytes = 512 * 1024
 	dispatchMaxEntries    = 256
 	dispatchPayloadMax    = 4096
 	dispatchHistoryTTL    = time.Hour
+	// dispatchAbandonTimeout is how long a prepared request is retried before it is abandoned.
+	dispatchAbandonTimeout = 10 * time.Minute
+	// replicaImportSettle is how long replacement replicas of a request's
+	// replica must have been seen before their empty status shows the request
+	// ended. The consumer imports unfinished migrations into a replica at the
+	// start of each of its passes, and retries an import whose audit read
+	// failed in the next pass; a new replica is passed many times while its
+	// pods are created and start.
+	replicaImportSettle = 10 * time.Minute
+	// statusClockSkew bounds how far a migration status's times, which the
+	// consumer's clock sets, may run ahead of Alfred's or behind a request.
+	statusClockSkew = time.Minute
 )
 
 type dispatchEntry struct {
@@ -67,6 +85,8 @@ type dispatchJournal struct {
 	Version      string          `json:"version"`
 	Entries      []dispatchEntry `json:"entries"`
 	BackoffUntil *time.Time      `json:"backoffUntil,omitempty"`
+	// records is kept under dispatchRecordsKey, beside the journal.
+	records *dispatchRecords
 }
 
 func loadDispatchJournal(
@@ -104,6 +124,11 @@ func loadDispatchJournal(
 	if err := validateDispatchJournal(journal); err != nil {
 		return nil, nil, err
 	}
+	records, err := decodeDispatchRecords(cm)
+	if err != nil {
+		return nil, nil, err
+	}
+	journal.records = records
 	return cm, journal, nil
 }
 
@@ -158,14 +183,14 @@ func decodeBreakerCheckpoint(raw string) (breakerCheckpoint, bool) {
 	return cp, true
 }
 
-// checkpointedBreaker returns the breaker state checkpointed with the
-// journal data cm holds. ok is false when there is none, it is malformed, or
-// it was written with other data.
-func checkpointedBreaker(cm *corev1.ConfigMap) (s breakerState, ok bool) {
+// checkpointedBreaker returns the breaker state checkpointed in annotation
+// with the journal data cm holds. ok is false when there is none, it is
+// malformed, or it was written with other data.
+func checkpointedBreaker(cm *corev1.ConfigMap, annotation string) (s breakerState, ok bool) {
 	if cm == nil {
 		return breakerState{}, false
 	}
-	cp, ok := decodeBreakerCheckpoint(cm.Annotations[dispatchBreakerAnnotation])
+	cp, ok := decodeBreakerCheckpoint(cm.Annotations[annotation])
 	if !ok || cp.Journal != journalDigest(cm.Data[dispatchStateKey]) {
 		return breakerState{}, false
 	}
@@ -181,38 +206,41 @@ func checkpointedBreaker(cm *corev1.ConfigMap) (s breakerState, ok bool) {
 // restoredBreaker is checkpointedBreaker for a new leader. It also rejects a
 // pause that ends later than a trip at now could set, so that a bad
 // checkpoint cannot hold execution.
-func restoredBreaker(cm *corev1.ConfigMap, now time.Time) (breakerState, bool) {
-	s, ok := checkpointedBreaker(cm)
+func restoredBreaker(cm *corev1.ConfigMap, annotation string, now time.Time) (breakerState, bool) {
+	s, ok := checkpointedBreaker(cm, annotation)
 	if !ok || s.til.After(now.Add(breakerPause)) {
 		return breakerState{}, false
 	}
 	return s, true
 }
 
-// saveDispatchJournal writes the journal. A breaker checkpoint valid for the
-// data it replaces is carried forward to the new data unchanged.
+// saveDispatchJournal writes the journal. Each breaker checkpoint valid for
+// the data it replaces is carried forward to the new data unchanged.
 func saveDispatchJournal(
 	ctx context.Context,
 	writer client.Client,
 	cm *corev1.ConfigMap,
 	journal *dispatchJournal,
 ) error {
-	if breaker, ok := checkpointedBreaker(cm); ok {
-		return writeDispatchJournal(ctx, writer, cm, journal, &breaker)
+	breakers := map[string]breakerState{}
+	for _, annotation := range []string{dispatchBreakerAnnotation, domainBreakerAnnotation} {
+		if breaker, ok := checkpointedBreaker(cm, annotation); ok {
+			breakers[annotation] = breaker
+		}
 	}
-	return writeDispatchJournal(ctx, writer, cm, journal, nil)
+	return writeDispatchJournal(ctx, writer, cm, journal, breakers)
 }
 
-// saveDispatchJournalWithBreaker writes the journal and checkpoints the
-// breaker state in the same update, so the two cannot diverge.
-func saveDispatchJournalWithBreaker(
+// saveDispatchJournalWithBreakers writes the journal and checkpoints both
+// breakers in the same update, so they cannot diverge from it.
+func saveDispatchJournalWithBreakers(
 	ctx context.Context,
 	writer client.Client,
 	cm *corev1.ConfigMap,
 	journal *dispatchJournal,
-	breaker breakerState,
+	breaker, domain breakerState,
 ) error {
-	return writeDispatchJournal(ctx, writer, cm, journal, &breaker)
+	return writeDispatchJournal(ctx, writer, cm, journal, map[string]breakerState{dispatchBreakerAnnotation: breaker, domainBreakerAnnotation: domain})
 }
 
 func writeDispatchJournal(
@@ -220,7 +248,7 @@ func writeDispatchJournal(
 	writer client.Client,
 	cm *corev1.ConfigMap,
 	journal *dispatchJournal,
-	breaker *breakerState,
+	breakers map[string]breakerState,
 ) error {
 	if cm == nil {
 		return errors.New("dispatch state ConfigMap is required")
@@ -247,15 +275,22 @@ func writeDispatchJournal(
 		updated.Data = make(map[string]string)
 	}
 	updated.Data[dispatchStateKey] = string(raw)
-	if breaker != nil {
-		checkpoint, err := encodeBreakerCheckpoint(newBreakerCheckpoint(*breaker, string(raw)))
+	if journal.records != nil {
+		records, err := encodeDispatchRecords(journal.records)
+		if err != nil {
+			return err
+		}
+		updated.Data[dispatchRecordsKey] = records
+	}
+	for annotation, breaker := range breakers {
+		checkpoint, err := encodeBreakerCheckpoint(newBreakerCheckpoint(breaker, string(raw)))
 		if err != nil {
 			return errors.New("circuit breaker checkpoint cannot be encoded")
 		}
 		if updated.Annotations == nil {
 			updated.Annotations = make(map[string]string)
 		}
-		updated.Annotations[dispatchBreakerAnnotation] = checkpoint
+		updated.Annotations[annotation] = checkpoint
 	}
 	if err := writer.Update(ctx, updated); err != nil {
 		return fmt.Errorf("update dispatch state ConfigMap: %w", err)
@@ -284,6 +319,34 @@ func (entry dispatchEntry) terminal() bool {
 		return false
 	}
 	return entry.CompletedAt != nil && !entry.CompletedAt.Before(entry.CreatedAt)
+}
+
+// failedMove reports whether the entry ended as a failed move. A request
+// whose owner went away did not fail.
+func (entry dispatchEntry) failedMove() bool {
+	return entry.Phase == dispatchFailed && entry.Reason != reasonRequestOwnerGone && entry.Reason != reasonMigrationOutcomeUnknown
+}
+
+// dead reports whether the entry's request never ran: refused, or shown
+// absent before any status acknowledged it. It counts toward no cap.
+func (entry dispatchEntry) dead() bool {
+	return entry.Phase == dispatchFailed && (entry.Reason == reasonRequestNotAcknowledged || entry.Reason == reasonRequestRefused)
+}
+
+// charged reports whether e counts toward the hourly budget: its request may
+// have been written, or still may be. Only a final refusal, or an end without
+// any attempt, releases it.
+func (entry dispatchEntry) charged() bool {
+	return entry.Reason != reasonRequestRefused && (entry.LastAttempt != nil || entry.stored() || !entry.terminal())
+}
+
+// abandonable reports whether a prepared entry is old enough to abandon at now.
+func (entry dispatchEntry) abandonable(now time.Time) bool {
+	if entry.Phase != dispatchPrepared || now.Sub(entry.CreatedAt) < dispatchAbandonTimeout {
+		return false
+	}
+	// A write attempted more recently may still land.
+	return entry.LastAttempt == nil || now.Sub(*entry.LastAttempt) >= dispatchAbandonTimeout
 }
 
 func ensureJSONEOF(decoder *json.Decoder) error {

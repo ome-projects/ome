@@ -3,7 +3,9 @@ package engine
 import (
 	"context"
 	"errors"
+	"maps"
 	"reflect"
+	"slices"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -62,8 +64,11 @@ func (d *Dispatcher) now() time.Time {
 }
 
 // Execute preserves advisory candidates, reconciles retained UUIDs, then may
-// submit at most one freshly authorized complete-instance request. Admission is
-// not submission, and acknowledgement timeouts never imply cancellation.
+// submit freshly authorized complete-instance requests: at most one of the
+// other moves, and domain moves up to their budget (dispatchLane). Admission is
+// not submission. An acknowledgement timeout cancels nothing and frees
+// nothing: a request no status acknowledged in time stays charged while it
+// can still run.
 func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnapshot, candidates []policy.Candidate, cfg *config.Config, arbiter *Arbiter) ([]policy.Candidate, []Decision) {
 	out := append([]policy.Candidate(nil), candidates...)
 	decisions := d.admit(observed, candidates, cfg, arbiter)
@@ -72,156 +77,168 @@ func (d *Dispatcher) Execute(ctx context.Context, observed *snapshot.ClusterSnap
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cm, j, err := loadDispatchJournal(ctx, d.Reader, d.Namespace)
+	// Each lane has a bounded share of the pass. The other moves get at most
+	// two thirds: an evacuation's simulated preflight reads the whole cluster.
+	// The domain moves keep at least a third, ample for pinned preflights.
+	deadline, _ := ctx.Deadline()
+	otherCtx, cancelOther := context.WithDeadline(ctx, time.Now().Add(time.Until(deadline)*2/3))
+	defer cancelOther()
+	cm, j, err := d.loadJournal(ctx)
 	if err != nil {
 		return out, withholdDecisions(decisions, reasonJournalUnavailable)
 	}
-	if restoreBreaker(arbiter.Ledger, cm, d.now()) {
-		// Admission ran against the empty breaker of a new Ledger. Admitting
-		// again is safe: its only Ledger write, AbsorbSnapshot, is idempotent
-		// for one snapshot.
+	if syncBreakers(arbiter.Ledger, cm, d.now()) {
+		// Admission ran against breakers the journal no longer holds, as on a
+		// new leader. Admitting again is safe: its only Ledger write,
+		// AbsorbSnapshot, is idempotent for one snapshot.
 		decisions = d.admit(observed, candidates, cfg, arbiter)
 	}
-	before := *j
-	before.Entries = make([]dispatchEntry, len(j.Entries))
-	copy(before.Entries, j.Entries)
-	reports := d.reconcileDispatches(ctx, j)
-	if !reflect.DeepEqual(before, *j) {
-		// The outcomes count, in the Ledger and in the journal's breaker
-		// checkpoint, only if the write that makes them terminal succeeds.
-		var breaker breakerState
-		if arbiter.Ledger != nil {
-			breaker = arbiter.Ledger.breaker()
-			for _, e := range reports {
-				if e.terminal() {
-					breaker.record(e.Phase == dispatchCompleted, d.now())
-				}
-			}
-			err = saveDispatchJournalWithBreaker(ctx, d.Client, cm, j, breaker)
-		} else {
-			err = saveDispatchJournal(ctx, d.Client, cm, j)
-		}
-		if err != nil {
-			return out, withholdDecisions(decisions, reasonJournalUnavailable)
-		}
-		if arbiter.Ledger != nil {
-			arbiter.Ledger.setBreaker(breaker)
-		}
-		// A successful CAS also refreshes resourceVersion for another write below.
-		cm, j, err = loadDispatchJournal(ctx, d.Reader, d.Namespace)
-		if err != nil {
-			return out, withholdDecisions(decisions, reasonJournalUnavailable)
-		}
+	// Evacuations and the other moves go first: no read of a domain entry,
+	// however slow, takes their share of the deadline. A domain entry not yet
+	// read keeps its slot, and its workload is busy for this pass.
+	first := func(e dispatchEntry) bool { return !j.domain(e) }
+	cm, j, reports, err := d.reconcileLane(otherCtx, cm, j, arbiter, first)
+	if err != nil {
+		return out, withholdDecisions(decisions, reasonJournalUnavailable)
 	}
-	// Admission ran before the journal was read. If the journal holds off a
-	// workload the ledger did not, as on a new leader, or ends a holdoff it
-	// had, admit again so this pass reports the holdoff as admission does.
-	if arbiter.Ledger != nil {
-		held := journalFailedMoves(j)
-		changed := (len(held) != 0 || len(arbiter.Ledger.failedMoves) != 0) && !reflect.DeepEqual(held, arbiter.Ledger.failedMoves)
-		arbiter.Ledger.setFailedMoves(held)
-		if changed {
-			decisions = d.admit(observed, candidates, cfg, arbiter)
-		}
+	if d.refreshLedger(j, arbiter) {
+		decisions = d.admit(observed, candidates, cfg, arbiter)
 	}
 	// Pending/transition rows remain visible even after policy stops emitting.
 	for _, e := range reports {
 		out, decisions = reportDispatchEntry(out, decisions, e)
 	}
-	pending := -1
-	for i, e := range j.Entries {
-		if !e.terminal() {
-			if pending >= 0 {
-				return out, withholdDecisions(decisions, reasonMultipleUnresolvedRequests)
-			}
-			pending = i
-		}
+	out, decisions = d.dispatchLane(otherCtx, &lanePass{lane: otherLane, observed: observed, cfg: cfg, arbiter: arbiter, cm: cm, j: j, out: out, decisions: decisions})
+	if !domainLane.hasWork(j, decisions) {
+		return out, decisions
 	}
-	if pending >= 0 {
-		e := j.Entries[pending]
+	// The other moves' lane may have written the journal, and a write of
+	// its that counted an outcome may have committed without its reply.
+	if cm, j, err = d.loadJournal(ctx); err != nil {
+		return out, domainLane.withhold(decisions, reasonJournalUnavailable)
+	}
+	syncBreakers(arbiter.Ledger, cm, d.now())
+	rest := func(e dispatchEntry) bool { return !first(e) }
+	if cm, j, reports, err = d.reconcileLane(ctx, cm, j, arbiter, rest); err != nil {
+		return out, domainLane.withhold(decisions, reasonJournalUnavailable)
+	}
+	if d.refreshLedger(j, arbiter) {
+		decisions = readmitDomainMoves(decisions, d.admit(observed, candidates, cfg, arbiter))
+	}
+	for _, e := range reports {
 		out, decisions = reportDispatchEntry(out, decisions, e)
-		// An applied annotation, acknowledged or stalled request only waits. A
-		// prepared uncertain attempt may retry the exact UUID after full preflight.
-		if e.Phase != dispatchPrepared {
-			return out, withholdDecisions(decisions, reasonUnresolvedRequest)
-		}
-		if err := d.executionEnabled(ctx, cfg); err != nil {
-			return out, withholdDecisions(decisions, err.Error())
-		}
-		req, err := requestForEntry(e)
-		if err != nil {
-			return out, withholdDecisions(decisions, reasonJournalPayloadInvalid)
-		}
-		// The configured migration API version never carries a request of a
-		// later one.
-		if req.SchemaVersion != snapshot.MigrationRequestV1 && d.Options.APIVersion != snapshot.MigrationRequestV2 {
-			return out, withholdDecisions(decisions, RejectMigrationAPIVersion)
-		}
-		c := entryCandidate(e)
-		c.HintTargetNodes = req.HintTargetNodes
-		evidence, reason := d.preflight(ctx, nil, c, cfg, arbiter, j, &e)
-		if reason != "" {
-			return out, withholdDecisions(decisions, reason)
-		}
-		recordAcceptedCandidate(out, decisions, evidence.candidate)
-		e = d.attemptDispatch(ctx, cm, j, pending, evidence, cfg)
-		return reportDispatchEntry(out, decisions, e)
 	}
-	if err := d.executionEnabled(ctx, cfg); err != nil {
-		return out, withholdDecisions(decisions, err.Error())
-	}
-	if !observationFresh(observed, d.now()) {
-		return out, withholdDecisions(decisions, reasonObservationStale)
-	}
-	if j.BackoffUntil != nil && d.now().Before(*j.BackoffUntil) {
-		return out, withholdDecisions(decisions, reasonFailureBackoff)
-	}
-	for i := range decisions {
-		candidate := decisions[i].Candidate
-		// A row that reports a journaled request is not a fresh candidate, and
-		// preflighting it would replace the reason the journal records.
-		if decisions[i].RequestUUID != "" || !decisions[i].Admitted || !candidate.Executable || candidate.Mode != constants.OMENative {
-			continue
-		}
-		evidence, reason := d.preflight(ctx, observed, candidate, cfg, arbiter, j, nil)
-		if reason != "" {
-			decisions[i].DispatchReason = reason
-			continue
-		}
-		recordAcceptedCandidate(out, decisions, evidence.candidate)
-		e, err := newDispatchEntry(evidence.candidate, evidence.owner.UID, evidence.ir.Name, evidence.ir.UID, evidence.fingerprint, d.now())
-		if err != nil {
-			decisions[i].DispatchReason = reasonInvalidRequest
-			continue
-		}
-		e.Targets = evidence.targets
-		pruneDispatchHistory(j, evidence.historyWindow, d.now())
-		j.Entries = append(j.Entries, e)
-		if err := saveDispatchJournal(ctx, d.Client, cm, j); err != nil {
-			decisions[i].DispatchReason = reasonJournalUnavailable
-			return out, decisions
-		}
-		cm, j, err = loadDispatchJournal(ctx, d.Reader, d.Namespace)
-		if err != nil {
-			decisions[i].DispatchReason = reasonJournalUnavailable
-			return out, decisions
-		}
-		// A bounded intent is durable before the first potentially applied write.
-		e = d.attemptDispatch(ctx, cm, j, len(j.Entries)-1, evidence, cfg)
-		out, decisions = reportDispatchEntry(out, decisions, e)
-		return out, withholdDecisions(decisions, reasonSerialDispatchLimit)
-	}
-	return out, decisions
+	return d.dispatchLane(ctx, &lanePass{lane: domainLane, observed: observed, cfg: cfg, arbiter: arbiter, cm: cm, j: j, out: out, decisions: decisions})
 }
 
-// RefreshHoldoffs reads the holdoffs of failed defragmentation moves from the
-// journal into l, so the fencer and the policies see them before the pass
-// decides anything; Execute refreshes them again after it reconciles. It
-// reports whether l's holdoffs are known, and the error that kept it from
-// reading the journal. An unreadable journal leaves those last read, and a
-// leader that never read them does not know them. Without a journal nothing
-// is ever held off.
-func (d *Dispatcher) RefreshHoldoffs(ctx context.Context, l *Ledger) (bool, error) {
+// reconcileLane reconciles the journal's unresolved entries want selects and
+// writes what changed. The outcomes count, in the Ledger and in the journal's
+// breaker checkpoints, only if the write that records them succeeds. A domain
+// defragmentation move's outcome counts toward its own breaker.
+func (d *Dispatcher) reconcileLane(ctx context.Context, cm *corev1.ConfigMap, j *dispatchJournal, arbiter *Arbiter, want func(dispatchEntry) bool) (*corev1.ConfigMap, *dispatchJournal, []dispatchEntry, error) {
+	before := *j
+	before.Entries = slices.Clone(j.Entries)
+	records := maps.Clone(j.requestRecords())
+	reports := d.reconcileDispatches(ctx, j, want)
+	if reflect.DeepEqual(before, *j) && reflect.DeepEqual(records, j.requestRecords()) {
+		return cm, j, reports, nil
+	}
+	j.settle(d.now())
+	if arbiter.Ledger == nil {
+		if err := d.saveJournal(ctx, cm, j); err != nil {
+			return nil, nil, nil, err
+		}
+	} else {
+		breaker, domainBreaker := countOutcomes(j, arbiter.Ledger, reports, d.now())
+		if err := d.saveJournalWithBreakers(ctx, cm, j, breaker, domainBreaker); err != nil {
+			return nil, nil, nil, err
+		}
+		arbiter.Ledger.setBreaker(breaker)
+		arbiter.Ledger.domainBreaker = domainBreaker
+	}
+	// A successful CAS also refreshes resourceVersion for another write below.
+	cm, j, err := d.loadJournal(ctx)
+	return cm, j, reports, err
+}
+
+// loadJournal reads the journal.
+func (d *Dispatcher) loadJournal(ctx context.Context) (*corev1.ConfigMap, *dispatchJournal, error) {
+	return loadDispatchJournal(ctx, d.Reader, d.Namespace)
+}
+
+// saveJournal writes the journal.
+func (d *Dispatcher) saveJournal(ctx context.Context, cm *corev1.ConfigMap, j *dispatchJournal) error {
+	return saveDispatchJournal(ctx, d.Client, cm, j)
+}
+
+func (d *Dispatcher) saveJournalWithBreakers(ctx context.Context, cm *corev1.ConfigMap, j *dispatchJournal, breaker, domainBreaker breakerState) error {
+	return saveDispatchJournalWithBreakers(ctx, d.Client, cm, j, breaker, domainBreaker)
+}
+
+// countOutcomes counts the breaker outcome of each entry of es, once per
+// request (requestRecord.Counted), on copies of l's breakers, which it
+// returns for the write that checkpoints them.
+func countOutcomes(j *dispatchJournal, l *Ledger, es []dispatchEntry, now time.Time) (breaker, domainBreaker breakerState) {
+	breaker, domainBreaker = l.breaker(), l.domainBreakerState()
+	for _, e := range es {
+		success, counts := breakerOutcome(e)
+		rec := j.records.Requests[e.UUID]
+		if !counts || rec.Counted {
+			continue
+		}
+		rec.Counted = true
+		j.records.Requests[e.UUID] = rec
+		if j.domain(e) {
+			domainBreaker.record(success, now)
+		} else {
+			breaker.record(success, now)
+		}
+	}
+	return breaker, domainBreaker
+}
+
+// refreshLedger reads the holdoffs and the journaled requests from the
+// journal into the arbiter's Ledger. Admission ran before the journal was
+// read: it reports whether the holdoffs or the requests changed, as on a new
+// leader, so that admitting again reports them as admission does.
+func (d *Dispatcher) refreshLedger(j *dispatchJournal, arbiter *Arbiter) bool {
+	if arbiter.Ledger == nil {
+		return false
+	}
+	l := arbiter.Ledger
+	held, requests := l.failedMoves, l.requests
+	l.load(j)
+	heldChanged := (len(held) != 0 || len(l.failedMoves) != 0) && !reflect.DeepEqual(held, l.failedMoves)
+	requestsChanged := (len(requests) != 0 || len(l.requests) != 0) && !reflect.DeepEqual(requests, l.requests)
+	return heldChanged || requestsChanged
+}
+
+// readmitDomainMoves takes from admitted the new admission of each domain move
+// in decisions not yet dispatched, and keeps every other row as it is.
+func readmitDomainMoves(decisions, admitted []Decision) []Decision {
+	for i := range decisions {
+		if decisions[i].RequestUUID != "" || !domainMove(decisions[i].Candidate.Reason) {
+			continue
+		}
+		for _, a := range admitted {
+			if reflect.DeepEqual(a.Candidate, decisions[i].Candidate) {
+				decisions[i] = a
+				break
+			}
+		}
+	}
+	return decisions
+}
+
+// LoadLedger reads into l what the journal says: the holdoffs of failed
+// defragmentation moves, and the journaled requests by kind for the arbiter's
+// budgets. The fencer and the policies so see them before a pass decides
+// anything; Execute loads them again after it reconciles. It reports whether
+// l's holdoffs are known, and the error that kept it from reading the
+// journal: an unreadable journal leaves what was last read, and a leader that
+// never read it does not know them. Without a journal nothing is ever held
+// off.
+func (d *Dispatcher) LoadLedger(ctx context.Context, l *Ledger) (bool, error) {
 	if l == nil {
 		return false, nil
 	}
@@ -230,26 +247,32 @@ func (d *Dispatcher) RefreshHoldoffs(ctx context.Context, l *Ledger) (bool, erro
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	_, j, err := loadDispatchJournal(ctx, d.Reader, d.Namespace)
+	_, j, err := d.loadJournal(ctx)
 	if err == nil {
-		l.setFailedMoves(journalFailedMoves(j))
+		l.load(j)
 	}
 	return l.failedMovesLoaded, err
 }
 
-// restoreBreaker gives a new leader the circuit breaker its predecessors
-// checkpointed on the journal, once per Ledger. Without a usable checkpoint
-// the breaker starts empty, as it did before checkpoints existed.
-func restoreBreaker(l *Ledger, cm *corev1.ConfigMap, now time.Time) bool {
-	if l == nil || l.breakerRestored {
+// syncBreakers sets l's circuit breakers to the ones checkpointed on the
+// journal read in cm, before each lane's turn: the journal holds what
+// committed, also after a write whose reply was lost. A breaker without a
+// usable checkpoint keeps its state, which starts empty. It reports whether
+// either breaker changed.
+func syncBreakers(l *Ledger, cm *corev1.ConfigMap, now time.Time) bool {
+	if l == nil {
 		return false
 	}
-	l.breakerRestored = true
-	s, ok := restoredBreaker(cm, now)
-	if ok {
+	changed := false
+	if s, ok := restoredBreaker(cm, dispatchBreakerAnnotation, now); ok && !s.equal(l.breaker()) {
 		l.setBreaker(s)
+		changed = true
 	}
-	return ok
+	if s, ok := restoredBreaker(cm, domainBreakerAnnotation, now); ok && !s.equal(l.domainBreaker) {
+		l.domainBreaker = s
+		changed = true
+	}
+	return changed
 }
 
 // admit runs the arbiter; an admitted candidate stays withheld until a
@@ -342,6 +365,11 @@ func reportDispatchEntry(cs []policy.Candidate, ds []Decision, e dispatchEntry) 
 	decision := Decision{Candidate: c, Admitted: true, DispatchStatus: status, RequestUUID: e.UUID, DispatchReason: e.Reason}
 	for i := range ds {
 		if sameDispatchSource(ds[i].Candidate, c) && sameDispatchCause(ds[i].Candidate, c) {
+			if e.Reason == reasonSubmissionAbandoned && ds[i].Admitted && ds[i].RequestUUID == "" {
+				// A request never sent is no move. The move planned again is
+				// dispatched in this pass and reports its own request.
+				return cs, ds
+			}
 			decision.Candidate = ds[i].Candidate
 			ds[i] = decision
 			return cs, ds

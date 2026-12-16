@@ -2,6 +2,7 @@ package input
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -92,8 +93,11 @@ func BuildRequest(s *Snapshot, source Source, profiles scheduling.Config, reques
 		if schedulerName == "" {
 			schedulerName = corev1.DefaultSchedulerName
 		}
-		if schedulerName != initial.ProfileIdentity().SchedulerName || pod.Labels[labelPodGroup] != "" {
-			return scheduling.Request{}, fmt.Errorf("pending Pod %s/%s requires unsupported scheduler or gang competition", pod.Namespace, pod.Name)
+		if pod.Labels[labelPodGroup] != "" {
+			return scheduling.Request{}, fmt.Errorf("pending Pod %s/%s requires gang competition: %w", pod.Namespace, pod.Name, ErrPendingPodGroup)
+		}
+		if schedulerName != initial.ProfileIdentity().SchedulerName {
+			return scheduling.Request{}, fmt.Errorf("pending Pod %s/%s requires unsupported scheduler", pod.Namespace, pod.Name)
 		}
 		if err := rejectUnsupportedPodInputs(pod, false); err != nil {
 			return scheduling.Request{}, fmt.Errorf("pending competitor %s/%s: %w", pod.Namespace, pod.Name, err)
@@ -152,6 +156,10 @@ func BuildRequest(s *Snapshot, source Source, profiles scheduling.Config, reques
 		ExcludedNodes:   excluded,
 	}, nil
 }
+
+// ErrPendingPodGroup refuses a request while a pod group is pending: the
+// worker does not model gang competition.
+var ErrPendingPodGroup = errors.New("a pod group is pending")
 
 func validateSourceKey(source Source) error {
 	if problems := validation.IsDNS1123Label(source.Namespace); len(problems) != 0 {

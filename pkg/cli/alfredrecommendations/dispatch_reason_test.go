@@ -20,7 +20,7 @@ func TestEveryDispatchReasonProjects(t *testing.T) {
 		t.Fatal(err)
 	}
 	declared := regexp.MustCompile(`(?m)^\s+reason[A-Za-z]+\s*=\s*"([A-Za-z]+)"`).FindAllSubmatch(source, -1)
-	if len(declared) < 40 {
+	if len(declared) < 50 {
 		t.Fatalf("found only %d dispatch reasons in engine/dispatch_reasons.go; the scan no longer matches it", len(declared))
 	}
 	for _, m := range declared {

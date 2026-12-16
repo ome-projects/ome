@@ -238,7 +238,7 @@ func validReject(value string) bool {
 
 func validDispatchReason(value string) bool {
 	return validReject(value) || oneOf(value,
-		"ExecutionDisabled", "JournalUnavailable", "MultipleUnresolvedRequests", "UnresolvedRequest",
+		"ExecutionDisabled", "JournalUnavailable", "DomainJournalFull", "DispatchRecordsFull", "MultipleUnresolvedRequests", "UnresolvedRequest",
 		"JournalPayloadInvalid", "ObservationStale", "FailureBackoff", "InvalidRequest", "SerialDispatchLimit",
 		"InvalidDispatchOptions", "InvalidCooldown", "ConfigurationChanged", "SimulationUnavailable",
 		"DispatchDeadline", "GuardUnavailable", "ObservationUnavailable", "PolicyNoLongerEligible",
@@ -247,7 +247,7 @@ func validDispatchReason(value string) bool {
 		"OwnerUnavailable", "ReplicaUnavailable", "ReplicaIdentityChanged", "MigrationStatusInvalid",
 		"TerminalStatusObserved", "UUIDStatusObserved", "ConsumerDeadlineExceeded", "AcknowledgedStatusMissing",
 		"RequestPayloadChanged", "RequestAnnotationObserved", "AcknowledgementTimeout", "OwnerChanged",
-		"SubmissionPrepared", "RequestSubmitted", "SubmissionUncertain", "SubmissionJournalUncertain",
+		"SubmissionPrepared", "RequestSubmitted", "SubmissionUncertain", "SubmissionJournalUncertain", "SubmissionAbandoned", "EntryChanged", "RequestNotAcknowledged", "RequestOwnerGone", "MigrationOutcomeUnknown", "RequestRefused", "PendingPodGroup", "EvacuationWaiting",
 		"MaintenanceCordonFailed", "PolicyReplayUnavailable")
 }
 

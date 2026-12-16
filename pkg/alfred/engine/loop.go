@@ -34,10 +34,10 @@ type MigrationDispatcher interface {
 	Execute(context.Context, *snapshot.ClusterSnapshot, []policy.Candidate, *config.Config, *Arbiter) ([]policy.Candidate, []Decision)
 }
 
-// holdoffRefresher is the optional half of a MigrationDispatcher that reads
-// the holdoffs of failed defragmentation moves into the Ledger.
-type holdoffRefresher interface {
-	RefreshHoldoffs(context.Context, *Ledger) (bool, error)
+// ledgerLoader is the optional half of a MigrationDispatcher that loads the
+// Ledger from its journal.
+type ledgerLoader interface {
+	LoadLedger(context.Context, *Ledger) (bool, error)
 }
 
 // DecisionLoop is the leader-only decision Runnable: policies → optional
@@ -267,11 +267,11 @@ func (l *DecisionLoop) decisionClock() clock.Clock {
 // Instance alike, on a new leader's first pass too. Without a dispatcher that
 // keeps a journal, nothing is held off.
 func (l *DecisionLoop) withMoveHoldoffs(ctx context.Context, snap *snapshot.ClusterSnapshot) *snapshot.ClusterSnapshot {
-	r, ok := l.Dispatcher.(holdoffRefresher)
+	r, ok := l.Dispatcher.(ledgerLoader)
 	if !ok || l.Arbiter == nil || l.Arbiter.Ledger == nil {
 		return snap
 	}
-	known, err := r.RefreshHoldoffs(ctx, l.Arbiter.Ledger)
+	known, err := r.LoadLedger(ctx, l.Arbiter.Ledger)
 	if err != nil {
 		// A leader that never read the holdoffs opens no drain; say why.
 		l.Log.Error(err, "reading failed-move holdoffs from the dispatch journal", "holdoffsKnown", known)

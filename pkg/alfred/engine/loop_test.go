@@ -911,7 +911,7 @@ func TestRunOnceOpensNoDrainWithoutTheHoldoffs(t *testing.T) {
 		t.Fatalf("holdoffs = %v known = %v after a read", holdoffs, known)
 	}
 	failing = true
-	if known, err := loop.Dispatcher.(*Dispatcher).RefreshHoldoffs(context.Background(), loop.Arbiter.Ledger); !known || err == nil {
+	if known, err := loop.Dispatcher.(*Dispatcher).LoadLedger(context.Background(), loop.Arbiter.Ledger); !known || err == nil {
 		t.Fatalf("known = %v err = %v: an unreadable journal must keep the holdoffs read and report the error", known, err)
 	}
 }

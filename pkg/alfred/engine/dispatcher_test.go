@@ -377,7 +377,7 @@ func TestDispatcherRetainsLongCooldownAcrossUnrelatedDispatchAndRestart(t *testi
 			if len(restored.Entries) != 2 || restored.Entries[0].UUID != entry.UUID {
 				t.Fatalf("still-needed cooldown history was pruned: %+v", restored.Entries)
 			}
-			if !journalNodeCooling(restored, "earlier-target", 2*time.Hour, testNow, nil) {
+			if !journalNodeCooling(restored, "earlier-target", 2*time.Hour, testNow, nil, policy.ReasonFragmentation) {
 				t.Fatal("restart lost node cooldown history")
 			}
 		})

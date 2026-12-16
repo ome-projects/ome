@@ -92,6 +92,12 @@ type Arbiter struct {
 // stop claiming capacity) but records no new state: recording actual
 // dispatches is the caller's act, after actuation.
 func (a *Arbiter) Admit(snap *snapshot.ClusterSnapshot, cands []policy.Candidate, cfg *config.Config, now time.Time) []Decision {
+	return a.admit(snap, cands, cfg, now, "")
+}
+
+// admit is Admit for the retry of the journaled request retry, whose own
+// reservation counts toward no budget.
+func (a *Arbiter) admit(snap *snapshot.ClusterSnapshot, cands []policy.Candidate, cfg *config.Config, now time.Time, retry string) []Decision {
 	ordered := make([]policy.Candidate, 0, len(cands))
 	for _, c := range cands {
 		if c.Executable {
@@ -112,7 +118,7 @@ func (a *Arbiter) Admit(snap *snapshot.ClusterSnapshot, cands []policy.Candidate
 		return ordered[i].FootprintGPUs < ordered[j].FootprintGPUs
 	})
 
-	st := newAdmitState(a, snap, cfg, ordered, now)
+	st := newAdmitState(a, snap, cfg, ordered, now, retry)
 	decisions := make([]Decision, 0, len(ordered))
 	for _, c := range ordered {
 		decisions = append(decisions, st.decide(c))
@@ -130,6 +136,10 @@ func candidatePriority(c policy.Candidate) int {
 		return 0
 	}
 }
+
+// domainMove reports a domain defragmentation move. It has caps and a circuit
+// breaker of its own, apart from every other move's.
+func domainMove(reason string) bool { return reason == policy.ReasonDomainFragmentation }
 
 // defragmentationCause reports a routine GPU, TPU or domain defragmentation
 // move.
@@ -157,7 +167,7 @@ type admitState struct {
 	cfg     *config.Config
 	now     time.Time
 
-	breakerOpen bool
+	breakerOpen, domainBreakerOpen bool
 	// evacuating are the FromNodes of this cycle's evacuation candidates —
 	// nodes no admitted move may land on.
 	evacuating map[string]bool
@@ -170,12 +180,13 @@ type admitState struct {
 	// admittedWorkloads enforces one action per workload per cycle.
 	admittedWorkloads map[string]bool
 
-	inFlight int
-	hourly   int
+	migrationCounts
+	// admitted counts this pass's admissions of moves other than domain
+	// defragmentation moves.
 	admitted int
 }
 
-func newAdmitState(a *Arbiter, snap *snapshot.ClusterSnapshot, cfg *config.Config, ordered []policy.Candidate, now time.Time) *admitState {
+func newAdmitState(a *Arbiter, snap *snapshot.ClusterSnapshot, cfg *config.Config, ordered []policy.Candidate, now time.Time, retry string) *admitState {
 	st := &admitState{
 		arbiter:           a,
 		snap:              snap,
@@ -189,6 +200,7 @@ func newAdmitState(a *Arbiter, snap *snapshot.ClusterSnapshot, cfg *config.Confi
 	if a.Ledger != nil {
 		a.Ledger.AbsorbSnapshot(snap, now)
 		st.breakerOpen = a.Ledger.BreakerOpen(now)
+		st.domainBreakerOpen = a.Ledger.DomainBreakerOpen(now)
 		st.claims = a.Ledger.ActiveClaims()
 	}
 	for _, c := range ordered {
@@ -196,36 +208,89 @@ func newAdmitState(a *Arbiter, snap *snapshot.ClusterSnapshot, cfg *config.Confi
 			st.evacuating[c.FromNode] = true
 		}
 	}
-	st.inFlight, st.hourly = migrationLoad(snap, a.Ledger, now)
+	st.migrationCounts = migrationLoad(snap, a.Ledger, now, retry)
 	return st
 }
 
-// migrationLoad derives current in-flight and rolling-hour usage. In-flight
-// is authoritative in the snapshot (one entry per live request UUID). The
+// migrationCounts are the migrations that count toward the caps: inFlight
+// and hourly toward every move's but domain defragmentation moves',
+// domainInFlight and domainHourly toward theirs.
+type migrationCounts struct {
+	inFlight, domainInFlight int
+	hourly, domainHourly     int
+}
+
+// migrationLoad derives current in-flight and rolling-hour usage, apart for
+// domain defragmentation moves and every other move: a migration Alfred
+// requested for one kind does not count toward the other's. In-flight is
+// authoritative in the snapshot (one entry per live request UUID). The
 // hourly figure takes the max of the ledger's own dispatch count and the
 // snapshot-visible migration starts — max, not sum, so a dispatch is never
 // double-counted once its annotation lands, while a fresh ledger after
-// failover still sees the cluster's recent churn.
-func migrationLoad(snap *snapshot.ClusterSnapshot, ledger *Ledger, now time.Time) (inFlight, hourly int) {
+// failover still sees the cluster's recent churn. Domain moves count only
+// the ones Alfred requested toward their hourly cap.
+func migrationLoad(snap *snapshot.ClusterSnapshot, ledger *Ledger, now time.Time, retry string) migrationCounts {
+	var c migrationCounts
+	var requests map[string]journaledRequest
+	if ledger != nil {
+		requests = ledger.requests
+	}
 	snapshotHour := 0
 	for _, w := range snap.Workloads {
-		inFlight += len(w.ActiveMigrations)
 		for _, m := range w.ActiveMigrations {
-			if now.Sub(m.RequestedAt) <= time.Hour {
-				snapshotHour++
+			if m.UUID == retry {
+				continue
+			}
+			r, requested := requests[m.UUID]
+			if !requested || !r.domain {
+				c.inFlight++
+				if now.Sub(m.RequestedAt) <= time.Hour {
+					snapshotHour++
+				}
+			}
+			if !requested || r.domain {
+				c.domainInFlight++
 			}
 		}
-		if w.LastMigration != nil && now.Sub(*w.LastMigration) <= time.Hour {
+		if w.LastMigration != nil && now.Sub(*w.LastMigration) <= time.Hour && !lastMigrationUncounted(w, requests) {
 			snapshotHour++
 		}
 	}
-	hourly = snapshotHour
+	c.hourly = snapshotHour
 	if ledger != nil {
-		if n := ledger.DispatchesWithinHour(now); n > hourly {
-			hourly = n
+		if n := ledger.DispatchesWithinHour(now); n > c.hourly {
+			c.hourly = n
 		}
 	}
-	return inFlight, hourly
+	for id, r := range requests {
+		if id != retry && r.domain && now.Sub(r.at) <= time.Hour {
+			c.domainHourly++
+		}
+	}
+	return c
+}
+
+// lastMigration is when the latest ended migration of w that skip does not
+// skip ended (snapshot.MigrationEnd); nil if none did.
+func lastMigration(w *snapshot.Workload, skip func(id string) bool) *time.Time {
+	var last *time.Time
+	for _, comp := range w.Components {
+		if comp == nil || comp.IR == nil {
+			continue
+		}
+		for _, m := range comp.IR.Status.Migrations {
+			if at := snapshot.MigrationEnd(m); m.Phase.Terminal() && !skip(m.RequestUUID) && (last == nil || at.After(*last)) {
+				last = &at
+			}
+		}
+	}
+	return last
+}
+
+// lastMigrationUncounted reports whether w.LastMigration dates one of Alfred's
+// domain defragmentation moves.
+func lastMigrationUncounted(w *snapshot.Workload, requests map[string]journaledRequest) bool {
+	return sameTime(lastMigration(w, func(id string) bool { return !requests[id].domain }), w.LastMigration)
 }
 
 // decide runs one candidate through the gates in order; the first failing
@@ -234,7 +299,8 @@ func (st *admitState) decide(c policy.Candidate) Decision {
 	if needsMigrationV2(c) && st.snap.OMENativeExecutor.WireVersion != snapshot.MigrationRequestV2 {
 		return Decision{Candidate: c, Reason: RejectMigrationAPIVersion}
 	}
-	if st.breakerOpen {
+	domain := domainMove(c.Reason)
+	if (domain && st.domainBreakerOpen) || (!domain && st.breakerOpen) {
 		return Decision{Candidate: c, Reason: RejectCircuitBreakerOpen}
 	}
 
@@ -288,8 +354,13 @@ func (st *admitState) decide(c policy.Candidate) Decision {
 	}
 	floor := st.cfg.HealthCooldownFloor()
 	overridden := false
-	if w.LastMigration != nil {
-		age := st.now.Sub(*w.LastMigration)
+	last := w.LastMigration
+	if last != nil && !defragmentationCause(c.Reason) && st.arbiter.Ledger != nil && lastMigrationUncounted(w, st.arbiter.Ledger.requests) {
+		// A domain move leaves an evacuation no cooldown.
+		last = lastMigration(w, func(id string) bool { return st.arbiter.Ledger.requests[id].domain })
+	}
+	if last != nil {
+		age := st.now.Sub(*last)
 		if health {
 			if age < floor {
 				return Decision{Candidate: c, Reason: RejectCooldown}
@@ -329,22 +400,45 @@ func (st *admitState) decide(c policy.Candidate) Decision {
 		return Decision{Candidate: c, Reason: reason}
 	}
 
-	// Global caps, on the combined stream, after everything candidate-
-	// specific: budget is a property of Alfred as a whole.
-	if st.inFlight+st.admitted >= st.cfg.MaxInFlightMigrations {
-		return Decision{Candidate: c, Reason: RejectInFlightCap}
-	}
-	if st.hourly+st.admitted >= st.cfg.MaxMigrationsPerHour {
-		return Decision{Candidate: c, Reason: RejectHourlyCap}
+	// Global caps, after everything candidate-specific: budget is a property
+	// of Alfred as a whole, for domain defragmentation moves and for the rest.
+	if reason := st.capReason(domain); reason != "" {
+		return Decision{Candidate: c, Reason: reason}
 	}
 
-	st.admitted++
+	if !domain {
+		st.admitted++
+	}
 	st.admittedWorkloads[key] = true
 	for node, gpus := range placement {
 		st.landed[node] = true
 		st.claims[node] += gpus
 	}
 	return Decision{Candidate: c, Admitted: true, Target: target, CooldownOverridden: overridden}
+}
+
+// capReason applies the caps of one kind of move. A domain defragmentation
+// move counts against the domain policy's caps and only migrations under way:
+// admitting it takes no slot before the dispatcher's preflight, which submits
+// one domain move at a time and checks the caps again on fresh reads.
+func (st *admitState) capReason(domain bool) string {
+	if domain {
+		policyCaps := st.cfg.Policies.DomainDefragmentation
+		switch {
+		case st.domainInFlight >= policyCaps.MaxInFlight:
+			return RejectInFlightCap
+		case st.domainHourly >= policyCaps.MaxMovesPerHour:
+			return RejectHourlyCap
+		}
+		return ""
+	}
+	switch {
+	case st.inFlight+st.admitted >= st.cfg.MaxInFlightMigrations:
+		return RejectInFlightCap
+	case st.hourly+st.admitted >= st.cfg.MaxMigrationsPerHour:
+		return RejectHourlyCap
+	}
+	return ""
 }
 
 // selectTarget re-checks capacity mode-aware and net of claims, against the
