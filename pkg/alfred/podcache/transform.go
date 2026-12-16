@@ -12,10 +12,11 @@ import (
 // Transform strips the pod fields the snapshot never reads before
 // they enter the informer cache. Caching every pod in a large cluster is
 // Alfred's dominant memory cost; this keeps only scheduling-relevant state:
-// labels, node name, node selector, container resources, phase, conditions,
-// start/deletion timestamps. A pod that requests TPUs also keeps the
-// slice-provisioning annotation and the required node affinity, which TPU
-// slice moves read.
+// labels, node name, node selector, priority, container resources, phase,
+// conditions, start/deletion timestamps. A pod that requests TPUs also keeps the
+// slice-provisioning annotation, which TPU slice moves read. A pod that
+// requests GPUs or TPUs keeps its required node affinity and its tolerations,
+// which say where it may run.
 func Transform(obj interface{}) (interface{}, error) {
 	pod, ok := obj.(*corev1.Pod)
 	if !ok {
@@ -23,9 +24,10 @@ func Transform(obj interface{}) (interface{}, error) {
 	}
 	controllerOwner := metav1.GetControllerOf(pod)
 	tpu := snapshot.PodTPURequest(pod) > 0
+	accelerated := tpu || snapshot.PodGPURequest(pod) > 0
 	sliceProvisioning, hasSliceProvisioning := pod.Annotations[constants.TPUSliceProvisioningAnnotationKey]
 	var requiredNodeAffinity *corev1.NodeSelector
-	if a := pod.Spec.Affinity; tpu && a != nil && a.NodeAffinity != nil {
+	if a := pod.Spec.Affinity; accelerated && a != nil && a.NodeAffinity != nil {
 		requiredNodeAffinity = a.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
 	}
 	pod.ManagedFields = nil
@@ -67,7 +69,9 @@ func Transform(obj interface{}) (interface{}, error) {
 			RequiredDuringSchedulingIgnoredDuringExecution: requiredNodeAffinity,
 		}}
 	}
-	pod.Spec.Tolerations = nil
+	if !accelerated {
+		pod.Spec.Tolerations = nil
+	}
 
 	pod.Status.ContainerStatuses = nil
 	pod.Status.InitContainerStatuses = nil

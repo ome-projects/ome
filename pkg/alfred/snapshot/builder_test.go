@@ -2,6 +2,9 @@ package snapshot
 
 import (
 	"context"
+	"maps"
+	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -513,5 +516,270 @@ func TestBuildNodeReadsDefragmentationAnnotations(t *testing.T) {
 	}
 	if got := buildNode(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "tpu-1"}}, &Options{}); got.DefragmentationFence != "" || got.HoldCordon {
 		t.Fatalf("unannotated node = %+v", got)
+	}
+}
+
+func TestBuildNodeReadsReadinessAndHardTaints(t *testing.T) {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu-0"}}
+	node.Spec.Taints = []corev1.Taint{
+		{Key: "dedicated", Value: "blue", Effect: corev1.TaintEffectNoSchedule},
+		{Key: "draining", Effect: corev1.TaintEffectNoExecute},
+		{Key: "busy", Effect: corev1.TaintEffectPreferNoSchedule},
+	}
+	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionUnknown}}
+	if got := buildNode(node, &Options{}); !got.NotReady || !slices.Equal(got.HardTaints, []corev1.Taint{
+		{Key: "dedicated", Value: "blue", Effect: corev1.TaintEffectNoSchedule}, {Key: "draining", Effect: corev1.TaintEffectNoExecute},
+	}) {
+		t.Fatalf("node = %+v, want not ready with its two hard taints", got)
+	}
+	node.Status.Conditions[0].Status = corev1.ConditionTrue
+	if got := buildNode(node, &Options{}); got.NotReady {
+		t.Fatal("a Ready node was read as not ready")
+	}
+	if got := buildNode(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu-1"}}, &Options{}); !got.NotReady || got.HardTaints != nil {
+		t.Fatalf("a node with no conditions and no taints = %+v, want not ready and no hard taint", got)
+	}
+}
+
+func TestBuildNodeReadsReadinessFromTheReadyConditionOnly(t *testing.T) {
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "gpu-0"}}
+	// A healthy node: its pressure conditions are False and it is Ready.
+	node.Status.Conditions = []corev1.NodeCondition{
+		{Type: corev1.NodeMemoryPressure, Status: corev1.ConditionFalse},
+		{Type: corev1.NodeDiskPressure, Status: corev1.ConditionFalse},
+		{Type: corev1.NodeReady, Status: corev1.ConditionTrue},
+	}
+	if buildNode(node, &Options{}).NotReady {
+		t.Fatal("a healthy node was read as not ready")
+	}
+	// A node in trouble: a pressure condition is True and Ready is False.
+	node.Status.Conditions[1].Status, node.Status.Conditions[2].Status = corev1.ConditionTrue, corev1.ConditionFalse
+	if !buildNode(node, &Options{}).NotReady {
+		t.Fatal("a node whose Ready condition is False was read as ready")
+	}
+}
+
+func TestBuildRetainsPodPriority(t *testing.T) {
+	low, unset := omePod("batch", "low", "node1", "", "", 4, true), omePod("batch", "unset", "node1", "", "", 4, true)
+	low.Labels, unset.Labels = nil, nil
+	priority := int32(-50)
+	low.Spec.Priority = &priority
+
+	reader := fake.NewClientBuilder().WithScheme(testScheme(t)).
+		WithObjects(gpuNode("node1", "8", nil), low, unset).Build()
+	snap, err := Build(context.Background(), reader, Options{Now: func() time.Time { return buildNow }})
+	if err != nil {
+		t.Fatalf("Build() error = %v", err)
+	}
+	got := map[string]int32{}
+	for _, pod := range snap.Nodes["node1"].OtherOccupants {
+		got[pod.Name] = pod.Priority
+	}
+	if want := map[string]int32{"low": -50, "unset": 0}; !maps.Equal(got, want) {
+		t.Fatalf("pod priorities = %v, want %v", got, want)
+	}
+}
+
+func TestWaitingGangs(t *testing.T) {
+	isvc := types.NamespacedName{Namespace: "prod", Name: "svc"}
+	since := buildNow.Add(-time.Minute)
+	pod := func(index int32, mutate ...func(*PendingPod)) PendingPod {
+		p := PendingPod{
+			Namespace: "prod", ISVC: isvc, Component: v1beta1.EngineComponent, InstanceIndex: index, InstanceIndexValid: true,
+			GPUsNeeded: 4, GPUPool: "pool", PendingSince: since, WaitsForRoom: true,
+		}
+		for _, m := range mutate {
+			m(&p)
+		}
+		return p
+	}
+	// rows lists a workload's Instances by the pods each asks for.
+	rows := func(desired map[int32]int32) map[v1beta1.ComponentType]*Component {
+		comp := &Component{}
+		for index, pods := range desired {
+			comp.Instances = append(comp.Instances, &Instance{Index: index, DesiredPods: pods, ObservationValid: true})
+		}
+		return map[v1beta1.ComponentType]*Component{v1beta1.EngineComponent: comp}
+	}
+	other := func(name string) func(*PendingPod) { return func(p *PendingPod) { p.ISVC.Name = name } }
+	east := func(p *PendingPod) { p.NodeSelector = map[string]string{"zone": "east"} }
+	deleted := metav1.NewTime(buildNow)
+	svc := &Workload{NamespacedName: isvc, MigrationStateValid: true, Components: rows(map[int32]int32{
+		0: 3, 1: 2, 3: 2, 4: 1, 5: 2, 6: 2, 8: 2, 9: 2, 10: 2, 11: 2, 12: 4, 13: 2, 14: 1, 16: 2, 17: 2, 18: 2,
+	})}
+	for _, inst := range svc.Components[v1beta1.EngineComponent].Instances {
+		switch inst.Index {
+		case 6:
+			inst.Pods = []PodInfo{{Node: "n1"}}
+		case 13:
+			inst.Phase = v1beta1.OMENativeInstanceDeleting
+		case 16:
+			inst.ObservationValid = false
+		}
+	}
+	snap := &ClusterSnapshot{
+		Timestamp: buildNow,
+		// Most nodes of the pool have 4 GPUs.
+		Nodes: map[string]*Node{
+			"n1": {GPUPool: "pool", TotalGPUs: 4}, "n2": {GPUPool: "pool", TotalGPUs: 4}, "big": {GPUPool: "pool", TotalGPUs: 8},
+		},
+		Workloads: map[types.NamespacedName]*Workload{
+			isvc: svc,
+			{Namespace: "prod", Name: "moving"}: {
+				MigrationStateValid: true, ActiveMigrations: []InFlight{{UUID: "u"}}, Components: rows(map[int32]int32{7: 2}),
+			},
+			{Namespace: "prod", Name: "unreadable"}: {Components: rows(map[int32]int32{0: 2})},
+			{Namespace: "prod", Name: "going"}: {
+				MigrationStateValid: true, Components: rows(map[int32]int32{0: 2}),
+				ISVC: &v1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &deleted}},
+			},
+		},
+		PendingPods: []PendingPod{
+			pod(0), pod(0, east), pod(0, east, func(p *PendingPod) { p.PendingSince = since.Add(-time.Hour) }),
+			pod(1), pod(1, func(p *PendingPod) { p.WaitsForRoom = false }),
+			pod(3), pod(3, func(p *PendingPod) { p.GPUPool = "other" }),
+			pod(4),
+			pod(5, func(p *PendingPod) { p.GPUsNeeded = 2 }), pod(5, func(p *PendingPod) { p.GPUsNeeded = 2 }),
+			pod(6), pod(6),
+			pod(7, other("moving")), pod(7, other("moving")),
+			pod(8, func(p *PendingPod) { p.InstanceIndexValid = false }), pod(8, func(p *PendingPod) { p.InstanceIndexValid = false }),
+			pod(9, func(p *PendingPod) { p.Virtual = true }), pod(9, func(p *PendingPod) { p.Virtual = true }),
+			pod(10, func(p *PendingPod) { p.PendingSince = buildNow.Add(-gangSettle + time.Second) }),
+			pod(10, func(p *PendingPod) { p.PendingSince = buildNow.Add(-gangSettle + time.Second) }),
+			pod(11, func(p *PendingPod) { p.PendingSince = buildNow.Add(-gangSettle) }),
+			pod(11, func(p *PendingPod) { p.PendingSince = buildNow.Add(-gangSettle) }),
+			pod(12), pod(12),
+			pod(13), pod(13),
+			pod(14), pod(14),
+			pod(15), pod(15),
+			pod(16), pod(16),
+			pod(17, func(p *PendingPod) { p.GPUsNeeded = 3 }), pod(17, func(p *PendingPod) { p.GPUsNeeded, p.Priority = 3, -5 }),
+			pod(18), pod(18, func(p *PendingPod) { p.GPUsNeeded = 8 }),
+			pod(0, other("unreadable")), pod(0, other("unreadable")),
+			pod(0, other("going")), pod(0, other("going")),
+			pod(0, other("gone")), pod(0, other("gone")),
+		},
+	}
+	// Instance 0 waits with three whole-node pods, two of them with one node
+	// selector, which is listed once. Instance 5 waits with two pods that
+	// share one node of the pool's common size. Instance 11 has waited just
+	// long enough.
+	// The others do not wait for room: 1 has a pod that does not, 3 pods of
+	// two pools, 4 a single pod, 6 a pod
+	// that runs, 7 a migration in flight, 8 no Instance index, 9 an
+	// evacuation fed back by the engine, 10 has not waited long enough, 12
+	// asks for four pods and two wait, 13 is being deleted, 14 asks for one
+	// pod and two wait, 15 is not listed by its workload, the pods of 16 do
+	// not agree with its status, a pod of 18 asks for more GPUs than a node
+	// of the pool has. Instance 17 waits with two pods of three GPUs: no
+	// two of them fit one node of four. The workloads
+	// whose migration state cannot be read, that are being deleted, or that
+	// the snapshot does not hold, have no waiting gang either.
+	want := []WaitingGang{
+		{Key: "prod/svc/engine/0", Workload: isvc, Component: v1beta1.EngineComponent, Instance: 0, GPUPool: "pool", Nodes: 3, Since: since.Add(-time.Hour)},
+		{Key: "prod/svc/engine/11", Workload: isvc, Component: v1beta1.EngineComponent, Instance: 11, GPUPool: "pool", Nodes: 2, Since: buildNow.Add(-gangSettle)},
+		{Key: "prod/svc/engine/17", Workload: isvc, Component: v1beta1.EngineComponent, Instance: 17, GPUPool: "pool", Nodes: 2, Since: since, Priority: -5},
+		{Key: "prod/svc/engine/5", Workload: isvc, Component: v1beta1.EngineComponent, Instance: 5, GPUPool: "pool", Nodes: 1, Since: since},
+	}
+	for i := range want {
+		want[i].Scheduling = []PodScheduling{{}}
+	}
+	want[0].Scheduling = append(want[0].Scheduling, PodScheduling{NodeSelector: map[string]string{"zone": "east"}})
+	if got := waitingGangs(snap); !reflect.DeepEqual(got, want) {
+		t.Fatalf("waiting gangs = %+v\nwant %+v", got, want)
+	}
+
+	// A pod that never preempts marks its gang, and tolerations are kept.
+	snap.PendingPods[0].NeverPreempts = true
+	snap.PendingPods[1].Tolerations = []corev1.Toleration{{Key: "gpu", Operator: corev1.TolerationOpExists}}
+	got := waitingGangs(snap)[0]
+	tolerant := PodScheduling{NodeSelector: map[string]string{"zone": "east"}, Tolerations: snap.PendingPods[1].Tolerations}
+	if !got.NeverPreempts || len(got.Scheduling) != 3 || !reflect.DeepEqual(got.Scheduling[1], tolerant) {
+		t.Fatalf("gang = %+v, want it to never preempt and to keep the tolerations of its pods", got)
+	}
+}
+
+func TestBuildMarksThePendingPodsThatWaitForRoom(t *testing.T) {
+	pending := func(name string, mutate func(*corev1.Pod)) *corev1.Pod {
+		pod := omePod("prod", name, "", "svc", "engine", 4, false)
+		pod.Status.Phase = corev1.PodPending
+		pod.Labels[constants.OMEInstanceIndexLabel] = "3"
+		mutate(pod)
+		return pod
+	}
+	gated := pending("gated", func(p *corev1.Pod) {
+		p.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "example.com/admission"}}
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonSchedulingGated}}
+	})
+	stuck := pending("stuck", func(p *corev1.Pod) {
+		p.Status.Conditions = []corev1.PodCondition{{Type: corev1.PodScheduled, Status: corev1.ConditionFalse, Reason: corev1.PodReasonUnschedulable}}
+	})
+	untried := pending("untried", func(*corev1.Pod) {})
+	reader := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(gpuNode("node1", "8", nil), gated, stuck, untried).Build()
+	snap, err := Build(context.Background(), reader, Options{Now: func() time.Time { return buildNow }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, p := range snap.PendingPods {
+		if p.Component != v1beta1.EngineComponent || !p.InstanceIndexValid || p.InstanceIndex != 3 {
+			t.Errorf("pending pod %s = %+v, want engine Instance 3", p.Name, p)
+		}
+		got[p.Name] = p.WaitsForRoom
+	}
+	want := map[string]bool{"gated": false, "stuck": true, "untried": false}
+	if !maps.Equal(got, want) {
+		t.Fatalf("pending pods that wait for room = %v, want %v", got, want)
+	}
+}
+
+func TestBuildReadsWhereAnAcceleratorPodMayRunAndWhetherItPreempts(t *testing.T) {
+	never := corev1.PreemptNever
+	affinity := &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+		MatchExpressions: []corev1.NodeSelectorRequirement{{Key: "zone", Operator: corev1.NodeSelectorOpIn, Values: []string{"east"}}},
+	}}}
+	running := omePod("prod", "running", "node1", "svc", "engine", 4, true)
+	running.Spec.PreemptionPolicy = &never
+	polite := omePod("prod", "polite", "node1", "svc", "engine", 4, true)
+	pending := omePod("prod", "pending", "", "svc", "engine", 4, false)
+	pending.Status.Phase = corev1.PodPending
+	pending.Spec.Affinity = &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{RequiredDuringSchedulingIgnoredDuringExecution: affinity}}
+	reader := fake.NewClientBuilder().WithScheme(testScheme(t)).WithObjects(gpuNode("node1", "8", nil), running, polite, pending).Build()
+	snap, err := Build(context.Background(), reader, Options{Now: func() time.Time { return buildNow }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, pod := range snap.Nodes["node1"].OMEPods {
+		got[pod.Name] = pod.NeverPreempts
+	}
+	if want := map[string]bool{"running": true, "polite": false}; !maps.Equal(got, want) {
+		t.Errorf("pods, as never preempting = %v, want %v", got, want)
+	}
+	if len(snap.PendingPods) != 1 || !reflect.DeepEqual(snap.PendingPods[0].RequiredNodeAffinity, affinity) {
+		t.Errorf("pending pods = %+v, want the one with its required node affinity", snap.PendingPods)
+	}
+}
+
+func TestNodesFor(t *testing.T) {
+	for _, tc := range []struct {
+		pods []int64
+		size int64
+		want int
+	}{
+		{[]int64{4, 4, 4}, 4, 3},
+		{[]int64{2, 2}, 4, 1},
+		{[]int64{1, 1, 1, 1, 1}, 4, 2},
+		// No two pods of 6 GPUs share a node of 8, though their GPUs add up
+		// to three nodes.
+		{[]int64{6, 6, 6, 6}, 8, 4},
+		// A node of 8 GPUs holds two pods of 3: five pods need three nodes.
+		{[]int64{3, 3, 3, 3, 3}, 8, 3},
+		{[]int64{2, 3, 3}, 4, 3},
+		{[]int64{1, 3, 2, 2}, 4, 2},
+	} {
+		if got := nodesFor(tc.pods, tc.size); got != tc.want {
+			t.Errorf("nodesFor(%v, %d) = %d, want %d", tc.pods, tc.size, got, tc.want)
+		}
 	}
 }

@@ -6,11 +6,13 @@
 package snapshot
 
 import (
+	"slices"
 	"sort"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/klog/v2"
 
 	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
@@ -37,6 +39,25 @@ type ClusterSnapshot struct {
 	// PendingPods are unscheduled GPU-requesting pods, real and virtual
 	// (a virtual entry is a blocked evacuation fed back by the engine).
 	PendingPods []PendingPod
+
+	// WaitingGangs are the gangs that found no room: see WaitingGang.
+	WaitingGangs []WaitingGang
+	// BeneficiaryMoves counts, by Candidate.Beneficiary, the moves the
+	// engine requested in the last day. The engine fills it in.
+	BeneficiaryMoves map[string]int
+	// GPUQueuesRead is set when the snapshot was asked to record the Kueue
+	// queue of GPU pods and to read what those queues could admit. Without
+	// it a GPU pod that names no queue may still be in one. A queue that
+	// could not be read admits nothing.
+	GPUQueuesRead bool
+	// TargetHoldoffs maps a required target, as "<topology key>=<value>",
+	// to the instant a move may be planned into it again after a
+	// replacement found no room there. The engine fills it in.
+	TargetHoldoffs map[string]time.Time
+	// PinnedRequests holds, by request UUID, every move with a required
+	// target that the engine asked for and that has not ended. The engine
+	// fills it in from its journal.
+	PinnedRequests map[string]PinnedRequest
 
 	// OMENativeExecutor carries operator-configured migration API compatibility.
 	// Its zero value disables execution. It does not establish executor liveness.
@@ -183,6 +204,11 @@ type Node struct {
 	// cordoned after its drain ends (HoldCordonAnnotation).
 	HoldCordon bool
 
+	// NotReady reports that the node has no Ready condition that is True.
+	NotReady bool
+	// HardTaints are the node's NoSchedule and NoExecute taints.
+	HardTaints []corev1.Taint
+
 	// OMEPods retain OME-managed accelerator (GPU or TPU) occupancy,
 	// including unresolved owner evidence. An ambiguous owner projects
 	// multiple logical blockers here; AllocatedGPUs still counts the
@@ -212,19 +238,28 @@ type PodInfo struct {
 	// TPUs is the pod's TPU chip request. TPU chips make the pod a node
 	// occupant but never count toward GPU capacity.
 	TPUs int64
+	// Priority is the pod's resolved priority, zero when it has none. The
+	// scheduler can preempt a pod for one of a higher priority.
+	Priority int32
 	// TPUSliceProvisioned reports that OME provisions this pod's TPU slice
 	// per Instance (the ome.io/tpu-slice-provisioning pod annotation).
 	TPUSliceProvisioned bool
-	// NodeSelector is the pod's nodeSelector, retained for TPU pods only:
-	// OME pins slice-provisioned pods to their slice and topology through it.
+	// NodeSelector is the pod's nodeSelector, retained for accelerator
+	// pods: it limits the nodes a replacement may run on, and OME pins
+	// slice-provisioned pods to their slice and topology through it.
 	NodeSelector map[string]string
 	// RequiredNodeAffinity is the pod's required node affinity, retained for
 	// TPU pods only. A replacement keeps it, so free hosts must satisfy it.
 	RequiredNodeAffinity *corev1.NodeSelector
 	// KueueQueue is the LocalQueue, in the pod's namespace, that its
-	// kueue.x-k8s.io/queue-name label names. Retained for TPU pods only: a
-	// replacement needs quota from it.
+	// kueue.x-k8s.io/queue-name label names. Retained for TPU pods, and for
+	// GPU pods when the snapshot reads GPU quota: a replacement needs quota
+	// from it.
 	KueueQueue string
+	// Tolerations are the pod's tolerations, kept for accelerator pods.
+	Tolerations []corev1.Toleration
+	// NeverPreempts is set for a pod whose preemption policy is Never.
+	NeverPreempts bool
 	// Ready reports the pod Ready condition.
 	Ready bool
 	// Terminating reports a non-nil deletion timestamp.
@@ -406,6 +441,32 @@ type InFlight struct {
 	FromNode    string
 	RequestedAt time.Time
 	RequestedBy string
+	// RequiredTarget is where the request confines the replacement, read
+	// from the request or, once the executor accepted it, from the
+	// migration's status. Nil leaves it free.
+	RequiredTarget *MigrationTarget
+	// SurgeInstance is the index of the replacement Instance once the
+	// executor allocated one.
+	SurgeInstance *int32
+}
+
+// PinnedRequest is what a requested move still claims.
+type PinnedRequest struct {
+	// Workload, Component and Instance name the Instance it moves.
+	Workload  types.NamespacedName
+	Component v1beta1.ComponentType
+	Instance  int32
+	// Target is the request's required target.
+	Target MigrationTarget
+	// Nodes is the number of nodes its replacement takes.
+	Nodes int
+}
+
+// MigrationTarget names the nodes a replacement must land on: those whose
+// label TopologyKey has one of Values.
+type MigrationTarget struct {
+	TopologyKey string
+	Values      []string
 }
 
 // Model reference kinds for ModelKey.Kind.
@@ -462,6 +523,14 @@ type ModelAvailability struct {
 	ResolveError string
 }
 
+// Tolerates reports whether the pod tolerates the taint.
+func (p *PodInfo) Tolerates(taint corev1.Taint) bool { return Tolerates(p.Tolerations, taint) }
+
+// Tolerates reports whether one of the tolerations tolerates the taint.
+func Tolerates(tolerations []corev1.Toleration, taint corev1.Taint) bool {
+	return slices.ContainsFunc(tolerations, func(t corev1.Toleration) bool { return t.ToleratesTaint(klog.Background(), &taint, true) })
+}
+
 // PendingPod is one unscheduled GPU demand, real or virtual.
 type PendingPod struct {
 	Namespace string
@@ -482,6 +551,49 @@ type PendingPod struct {
 	// Virtual marks a blocked evacuation fed back by the engine rather
 	// than a real pod.
 	Virtual bool
+	// Component, InstanceIndex and InstanceIndexValid name the OMENative
+	// Instance the pod belongs to.
+	Component          v1beta1.ComponentType
+	InstanceIndex      int32
+	InstanceIndexValid bool
+	// RequiredNodeAffinity is the pod's required node affinity.
+	RequiredNodeAffinity *corev1.NodeSelector
+	// NeverPreempts is set for a pod whose preemption policy is Never.
+	NeverPreempts bool
+	// Priority is the pod's priority.
+	Priority int32
+	// Tolerations are the pod's tolerations.
+	Tolerations []corev1.Toleration
+	// WaitsForRoom is set for a pod that waits for room, as the function
+	// WaitsForRoom defines it.
+	WaitsForRoom bool
+}
+
+// WaitingGang is an Instance of several pods that the scheduler could not
+// place for a while: every pod of it waits for room.
+type WaitingGang struct {
+	// Key names the gang: namespace/name/component/index.
+	Key       string
+	Workload  types.NamespacedName
+	Component v1beta1.ComponentType
+	Instance  int32
+	// GPUPool is the hardware pool the gang asks for. It is empty when the
+	// gang's constraints match no single pool.
+	GPUPool string
+	// Nodes is the number of whole nodes the gang needs.
+	Nodes int
+	// TopologyKey is the node label its component places a gang's pods
+	// together by, or empty when the component names none.
+	TopologyKey string
+	// Scheduling holds the distinct node selectors, required node
+	// affinities and tolerations of the gang's pods.
+	Scheduling []PodScheduling
+	// NeverPreempts is set when a pod of the gang never preempts.
+	NeverPreempts bool
+	// Priority is the lowest priority of the gang's pods.
+	Priority int32
+	// Since is when the first of its pods became unschedulable.
+	Since time.Time
 }
 
 // WithVirtualPending derives a snapshot with extra virtual pending pods

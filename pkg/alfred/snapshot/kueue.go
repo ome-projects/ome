@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -128,6 +129,13 @@ type KueueClusterQueue struct {
 	// chips Kueue could admit there now, borrowing from its cohorts
 	// included; zero when the queue or its cohort is over-admitted.
 	TPUs map[string]int64
+	// GPUs maps each GPU resource the nodes offer, then each flavor in which
+	// the queue has quota for it, to the GPUs Kueue could admit there now,
+	// counted as TPUs are.
+	GPUs map[corev1.ResourceName]map[string]int64
+	// Cohort names the top of the queue's cohort chain. It is empty for a
+	// queue that is in no cohort.
+	Cohort string
 }
 
 // KueueResourceFlavor is what Kueue matches a workload's pods against before
@@ -155,6 +163,36 @@ func (k *KueueQuota) ClusterQueue(namespace, name string) (clusterQueue string, 
 		return "", false, false
 	}
 	return lq.ClusterQueue, lq.Active && cq.Active, true
+}
+
+// GPUHeadroom returns the most GPUs of the resource the ClusterQueue could
+// admit now in one flavor, borrowing included. It is zero when the queue is
+// inactive or unknown. Unlike TPUHeadroom it does not check that the pods
+// could use that flavor.
+func (k *KueueQuota) GPUHeadroom(clusterQueue string, resource corev1.ResourceName) int64 {
+	if k == nil || k.Error != "" {
+		return 0
+	}
+	cq, ok := k.ClusterQueues[clusterQueue]
+	if !ok || !cq.Active {
+		return 0
+	}
+	var gpus int64
+	for _, available := range cq.GPUs[resource] {
+		gpus = max(gpus, available)
+	}
+	return gpus
+}
+
+// gpuResources lists the GPU resources the nodes offer.
+func gpuResources(nodes map[string]*Node) []corev1.ResourceName {
+	seen := map[corev1.ResourceName]bool{}
+	for _, n := range nodes {
+		if n.TotalGPUs > 0 && n.GPUResource != "" {
+			seen[corev1.ResourceName(n.GPUResource)] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(seen))
 }
 
 // TPUHeadroom returns the most TPU chips the ClusterQueue could admit now for
@@ -266,7 +304,7 @@ var kueueReadTimeout = 30 * time.Second
 // and reads the ControllerRevision each Instance with such a pod runs.
 // reader must be lossless: listing through Alfred's cache would start
 // informers for Kueue's types, and a missing CRD would then hold up the cache.
-func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo, workloads map[types.NamespacedName]*Workload) KueueQuota {
+func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo, workloads map[types.NamespacedName]*Workload, gpus []corev1.ResourceName) KueueQuota {
 	named := false
 	for i := range pods {
 		if pods[i].KueueQueue != "" {
@@ -320,6 +358,14 @@ func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo, wor
 		}
 	}
 	available := kueueAvailable(cohorts.Items, clusterQueues.Items, constants.GoogleTPUResourceType)
+	availableGPUs := map[corev1.ResourceName]map[string]map[kueue.ResourceFlavorReference]int64{}
+	for _, resource := range gpus {
+		availableGPUs[resource] = kueueAvailable(cohorts.Items, clusterQueues.Items, resource)
+	}
+	parents := make(map[kueue.CohortReference]kueue.CohortReference, len(cohorts.Items))
+	for i := range cohorts.Items {
+		parents[kueue.CohortReference(cohorts.Items[i].Name)] = cohorts.Items[i].Spec.ParentName
+	}
 	for i := range clusterQueues.Items {
 		cq := &clusterQueues.Items[i]
 		byFlavor, acyclic := available[cq.Name]
@@ -327,9 +373,18 @@ func observeKueue(ctx context.Context, reader client.Reader, pods []PodInfo, wor
 		for flavor, v := range byFlavor {
 			chips[string(flavor)] = v
 		}
+		byResource := make(map[corev1.ResourceName]map[string]int64, len(gpus))
+		for _, resource := range gpus {
+			byResource[resource] = map[string]int64{}
+			for flavor, v := range availableGPUs[resource][cq.Name] {
+				byResource[resource][string(flavor)] = v
+			}
+		}
 		q.ClusterQueues[cq.Name] = KueueClusterQueue{
 			Active: acyclic && apimeta.IsStatusConditionTrue(cq.Status.Conditions, kueue.ClusterQueueActive),
 			TPUs:   chips,
+			GPUs:   byResource,
+			Cohort: topCohort(parents, cq.Spec.CohortName),
 		}
 	}
 	q.Templates = readTemplates(ctx, reader, workloads)
@@ -348,7 +403,7 @@ func readTemplates(ctx context.Context, reader client.Reader, workloads map[type
 		for _, comp := range w.Components {
 			for _, inst := range comp.Instances {
 				name := types.NamespacedName{Namespace: key.Namespace, Name: inst.RunningRevision}
-				if _, read := templates[name]; read || name.Name == "" || !slices.ContainsFunc(inst.Pods, func(p PodInfo) bool { return p.KueueQueue != "" }) {
+				if _, read := templates[name]; read || name.Name == "" || !slices.ContainsFunc(inst.Pods, func(p PodInfo) bool { return p.KueueQueue != "" && p.TPUs > 0 }) {
 					continue
 				}
 				templates[name] = readTemplate(ctx, reader, classes, name)
@@ -612,6 +667,20 @@ func kueueAvailable(cohorts []kueue.Cohort, queues []kueue.ClusterQueue, resourc
 		out[name] = available
 	}
 	return out
+}
+
+// topCohort returns the name of the top of the cohort chain that starts at
+// name, or the empty string when name is empty or the chain has a cycle.
+func topCohort(parents map[kueue.CohortReference]kueue.CohortReference, name kueue.CohortReference) string {
+	seen := map[kueue.CohortReference]bool{}
+	for parents[name] != "" {
+		if seen[name] {
+			return ""
+		}
+		seen[name] = true
+		name = parents[name]
+	}
+	return string(name)
 }
 
 // rootOf returns the top of n's cohort chain, or false when the chain has a
