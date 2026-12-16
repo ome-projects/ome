@@ -16,7 +16,8 @@ see-also:
 # The target maturity stage in the current dev cycle for this OEP.
 stage: alpha
 
-# Off by default; enabled per cluster with policies.domainDefragmentation.enabled.
+# Off by default; enabled per cluster with policies.domainDefragmentation.enabled,
+# and its requests with policies.domainDefragmentation.execute.
 feature-gates: []
 disable-supported: true
 
@@ -25,3 +26,5 @@ metrics:
   - alfred_domain_gang_headroom
   - alfred_domain_gang_headroom_planned
   - alfred_domain_gang_packing_bound
+  - alfred_domain_waiting_gangs
+  - alfred_dispatch_unresolved_requests
