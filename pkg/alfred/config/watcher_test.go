@@ -10,6 +10,7 @@ import (
 	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
@@ -147,7 +148,7 @@ func TestWatcherReportsRejectedFirstDocument(t *testing.T) {
 	if w.Store.Loaded() || observer.failure != 1 {
 		t.Fatalf("rejected first document: loaded=%v observations=%+v", w.Store.Loaded(), observer)
 	}
-	wantReloadFailed(t, recorder, "config.yaml rejected", "no configuration is in force, so no policy runs")
+	wantReloadFailed(t, recorder, "config.yaml rejected", `unknown field "futureKey"`, "no configuration is in force, so no policy runs")
 
 	w.Apply(configMap(map[string]string{"config.yaml": "schemaVersion: 1\nmode: execute"}))
 	if !w.Store.Loaded() || w.Store.Get().Mode != ModeExecute || observer.success != 1 {
@@ -220,6 +221,41 @@ func TestWatcherStartReportsAnAbsentConfigMap(t *testing.T) {
 	wantReloadFailed(t, recorder, "ConfigMap ome/alfred-config not found", "no configuration is in force, so no policy runs")
 	if got := len(recorder.Events); got != 0 {
 		t.Fatalf("%d more events after the absent ConfigMap was reported", got)
+	}
+}
+
+// objectRecorder records the object each Event refers to.
+type objectRecorder struct{ objects []runtime.Object }
+
+func (r *objectRecorder) Event(object runtime.Object, _, _, _ string) {
+	r.objects = append(r.objects, object)
+}
+
+func (r *objectRecorder) Eventf(object runtime.Object, _, _, _ string, _ ...interface{}) {
+	r.objects = append(r.objects, object)
+}
+
+func (r *objectRecorder) AnnotatedEventf(object runtime.Object, _ map[string]string, _, _, _ string, _ ...interface{}) {
+	r.objects = append(r.objects, object)
+}
+
+// TestWatcherReportsAnAbsentConfigMapInItsNamespace: the Event for a ConfigMap
+// that does not exist still refers to it by namespace and name, so it is
+// recorded in Alfred's namespace.
+func TestWatcherReportsAnAbsentConfigMapInItsNamespace(t *testing.T) {
+	w, _, _ := newTestWatcher()
+	recorder := &objectRecorder{}
+	w.Recorder = recorder
+	startScripted(t, w, func(cache.ResourceEventHandler) {})
+	if len(recorder.objects) != 1 {
+		t.Fatalf("%d events, want 1", len(recorder.objects))
+	}
+	cm, ok := recorder.objects[0].(*corev1.ConfigMap)
+	if !ok {
+		t.Fatalf("the Event refers to a %T, want a ConfigMap", recorder.objects[0])
+	}
+	if cm.Namespace != "ome" || cm.Name != "alfred-config" {
+		t.Fatalf("the Event refers to ConfigMap %q/%q, want ome/alfred-config", cm.Namespace, cm.Name)
 	}
 }
 

@@ -119,6 +119,27 @@ func TestObserveConfigReload(t *testing.T) {
 	}
 }
 
+// TestConfigLoadedIsExportedAtZero: alfred_config_loaded is a series from
+// process start, so an alert on 0 sees a pod that never accepts a document.
+func TestConfigLoadedIsExportedAtZero(t *testing.T) {
+	registry := prometheus.NewRegistry()
+	New(registry)
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "alfred_config_loaded" {
+			continue
+		}
+		if got := family.GetMetric()[0].GetGauge().GetValue(); got != 0 {
+			t.Fatalf("alfred_config_loaded before any reload = %v, want 0", got)
+		}
+		return
+	}
+	t.Fatal("alfred_config_loaded is not exported before the first reload")
+}
+
 func TestResetSnapshotGauges(t *testing.T) {
 	m := New(prometheus.NewRegistry())
 	m.GPUCapacity.WithLabelValues("node-departed", "free").Set(8)

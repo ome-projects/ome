@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr"
+	"github.com/prometheus/client_golang/prometheus"
+	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -19,6 +22,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/engine"
+	"sigs.k8s.io/ome/pkg/alfred/metrics"
 	"sigs.k8s.io/ome/pkg/alfred/observer"
 	"sigs.k8s.io/ome/pkg/alfred/scheduling"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
@@ -513,6 +517,29 @@ func TestReadinessFollowsAcceptedConfig(t *testing.T) {
 		readyz.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
 		if rec.Code != step.want {
 			t.Fatalf("%s: /readyz status = %d, want %d", step.name, rec.Code, step.want)
+		}
+	}
+}
+
+// TestAcceptedConfigSetsTheLoadedGauge: the watcher's reload outcomes drive
+// alfred_config_loaded through the real metrics.
+func TestAcceptedConfigSetsTheLoadedGauge(t *testing.T) {
+	m := metrics.New(prometheus.NewRegistry())
+	w := &config.Watcher{Namespace: "ome", Name: "alfred-config", Key: "config.yaml", Store: config.NewStore(), Log: logr.Discard(), Observer: m}
+	for _, step := range []struct {
+		document string
+		want     float64
+	}{
+		{document: "schemaVersion: 2", want: 0},
+		{document: "schemaVersion: 1", want: 1},
+		{document: "schemaVersion: 2", want: 1},
+	} {
+		w.Apply(&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "ome", Name: "alfred-config"},
+			Data:       map[string]string{"config.yaml": step.document},
+		})
+		if got := promtestutil.ToFloat64(m.ConfigLoaded); got != step.want {
+			t.Fatalf("alfred_config_loaded after %q = %v, want %v", step.document, got, step.want)
 		}
 	}
 }

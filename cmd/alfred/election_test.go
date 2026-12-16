@@ -187,3 +187,24 @@ func TestOnlyAReplicaWithAnAcceptedConfigTakesTheLease(t *testing.T) {
 		unconfigured.stop()
 	})
 }
+
+// TestConfigLockStopsWaitingWhenItsContextEnds: a replica that waits for a
+// configuration before it reads the Lease can still shut down.
+func TestConfigLockStopsWaitingWhenItsContextEnds(t *testing.T) {
+	lock := &configLock{store: config.NewStore()}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		_, _, err := lock.Get(ctx)
+		done <- err
+	}()
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Get() = %v, want context.Canceled", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Get did not return after its context ended")
+	}
+}

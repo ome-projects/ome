@@ -88,8 +88,13 @@ func TestStartRunsNoPolicyBeforeAConfigIsAccepted(t *testing.T) {
 		t.Fatal("schemaVersion 2 was accepted")
 	}
 	cancel()
-	if err := <-done; err != nil {
-		t.Fatalf("Start returned error on shutdown: %v", err)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Start returned error on shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Start did not stop while waiting for a configuration")
 	}
 
 	if reads.Load() != 0 || source.refreshed.Load() != 0 {
@@ -325,6 +330,76 @@ func TestFirstDecisionUsesASnapshotOfTheAcceptedConfig(t *testing.T) {
 			receiveDuration(t, resets, "pass on the accepted snapshot")
 			if cordoned, fenced := hostState(); cordoned || fenced {
 				t.Fatalf("after a pass on the accepted snapshot: cordoned=%t fenced=%t, want the node released", cordoned, fenced)
+			}
+		})
+	}
+}
+
+// TestStartIgnoresEarlyTicksBeforeAConfigIsAccepted: an early tick cannot
+// start a pass while no configuration is in force.
+func TestStartIgnoresEarlyTicksBeforeAConfigIsAccepted(t *testing.T) {
+	p := &stubPolicy{}
+	loop, _, _ := newTestLoop(t, scenario().Build(), p)
+	loop.Store = config.NewStore()
+	early := make(chan struct{})
+	loop.EarlyTick = early
+	var waiting <-chan struct{}
+	loop.Log, waiting = signalWaiting()
+	startWithNotifyingClock(t, loop)
+
+	receiveSignal(t, waiting, "the wait for a configuration")
+	select {
+	case early <- struct{}{}:
+		t.Fatal("the decision loop took an early tick without a configuration")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if calls := atomic.LoadInt64(&p.calls); calls != 0 {
+		t.Fatalf("policy calls without a configuration = %d, want 0", calls)
+	}
+}
+
+// TestRunOnceAfterAReloadDuringItsRefresh: a refresh forced by a reload can
+// itself be overtaken by another reload. A snapshot observed under the
+// replaced document is not used; one observed under the newest is, with that
+// document.
+func TestRunOnceAfterAReloadDuringItsRefresh(t *testing.T) {
+	const newest = "schemaVersion: 1\nmode: execute\ndecisionLoopInterval: 1m"
+	for _, tc := range []struct {
+		name         string
+		observeFirst bool
+		wantDecision bool
+	}{
+		{name: "observed under the replaced document", observeFirst: true},
+		{name: "observed under the newest document", wantDecision: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &recordingPolicy{seen: make(chan evaluation, 4)}
+			loop, _, _ := newTestLoop(t, scenario().Build(), p)
+			source := loop.Snapshots.(*stubSource)
+			p.source = source
+			if _, err := loop.Store.Update([]byte("schemaVersion: 1\nmode: execute")); err != nil {
+				t.Fatal(err)
+			}
+			replaced := loop.Store.Get()
+			if tc.observeFirst {
+				source.current = func() *config.Config { return replaced }
+			}
+			source.refresh = func(context.Context) error {
+				_, err := loop.Store.Update([]byte(newest))
+				return err
+			}
+			loop.RunOnce(context.Background())
+			if !tc.wantDecision {
+				if len(p.seen) != 0 {
+					t.Fatal("a pass decided on a snapshot observed under a replaced document")
+				}
+				return
+			}
+			if len(p.seen) != 1 {
+				t.Fatalf("%d evaluations, want 1", len(p.seen))
+			}
+			if got := <-p.seen; got.cfg != loop.Store.Get() || got.observed != loop.Store.Get() {
+				t.Fatal("the pass did not decide under the newest document on its snapshot")
 			}
 		})
 	}

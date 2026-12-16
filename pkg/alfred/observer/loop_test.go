@@ -2,6 +2,7 @@ package observer
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
@@ -249,5 +251,32 @@ func TestRunOnceReadsKueueThroughKueueReader(t *testing.T) {
 	snap := loop.Latest()
 	if _, _, resolved := snap.Kueue.ClusterQueue("team", "lq"); snap.Kueue.Error != "" || !resolved {
 		t.Fatalf("Kueue = %+v, want the queue resolved through KueueReader", snap.Kueue)
+	}
+}
+
+// TestRefreshRecordsTheConfigItObservedUnder: a reload that lands while a
+// snapshot is being built does not relabel it.
+func TestRefreshRecordsTheConfigItObservedUnder(t *testing.T) {
+	loop, _ := newTestLoop(t)
+	observedUnder := loop.Store.Get()
+	var reload sync.Once
+	loop.Reader = interceptor.NewClient(loop.Reader.(client.WithWatch), interceptor.Funcs{
+		List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+			reload.Do(func() {
+				if _, err := loop.Store.Update([]byte("schemaVersion: 1\ndefaultMovable: false")); err != nil {
+					t.Error(err)
+				}
+			})
+			return c.List(ctx, list, opts...)
+		},
+	})
+	if err := loop.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if loop.Store.Get() == observedUnder {
+		t.Fatal("no reload landed during the build")
+	}
+	if loop.Latest().Config != observedUnder {
+		t.Fatal("the snapshot is labelled with a configuration that landed during its build")
 	}
 }
