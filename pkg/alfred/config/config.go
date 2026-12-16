@@ -101,6 +101,8 @@ type Policies struct {
 	Defragmentation    Defragmentation    `json:"defragmentation"`
 	NodeHealth         NodeHealth         `json:"nodeHealth"`
 	TPUDefragmentation TPUDefragmentation `json:"tpuDefragmentation"`
+	// DomainDefragmentation plans the moves that make room for large gangs.
+	DomainDefragmentation DomainDefragmentation `json:"domainDefragmentation"`
 }
 
 // Defragmentation is Policy #1's block.
@@ -240,6 +242,7 @@ func (c *Config) applyDefaults() {
 	defaultInt(&n.NodeSuspicionWindowMinutes, 30)
 
 	c.Policies.TPUDefragmentation.applyDefaults()
+	c.Policies.DomainDefragmentation.applyDefaults()
 
 	if c.DefaultMovable == nil {
 		c.DefaultMovable = boolPtr(true)
@@ -385,6 +388,9 @@ func (c *Config) validate() error {
 		return err
 	}
 	if err := c.Policies.TPUDefragmentation.validate(); err != nil {
+		return err
+	}
+	if err := c.Policies.DomainDefragmentation.validate(); err != nil {
 		return err
 	}
 

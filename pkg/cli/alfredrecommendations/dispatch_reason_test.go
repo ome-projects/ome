@@ -97,7 +97,7 @@ func TestEveryAdvisoryReasonProjects(t *testing.T) {
 	if found < 15 {
 		t.Fatalf("found only %d reasons in policy/api.go; the scan no longer matches it", found)
 	}
-	for _, policy := range []string{"defragmentation", "nodehealth", "tpudefragmentation", "migration-dispatch"} {
+	for _, policy := range []string{"defragmentation", "nodehealth", "tpudefragmentation", "domaindefragmentation", "migration-dispatch"} {
 		w := recommendationWire{Workload: "prod/svc", Instance: ptr.To(int32(0)), Component: "engine", Policy: policy, Reason: "Fragmentation", Outcome: "advisory"}
 		if _, ok := projectRow(w); !ok {
 			t.Errorf("policy %q is not projected", policy)

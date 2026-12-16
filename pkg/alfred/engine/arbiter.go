@@ -128,9 +128,11 @@ func candidatePriority(c policy.Candidate) int {
 	}
 }
 
-// defragmentationCause reports a routine GPU or TPU defragmentation move.
+// defragmentationCause reports a routine GPU, TPU or domain defragmentation
+// move.
 func defragmentationCause(reason string) bool {
-	return reason == policy.ReasonFragmentation || reason == policy.ReasonTPUFragmentation
+	return reason == policy.ReasonFragmentation || reason == policy.ReasonTPUFragmentation ||
+		reason == policy.ReasonDomainFragmentation
 }
 
 // workloadUID is the observed InferenceService's UID, or "" when the snapshot

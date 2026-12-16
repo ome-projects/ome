@@ -890,3 +890,29 @@ func TestArbiterHoldsOffTPUDrainMovesAfterAFailedMove(t *testing.T) {
 		}
 	}
 }
+
+func TestArbiterHoldsOffADomainMoveAfterAFailedMove(t *testing.T) {
+	failed := fenceNow.Add(-50 * time.Minute)
+	b := newFenceCluster().partition("A", settledDrain).partition("E").full("C").
+		instance("prod/a", "A-0").instance("prod/b", "A-1")
+	snap := b.build()
+	cfg := fenceConfig(config.ModeExecute)
+	cands := (&tpudefrag.Policy{}).Evaluate(snap, cfg)
+	if len(cands) != 2 {
+		t.Fatalf("fixture must emit two moves: %+v", cands)
+	}
+	for i := range cands {
+		cands[i].Policy, cands[i].Reason = "domaindefragmentation", policy.ReasonDomainFragmentation
+	}
+	ledger := NewLedger()
+	prodA := types.NamespacedName{Namespace: "prod", Name: "a"}
+	ledger.failedMoves = map[types.NamespacedName]map[types.UID]time.Time{prodA: {"a-uid": failed}}
+
+	decisions := (&Arbiter{Ledger: ledger}).Admit(snap, cands, cfg, fenceNow)
+	if d := decisionFor(t, decisions, "prod/a"); d.Admitted || d.Reason != RejectRecentMoveFailed {
+		t.Fatalf("failed workload's domain move: %+v, want rejected %s", d, RejectRecentMoveFailed)
+	}
+	if d := decisionFor(t, decisions, "prod/b"); !d.Admitted {
+		t.Fatalf("the other workload's domain move: %+v, want admitted", d)
+	}
+}

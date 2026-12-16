@@ -188,10 +188,10 @@ func projectRow(w recommendationWire) (reportv1.AlfredRecommendation, bool) {
 	if w.FromNode != "" && len(validation.IsDNS1123Subdomain(w.FromNode)) != 0 {
 		return r, false
 	}
-	if !oneOf(w.Component, "engine", "decoder", "router") || !oneOf(w.Policy, "defragmentation", "nodehealth", "tpudefragmentation", "migration-dispatch") || !oneOf(w.Reason, "Fragmentation", "NodeUnhealthy", "NodeMaintenance", "RemediationSignal", "TPUFragmentation") {
+	if !oneOf(w.Component, "engine", "decoder", "router") || !oneOf(w.Policy, "defragmentation", "nodehealth", "tpudefragmentation", "domaindefragmentation", "migration-dispatch") || !oneOf(w.Reason, "Fragmentation", "NodeUnhealthy", "NodeMaintenance", "RemediationSignal", "TPUFragmentation", "DomainFragmentation") {
 		return r, false
 	}
-	if !oneOf(w.AdvisoryReason, "", "NoSurgeHeadroom", "VolumePinned", "LWSMigrationUnsupported", "RawDeploymentMigrationUnsupported", "OMENativeUnavailable", "OMENativeObservationInvalid", "OMENativeStateIneligible", "NonExecutableObservedFragmentation", "MigrationSurfaceDisabled", "ModelUnresolved", "AcceleratorPlacementUnmodeled", "NoTPUSliceCapacity", "TPUDrainPlanned", "TPUDrainFenceSettling", "NoQuotaHeadroom", "QuotaUnresolved", "RecentMoveFailed") || !validReject(w.RejectReason) || !validDispatchReason(w.DispatchReason) {
+	if !oneOf(w.AdvisoryReason, "", "NoSurgeHeadroom", "VolumePinned", "LWSMigrationUnsupported", "RawDeploymentMigrationUnsupported", "OMENativeUnavailable", "OMENativeObservationInvalid", "OMENativeStateIneligible", "NonExecutableObservedFragmentation", "MigrationSurfaceDisabled", "ModelUnresolved", "AcceleratorPlacementUnmodeled", "NoTPUSliceCapacity", "TPUDrainPlanned", "TPUDrainFenceSettling", "NoQuotaHeadroom", "QuotaUnresolved", "RecentMoveFailed", "DomainMovePlanned") || !validReject(w.RejectReason) || !validDispatchReason(w.DispatchReason) {
 		return r, false
 	}
 	class := "Unverifiable"

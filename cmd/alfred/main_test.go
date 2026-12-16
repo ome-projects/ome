@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -254,5 +255,16 @@ func TestPodIdentity(t *testing.T) {
 func TestPtr(t *testing.T) {
 	if v := ptr(42); *v != 42 {
 		t.Fatalf("ptr: %v", *v)
+	}
+}
+
+func TestDecisionPolicies(t *testing.T) {
+	var got []string
+	for _, p := range decisionPolicies(nil) {
+		got = append(got, p.Name())
+	}
+	want := []string{"nodehealth", "defragmentation", "tpudefragmentation", "domaindefragmentation"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("decision policies = %v, want %v", got, want)
 	}
 }

@@ -30,6 +30,14 @@ type Metrics struct {
 	TPUDrains      *prometheus.CounterVec // outcome
 	TPUFencedHosts prometheus.Gauge
 
+	// Topology-domain gauges. The headroom gauges are published while the
+	// domain defragmentation policy is enabled, the waiting gangs while it
+	// requests moves.
+	DomainGangHeadroom        *prometheus.GaugeVec // pool, nodes
+	DomainGangHeadroomPlanned *prometheus.GaugeVec // pool, nodes
+	DomainGangPackingBound    *prometheus.GaugeVec // pool, nodes
+	DomainWaitingGangs        *prometheus.GaugeVec // pool, nodes, state
+
 	// Recommendation / migration counters (Reporter-only).
 	RecommendationsProduced *prometheus.CounterVec // policy, workload, component, reason, executable
 	RecommendationsAccepted *prometheus.CounterVec // policy, workload, component
@@ -110,6 +118,23 @@ func New(reg prometheus.Registerer) *Metrics {
 			Name: "alfred_tpu_fenced_hosts",
 			Help: "Nodes carrying the TPU defragmentation fence annotation. Non-zero outside a drain means a leaked cordon.",
 		}),
+
+		DomainGangHeadroom: factory.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "alfred_domain_gang_headroom",
+			Help: "More gangs of this many nodes that fit per hardware pool, each inside one topology domain.",
+		}, []string{"pool", "nodes"}),
+		DomainGangHeadroomPlanned: factory.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "alfred_domain_gang_headroom_planned",
+			Help: "More gangs of this many nodes that would fit per hardware pool once the planned Instance moves are done.",
+		}, []string{"pool", "nodes"}),
+		DomainGangPackingBound: factory.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "alfred_domain_gang_packing_bound",
+			Help: "More gangs of this many nodes that would fit per hardware pool if its free nodes were packed perfectly.",
+		}, []string{"pool", "nodes"}),
+		DomainWaitingGangs: factory.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "alfred_domain_waiting_gangs",
+			Help: "Gangs of this many nodes that wait for a topology domain per hardware pool, by what the pass does for them: Room, Requested, DomainLimit, NoQuota or NoPlan.",
+		}, []string{"pool", "nodes", "state"}),
 
 		RecommendationsProduced: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "alfred_recommendations_produced_total",

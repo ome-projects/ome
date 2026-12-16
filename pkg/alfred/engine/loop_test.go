@@ -12,7 +12,10 @@ import (
 	"github.com/go-logr/logr/funcr"
 	promtestutil "github.com/prometheus/client_golang/prometheus/testutil"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/clock"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,8 +23,10 @@ import (
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
+	"sigs.k8s.io/ome/pkg/alfred/policy/domaindefrag"
 	"sigs.k8s.io/ome/pkg/alfred/policy/tpudefrag"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
+	"sigs.k8s.io/ome/pkg/apis/ome/v1beta1"
 	"sigs.k8s.io/ome/pkg/constants"
 )
 
@@ -908,5 +913,106 @@ func TestRunOnceOpensNoDrainWithoutTheHoldoffs(t *testing.T) {
 	failing = true
 	if known, err := loop.Dispatcher.(*Dispatcher).RefreshHoldoffs(context.Background(), loop.Arbiter.Ledger); !known || err == nil {
 		t.Fatalf("known = %v err = %v: an unreadable journal must keep the holdoffs read and report the error", known, err)
+	}
+}
+
+// domainMoveLoop returns a decision loop with the real dispatcher, over a
+// cluster where one move helps. Zone source-zone has the nodes source and
+// source-2. The one-pod Instance prod/a holds source, so the zone has no room
+// for a gang of 2. Zone target-zone has a free node.
+func domainMoveLoop(t *testing.T, mode string, p policy.Policy) (*DecisionLoop, *Reporter, *dispatchClient) {
+	t.Helper()
+	ctx := context.Background()
+	d, cl, _, _, _, arbiter := dispatchFixture(t, false)
+	var ir v1beta1.InferenceReplica
+	if err := cl.Client.Get(ctx, types.NamespacedName{Namespace: "prod", Name: "a-engine"}, &ir); err != nil {
+		t.Fatal(err)
+	}
+	ir.Status.InstanceStatuses[0].TargetRevision = ""
+	ir.Status.Replicas, ir.Status.ReadyReplicas, ir.Status.ServingReplicas = 1, 1, 1
+	ir.Status.AvailableReplicas, ir.Status.UpdatedReplicas, ir.Status.UpdatedReadyReplicas = 1, 1, 1
+	if err := cl.Client.Update(ctx, &ir); err != nil {
+		t.Fatal(err)
+	}
+	gpus := corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8"), corev1.ResourcePods: resource.MustParse("100")}
+	if err := cl.Client.Create(ctx, &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{Name: "source-2", UID: "source-2", Labels: map[string]string{
+			"kubernetes.io/hostname": "source-2", "topology.kubernetes.io/zone": "source-zone"}},
+		Status: corev1.NodeStatus{Capacity: gpus, Allocatable: gpus,
+			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	loop, reporter, _ := newTestLoop(t, nil, p)
+	if _, err := loop.Store.Update([]byte(schedulingProfilesYAML + "mode: " + mode + `
+policies:
+  domainDefragmentation:
+    enabled: true
+    topologyKey: topology.kubernetes.io/zone
+    gangSizes: [2]
+`)); err != nil {
+		t.Fatal(err)
+	}
+	observed, err := d.freshObservation(ctx, loop.Store.Get())
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop.Snapshots = &stubSource{snap: observed}
+	loop.Arbiter = arbiter
+	d.Policies, d.Store = []policy.Policy{p}, loop.Store
+	loop.Dispatcher = d
+	return loop, reporter, cl
+}
+
+func TestRunOnceReportsADomainMoveAndRequestsNothing(t *testing.T) {
+	for _, mode := range []string{config.ModeRecommendOnly, config.ModeExecute} {
+		t.Run(mode, func(t *testing.T) {
+			loop, reporter, cl := domainMoveLoop(t, mode, &domaindefrag.Policy{})
+			loop.RunOnce(context.Background())
+
+			got := readSchedulingRecommendation(t, reporter)
+			if got.Outcome != OutcomeAdvisory || got.AdvisoryReason != policy.AdvisoryDomainMovePlanned {
+				t.Fatalf("recommendation = %+v, want the planned move reported as an advisory", got)
+			}
+			if cl.patches != 0 || cl.journalWrites != 0 {
+				t.Fatalf("%d InferenceService patches and %d journal writes, want none", cl.patches, cl.journalWrites)
+			}
+			want := "Normal DomainMovePlanned Moving engine instance 0 off node source onto free nodes such as target is part of a plan to make room for an instance that needs more nodes. " +
+				"The plan may need other moves too. Alfred only reports it and requests no move."
+			recorder := reporter.Recorder.(*record.FakeRecorder)
+			if events := drainEvents(recorder); !hasEvent(events, want) {
+				t.Fatalf("events = %q, want %q", events, want)
+			}
+
+			// The move stays in the plan: no new Event.
+			loop.RunOnce(context.Background())
+			if events := drainEvents(recorder); hasEvent(events, "DomainMovePlanned") {
+				t.Fatalf("second pass events = %q, want no new Event for the same move", events)
+			}
+		})
+	}
+}
+
+// executableDomainMoves is the domain defragmentation policy with its moves
+// marked executable.
+type executableDomainMoves struct{ domaindefrag.Policy }
+
+func (p *executableDomainMoves) Evaluate(snap *snapshot.ClusterSnapshot, cfg *config.Config) []policy.Candidate {
+	out := p.Policy.Evaluate(snap, cfg)
+	for i := range out {
+		out[i].Executable, out[i].AdvisoryReason = true, ""
+	}
+	return out
+}
+
+// TestRunOnceRequestsADomainMoveMarkedExecutable is the control for the test
+// above. The dispatcher requests the same move once it is marked executable,
+// so only the advisory mark keeps the policy's moves from being requested.
+func TestRunOnceRequestsADomainMoveMarkedExecutable(t *testing.T) {
+	loop, _, cl := domainMoveLoop(t, config.ModeExecute, &executableDomainMoves{})
+	loop.RunOnce(context.Background())
+	if cl.patches != 1 {
+		t.Fatalf("%d InferenceService patches, want the move requested once", cl.patches)
 	}
 }

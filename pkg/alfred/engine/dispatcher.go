@@ -11,6 +11,7 @@ import (
 
 	"sigs.k8s.io/ome/pkg/alfred/config"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
+	"sigs.k8s.io/ome/pkg/alfred/policy/domaindefrag"
 	"sigs.k8s.io/ome/pkg/alfred/policy/tpudefrag"
 	"sigs.k8s.io/ome/pkg/alfred/scheduling"
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
@@ -313,6 +314,8 @@ func entryCandidate(e dispatchEntry) policy.Candidate {
 			c.Policy = "defragmentation"
 		case policy.ReasonTPUFragmentation:
 			c.Policy = tpudefrag.PolicyName
+		case policy.ReasonDomainFragmentation:
+			c.Policy = domaindefrag.PolicyName
 		}
 	}
 	return c

@@ -1185,3 +1185,10 @@ func setCheckpoint(t *testing.T, cm *corev1.ConfigMap, cp breakerCheckpoint) {
 	}
 	cm.Annotations[dispatchBreakerAnnotation] = raw
 }
+
+func TestAJournalledDomainMoveKeepsItsPolicy(t *testing.T) {
+	entry := journalMove(t, "prod/a", "source", policy.ReasonDomainFragmentation, false, testNow)
+	if got := entryCandidate(entry); got.Policy != "domaindefragmentation" || got.Reason != policy.ReasonDomainFragmentation {
+		t.Fatalf("candidate = policy %q, reason %q; want the domain defragmentation policy and reason", got.Policy, got.Reason)
+	}
+}

@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/ome/pkg/alfred/podcache"
 	"sigs.k8s.io/ome/pkg/alfred/policy"
 	"sigs.k8s.io/ome/pkg/alfred/policy/defrag"
+	"sigs.k8s.io/ome/pkg/alfred/policy/domaindefrag"
 	"sigs.k8s.io/ome/pkg/alfred/policy/nodehealth"
 	"sigs.k8s.io/ome/pkg/alfred/policy/tpudefrag"
 	"sigs.k8s.io/ome/pkg/alfred/scheduling"
@@ -70,8 +71,8 @@ func init() {
 	utilruntime.Must(kueuev1beta2.AddToScheme(scheme))
 }
 
-func decisionPolicies() []policy.Policy {
-	return []policy.Policy{&nodehealth.Policy{}, &defrag.Policy{}, &tpudefrag.Policy{}}
+func decisionPolicies(m *metrics.Metrics) []policy.Policy {
+	return []policy.Policy{&nodehealth.Policy{}, &defrag.Policy{}, &tpudefrag.Policy{}, &domaindefrag.Policy{Metrics: m}}
 }
 
 // Options holds the command-line configuration.
@@ -301,6 +302,7 @@ func buildLoops(opts Options, c loopClients, store *config.Store, m *metrics.Met
 		Scorer: func(snap *snapshot.ClusterSnapshot, cfg *config.Config, m *metrics.Metrics) {
 			defrag.PublishScores(snap, cfg, m)
 			tpudefrag.PublishPartitions(snap, cfg, m)
+			domaindefrag.PublishHeadroom(snap, cfg, m)
 		},
 	}
 	earlyTicker := &engine.EarlyTicker{
@@ -312,7 +314,7 @@ func buildLoops(opts Options, c loopClients, store *config.Store, m *metrics.Met
 	decisions := &engine.DecisionLoop{
 		Snapshots:   observations,
 		Store:       store,
-		Policies:    decisionPolicies(),
+		Policies:    decisionPolicies(m),
 		Predictions: predictions,
 		Arbiter:     &engine.Arbiter{Ledger: engine.NewLedger()},
 		Reporter: &engine.Reporter{
@@ -367,7 +369,9 @@ func configureMigration(opts Options, reader client.Reader, cl client.Client, ob
 		Guard: admissionGuard.Check, Namespace: opts.namespace,
 		Options: engine.DispatchOptions{APIVersion: opts.migrationAPIVersion,
 			AcknowledgementTimeout: opts.migrationAckTimeout, FailureBackoff: opts.migrationFailureBackoff},
-		Policies: decisions.Policies, Store: decisions.Store,
+		// The dispatcher replays the policies before each write; its own
+		// instances publish no gauge, so the gauges show the decision pass.
+		Policies: decisionPolicies(nil), Store: decisions.Store,
 	}
 	if decisions.Cordoner != nil {
 		dispatcher.MaintenanceFence = decisions.Cordoner.Fenced

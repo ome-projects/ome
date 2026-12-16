@@ -107,6 +107,7 @@ func (l *Loop) Refresh(ctx context.Context) error {
 		PreemptibleLabels:   cfg.SpotPolicy.PreemptibleLabels,
 		DefaultMovable:      cfg.DefaultMovable,
 		KueueReader:         l.KueueReader,
+		GPUQuota:            cfg.Policies.DomainDefragmentation.Requests(),
 		Now:                 l.Now,
 	}
 	if l.OMENativeExecutor != nil {
