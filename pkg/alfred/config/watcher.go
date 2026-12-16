@@ -3,15 +3,15 @@ package config
 import (
 	"context"
 	"fmt"
+	"sync"
 
 	"github.com/go-logr/logr"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 )
 
@@ -40,14 +40,23 @@ type Watcher struct {
 	Recorder record.EventRecorder
 	Observer ReloadObserver
 
-	// lastApplied dedups informer resyncs: reprocessing an unchanged
-	// document must not inflate the reload metric. lastMissing tracks the
-	// distinct "key absent" state (not representable as a document value,
-	// including the empty string) so a persistently broken ConfigMap is
-	// reported once, not once per resync.
-	lastApplied string
-	lastMissing bool
-	seeded      bool
+	// mu orders the handler's transitions and the startup check for an
+	// absent ConfigMap. Once seen is set, last is the state processed last,
+	// so an informer resync, or one disappearance observed twice, is
+	// processed once.
+	mu   sync.Mutex
+	seen bool
+	last configMapState
+}
+
+// configMapState is what the watcher observed of its ConfigMap: which object,
+// whether it holds the key, and the document. The zero value is an absent
+// ConfigMap.
+type configMapState struct {
+	exists  bool
+	uid     types.UID
+	present bool
+	raw     string
 }
 
 var _ manager.Runnable = &Watcher{}
@@ -76,15 +85,26 @@ func (w *Watcher) Start(ctx context.Context) error {
 	defer func() {
 		_ = informer.RemoveEventHandler(registration)
 	}()
-	// The informer has synced, and a ConfigMap that does not exist delivers
-	// no event at all.
-	key := client.ObjectKey{Namespace: w.Namespace, Name: w.Name}
-	if err := w.Cache.Get(ctx, key, &corev1.ConfigMap{}); apierrors.IsNotFound(err) {
-		w.reloadFailed(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: w.Namespace, Name: w.Name}},
-			fmt.Errorf("ConfigMap %s not found", key))
+	// A ConfigMap that does not exist delivers no event at all.
+	if cache.WaitForCacheSync(ctx.Done(), registration.HasSynced) {
+		w.observeAbsentAtStart()
 	}
 	<-ctx.Done()
 	return nil
+}
+
+// observeAbsentAtStart reports the ConfigMap absent unless the handler has
+// already seen it, present or deleted. Start calls it once the handler has
+// received the informer's initial list.
+func (w *Watcher) observeAbsentAtStart() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.seen {
+		return
+	}
+	w.seen = true
+	w.reloadFailed(&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: w.Namespace, Name: w.Name}},
+		fmt.Errorf("ConfigMap %s/%s not found", w.Namespace, w.Name))
 }
 
 func (w *Watcher) observe(obj interface{}) {
@@ -98,9 +118,8 @@ func (w *Watcher) observe(obj interface{}) {
 // observeDelete reacts only to the watched ConfigMap disappearing — the cache
 // holds every ConfigMap in the namespace, so unrelated deletions (e.g.
 // alfred-recommendations) must stay silent. Deletion keeps last-known-good
-// and is reported so the operator knows edits will not land; a recreated
-// ConfigMap is applied afresh. The informer may deliver a
-// DeletedFinalStateUnknown tombstone instead of the object.
+// and is reported so the operator knows edits will not land. The informer may
+// deliver a DeletedFinalStateUnknown tombstone instead of the object.
 func (w *Watcher) observeDelete(obj interface{}) {
 	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 		obj = tombstone.Obj
@@ -109,29 +128,27 @@ func (w *Watcher) observeDelete(obj interface{}) {
 	if !ok || cm.Namespace != w.Namespace || cm.Name != w.Name {
 		return
 	}
-	w.seeded = false
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.transition(configMapState{}) {
+		return
+	}
 	w.reloadFailed(cm, fmt.Errorf("ConfigMap %s/%s deleted", cm.Namespace, cm.Name))
 }
 
 // Apply processes one ConfigMap state. Exposed for tests; the informer path
 // funnels here.
 func (w *Watcher) Apply(cm *corev1.ConfigMap) {
-	raw, ok := cm.Data[w.Key]
-	if !ok {
-		if w.seeded && w.lastMissing {
-			return
-		}
-		w.seeded, w.lastMissing = true, true
+	raw, present := cm.Data[w.Key]
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.transition(configMapState{exists: true, uid: cm.UID, present: present, raw: raw}) {
+		return
+	}
+	if !present {
 		w.reloadFailed(cm, fmt.Errorf("ConfigMap %s/%s has no %q key", cm.Namespace, cm.Name, w.Key))
 		return
 	}
-	w.lastMissing = false
-	if w.seeded && raw == w.lastApplied {
-		return
-	}
-	// The document is remembered even on failure so a broken edit is
-	// reported once, not on every resync.
-	w.seeded, w.lastApplied = true, raw
 	if _, err := w.Store.Update([]byte(raw)); err != nil {
 		w.reloadFailed(cm, fmt.Errorf("%s rejected: %w", w.Key, err))
 		return
@@ -140,6 +157,16 @@ func (w *Watcher) Apply(cm *corev1.ConfigMap) {
 		w.Observer.ObserveConfigReload(OutcomeSuccess)
 	}
 	w.Log.Info("config reloaded", "mode", w.Store.Get().Mode)
+}
+
+// transition records next as the ConfigMap's state and reports whether it
+// differs from the state processed last.
+func (w *Watcher) transition(next configMapState) bool {
+	if w.seen && w.last == next {
+		return false
+	}
+	w.seen, w.last = true, next
+	return true
 }
 
 // reloadFailed reports a document the store did not take, or a ConfigMap that

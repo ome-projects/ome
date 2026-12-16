@@ -3,17 +3,18 @@ package config
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/go-logr/logr"
 	"github.com/go-logr/logr/funcr"
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/record"
 	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
-	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllertest"
 )
 
 type countingObserver struct {
@@ -154,17 +155,37 @@ func TestWatcherReportsRejectedFirstDocument(t *testing.T) {
 	}
 }
 
-// emptyCache is a synced informer cache that holds no ConfigMap.
-type emptyCache struct{ informertest.FakeInformers }
-
-func (*emptyCache) Get(_ context.Context, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
-	return apierrors.NewNotFound(corev1.Resource("configmaps"), key.Name)
+// scriptedInformer hands each handler that registers the events script
+// delivers: the informer's initial list and the changes that follow it. Like
+// an informer, it delivers them after the registration, and the registration
+// reports the handler synced only once they are delivered.
+type scriptedInformer struct {
+	*controllertest.FakeInformer
+	script func(cache.ResourceEventHandler)
 }
 
-// startStopped runs Start with a context that has already ended, so it does
-// its startup work and returns.
-func startStopped(t *testing.T, w *Watcher) {
+func (i *scriptedInformer) AddEventHandler(handler cache.ResourceEventHandler) (cache.ResourceEventHandlerRegistration, error) {
+	return &scriptedRegistration{deliver: func() { i.script(handler) }}, nil
+}
+
+type scriptedRegistration struct {
+	once    sync.Once
+	deliver func()
+}
+
+func (r *scriptedRegistration) HasSynced() bool {
+	r.once.Do(r.deliver)
+	return true
+}
+
+// startScripted runs Start over an informer that delivers script, with a
+// context that has already ended, so Start does its startup work and
+// returns.
+func startScripted(t *testing.T, w *Watcher, script func(cache.ResourceEventHandler)) {
 	t.Helper()
+	w.Cache = &informertest.FakeInformers{InformersByGVK: map[schema.GroupVersionKind]cache.SharedIndexInformer{
+		corev1.SchemeGroupVersion.WithKind("ConfigMap"): &scriptedInformer{FakeInformer: &controllertest.FakeInformer{Synced: true}, script: script},
+	}}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if err := w.Start(ctx); err != nil {
@@ -172,27 +193,101 @@ func startStopped(t *testing.T, w *Watcher) {
 	}
 }
 
-// TestWatcherReportsMissingConfigMapAtStart: a ConfigMap that does not exist
-// delivers no informer event, so Start reports it once.
-func TestWatcherReportsMissingConfigMapAtStart(t *testing.T) {
+// TestWatcherStartLoadsAnExistingConfigMap: a ConfigMap that exists when the
+// watcher starts reaches it through the handler and loads; it is not reported
+// absent.
+func TestWatcherStartLoadsAnExistingConfigMap(t *testing.T) {
 	w, observer, recorder := newTestWatcher()
-	w.Cache = &emptyCache{}
-	startStopped(t, w)
-	if w.Store.Loaded() || observer.failure != 1 {
-		t.Fatalf("missing ConfigMap: loaded=%v observations=%+v", w.Store.Loaded(), observer)
+	startScripted(t, w, func(h cache.ResourceEventHandler) {
+		h.OnAdd(configMap(map[string]string{"config.yaml": "schemaVersion: 1\nmode: execute"}), true)
+	})
+	if !w.Store.Loaded() || w.Store.Get().Mode != ModeExecute || observer.success != 1 {
+		t.Fatalf("existing ConfigMap: loaded=%v mode=%s observations=%+v", w.Store.Loaded(), w.Store.Get().Mode, observer)
 	}
-	wantReloadFailed(t, recorder, "ConfigMap ome/alfred-config not found", "no configuration is in force, so no policy runs")
-	if got := len(recorder.Events); got != 0 {
-		t.Fatalf("%d more events after the missing ConfigMap was reported", got)
-	}
-
-	// A ConfigMap that exists reaches the handler; Start reports nothing.
-	w, observer, recorder = newTestWatcher()
-	w.Cache = &informertest.FakeInformers{}
-	startStopped(t, w)
 	if observer.failure != 0 || len(recorder.Events) != 0 {
 		t.Fatalf("existing ConfigMap reported: observations=%+v events=%d", observer, len(recorder.Events))
 	}
+}
+
+// TestWatcherStartReportsAnAbsentConfigMap: a ConfigMap that does not exist
+// delivers no informer event, so Start reports it once.
+func TestWatcherStartReportsAnAbsentConfigMap(t *testing.T) {
+	w, observer, recorder := newTestWatcher()
+	startScripted(t, w, func(cache.ResourceEventHandler) {})
+	if w.Store.Loaded() || observer.failure != 1 {
+		t.Fatalf("absent ConfigMap: loaded=%v observations=%+v", w.Store.Loaded(), observer)
+	}
+	wantReloadFailed(t, recorder, "ConfigMap ome/alfred-config not found", "no configuration is in force, so no policy runs")
+	if got := len(recorder.Events); got != 0 {
+		t.Fatalf("%d more events after the absent ConfigMap was reported", got)
+	}
+}
+
+// TestWatcherStartReportsOneDisappearanceOnce: a ConfigMap present when the
+// handler registers and deleted before Start checks for its absence is
+// reported once, as deleted, together with the rejected edit before it.
+func TestWatcherStartReportsOneDisappearanceOnce(t *testing.T) {
+	w, observer, recorder := newTestWatcher()
+	good := configMap(map[string]string{"config.yaml": "schemaVersion: 1\nmode: execute"})
+	bad := configMap(map[string]string{"config.yaml": "schemaVersion: 42"})
+	startScripted(t, w, func(h cache.ResourceEventHandler) {
+		h.OnAdd(good, true)
+		h.OnUpdate(good, bad)
+		h.OnDelete(bad)
+	})
+	wantReloadFailed(t, recorder, "config.yaml rejected")
+	wantReloadFailed(t, recorder, "ConfigMap ome/alfred-config deleted", "keeping the last accepted configuration")
+	if got := len(recorder.Events); got != 0 || observer.failure != 2 {
+		t.Fatalf("failures=%d, %d more events, want 2 failures: the rejected edit and the deletion", observer.failure, got)
+	}
+	if !w.Store.Loaded() || w.Store.Get().Mode != ModeExecute {
+		t.Fatal("the accepted configuration must stay in force")
+	}
+}
+
+// TestWatcherReportsEachObservedState: a state differs from the last one
+// when the object, the presence of the key or the document differs, so each
+// of these gets its own report.
+func TestWatcherReportsEachObservedState(t *testing.T) {
+	t.Run("a recreated ConfigMap delivered as one update", func(t *testing.T) {
+		w, observer, recorder := newTestWatcher()
+		old := configMap(map[string]string{"config.yaml": "schemaVersion: 42"})
+		old.UID = "old"
+		recreated := old.DeepCopy()
+		recreated.UID = "new"
+		startScripted(t, w, func(h cache.ResourceEventHandler) {
+			h.OnAdd(old, true)
+			h.OnUpdate(old, recreated)
+		})
+		wantReloadFailed(t, recorder, "config.yaml rejected")
+		wantReloadFailed(t, recorder, "config.yaml rejected")
+		if observer.failure != 2 {
+			t.Fatalf("failures = %d, want one per ConfigMap object", observer.failure)
+		}
+	})
+	t.Run("a missing key, then an empty document", func(t *testing.T) {
+		w, observer, recorder := newTestWatcher()
+		w.Apply(configMap(nil))
+		wantReloadFailed(t, recorder, `has no "config.yaml" key`)
+		w.Apply(configMap(map[string]string{"config.yaml": ""}))
+		wantReloadFailed(t, recorder, "config.yaml rejected")
+		if observer.failure != 2 || w.Store.Loaded() {
+			t.Fatalf("failures=%d loaded=%v, want 2 and not loaded", observer.failure, w.Store.Loaded())
+		}
+	})
+	t.Run("a rejected document, a missing key, the same document", func(t *testing.T) {
+		w, observer, recorder := newTestWatcher()
+		bad := map[string]string{"config.yaml": "schemaVersion: 42"}
+		w.Apply(configMap(bad))
+		w.Apply(configMap(nil))
+		w.Apply(configMap(bad))
+		for _, want := range []string{"config.yaml rejected", "has no", "config.yaml rejected"} {
+			wantReloadFailed(t, recorder, want)
+		}
+		if observer.failure != 3 {
+			t.Fatalf("failures = %d, want 3", observer.failure)
+		}
+	})
 }
 
 // TestWatcherReportsDeletion: deleting the ConfigMap keeps the accepted
@@ -231,9 +326,10 @@ func TestWatcherIgnoresOtherConfigMaps(t *testing.T) {
 // TestWatcherDeleteFilter: the cache holds every ConfigMap in the namespace,
 // so only the watched ConfigMap's deletion may produce the loud
 // "alfred-config deleted" log — including when the informer hands over a
-// DeletedFinalStateUnknown tombstone instead of the object.
+// DeletedFinalStateUnknown tombstone instead of the object. One
+// disappearance seen twice is reported once.
 func TestWatcherDeleteFilter(t *testing.T) {
-	w, _, _ := newTestWatcher()
+	w, observer, _ := newTestWatcher()
 	var logged []string
 	w.Log = funcr.New(func(_, args string) { logged = append(logged, args) }, funcr.Options{})
 
@@ -248,8 +344,13 @@ func TestWatcherDeleteFilter(t *testing.T) {
 
 	w.observeDelete(configMap(nil))
 	w.observeDelete(cache.DeletedFinalStateUnknown{Key: "ome/alfred-config", Obj: configMap(nil)})
-	if len(logged) != 2 {
-		t.Fatalf("watched ConfigMap deletions must log once each, logged %v", logged)
+	if len(logged) != 1 || observer.failure != 1 {
+		t.Fatalf("one disappearance seen twice: failures=%d, logged %v", observer.failure, logged)
+	}
+	w.Apply(configMap(map[string]string{"config.yaml": "schemaVersion: 1"}))
+	w.observeDelete(cache.DeletedFinalStateUnknown{Key: "ome/alfred-config", Obj: configMap(nil)})
+	if observer.failure != 2 {
+		t.Fatalf("the tombstone of a recreated ConfigMap was not reported: failures=%d", observer.failure)
 	}
 }
 
