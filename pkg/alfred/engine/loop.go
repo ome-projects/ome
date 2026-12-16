@@ -34,6 +34,9 @@ type MigrationDispatcher interface {
 	Execute(context.Context, *snapshot.ClusterSnapshot, []policy.Candidate, *config.Config, *Arbiter) ([]policy.Candidate, []Decision)
 }
 
+// earlyPassInterval is the least time between the starts of two early passes.
+const earlyPassInterval = 30 * time.Second
+
 // ledgerLoader is the optional half of a MigrationDispatcher that loads the
 // Ledger from its journal.
 type ledgerLoader interface {
@@ -65,7 +68,8 @@ type DecisionLoop struct {
 
 	// EarlyTick requests a fresh supplemental pass without postponing the
 	// regular deadline or interrupting a running pass. The channel has capacity
-	// one so event storms coalesce.
+	// one so event storms coalesce, and a signal less than earlyPassInterval
+	// after the start of the last early pass waits until then.
 	EarlyTick <-chan struct{}
 
 	// timerClock drives the regular decision timer. Nil uses the real clock.
@@ -107,35 +111,63 @@ func (l *DecisionLoop) Start(ctx context.Context) error {
 		armedAt = clk.Now()
 		timer.Reset(interval)
 	}
-	for {
+	// held is set while an early signal waits for earlyPassInterval to pass.
+	var held clock.Timer
+	var earlyStarted time.Time
+	unhold := func() bool {
+		if held == nil {
+			return false
+		}
+		held.Stop()
+		held = nil
+		return true
+	}
+	runEarlyPass := func() {
+		// The timer may become ready either just before the early signal or
+		// while its refresh is in flight. Drain it in either case and count the
+		// fresh attempt as the regular pass; otherwise leave the still-running
+		// timer completely untouched.
+		regularDue := false
 		select {
-		case <-ctx.Done():
-			return nil
 		case <-timer.C():
-			l.runRegularPass(ctx)
-			resetCadence()
-		case <-l.EarlyTick:
-			// The timer may become ready either just before the early signal or
-			// while its refresh is in flight. Drain it in either case and count the
-			// fresh attempt as the regular pass; otherwise leave the still-running
-			// timer completely untouched.
-			regularDue := false
+			regularDue = true
+		default:
+		}
+		earlyStarted = clk.Now()
+		l.runFreshDecisionLogged(ctx)
+		if !regularDue {
 			select {
 			case <-timer.C():
 				regularDue = true
 			default:
 			}
-			l.runFreshDecisionLogged(ctx)
-			if !regularDue {
-				select {
-				case <-timer.C():
-					regularDue = true
-				default:
-				}
+		}
+		if regularDue {
+			resetCadence()
+		}
+	}
+	for {
+		early, release := l.EarlyTick, (<-chan time.Time)(nil)
+		if held != nil {
+			early, release = nil, held.C()
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-timer.C():
+			l.runRegularPass(ctx, unhold())
+			resetCadence()
+		case <-early:
+			if wait := earlyStarted.Add(earlyPassInterval).Sub(clk.Now()); wait > 0 {
+				held = clk.NewTimer(wait)
+				continue
 			}
-			if regularDue {
-				resetCadence()
-			}
+			runEarlyPass()
+		case <-release:
+			held = nil
+			// The held pass covers a signal that came while it waited.
+			l.takeEarlyTick()
+			runEarlyPass()
 		case <-changed:
 			changed = l.Store.Changed()
 			next := l.Store.Get().DecisionLoopInterval.Duration
@@ -154,7 +186,7 @@ func (l *DecisionLoop) Start(ctx context.Context) error {
 			if wait := armedAt.Add(interval).Sub(clk.Now()); wait > 0 {
 				timer.Reset(wait)
 			} else {
-				l.runRegularPass(ctx)
+				l.runRegularPass(ctx, unhold())
 				resetCadence()
 			}
 		}
@@ -162,10 +194,10 @@ func (l *DecisionLoop) Start(ctx context.Context) error {
 }
 
 // runRegularPass runs the pass owed at a regular deadline. An early signal
-// already pending is folded into one fresh pass; a failed refresh skips that
-// pass, but the consumed deadline still resets normal cadence.
-func (l *DecisionLoop) runRegularPass(ctx context.Context) {
-	if l.takeEarlyTick() {
+// already pending, or held, is folded into one fresh pass; a failed refresh
+// skips that pass, but the consumed deadline still resets normal cadence.
+func (l *DecisionLoop) runRegularPass(ctx context.Context, held bool) {
+	if l.takeEarlyTick() || held {
 		l.runFreshDecisionLogged(ctx)
 	} else {
 		l.RunOnce(ctx)

@@ -7,6 +7,17 @@ import (
 	"time"
 )
 
+func TestEarlyTickOnAcceptsEveryTrigger(t *testing.T) {
+	cfg, err := Load([]byte("schemaVersion: 1\nearlyTickOn: [NodeConditionChange, NodeMaintenanceChange, GangWaiting, MigrationEnded]"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{EarlyTickNodeConditionChange, EarlyTickNodeMaintenanceChange, EarlyTickGangWaiting, EarlyTickMigrationEnded}
+	if fmt.Sprint(cfg.EarlyTickOn) != fmt.Sprint(want) {
+		t.Fatalf("earlyTickOn = %v, want %v", cfg.EarlyTickOn, want)
+	}
+}
+
 func TestDefaultIsSafeAndComplete(t *testing.T) {
 	cfg := Default()
 	if cfg.Scheduling.Profiles != nil {

@@ -35,9 +35,13 @@ const (
 // Early tick triggers request a supplemental fresh decision pass.
 // NodeConditionChange covers only the condition types a decision reads: the
 // node-health trigger conditions and maintenance trigger conditions.
+// GangWaiting fires when an observation lists a waiting gang the one before
+// it did not, and MigrationEnded when a migration Alfred requested ends.
 const (
 	EarlyTickNodeConditionChange   = "NodeConditionChange"
 	EarlyTickNodeMaintenanceChange = "NodeMaintenanceChange"
+	EarlyTickGangWaiting           = "GangWaiting"
+	EarlyTickMigrationEnded        = "MigrationEnded"
 )
 
 // SupportedSchemaVersion is the config schema this build understands.
@@ -321,7 +325,9 @@ func (c *Config) validate() error {
 		return fmt.Errorf("observationLoopInterval must be >= 1s, got %s", c.ObservationLoopInterval.Duration)
 	}
 	for _, trigger := range c.EarlyTickOn {
-		if trigger != EarlyTickNodeConditionChange && trigger != EarlyTickNodeMaintenanceChange {
+		switch trigger {
+		case EarlyTickNodeConditionChange, EarlyTickNodeMaintenanceChange, EarlyTickGangWaiting, EarlyTickMigrationEnded:
+		default:
 			return fmt.Errorf("unknown earlyTickOn trigger %q", trigger)
 		}
 	}

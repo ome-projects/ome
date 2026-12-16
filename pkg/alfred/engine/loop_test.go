@@ -384,6 +384,72 @@ func TestStartEarlyTickDoesNotResetRegularCadence(t *testing.T) {
 	}
 }
 
+// TestStartSpacesEarlyPasses checks that an early signal less than
+// earlyPassInterval after the start of the last early pass waits until then,
+// and that a signal arriving while it waits adds no pass.
+func TestStartSpacesEarlyPasses(t *testing.T) {
+	p := &stubPolicy{}
+	loop, _, early := newTestLoop(t, scenario().Build(), p)
+	source := loop.Snapshots.(*stubSource)
+	fakeClock, created, _ := startWithNotifyingClock(t, loop)
+
+	waitForPolicyCalls(t, p, 1)
+	receiveDuration(t, created, "regular timer creation")
+	early <- struct{}{}
+	waitForPolicyCalls(t, p, 2)
+	fakeClock.Step(10 * time.Second)
+	early <- struct{}{}
+	if got := receiveDuration(t, created, "early signal hold"); got != earlyPassInterval-10*time.Second {
+		t.Fatalf("early signal held for %v, want the %v left of the interval", got, earlyPassInterval-10*time.Second)
+	}
+	early <- struct{}{}
+	fakeClock.Step(earlyPassInterval - 10*time.Second - time.Nanosecond)
+	if got := atomic.LoadInt64(&p.calls); got != 2 {
+		t.Fatalf("policy calls = %d, want no pass before the interval passed", got)
+	}
+	fakeClock.Step(time.Nanosecond)
+	waitForPolicyCalls(t, p, 3)
+	if got := source.refreshed.Load(); got != 2 || len(early) != 0 {
+		t.Fatalf("refreshes = %d, pending signals = %d: want one fresh pass for both held signals", got, len(early))
+	}
+}
+
+// TestStartFoldsAHeldEarlySignalIntoTheRegularPass checks that a regular
+// deadline reached while an early signal waits runs one fresh pass for both.
+func TestStartFoldsAHeldEarlySignalIntoTheRegularPass(t *testing.T) {
+	p := &stubPolicy{}
+	loop, _, early := newTestLoop(t, scenario().Build(), p)
+	if _, err := loop.Store.Update([]byte("schemaVersion: 1\ndecisionLoopInterval: 20s")); err != nil {
+		t.Fatal(err)
+	}
+	source := loop.Snapshots.(*stubSource)
+	fakeClock, created, resets := startWithNotifyingClock(t, loop)
+
+	waitForPolicyCalls(t, p, 1)
+	receiveDuration(t, created, "regular timer creation")
+	early <- struct{}{}
+	waitForPolicyCalls(t, p, 2)
+	fakeClock.Step(5 * time.Second)
+	early <- struct{}{}
+	receiveDuration(t, created, "early signal hold")
+	fakeClock.Step(15 * time.Second)
+	receiveDuration(t, resets, "regular deadline reset")
+	if calls, refreshes := atomic.LoadInt64(&p.calls), source.refreshed.Load(); calls != 3 || refreshes != 2 {
+		t.Fatalf("calls %d, refreshes %d at the regular deadline: want one fresh pass for it and the held signal", calls, refreshes)
+	}
+	// The next signal waits for the interval since the last early pass.
+	fakeClock.Step(5 * time.Second)
+	early <- struct{}{}
+	if got := receiveDuration(t, created, "next early signal hold"); got != 5*time.Second {
+		t.Fatalf("next early signal held for %v, want 5s", got)
+	}
+	fakeClock.Step(5 * time.Second)
+	waitForPolicyCalls(t, p, 4)
+	if got := source.refreshed.Load(); got != 3 {
+		t.Fatalf("refreshes = %d, want the held pass fresh", got)
+	}
+}
+
 func TestStartRegularTickReloadsInterval(t *testing.T) {
 	p := &stubPolicy{}
 	loop, _, _ := newTestLoop(t, scenario().Build(), p)

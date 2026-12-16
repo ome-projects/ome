@@ -306,11 +306,13 @@ func buildLoops(opts Options, c loopClients, store *config.Store, m *metrics.Met
 		},
 	}
 	earlyTicker := &engine.EarlyTicker{
-		Cache: c.cache,
-		Store: store,
-		Log:   ctrl.Log.WithName("alfred-earlytick"),
-		C:     make(chan struct{}, 1),
+		Cache:     c.cache,
+		Store:     store,
+		Log:       ctrl.Log.WithName("alfred-earlytick"),
+		Namespace: opts.namespace,
+		C:         make(chan struct{}, 1),
 	}
+	observations.Observed = earlyTicker.ObserveSnapshot
 	decisions := &engine.DecisionLoop{
 		Snapshots:   observations,
 		Store:       store,
