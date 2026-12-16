@@ -40,6 +40,12 @@ health conditions and maintenance conditions, labels and taints are configurable
 rule can also ask Alfred to cordon its nodes in execute mode; that needs the
 separate `maintenanceCordon` opt-in, and Alfred never uncordons.
 
+Alfred runs no policy until it has accepted a document from its ConfigMap.
+While the ConfigMap is missing or its first document is rejected, Alfred only
+observes, `/readyz` fails, `alfred_config_loaded` is 0, and a
+`PolicyReloadFailed` Event on the ConfigMap gives the reason. A rejected edit
+after that keeps the last accepted document in force.
+
 Execution requires compatible scheduler workers, explicit migration-v1 startup
 configuration, execution policy, admission guards and a retained dispatch
 journal. The OME controller also needs valid `lifecycle.audit` configuration;
