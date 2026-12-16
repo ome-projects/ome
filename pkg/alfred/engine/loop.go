@@ -81,17 +81,18 @@ var _ manager.LeaderElectionRunnable = &DecisionLoop{}
 // NeedLeaderElection returns true: exactly one replica decides and acts.
 func (l *DecisionLoop) NeedLeaderElection() bool { return true }
 
-// Start runs an immediate first pass, then regular passes at
-// decisionLoopInterval. Early signals add fresh, serialized passes without
-// moving the current regular deadline. The interval is reloaded when a
-// regular deadline is consumed, including a deadline coincident with an early
-// signal, and when the active configuration changes: the pending deadline is
-// then recomputed under the new interval from the point the current one was
-// armed, running at once if that instant has already passed. A leader elected
-// before the ConfigMap is applied thus follows the configured cadence as soon
-// as it lands instead of waiting out the built-in default.
+// Start runs a first pass once a configuration has been accepted, then
+// regular passes at decisionLoopInterval; before that no policy runs. Early
+// signals add fresh, serialized passes without moving the current regular
+// deadline. The interval is reloaded when a regular deadline is consumed,
+// including a deadline coincident with an early signal, and when the active
+// configuration changes: the pending deadline is then recomputed under the
+// new interval from the point the current one was armed, running at once if
+// that instant has already passed.
 func (l *DecisionLoop) Start(ctx context.Context) error {
-	l.RunOnce(ctx)
+	if !l.firstPass(ctx) {
+		return nil
+	}
 	// Subscribe before reading the interval so an update landing between the
 	// two still wakes the loop.
 	changed := l.Store.Changed()
@@ -159,6 +160,25 @@ func (l *DecisionLoop) Start(ctx context.Context) error {
 			}
 		}
 	}
+}
+
+// firstPass runs the first decision pass once the store holds an accepted
+// configuration. It returns false if ctx ends before one is accepted.
+func (l *DecisionLoop) firstPass(ctx context.Context) bool {
+	changed := l.Store.Changed()
+	if l.Store.Loaded() {
+		l.RunOnce(ctx)
+		return true
+	}
+	l.Log.Info("no configuration accepted yet; no policy runs until one is")
+	select {
+	case <-ctx.Done():
+		return false
+	case <-changed:
+	}
+	// Every snapshot so far was observed under the built-in defaults.
+	l.runFreshDecisionLogged(ctx)
+	return true
 }
 
 // runRegularPass runs the pass owed at a regular deadline. An early signal

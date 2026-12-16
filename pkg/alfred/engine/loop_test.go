@@ -108,10 +108,14 @@ func (p *stubPolicy) Evaluate(*snapshot.ClusterSnapshot, *config.Config) []polic
 func newTestLoop(t *testing.T, snap *snapshot.ClusterSnapshot, p policy.Policy) (*DecisionLoop, *Reporter, chan struct{}) {
 	t.Helper()
 	reporter, m, _, _ := newTestReporter(t, recommendationsCM(nil))
+	store := config.NewStore()
+	if _, err := store.Update([]byte("schemaVersion: 1")); err != nil {
+		t.Fatal(err)
+	}
 	early := make(chan struct{}, 1)
 	loop := &DecisionLoop{
 		Snapshots: &stubSource{snap: snap},
-		Store:     config.NewStore(),
+		Store:     store,
 		Policies:  []policy.Policy{p},
 		Arbiter:   &Arbiter{Ledger: NewLedger()},
 		Reporter:  reporter,
@@ -430,10 +434,9 @@ func startWithNotifyingClock(t *testing.T, loop *DecisionLoop) (*clocktesting.Fa
 	return fakeClock, created, resets
 }
 
-// TestStartFollowsIntervalAppliedAfterStart covers a leader elected before the
-// config watcher applies the ConfigMap: the regular timer is armed from the
-// built-in default, and the configured interval must take over as soon as it
-// lands rather than after that default deadline.
+// TestStartFollowsIntervalAppliedAfterStart: an interval edited after the
+// first pass takes over as soon as it lands rather than after the deadline
+// the previous interval armed.
 func TestStartFollowsIntervalAppliedAfterStart(t *testing.T) {
 	p := &stubPolicy{}
 	loop, _, _ := newTestLoop(t, scenario().Build(), p)
@@ -444,7 +447,7 @@ func TestStartFollowsIntervalAppliedAfterStart(t *testing.T) {
 		t.Fatalf("initial decision interval = %v, want the 5m default", got)
 	}
 
-	// The ConfigMap lands two seconds after the first pass with a 5s interval:
+	// The edit lands two seconds after the first pass with a 5s interval:
 	// the next regular pass is due 5s after the first one, so 3s from now.
 	fakeClock.Step(2 * time.Second)
 	if _, err := loop.Store.Update([]byte("schemaVersion: 1\ndecisionLoopInterval: 5s")); err != nil {

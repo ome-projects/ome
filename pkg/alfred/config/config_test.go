@@ -207,26 +207,44 @@ func TestLoadRejectsInvalidConfigs(t *testing.T) {
 	}
 }
 
-func TestStoreLastKnownGood(t *testing.T) {
-	store := NewStore()
-	if store.Get().Mode != ModeRecommendOnly {
-		t.Fatal("store must boot with safe defaults")
+// TestStoreLoaded: the store is Loaded once a document is accepted and stays
+// so; a rejected document never replaces what Get serves. Until then Get
+// serves the built-in defaults, for observation only.
+func TestStoreLoaded(t *testing.T) {
+	const (
+		good     = "schemaVersion: 1\nmode: execute"
+		rejected = "schemaVersion: 1\ndecisionLoopInterval: 1m\nfutureKey: true"
+	)
+	tests := []struct {
+		name       string
+		documents  []string
+		wantLoaded bool
+		wantMode   string
+	}{
+		{name: "no document", wantMode: ModeRecommendOnly},
+		{name: "rejected first document", documents: []string{rejected}, wantMode: ModeRecommendOnly},
+		{name: "good then rejected document", documents: []string{good, rejected}, wantLoaded: true, wantMode: ModeExecute},
+		{name: "rejected then good document", documents: []string{rejected, good}, wantLoaded: true, wantMode: ModeExecute},
 	}
-
-	outcome, err := store.Update([]byte("schemaVersion: 1\nmode: execute"))
-	if err != nil || outcome != OutcomeSuccess {
-		t.Fatalf("valid update: %v/%v", outcome, err)
-	}
-	if store.Get().Mode != ModeExecute {
-		t.Fatal("update should activate the new config")
-	}
-
-	outcome, err = store.Update([]byte("schemaVersion: 99"))
-	if err == nil || outcome != OutcomeFailure {
-		t.Fatalf("invalid update should fail: %v/%v", outcome, err)
-	}
-	if store.Get().Mode != ModeExecute {
-		t.Fatal("failed update must keep last-known-good")
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := NewStore()
+			for _, doc := range tc.documents {
+				wantOutcome := OutcomeFailure
+				if doc == good {
+					wantOutcome = OutcomeSuccess
+				}
+				if outcome, err := store.Update([]byte(doc)); outcome != wantOutcome {
+					t.Fatalf("Update(%q) = %s, %v; want %s", doc, outcome, err, wantOutcome)
+				}
+			}
+			if got := store.Loaded(); got != tc.wantLoaded {
+				t.Fatalf("Loaded() = %v, want %v", got, tc.wantLoaded)
+			}
+			if got := store.Get(); got.Mode != tc.wantMode || got.DecisionLoopInterval.Duration != 5*time.Minute {
+				t.Fatalf("Get() serves mode %q, interval %v; want mode %q, interval 5m", got.Mode, got.DecisionLoopInterval.Duration, tc.wantMode)
+			}
+		})
 	}
 }
 
