@@ -99,16 +99,6 @@ type site struct {
 	settled int
 }
 
-// room is the number of nodes a plan may count as free in the domain: those
-// a replacement may take now and, in a domain being finished, also those
-// that are about to be free.
-func (s *site) room(finishing bool) int {
-	if finishing {
-		return s.Free
-	}
-	return min(s.Free, s.now)
-}
-
 // donor says which domains a plan may free.
 type donor struct {
 	// finish names the one domain a plan finishes for the gang it was
@@ -119,11 +109,32 @@ type donor struct {
 	allowed map[string]bool
 }
 
-func (d donor) gives(s *site) bool {
+func (d donor) allowsSource(s *site) bool {
 	if d.finish != "" {
 		return s.Name == d.finish
 	}
 	return !s.closed && (d.allowed == nil || d.allowed[s.Name])
+}
+
+// planDomain projects one site into the planner's view for a request plan:
+// open sites can receive up to their free-now room; unbarred permitted sources
+// can also donate unless spent, and a domain being finished counts nodes about
+// to be free.
+func (d donor) planDomain(s *site, barred map[string]bool) plan.Domain {
+	domain := plan.Domain{Name: s.Name}
+	if !s.closed {
+		domain.Free = min(s.Free, s.now)
+	}
+	if barred[s.Name] || !d.allowsSource(s) {
+		return domain
+	}
+	if d.finish != "" {
+		domain.Free = s.Free
+	}
+	if !s.spent {
+		domain.Units = s.Units
+	}
+	return domain
 }
 
 // serving is the state of one pool while its waiting gangs are served.
@@ -143,20 +154,34 @@ type serving struct {
 	claims       *claims
 }
 
-// requests returns the moves that give the pool's waiting gangs a domain, and
-// what the pass does for each gang. Gangs are handled oldest first, in two
+// requestsFor returns the moves that give the pool's waiting gangs a domain,
+// and what the pass does for each gang. Gangs are handled oldest first, in two
 // rounds.
 //
-// The first round is for the gangs a domain was started for within the last
-// day. Such a gang takes the room of a domain started for it, else other
-// room, else it gets the step that finishes a domain started for it. A gang
-// with none of these waits for the second round, which is for every other
-// gang: it takes room that exists, or that moves in flight are about to
-// free, or it gets one step that starts a new domain, unless it had its
-// domains for the day. Room and steps go to one gang each: what a gang
-// takes of a domain is not free for the next.
-func (l *layout) requests(snap *snapshot.ClusterSnapshot, cfg *config.Config, pool string, sizes []int, sites []site, claimed *claims) ([]request, map[string]string) {
-	d := &cfg.Policies.DomainDefragmentation
+// The first round (resumeStarted) is for gangs a domain was started for within
+// the last day: each takes the room of a domain started for it, else other
+// room, else the step that finishes a started domain. Every remaining gang then
+// gets a chance at existing or incoming room (settleAndGroup) before any new
+// domain is planned (startGroup). Room and steps go to one gang each: what a
+// gang takes of a domain is not free for the next.
+func (p *poolPlan) requestsFor(pool string, snap *snapshot.ClusterSnapshot,
+	cfg *config.DomainDefragmentation, claimed *claims) ([]request, map[string]string) {
+	s := serving{
+		l: p.layout, snap: snap, cfg: cfg, sizes: p.sizes,
+		sites: slices.Clone(p.sites), claims: claimed,
+		allowed: map[string]map[string]bool{}, owners: map[string]int{},
+	}
+	state := map[string]string{}
+	out, remaining := s.resumeStarted(waitingInPool(snap, pool), state)
+	groups := s.settleAndGroup(remaining, state)
+	for _, group := range groups {
+		out = append(out, s.startGroup(group, state)...)
+	}
+	return out, state
+}
+
+// waitingInPool returns the waiting gangs of pool, oldest first, then by key.
+func waitingInPool(snap *snapshot.ClusterSnapshot, pool string) []snapshot.WaitingGang {
 	var gangs []snapshot.WaitingGang
 	for _, g := range snap.WaitingGangs {
 		if g.GPUPool == pool {
@@ -166,53 +191,59 @@ func (l *layout) requests(snap *snapshot.ClusterSnapshot, cfg *config.Config, po
 	slices.SortFunc(gangs, func(a, b snapshot.WaitingGang) int {
 		return cmp.Or(a.Since.Compare(b.Since), strings.Compare(a.Key, b.Key))
 	})
-	s := &serving{
-		l: l, snap: snap, cfg: d, sizes: sizes, sites: slices.Clone(sites),
-		allowed: map[string]map[string]bool{}, owners: map[string]int{}, claims: claimed,
-	}
-	state := map[string]string{}
+	return gangs
+}
+
+// resumeStarted filters out ineligible gangs, records each eligible gang's
+// allowed domains, and gives gangs with started domains their room or
+// finishing step. Eligible gangs still needing a domain return for round two.
+func (s *serving) resumeStarted(gangs []snapshot.WaitingGang, state map[string]string) ([]request, []snapshot.WaitingGang) {
 	var out []request
-	var others []snapshot.WaitingGang
+	var remaining []snapshot.WaitingGang
 	for _, g := range gangs {
 		// Free nodes may hold pods that the gang would not preempt.
-		if below := d.ReclaimableBelowPriority; below != nil && (g.NeverPreempts || g.Priority < *below) {
+		if below := s.cfg.ReclaimableBelowPriority; below != nil && (g.NeverPreempts || g.Priority < *below) {
 			state[g.Key] = gangNoPlan
 			continue
 		}
 		// A gang its component places by another label needs room in a
 		// domain of that label, which these moves do not make.
-		if g.TopologyKey != "" && g.TopologyKey != d.TopologyKey {
+		if g.TopologyKey != "" && g.TopologyKey != s.cfg.TopologyKey {
 			state[g.Key] = gangNoPlan
 			continue
 		}
-		s.allowed[g.Key] = l.usableBy(snap, g)
+		s.allowed[g.Key] = s.l.usableBy(s.snap, g)
 		started := s.started(g)
 		switch {
 		case len(started) == 0:
-			others = append(others, g)
+			remaining = append(remaining, g)
 		case s.settle(g, started) || s.settle(g, nil):
 			state[g.Key] = gangHasRoom
 		default:
 			step, why := s.finish(g, started)
 			if step == nil {
 				state[g.Key] = why
-				others = append(others, g)
+				remaining = append(remaining, g)
 				continue
 			}
 			out = append(out, step...)
 			state[g.Key] = gangRequested
 		}
 	}
+	return out, remaining
+}
 
-	// Gangs of one size that may run on the same domains are planned for
-	// together.
+// settleAndGroup gives every remaining gang a chance at existing room before
+// any new domain is planned, drops those at their daily domain limit, and
+// groups the rest by size and allowed domains in first-seen order.
+func (s *serving) settleAndGroup(gangs []snapshot.WaitingGang, state map[string]string) [][]snapshot.WaitingGang {
 	var groups [][]snapshot.WaitingGang
 	index := map[string]int{}
-	for _, g := range others {
+	for _, g := range gangs {
 		switch {
 		case s.settle(g, nil):
 			state[g.Key] = gangHasRoom
-		case s.domains(g) >= d.MaxDomainsPerGang:
+		case s.domains(g) >= s.cfg.MaxDomainsPerGang:
 			state[g.Key] = gangAtLimit
 		default:
 			key := strconv.Itoa(g.Nodes) + " *"
@@ -227,19 +258,23 @@ func (l *layout) requests(snap *snapshot.ClusterSnapshot, cfg *config.Config, po
 			groups[i] = append(groups[i], g)
 		}
 	}
-	for _, group := range groups {
-		steps, served, why := s.free(group, donor{allowed: s.allowed[group[0].Key]})
-		out = append(out, steps...)
-		for _, g := range group {
-			switch {
-			case served[g.Key]:
-				state[g.Key] = gangRequested
-			case state[g.Key] != gangNoQuota:
-				state[g.Key] = why
-			}
+	return groups
+}
+
+// startGroup plans new steps for one group of gangs sharing size and allowed
+// domains, preserving an earlier quota refusal on any unserved gang.
+func (s *serving) startGroup(group []snapshot.WaitingGang, state map[string]string) []request {
+	d := donor{allowed: s.allowed[group[0].Key]}
+	moves, served, why := s.free(group, d)
+	for _, g := range group {
+		switch {
+		case served[g.Key]:
+			state[g.Key] = gangRequested
+		case state[g.Key] != gangNoQuota:
+			state[g.Key] = why
 		}
 	}
-	return out, state
+	return moves
 }
 
 // started lists the pool's domains that were started for the gang within the
@@ -362,11 +397,11 @@ func (s *serving) free(gangs []snapshot.WaitingGang, d donor) (out []request, se
 }
 
 // planSteps returns the steps that free a domain for as many gangs of the size
-// as count says, out of the domains d gives that are not barred. A closed domain
-// takes no unit and a spent one gives none. A domain takes only as many units
-// as it has room for now. So a node that is about to be free counts for no
-// one, except in a domain being finished, which takes no unit: it is the
-// only one the plan frees.
+// as count says, out of the domains d permits as sources that are not barred.
+// A closed domain takes no unit and a spent one gives none. A domain takes only
+// as many units as it has room for now. So a node that is about to be free
+// counts for no one, except in a domain being finished, which takes no unit: it
+// is the only one the plan frees.
 func (s *serving) planSteps(size, count int, d donor, barred map[string]bool) []plan.Move {
 	sizes := s.sizes
 	if !slices.Contains(sizes, size) {
@@ -378,19 +413,9 @@ func (s *serving) planSteps(size, count int, d donor, barred map[string]bool) []
 	used := 0
 	domains := make([]plan.Domain, len(s.sites))
 	for i := range s.sites {
-		site := &s.sites[i]
-		domains[i] = plan.Domain{Name: site.Name}
-		switch {
-		case d.gives(site) && !barred[site.Name]:
-			domains[i].Free = site.room(d.finish != "")
-			if !site.spent {
-				domains[i].Units = site.Units
-			}
-			for _, unit := range domains[i].Units {
-				used = max(used, s.owners[unit.Owner])
-			}
-		case !site.closed:
-			domains[i].Free = site.room(false)
+		domains[i] = d.planDomain(&s.sites[i], barred)
+		for _, unit := range domains[i].Units {
+			used = max(used, s.owners[unit.Owner])
 		}
 	}
 	moves, _ := plan.Plan(domains, sizes, plan.Limits{
@@ -466,135 +491,23 @@ func stepLen(moves []plan.Move) int {
 	return n
 }
 
-// claims is the GPU quota that replacements need and Kueue does not hold for
-// them yet.
-type claims struct {
-	// held is what is claimed of each quota, by the name a plan.Draw gives
-	// it.
-	held map[string]int64
-	// unsized is set when a move in flight shows no pod to read its claim
-	// from. While it is, no replacement that needs quota is asked for.
-	unsized bool
-}
-
-func (c *claims) add(draws []plan.Draw) {
-	for _, draw := range draws {
-		c.held[draw.Quota] += draw.Cost
-	}
-}
-
-// admits reports whether Kueue could admit a replacement of the unit beside
-// what is claimed.
-func (c *claims) admits(unit plan.Unit) bool {
-	total := map[string]int64{}
-	for _, draw := range unit.Draws {
-		total[draw.Quota] += draw.Cost
-	}
-	for _, draw := range unit.Draws {
-		if c.unsized || c.held[draw.Quota]+total[draw.Quota] > draw.Ceiling {
-			return false
-		}
-	}
-	return true
-}
-
-// quotaName names the quota that the Instances of a ClusterQueue compete for
-// with a GPU resource: its cohort tree's, or its own when it is in none. What
-// every queue of a cohort tree could admit counts what the tree could lend
-// it, so claims add up per tree.
-func quotaName(snap *snapshot.ClusterSnapshot, queue string, resource corev1.ResourceName) string {
-	if cohort := snap.Kueue.ClusterQueues[queue].Cohort; cohort != "" {
-		return "cohort/" + cohort + " " + string(resource)
-	}
-	return "queue/" + queue + " " + string(resource)
-}
-
-// draws returns what a replacement of the Instance draws on, and how many of
-// the Instance's pods it read. A replacement runs beside its original until
-// it serves, so it needs quota of its own; pods that hold no GPU or name no
-// queue need none. ok is false for a pod whose queue is not active: it
-// admits nothing.
-func draws(snap *snapshot.ClusterSnapshot, inst *snapshot.Instance) (out []plan.Draw, pods int, ok bool) {
-	type key struct {
-		queue    string
-		resource corev1.ResourceName
-	}
-	costs := map[key]int64{}
-	pods = len(inst.Pods)
-	for _, pod := range inst.Pods {
-		if pod.GPUs == 0 || pod.KueueQueue == "" {
-			continue
-		}
-		queue, active, _ := snap.Kueue.ClusterQueue(pod.Namespace, pod.KueueQueue)
-		if !active {
-			return nil, pods, false
-		}
-		if node := snap.Nodes[pod.Node]; node != nil {
-			costs[key{queue, corev1.ResourceName(node.GPUResource)}] += pod.GPUs
-			continue
-		}
-		// Which GPU resource the pod asks for is not known: it may be any
-		// that its queue has.
-		for resource := range snap.Kueue.ClusterQueues[queue].GPUs {
-			costs[key{queue, resource}] += pod.GPUs
-		}
-	}
-	for k, cost := range costs {
-		out = append(out, plan.Draw{Quota: quotaName(snap, k.queue, k.resource), Cost: cost, Ceiling: snap.Kueue.GPUHeadroom(k.queue, k.resource)})
-	}
-	slices.SortFunc(out, func(a, b plan.Draw) int {
-		return cmp.Or(strings.Compare(a.Quota, b.Quota), cmp.Compare(a.Ceiling, b.Ceiling), cmp.Compare(a.Cost, b.Cost))
-	})
-	return out, pods, true
-}
-
-// pending returns the quota that replacements of moves in flight need and
-// Kueue does not hold yet: those of moves whose replacement does not exist
-// or is not admitted. A replacement needs what its Instance's pods hold or
-// what its own pods ask for. Pods of either may be gone: read from fewer
-// pods than the Instance asks for, the claim is scaled up to all of them,
-// and read from none, it is unsized.
-func pending(snap *snapshot.ClusterSnapshot) *claims {
-	claimed := &claims{held: map[string]int64{}}
-	for comp, m := range inFlight(snap) {
-		source, surge := ends(comp, m)
-		if surge != nil && surge.Admitted {
-			continue
-		}
-		var needs []plan.Draw
-		read, want := 0, 0
-		for _, inst := range []*snapshot.Instance{source, surge} {
-			if inst == nil {
-				continue
-			}
-			want = max(want, int(inst.DesiredPods))
-			if own, pods, _ := draws(snap, inst); pods > read {
-				needs, read = own, pods
-			}
-		}
-		if read == 0 {
-			claimed.unsized = true
-			continue
-		}
-		for _, draw := range needs {
-			if read < want {
-				draw.Cost = (draw.Cost*int64(want) + int64(read) - 1) / int64(read)
-			}
-			claimed.held[draw.Quota] += draw.Cost
-		}
-	}
-	return claimed
-}
-
 // usableBy returns the domains whose every usable node the gang's pods may
 // run on, by their node selectors, required node affinity and tolerations,
 // or nil when that is every domain. The gang needs every pod on a node of
 // its own, so one node that a pod may not run on rules its domain out.
 func (l *layout) usableBy(snap *snapshot.ClusterSnapshot, g snapshot.WaitingGang) map[string]bool {
 	rules := gangRules(g)
+	allSuit := func(nodes []string) bool {
+		for _, name := range nodes {
+			if !suits(rules, g, name, snap.Nodes[name]) {
+				return false
+			}
+		}
+		return true
+	}
 	usable := map[string]bool{}
 	for domain := range l.domains {
-		if !slices.ContainsFunc(l.nodes[domain], func(name string) bool { return !suits(rules, g, name, snap.Nodes[name]) }) {
+		if allSuit(l.nodes[domain]) {
 			usable[domain] = true
 		}
 	}
@@ -629,11 +542,17 @@ func gangRules(g snapshot.WaitingGang) []nodeaffinity.RequiredNodeAffinity {
 // suits reports whether every pod of the gang may run on the node: every
 // rule admits it, and every pod tolerates its hard taints.
 func suits(rules []nodeaffinity.RequiredNodeAffinity, g snapshot.WaitingGang, name string, node *snapshot.Node) bool {
-	return admits(rules, name, node) && !slices.ContainsFunc(g.Scheduling, func(pod snapshot.PodScheduling) bool {
-		return slices.ContainsFunc(node.HardTaints, func(taint corev1.Taint) bool {
-			return !snapshot.Tolerates(pod.Tolerations, taint)
-		})
-	})
+	if !admits(rules, name, node) {
+		return false
+	}
+	for _, pod := range g.Scheduling {
+		for _, taint := range node.HardTaints {
+			if !snapshot.Tolerates(pod.Tolerations, taint) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // nodeRule is the rule a pod's node selector and required node affinity put
@@ -649,10 +568,13 @@ func nodeRule(selector map[string]string, affinity *corev1.NodeSelector) nodeaff
 // admits reports whether every rule lets a pod run on the node.
 func admits(rules []nodeaffinity.RequiredNodeAffinity, name string, node *snapshot.Node) bool {
 	object := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name, Labels: node.Labels}}
-	return !slices.ContainsFunc(rules, func(rule nodeaffinity.RequiredNodeAffinity) bool {
+	for _, rule := range rules {
 		match, err := rule.Match(object)
-		return err != nil || !match
-	})
+		if err != nil || !match {
+			return false
+		}
+	}
+	return true
 }
 
 // sites returns the pool's domains as a pass sees them while moves are in
@@ -673,7 +595,7 @@ func (l *layout) sites(snap *snapshot.ClusterSnapshot, key string, claimed *clai
 			spent:  l.landing[name] > 0,
 		}
 		for _, unit := range domain.Units {
-			needs, _, ok := draws(snap, l.instances[unit.Key].inst)
+			needs, ok := draws(snap, l.instances[unit.Key].inst)
 			unit.Draws = needs
 			if !ok || !claimed.admits(unit) {
 				s.short = append(s.short, unit)

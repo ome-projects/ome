@@ -2,6 +2,7 @@ package plan
 
 import (
 	"fmt"
+	"iter"
 	"maps"
 	"math/rand"
 	"slices"
@@ -29,7 +30,26 @@ func only(unit Unit, domains ...string) Unit {
 	return unit
 }
 
-var unlimited = Limits{Moves: 1000, PerOwner: 1000}
+// barred lists domains the unit may not move to.
+func barred(unit Unit, domains ...string) Unit {
+	unit.Only = maps.Clone(unit.Only)
+	for _, domain := range domains {
+		unit.Only[domain] = false
+	}
+	return unit
+}
+
+// quota makes the unit's replacement draw cost on the quota too, and lets
+// the unit move only while no more than ceiling is drawn on it.
+func quota(unit Unit, name string, cost, ceiling int64) Unit {
+	unit.Draws = append(slices.Clone(unit.Draws), Draw{Quota: name, Cost: cost, Ceiling: ceiling})
+	return unit
+}
+
+var (
+	unlimited    = Limits{Moves: 1000, PerOwner: 1000}
+	defaultSizes = []int{16, 8, 4, 2}
+)
 
 func TestHeadroomAndPacked(t *testing.T) {
 	domains := []Domain{
@@ -322,19 +342,6 @@ func TestPlan(t *testing.T) {
 			want:  []Move{{Unit: "g", Owner: "x", Size: 3, From: "b", To: "a", Gains: 8}},
 			after: []int{0, 2, 5, 12},
 		},
-		"units restricted to different domains find room together": {
-			domains: []Domain{
-				{Name: "a", Free: 14, Units: []Unit{only(single("p"), "x"), only(single("q"), "y")}},
-				{Name: "x", Free: 1},
-				{Name: "y", Free: 1},
-			},
-			sizes: []int{16}, limits: unlimited,
-			want: []Move{
-				{Unit: "p", Owner: "p", Size: 1, From: "a", To: "x", Gains: 16},
-				{Unit: "q", Owner: "q", Size: 1, From: "a", To: "y", Gains: 16},
-			},
-			after: []int{1},
-		},
 		"a retry may leave the second unit of a step in place": {
 			// The cheapest step out of a moves a-a and g's single a-g; only
 			// g's gang can free b, and g may move one unit.
@@ -558,11 +565,59 @@ func TestPlan(t *testing.T) {
 			},
 			after: []int{2, 18},
 		},
+		"a restricted unit moves to the best of the domains it may use": {
+			domains: []Domain{
+				{Name: "a", Free: 3, Units: []Unit{barred(only(single("p"), "a", "c", "d"), "e")}},
+				{Name: "c", Free: 3},
+				{Name: "d", Free: 2},
+				{Name: "e", Free: 1},
+			},
+			sizes: []int{4}, limits: unlimited,
+			want:  []Move{{Unit: "p", Owner: "p", Size: 1, From: "a", To: "d", Gains: 4}},
+			after: []int{1},
+		},
+		"a restricted unit stays when it may use only its own domain and one listed as barred": {
+			domains: []Domain{
+				{Name: "a", Free: 15, Units: []Unit{barred(only(single("p"), "a"), "c")}},
+				{Name: "c", Free: 5},
+			},
+			sizes: []int{16}, limits: unlimited,
+			after: []int{0},
+		},
+		"a restricted unit does not move into a domain that gave work earlier in the plan": {
+			domains: []Domain{
+				{Name: "w", Free: 16},
+				{Name: "x", Free: 6, Units: []Unit{gang("g", "svc", 3)}},
+				{Name: "y", Free: 1, Units: []Unit{only(single("q"), "x")}},
+				{Name: "z", Free: 3},
+			},
+			sizes: []int{8, 2}, limits: unlimited,
+			want:  []Move{{Unit: "g", Owner: "svc", Size: 3, From: "x", To: "z", Gains: 8}},
+			after: []int{3, 12},
+		},
+		"two restricted units of one step do not both count the same free node": {
+			domains: []Domain{
+				{Name: "a", Free: 2, Units: []Unit{only(single("p"), "c"), only(single("q"), "c")}},
+				{Name: "c", Free: 5},
+			},
+			sizes: []int{4}, limits: unlimited,
+			after: []int{1},
+		},
+		"a restricted unit does not move where it would cost a gang": {
+			domains: []Domain{
+				{Name: "a", Free: 3, Units: []Unit{only(single("p"), "c")}},
+				{Name: "c", Free: 4},
+			},
+			sizes: []int{4}, limits: unlimited,
+			after: []int{1},
+		},
 	} {
-		moves, after := Plan(tc.domains, tc.sizes, tc.limits)
-		if !slices.Equal(moves, tc.want) || !slices.Equal(after, tc.after) {
-			t.Errorf("%s: Plan = %v, headroom %v; want %v, headroom %v", name, moves, after, tc.want, tc.after)
-		}
+		t.Run(name, func(t *testing.T) {
+			moves, after := Plan(tc.domains, tc.sizes, tc.limits)
+			if !slices.Equal(moves, tc.want) || !slices.Equal(after, tc.after) {
+				t.Errorf("Plan = %v, headroom %v; want %v, headroom %v", moves, after, tc.want, tc.after)
+			}
+		})
 	}
 }
 
@@ -583,75 +638,135 @@ func TestPlanIgnoresTheOrderOfItsInput(t *testing.T) {
 	}
 }
 
-// TestPlanHoldsItsRulesOnRandomPools checks every plan against the rules that
-// make it safe to carry out, over pools drawn from a fixed seed.
-func TestPlanHoldsItsRulesOnRandomPools(t *testing.T) {
-	sizes := []int{16, 8, 4, 2}
-	rng := rand.New(rand.NewSource(1))
-	planned := 0
-	for pool := 0; pool < 300; pool++ {
-		domains := randomDomains(rng, 2+rng.Intn(60))
-		limits := Limits{Moves: rng.Intn(20), PerOwner: 1 + rng.Intn(3)}
-		before := Headroom(domains, sizes)
-		moves, after := Plan(domains, sizes, limits)
-		planned += len(moves)
+// randomPool is one synthetic pool and move budget produced by randomPools.
+type randomPool struct {
+	index   int
+	rng     *rand.Rand
+	domains []Domain
+	limits  Limits
+}
 
-		free, units, gives, takes := map[string]int{}, map[string]Unit{}, map[string]bool{}, map[string]bool{}
-		for _, domain := range domains {
-			free[domain.Name] = domain.Free
-			for _, unit := range domain.Units {
-				units[unit.Key] = unit
+// randomPools yields count synthetic pools drawn from seed, each with random
+// move and per-owner limits. When draw is nil, each pool draws 2 to 61
+// randomDomains.
+func randomPools(seed int64, count int, draw func(rng *rand.Rand, pool int) []Domain) iter.Seq[randomPool] {
+	return func(yield func(randomPool) bool) {
+		rng := rand.New(rand.NewSource(seed))
+		for i := range count {
+			var domains []Domain
+			if draw != nil {
+				domains = draw(rng, i)
+			} else {
+				domains = randomDomains(rng, 2+rng.Intn(60))
 			}
-		}
-		seen, perOwner := map[string]bool{}, map[string]int{}
-		done := slices.Clone(domains)
-		for i, move := range moves {
-			largest := Headroom(done, sizes)[0]
-			done = carriedOut(done, moves[i:i+1])
-			if now := Headroom(done, sizes)[0]; now < largest {
-				t.Fatalf("pool %d: %v, done after the moves before it, costs a gang of the largest size", pool, move)
-			}
-			if last := i == len(moves)-1; (last || moves[i+1].Step != move.Step) && slices.Compare(Headroom(done, sizes), before) <= 0 {
-				t.Fatalf("pool %d: step %d leaves headroom %v, no better than %v", pool, move.Step, Headroom(done, sizes), before)
-			}
-			if unit := units[move.Unit]; seen[move.Unit] || (unit.Only != nil && !unit.Only[move.To]) {
-				t.Fatalf("pool %d: %v moves a unit twice, or to a domain it may not move to", pool, move)
-			}
-			seen[move.Unit] = true
-			perOwner[move.Owner]++
-			gives[move.From], takes[move.To] = true, true
-			if free[move.To] -= move.Size; free[move.To] < 0 {
-				t.Fatalf("pool %d: %v lands in room that was not free at the start", pool, move)
-			}
-		}
-		for name := range gives {
-			if takes[name] {
-				t.Fatalf("pool %d: domain %s both gives and takes work", pool, name)
-			}
-		}
-		for owner, count := range perOwner {
-			if count > limits.PerOwner {
-				t.Fatalf("pool %d: owner %s moves %d units, limit %d", pool, owner, count, limits.PerOwner)
-			}
-		}
-		if len(moves) > limits.Moves {
-			t.Fatalf("pool %d: %d moves, limit %d", pool, len(moves), limits.Moves)
-		}
-		if got := Headroom(carriedOut(domains, moves), sizes); !slices.Equal(got, after) {
-			t.Fatalf("pool %d: headroom after the moves is %v, the plan reports %v", pool, got, after)
-		}
-		if better := slices.Compare(after, before); better < 0 || (better == 0) != (len(moves) == 0) {
-			t.Fatalf("pool %d: headroom %v -> %v with %d moves; a plan moves work only to gain, the largest size first", pool, before, after, len(moves))
-		}
-		bound := Packed(domains, sizes)
-		for i := range sizes {
-			if after[i] > bound[i] {
-				t.Fatalf("pool %d: planned headroom %v exceeds the packing bound %v", pool, after, bound)
+			limits := Limits{Moves: rng.Intn(20), PerOwner: 1 + rng.Intn(3)}
+			if !yield(randomPool{index: i, rng: rng, domains: domains, limits: limits}) {
+				return
 			}
 		}
 	}
+}
+
+// mixedDomains alternates randomDomains and narrowDomains across pools.
+func mixedDomains(rng *rand.Rand, pool int) []Domain {
+	count := 2 + rng.Intn(60)
+	if pool%2 == 1 {
+		return narrowDomains(rng, count)
+	}
+	return randomDomains(rng, count)
+}
+
+// TestPlanHoldsItsRulesOnRandomPools checks every plan against the rules that
+// checkPlan lists, over pools drawn from a fixed seed.
+func TestPlanHoldsItsRulesOnRandomPools(t *testing.T) {
+	planned := 0
+	for p := range randomPools(1, 300, nil) {
+		before := Headroom(p.domains, defaultSizes)
+		moves, after := Plan(p.domains, defaultSizes, p.limits)
+		planned += len(moves)
+		checkPlan(t, p.index, p.domains, defaultSizes, p.limits, before, moves, after)
+	}
 	if planned == 0 {
 		t.Fatal("no pool planned a move, so the rules were not exercised")
+	}
+}
+
+// checkPlan verifies every invariant of one plan:
+//   - no single move costs a gang of the largest size;
+//   - each completed step leaves headroom strictly better than before;
+//   - each unit moves at most once and only to a domain it may move to;
+//   - moves land in room free at the start, and no domain both gives and takes;
+//   - moves stay within Moves and PerOwner limits;
+//   - reported headroom matches the carried-out moves, improves iff moves are
+//     planned, and never exceeds Packed.
+func checkPlan(
+	t *testing.T, pool int, domains []Domain, sizes []int, limits Limits, before []int, moves []Move, after []int,
+) {
+	t.Helper()
+	free, units := map[string]int{}, map[string]Unit{}
+	for _, domain := range domains {
+		free[domain.Name] = domain.Free
+		for _, unit := range domain.Units {
+			units[unit.Key] = unit
+		}
+	}
+	seen, perOwner := map[string]bool{}, map[string]int{}
+	gives, takes := map[string]bool{}, map[string]bool{}
+	done := slices.Clone(domains)
+	for i, move := range moves {
+		largest := Headroom(done, sizes)[0]
+		done = carriedOut(done, moves[i:i+1])
+		if Headroom(done, sizes)[0] < largest {
+			t.Fatalf("pool %d: %v, done after the moves before it, costs a gang of the largest size", pool, move)
+		}
+		stepEnd := i == len(moves)-1 || moves[i+1].Step != move.Step
+		if stepEnd && slices.Compare(Headroom(done, sizes), before) <= 0 {
+			t.Fatalf("pool %d: step %d leaves headroom %v, no better than %v", pool, move.Step, Headroom(done, sizes), before)
+		}
+		if seen[move.Unit] {
+			t.Fatalf("pool %d: %v moves a unit twice", pool, move)
+		}
+		if unit := units[move.Unit]; unit.Only != nil && !unit.Only[move.To] {
+			t.Fatalf("pool %d: %v moves a unit to a domain it may not use", pool, move)
+		}
+		seen[move.Unit] = true
+		perOwner[move.Owner]++
+		gives[move.From], takes[move.To] = true, true
+		if free[move.To] -= move.Size; free[move.To] < 0 {
+			t.Fatalf("pool %d: %v lands in room that was not free at the start", pool, move)
+		}
+	}
+	for name := range gives {
+		if takes[name] {
+			t.Fatalf("pool %d: domain %s both gives and takes work", pool, name)
+		}
+	}
+	for owner, count := range perOwner {
+		if count > limits.PerOwner {
+			t.Fatalf("pool %d: owner %s moves %d units, limit %d", pool, owner, count, limits.PerOwner)
+		}
+	}
+	if len(moves) > limits.Moves {
+		t.Fatalf("pool %d: %d moves, limit %d", pool, len(moves), limits.Moves)
+	}
+	if got := Headroom(carriedOut(domains, moves), sizes); !slices.Equal(got, after) {
+		t.Fatalf("pool %d: headroom after the moves is %v, the plan reports %v", pool, got, after)
+	}
+	cmpHeadroom := slices.Compare(after, before)
+	if cmpHeadroom < 0 {
+		t.Fatalf("pool %d: headroom regressed %v -> %v", pool, before, after)
+	}
+	if cmpHeadroom == 0 && len(moves) > 0 {
+		t.Fatalf("pool %d: planned %d moves without gaining headroom (%v)", pool, len(moves), before)
+	}
+	if cmpHeadroom > 0 && len(moves) == 0 {
+		t.Fatalf("pool %d: headroom grew %v -> %v with no moves", pool, before, after)
+	}
+	bound := Packed(domains, sizes)
+	for i := range sizes {
+		if after[i] > bound[i] {
+			t.Fatalf("pool %d: planned headroom %v exceeds the packing bound %v", pool, after, bound)
+		}
 	}
 }
 
@@ -660,20 +775,14 @@ func TestPlanHoldsItsRulesOnRandomPools(t *testing.T) {
 // a gang of that size, and no move costs its destination a gang of that size
 // or of a more important one.
 func TestPlanGainsWhatAReplayFinds(t *testing.T) {
-	sizes := []int{16, 8, 4, 2}
-	rng := rand.New(rand.NewSource(3))
 	gained := map[int]int{}
-	for pool := 0; pool < 300; pool++ {
-		domains := randomDomains(rng, 2+rng.Intn(60))
-		if pool%2 == 1 {
-			domains = narrowDomains(rng, 2+rng.Intn(60))
-		}
-		moves, _ := Plan(domains, sizes, Limits{Moves: rng.Intn(20), PerOwner: 1 + rng.Intn(3)})
-		for size, steps := range replaySteps(t, pool, domains, sizes, moves) {
+	for p := range randomPools(3, 300, mixedDomains) {
+		moves, _ := Plan(p.domains, defaultSizes, p.limits)
+		for size, steps := range replaySteps(t, p.index, p.domains, defaultSizes, moves) {
 			gained[size] += steps
 		}
 	}
-	if len(gained) < len(sizes) {
+	if len(gained) < len(defaultSizes) {
 		t.Fatalf("steps gained only %v, so not every size was replayed", gained)
 	}
 }
@@ -696,8 +805,12 @@ func replaySteps(t *testing.T, pool int, domains []Domain, sizes []int, moves []
 		before := Headroom(done, sizes)
 		for _, move := range moves[start:end] {
 			free := done[slices.IndexFunc(done, func(d Domain) bool { return d.Name == move.To })].Free
-			if move.Gains != gains || slices.ContainsFunc(sizes[:rank+1], func(size int) bool { return (free-move.Size)/size < free/size }) {
-				t.Fatalf("pool %d: %v, in a step that gains %d, costs a gang it protects or names another size", pool, move, gains)
+			costsGang := slices.ContainsFunc(sizes[:rank+1], func(size int) bool {
+				return (free-move.Size)/size < free/size
+			})
+			if move.Gains != gains || costsGang {
+				t.Fatalf("pool %d: %v in step gaining %d costs a protected gang or names another size",
+					pool, move, gains)
 			}
 			done = carriedOut(done, []Move{move})
 		}
@@ -723,13 +836,9 @@ func carriedOut(domains []Domain, moves []Move) []Domain {
 	return out
 }
 
-// randomDomains draws domains of 16 to 18 nodes holding gangs of 2 and 4 and
-// single units. Some units may move only to the first half of the domains.
-func randomDomains(rng *rand.Rand, count int) []Domain {
-	firstHalf := map[string]bool{}
-	for d := 0; d < count/2; d++ {
-		firstHalf[fmt.Sprintf("d%03d", d)] = true
-	}
+// drawDomains draws domains of 16 to 18 nodes holding gangs of 2 and 4 and
+// single units, applying restrict to set each unit's Only map.
+func drawDomains(rng *rand.Rand, count int, restrict func(rng *rand.Rand, domain string) map[string]bool) []Domain {
 	domains := make([]Domain, 0, count)
 	for d := 0; d < count; d++ {
 		domain := Domain{Name: fmt.Sprintf("d%03d", d), Free: 16 + rng.Intn(3)}
@@ -738,9 +847,7 @@ func randomDomains(rng *rand.Rand, count int) []Domain {
 				Key: fmt.Sprintf("%s-u%d", domain.Name, u), Owner: fmt.Sprintf("svc%d", rng.Intn(8)),
 				Size: min([]int{1, 1, 2, 4}[rng.Intn(4)], domain.Free),
 			}
-			if rng.Intn(5) == 0 {
-				unit.Only = firstHalf
-			}
+			unit.Only = restrict(rng, domain.Name)
 			domain.Free -= unit.Size
 			domain.Units = append(domain.Units, unit)
 		}
@@ -749,114 +856,38 @@ func randomDomains(rng *rand.Rand, count int) []Domain {
 	return domains
 }
 
-// barred lists domains the unit may not move to.
-func barred(unit Unit, domains ...string) Unit {
-	unit.Only = maps.Clone(unit.Only)
-	for _, domain := range domains {
-		unit.Only[domain] = false
+// randomDomains draws domains where some units may move only to the first half
+// of the domains.
+func randomDomains(rng *rand.Rand, count int) []Domain {
+	firstHalf := map[string]bool{}
+	for d := 0; d < count/2; d++ {
+		firstHalf[fmt.Sprintf("d%03d", d)] = true
 	}
-	return unit
-}
-
-// filler returns domains with no free node and no unit.
-func filler(names ...string) []Domain {
-	var domains []Domain
-	for _, name := range names {
-		domains = append(domains, Domain{Name: name})
-	}
-	return domains
-}
-
-// TestPlanForAUnitThatMayUseFewDomains covers units whose lists the search
-// reads whole: each lists fewer domains than half of the pool.
-func TestPlanForAUnitThatMayUseFewDomains(t *testing.T) {
-	for name, tc := range map[string]struct {
-		domains []Domain
-		sizes   []int
-		want    []Move
-		after   []int
-	}{
-		"it moves to the best of the domains it may use": {
-			domains: append([]Domain{
-				{Name: "a", Free: 3, Units: []Unit{barred(only(single("p"), "a", "c", "d"), "e")}},
-				{Name: "c", Free: 3},
-				{Name: "d", Free: 2},
-				{Name: "e", Free: 1},
-			}, filler("f", "g", "h", "i", "j", "k")...),
-			sizes: []int{4},
-			want:  []Move{{Unit: "p", Owner: "p", Size: 1, From: "a", To: "d", Gains: 4}},
-			after: []int{1},
-		},
-		"it stays when it may use only its own domain and one listed as barred": {
-			domains: append([]Domain{
-				{Name: "a", Free: 15, Units: []Unit{barred(only(single("p"), "a"), "c")}},
-				{Name: "c", Free: 5},
-			}, filler("d", "e", "f", "g")...),
-			sizes: []int{16},
-			after: []int{0},
-		},
-		"it does not move into a domain that gave work earlier in the plan": {
-			domains: []Domain{
-				{Name: "w", Free: 16},
-				{Name: "x", Free: 6, Units: []Unit{gang("g", "svc", 3)}},
-				{Name: "y", Free: 1, Units: []Unit{only(single("q"), "x")}},
-				{Name: "z", Free: 3},
-			},
-			sizes: []int{8, 2},
-			want:  []Move{{Unit: "g", Owner: "svc", Size: 3, From: "x", To: "z", Gains: 8}},
-			after: []int{3, 12},
-		},
-		"two units of one step do not both count the same free node": {
-			domains: append([]Domain{
-				{Name: "a", Free: 2, Units: []Unit{only(single("p"), "c"), only(single("q"), "c")}},
-				{Name: "c", Free: 5},
-			}, filler("b", "d")...),
-			sizes: []int{4},
-			after: []int{1},
-		},
-		"it does not move where it would cost a gang": {
-			domains: append([]Domain{
-				{Name: "a", Free: 3, Units: []Unit{only(single("p"), "c")}},
-				{Name: "c", Free: 4},
-			}, filler("b", "d")...),
-			sizes: []int{4},
-			after: []int{1},
-		},
-	} {
-		for _, domain := range tc.domains {
-			for _, unit := range domain.Units {
-				if unit.Only != nil && len(unit.Only) >= len(tc.domains)/2 {
-					t.Fatalf("%s: unit %s lists %d of %d domains, so it does not take the short loop", name, unit.Key, len(unit.Only), len(tc.domains))
-				}
-			}
+	return drawDomains(rng, count, func(rng *rand.Rand, _ string) map[string]bool {
+		if rng.Intn(5) == 0 {
+			return firstHalf
 		}
-		moves, after := Plan(tc.domains, tc.sizes, unlimited)
-		if !slices.Equal(moves, tc.want) || !slices.Equal(after, tc.after) {
-			t.Errorf("%s: Plan = %v, headroom %v; want %v, headroom %v", name, moves, after, tc.want, tc.after)
-		}
-	}
+		return nil
+	})
 }
 
-// TestPlanForAUnitThatMayUseManyDomains covers a unit that lists more than
-// shortList domains: the search finds them in free room lists of its own,
-// each ordered by worth.
-func TestPlanForAUnitThatMayUseManyDomains(t *testing.T) {
-	domains := []Domain{{Name: "a", Free: 15}, {Name: "b", Free: 1}}
-	var listed []string
-	for i := 0; i < shortList+2; i++ {
-		name := fmt.Sprintf("f%03d", i)
-		domains = append(domains, Domain{Name: name, Free: 2 + i%5})
-		listed = append(listed, name)
-	}
-	// p may move to every f domain but not to b, where it would fit best. Of
-	// the f domains with the least free room, f000 could gain a gang by giving
-	// its unit, so f005 ranks first.
-	domains[0].Units = []Unit{inClass(only(single("p"), listed...), "f")}
-	domains[2].Units = []Unit{gang("u", "svc", 14)}
-	moves, after := Plan(domains, []int{16}, unlimited)
-	if want := []Move{{Unit: "p", Owner: "p", Size: 1, From: "a", To: "f005", Gains: 16}}; !slices.Equal(moves, want) || !slices.Equal(after, []int{1}) {
-		t.Errorf("Plan = %v, headroom %v; want %v, headroom [1]", moves, after, want)
-	}
+// narrowDomains draws domains where half of the units may move only to one or
+// two domains, at times including their own or barring another.
+func narrowDomains(rng *rand.Rand, count int) []Domain {
+	name := func(d int) string { return fmt.Sprintf("d%03d", d) }
+	return drawDomains(rng, count, func(rng *rand.Rand, domain string) map[string]bool {
+		if rng.Intn(2) != 0 {
+			return nil
+		}
+		only := map[string]bool{name(rng.Intn(count)): true, name(rng.Intn(count)): true}
+		if rng.Intn(2) == 0 {
+			only[domain] = true
+		}
+		if rng.Intn(2) == 0 {
+			only[name(rng.Intn(count))] = false
+		}
+		return only
+	})
 }
 
 // demandPool has room for one gang of 16, after two moves out of a, and of
@@ -984,14 +1015,16 @@ func TestPlanForDemand(t *testing.T) {
 			after: []int{0, 1, 5, 11},
 		},
 	} {
-		demand := maps.Clone(tc.demand)
-		moves, after := Plan(tc.domains, tc.sizes, Limits{Moves: 10, PerOwner: 1, Demand: demand})
-		if !slices.Equal(moves, tc.want) || !slices.Equal(after, tc.after) {
-			t.Errorf("%s: Plan = %v, headroom %v; want %v, headroom %v", name, moves, after, tc.want, tc.after)
-		}
-		if !maps.Equal(demand, tc.demand) {
-			t.Errorf("%s: Plan changed the demand to %v", name, demand)
-		}
+		t.Run(name, func(t *testing.T) {
+			demand := maps.Clone(tc.demand)
+			moves, after := Plan(tc.domains, tc.sizes, Limits{Moves: 10, PerOwner: 1, Demand: demand})
+			if !slices.Equal(moves, tc.want) || !slices.Equal(after, tc.after) {
+				t.Errorf("Plan = %v, headroom %v; want %v, headroom %v", moves, after, tc.want, tc.after)
+			}
+			if !maps.Equal(demand, tc.demand) {
+				t.Errorf("Plan changed the demand to %v", demand)
+			}
+		})
 	}
 }
 
@@ -1000,25 +1033,26 @@ func TestPlanForDemand(t *testing.T) {
 // Under a random demand each step works for a demanded size, no size gets
 // more steps than its demand, and no move costs a gang its step protects.
 func TestPlanForDemandOnRandomPools(t *testing.T) {
-	sizes := []int{16, 8, 4, 2}
-	rng := rand.New(rand.NewSource(5))
 	stepped := 0
-	for pool := 0; pool < 300; pool++ {
-		domains := randomDomains(rng, 2+rng.Intn(60))
-		limits := Limits{Moves: rng.Intn(20), PerOwner: 1 + rng.Intn(3)}
-		want, wantAfter := Plan(domains, sizes, limits)
-		limits.Demand = map[int]int{}
-		for _, size := range sizes {
-			limits.Demand[size] = limits.Moves
+	for p := range randomPools(5, 300, nil) {
+		want, wantAfter := Plan(p.domains, defaultSizes, p.limits)
+		p.limits.Demand = map[int]int{}
+		for _, size := range defaultSizes {
+			p.limits.Demand[size] = p.limits.Moves
 		}
-		if got, gotAfter := Plan(domains, sizes, limits); !slices.Equal(got, want) || !slices.Equal(gotAfter, wantAfter) {
-			t.Fatalf("pool %d: with every size demanded Plan = %v, headroom %v; without demand %v, headroom %v", pool, got, gotAfter, want, wantAfter)
+		got, gotAfter := Plan(p.domains, defaultSizes, p.limits)
+		if !slices.Equal(got, want) || !slices.Equal(gotAfter, wantAfter) {
+			t.Fatalf("pool %d: with every size demanded Plan = %v, headroom %v; without %v, headroom %v",
+				p.index, got, gotAfter, want, wantAfter)
 		}
-		limits.Demand = map[int]int{sizes[rng.Intn(len(sizes))]: rng.Intn(3), sizes[rng.Intn(len(sizes))]: rng.Intn(3)}
-		moves, _ := Plan(domains, sizes, limits)
-		for size, steps := range replaySteps(t, pool, domains, sizes, moves) {
-			if steps > limits.Demand[size] {
-				t.Fatalf("pool %d: %d steps for %d, demand %v", pool, steps, size, limits.Demand)
+		p.limits.Demand = map[int]int{
+			defaultSizes[p.rng.Intn(len(defaultSizes))]: p.rng.Intn(3),
+			defaultSizes[p.rng.Intn(len(defaultSizes))]: p.rng.Intn(3),
+		}
+		moves, _ := Plan(p.domains, defaultSizes, p.limits)
+		for size, steps := range replaySteps(t, p.index, p.domains, defaultSizes, moves) {
+			if steps > p.limits.Demand[size] {
+				t.Fatalf("pool %d: %d steps for %d, demand %v", p.index, steps, size, p.limits.Demand)
 			}
 			stepped += steps
 		}
@@ -1028,17 +1062,13 @@ func TestPlanForDemandOnRandomPools(t *testing.T) {
 	}
 }
 
-// quota makes the unit's replacement draw cost on the quota too, and lets
-// the unit move only while no more than ceiling is drawn on it.
-func quota(unit Unit, name string, cost, ceiling int64) Unit {
-	unit.Draws = append(slices.Clone(unit.Draws), Draw{Quota: name, Cost: cost, Ceiling: ceiling})
-	return unit
-}
-
 func TestPlanForQuotas(t *testing.T) {
 	limits := func(spent map[string]int64) Limits { return Limits{Moves: 10, PerOwner: 1, Spent: spent} }
 	twoOfOne := func(name string) Domain {
-		return Domain{Name: name, Free: 14, Units: []Unit{quota(single(name+"1"), "q", 4, 12), quota(single(name+"2"), "q", 4, 12)}}
+		return Domain{Name: name, Free: 14, Units: []Unit{
+			quota(single(name+"1"), "q", 4, 12),
+			quota(single(name+"2"), "q", 4, 12),
+		}}
 	}
 	threeFree := Domain{Name: "e", Free: 13, Units: []Unit{single("e1"), single("e2"), single("e3")}}
 	emptyE := []Move{
@@ -1066,8 +1096,9 @@ func TestPlanForQuotas(t *testing.T) {
 		},
 		"a step the quota cannot pay is not taken under demand either": {
 			domains: []Domain{twoOfOne("a"), threeFree, {Name: "s", Free: 7}},
-			sizes:   []int{16, 4}, limits: Limits{Moves: 10, PerOwner: 1, Spent: map[string]int64{"q": 8}, Demand: map[int]int{16: 1}},
-			want: emptyE, after: []int{1, 8},
+			sizes:   []int{16, 4},
+			limits:  Limits{Moves: 10, PerOwner: 1, Spent: map[string]int64{"q": 8}, Demand: map[int]int{16: 1}},
+			want:    emptyE, after: []int{1, 8},
 		},
 		"a unit whose quota is drawn up to its ceiling stays": {
 			domains: []Domain{{Name: "a", Free: 15, Units: []Unit{quota(single("p"), "q", 1, 3)}}, {Name: "s", Free: 3}},
@@ -1149,7 +1180,10 @@ func TestPlanForQuotas(t *testing.T) {
 		"units in different queues of one cohort draw on the cohort together": {
 			// p and r each fit their queue, but the cohort has room for one.
 			domains: []Domain{
-				{Name: "a", Free: 14, Units: []Unit{quota(quota(single("p"), "q1", 1, 1), "cohort", 1, 1), quota(quota(single("r"), "q2", 1, 1), "cohort", 1, 1)}},
+				{Name: "a", Free: 14, Units: []Unit{
+					quota(quota(single("p"), "q1", 1, 1), "cohort", 1, 1),
+					quota(quota(single("r"), "q2", 1, 1), "cohort", 1, 1),
+				}},
 				{Name: "b", Free: 15, Units: []Unit{quota(single("s"), "q3", 1, 1)}},
 				{Name: "t", Free: 3},
 			},
@@ -1180,14 +1214,16 @@ func TestPlanForQuotas(t *testing.T) {
 			after: []int{2},
 		},
 	} {
-		spent := maps.Clone(tc.limits.Spent)
-		moves, after := Plan(tc.domains, tc.sizes, tc.limits)
-		if !slices.Equal(moves, tc.want) || !slices.Equal(after, tc.after) {
-			t.Errorf("%s: Plan = %v, headroom %v; want %v, headroom %v", name, moves, after, tc.want, tc.after)
-		}
-		if !maps.Equal(spent, tc.limits.Spent) {
-			t.Errorf("%s: Plan changed Spent to %v", name, tc.limits.Spent)
-		}
+		t.Run(name, func(t *testing.T) {
+			spent := maps.Clone(tc.limits.Spent)
+			moves, after := Plan(tc.domains, tc.sizes, tc.limits)
+			if !slices.Equal(moves, tc.want) || !slices.Equal(after, tc.after) {
+				t.Errorf("Plan = %v, headroom %v; want %v, headroom %v", moves, after, tc.want, tc.after)
+			}
+			if !maps.Equal(spent, tc.limits.Spent) {
+				t.Errorf("Plan changed Spent to %v", tc.limits.Spent)
+			}
+		})
 	}
 }
 
@@ -1196,31 +1232,28 @@ func TestPlanForQuotas(t *testing.T) {
 // before the plan and what all of its moves draw stays within the Ceiling of
 // every draw on it the plan makes, and each step still gains what it names.
 func TestPlanKeepsQuotasOnRandomPools(t *testing.T) {
-	sizes := []int{16, 8, 4, 2}
-	rng := rand.New(rand.NewSource(13))
 	changed := 0
-	for pool := 0; pool < 300; pool++ {
-		domains := randomDomains(rng, 2+rng.Intn(60))
-		spent := map[string]int64{"q0": int64(rng.Intn(9)), "q1": int64(rng.Intn(9))}
+	for p := range randomPools(13, 300, nil) {
+		spent := map[string]int64{"q0": int64(p.rng.Intn(9)), "q1": int64(p.rng.Intn(9))}
 		units := map[string]Unit{}
-		for i := range domains {
-			domains[i].Units = slices.Clone(domains[i].Units)
-			for j, unit := range domains[i].Units {
-				for draws := rng.Intn(3); draws > 0; draws-- {
-					q := fmt.Sprintf("q%d", rng.Intn(3))
-					unit = quota(unit, q, int64(4*unit.Size), spent[q]+int64(4*rng.Intn(6)))
+		for i := range p.domains {
+			p.domains[i].Units = slices.Clone(p.domains[i].Units)
+			for j, unit := range p.domains[i].Units {
+				for draws := p.rng.Intn(3); draws > 0; draws-- {
+					q := fmt.Sprintf("q%d", p.rng.Intn(3))
+					unit = quota(unit, q, int64(4*unit.Size), spent[q]+int64(4*p.rng.Intn(6)))
 				}
-				domains[i].Units[j] = unit
+				p.domains[i].Units[j] = unit
 				units[unit.Key] = unit
 			}
 		}
-		limits := Limits{Moves: rng.Intn(20), PerOwner: 1 + rng.Intn(3), Spent: spent}
-		moves, _ := Plan(domains, sizes, limits)
-		limits.Spent = nil
-		if free, _ := Plan(withoutQuotas(domains), sizes, limits); !slices.Equal(free, moves) {
+		p.limits.Spent = spent
+		moves, _ := Plan(p.domains, defaultSizes, p.limits)
+		p.limits.Spent = nil
+		if free, _ := Plan(withoutQuotas(p.domains), defaultSizes, p.limits); !slices.Equal(free, moves) {
 			changed++
 		}
-		replaySteps(t, pool, domains, sizes, moves)
+		replaySteps(t, p.index, p.domains, defaultSizes, moves)
 		drawn := maps.Clone(spent)
 		for _, move := range moves {
 			for _, d := range units[move.Unit].Draws {
@@ -1230,7 +1263,8 @@ func TestPlanKeepsQuotasOnRandomPools(t *testing.T) {
 		for _, move := range moves {
 			for _, d := range units[move.Unit].Draws {
 				if drawn[d.Quota] > d.Ceiling {
-					t.Fatalf("pool %d: the plan draws %d on %s, more than the ceiling %d of %s", pool, drawn[d.Quota], d.Quota, d.Ceiling, move.Unit)
+					t.Fatalf("pool %d: plan draws %d on %s, over ceiling %d of %s",
+						p.index, drawn[d.Quota], d.Quota, d.Ceiling, move.Unit)
 				}
 			}
 		}
@@ -1266,17 +1300,38 @@ func fullDomains(count int) ([]Domain, []string) {
 
 // TestPlanForUnitsThatListManyDomains covers units whose lists are longer
 // than shortList: the search reads their domains from free room lists of
-// their own.
+// their own, each ordered by worth.
 func TestPlanForUnitsThatListManyDomains(t *testing.T) {
 	full, names := fullDomains(shortList + 2)
+	// For the worth-ordering row, give each f domain 2..6 free nodes and put a
+	// unit in f000 so f000 could gain a gang by giving it.
+	ranked, rankedNames := fullDomains(shortList + 2)
+	for i := range ranked {
+		ranked[i].Free = 2 + i%5
+	}
+	ranked[0].Units = []Unit{gang("u", "svc", 14)}
+
 	for name, tc := range map[string]struct {
 		domains []Domain
 		want    []Move
 	}{
+		"it skips a domain that could gain a gang by giving its unit": {
+			// p may move to every f domain but not to b, where it would fit
+			// best. Of the f domains with the least free room, f000 could gain
+			// a gang by giving its unit, so f005 ranks first.
+			domains: append([]Domain{
+				{Name: "a", Free: 15, Units: []Unit{inClass(only(single("p"), rankedNames...), "f")}},
+				{Name: "b", Free: 1},
+			}, ranked...),
+			want: []Move{{Unit: "p", Owner: "p", Size: 1, From: "a", To: "f005", Gains: 16}},
+		},
 		"it does not land beside a unit of its step in a domain it may not use": {
 			// q lands in y first, and y ranks first for p, but p may not use y.
 			domains: append([]Domain{
-				{Name: "a", Free: 14, Units: []Unit{inClass(only(single("p"), append([]string{"x"}, names...)...), "xf"), only(single("q"), "y")}},
+				{Name: "a", Free: 14, Units: []Unit{
+					inClass(only(single("p"), append([]string{"x"}, names...)...), "xf"),
+					only(single("q"), "y"),
+				}},
 				{Name: "x", Free: 3},
 				{Name: "y", Free: 2},
 			}, full...),
@@ -1289,7 +1344,10 @@ func TestPlanForUnitsThatListManyDomains(t *testing.T) {
 			// p lists fewer domains than q, so it lands first, but only x
 			// leaves room for q.
 			domains: append([]Domain{
-				{Name: "a", Free: 14, Units: []Unit{inClass(only(single("p"), append([]string{"x", "y"}, names[1:]...)...), "xyf"), inClass(only(single("q"), append([]string{"x"}, names...)...), "xf")}},
+				{Name: "a", Free: 14, Units: []Unit{
+					inClass(only(single("p"), append([]string{"x", "y"}, names[1:]...)...), "xyf"),
+					inClass(only(single("q"), append([]string{"x"}, names...)...), "xf"),
+				}},
 				{Name: "x", Free: 1},
 				{Name: "y", Free: 1},
 			}, full...),
@@ -1301,7 +1359,10 @@ func TestPlanForUnitsThatListManyDomains(t *testing.T) {
 		"two units with different lists both land": {
 			// p may use x or y, q only x, and each has room for one.
 			domains: append([]Domain{
-				{Name: "a", Free: 14, Units: []Unit{inClass(only(single("p"), append([]string{"x", "y"}, names...)...), "xyf"), inClass(only(single("q"), append([]string{"x"}, names...)...), "xf")}},
+				{Name: "a", Free: 14, Units: []Unit{
+					inClass(only(single("p"), append([]string{"x", "y"}, names...)...), "xyf"),
+					inClass(only(single("q"), append([]string{"x"}, names...)...), "xf"),
+				}},
 				{Name: "x", Free: 1},
 				{Name: "y", Free: 1},
 			}, full...),
@@ -1311,9 +1372,12 @@ func TestPlanForUnitsThatListManyDomains(t *testing.T) {
 			},
 		},
 	} {
-		if moves, after := Plan(tc.domains, []int{16}, unlimited); !slices.Equal(moves, tc.want) || !slices.Equal(after, []int{1}) {
-			t.Errorf("%s: Plan = %v, headroom %v; want %v, headroom [1]", name, moves, after, tc.want)
-		}
+		t.Run(name, func(t *testing.T) {
+			moves, after := Plan(tc.domains, []int{16}, unlimited)
+			if !slices.Equal(moves, tc.want) || !slices.Equal(after, []int{1}) {
+				t.Errorf("Plan = %v, headroom %v; want %v, headroom [1]", moves, after, tc.want)
+			}
+		})
 	}
 }
 
@@ -1342,16 +1406,20 @@ func TestPlanForClasses(t *testing.T) {
 			want:    both,
 		},
 	} {
-		for _, order := range []string{"given", "reversed"} {
-			domains := slices.Clone(tc.domains)
-			if order == "reversed" {
-				domains[0].Units = slices.Clone(domains[0].Units)
-				slices.Reverse(domains[0].Units)
+		t.Run(name, func(t *testing.T) {
+			for _, order := range []string{"given", "reversed"} {
+				t.Run(order, func(t *testing.T) {
+					domains := slices.Clone(tc.domains)
+					if order == "reversed" {
+						domains[0].Units = slices.Clone(domains[0].Units)
+						slices.Reverse(domains[0].Units)
+					}
+					if moves, _ := Plan(domains, []int{16}, unlimited); !slices.Equal(moves, tc.want) {
+						t.Errorf("Plan = %v, want %v", moves, tc.want)
+					}
+				})
 			}
-			if moves, _ := Plan(domains, []int{16}, unlimited); !slices.Equal(moves, tc.want) {
-				t.Errorf("%s, units %s: Plan = %v, want %v", name, order, moves, tc.want)
-			}
-		}
+		})
 	}
 }
 
@@ -1360,25 +1428,46 @@ func TestPlanForClasses(t *testing.T) {
 // anywhere: the step moves six of the seven and the eighth. Trying the
 // seven together runs the search out of choices.
 func TestPlanWhenTheSearchRunsOutOfChoices(t *testing.T) {
-	slots := map[string]bool{}
-	domains := []Domain{{Name: "donor", Free: 9}, {Name: "other", Free: 1}}
-	for i := 0; i < 6; i++ {
-		name := fmt.Sprintf("slot%d", i)
-		slots[name] = true
-		domains = append(domains, Domain{Name: name, Free: 1})
+	slots := []string{"slot0", "slot1", "slot2", "slot3", "slot4", "slot5"}
+	domains := []Domain{
+		{Name: "donor", Free: 9, Units: []Unit{
+			only(single("r0"), slots...),
+			only(single("r1"), slots...),
+			only(single("r2"), slots...),
+			only(single("r3"), slots...),
+			only(single("r4"), slots...),
+			only(single("r5"), slots...),
+			only(single("r6"), slots...),
+			single("u"),
+		}},
+		{Name: "other", Free: 1},
+		{Name: "slot0", Free: 1},
+		{Name: "slot1", Free: 1},
+		{Name: "slot2", Free: 1},
+		{Name: "slot3", Free: 1},
+		{Name: "slot4", Free: 1},
+		{Name: "slot5", Free: 1},
 	}
-	for i := 0; i < 7; i++ {
-		domains[0].Units = append(domains[0].Units, Unit{Key: fmt.Sprintf("r%d", i), Owner: fmt.Sprintf("r%d", i), Size: 1, Only: slots})
+	for name, demand := range map[string]map[int]int{
+		"no demand":     nil,
+		"demand for 16": {16: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			moves, after := Plan(domains, []int{16, 4, 2}, Limits{Moves: 10, PerOwner: 1, Demand: demand})
+			if len(moves) != 7 {
+				t.Errorf("got %d moves (%v), want 7", len(moves), moves)
+			}
+			if after[0] != 1 {
+				t.Errorf("headroom = %v, want 1 gang of 16", after)
+			}
+			if !slices.ContainsFunc(moves, func(m Move) bool { return m.Unit == "u" && m.To == "other" }) {
+				t.Errorf("Plan = %v, want u moved to other", moves)
+			}
+		})
 	}
-	domains[0].Units = append(domains[0].Units, single("u"))
-	for _, demand := range []map[int]int{nil, {16: 1}} {
-		moves, after := Plan(domains, []int{16, 4, 2}, Limits{Moves: 10, PerOwner: 1, Demand: demand})
-		if len(moves) != 7 || after[0] != 1 || !slices.ContainsFunc(moves, func(m Move) bool { return m.Unit == "u" && m.To == "other" }) {
-			t.Errorf("demand %v: Plan = %v, headroom %v; want seven moves that free the donor, u's among them", demand, moves, after)
-		}
-	}
-	// With room for two in other, u may only use, and eight singles to move
-	// out, no step exists: a restricted single must not land beside u.
+	// With room for two in other (the only domain a may use) and eight singles
+	// to move out, no step exists: the seven restricted singles cannot fit in
+	// six slot nodes and must not land in other beside a.
 	domains[0].Free, domains[1].Free = 8, 2
 	domains[0].Units[len(domains[0].Units)-1] = only(single("a"), "other")
 	if moves, _ := Plan(domains, []int{16}, Limits{Moves: 10, PerOwner: 1, Demand: map[int]int{16: 1}}); len(moves) != 0 {
@@ -1387,22 +1476,29 @@ func TestPlanWhenTheSearchRunsOutOfChoices(t *testing.T) {
 }
 
 // TestPlanForAStepThatTakesManyChoices plans a donor whose units must spread
-// over seven small domains they share: the search needs more than 64
-// choices to rank the destinations, and finishes within its bound.
+// over seven small domains they share: a bound of 64 choices loses this step,
+// and the search finishes within maxVisits.
 func TestPlanForAStepThatTakesManyChoices(t *testing.T) {
-	shared := map[string]bool{}
-	domains := []Domain{{Name: "donor", Free: 7}}
-	for i, free := range []int{1, 1, 1, 2, 2, 1, 2} {
-		name := fmt.Sprintf("h%d", i)
-		shared[name] = true
-		domains = append(domains, Domain{Name: name, Free: free})
-	}
-	for i, size := range []int{1, 2, 2, 2, 2, 1, 1, 2, 2} {
-		unit := Unit{Key: fmt.Sprintf("r%d", i), Owner: fmt.Sprintf("r%d", i), Size: size, Only: shared}
-		if i == 5 || i == 8 {
-			unit.Only = nil
-		}
-		domains[0].Units = append(domains[0].Units, unit)
+	shared := []string{"h0", "h1", "h2", "h3", "h4", "h5", "h6"}
+	domains := []Domain{
+		{Name: "donor", Free: 7, Units: []Unit{
+			only(single("r0"), shared...),
+			only(gang("r1", "r1", 2), shared...),
+			only(gang("r2", "r2", 2), shared...),
+			only(gang("r3", "r3", 2), shared...),
+			only(gang("r4", "r4", 2), shared...),
+			single("r5"),
+			only(single("r6"), shared...),
+			only(gang("r7", "r7", 2), shared...),
+			gang("r8", "r8", 2),
+		}},
+		{Name: "h0", Free: 1},
+		{Name: "h1", Free: 1},
+		{Name: "h2", Free: 1},
+		{Name: "h3", Free: 2},
+		{Name: "h4", Free: 2},
+		{Name: "h5", Free: 1},
+		{Name: "h6", Free: 2},
 	}
 	want := []Move{
 		{Unit: "r1", Owner: "r1", Size: 2, From: "donor", To: "h3", Gains: 16},
@@ -1412,7 +1508,8 @@ func TestPlanForAStepThatTakesManyChoices(t *testing.T) {
 		{Unit: "r5", Owner: "r5", Size: 1, From: "donor", To: "h2", Gains: 16},
 		{Unit: "r6", Owner: "r6", Size: 1, From: "donor", To: "h1", Gains: 16},
 	}
-	if moves, after := Plan(domains, []int{16, 4, 2}, Limits{Moves: 10, PerOwner: 1}); !slices.Equal(moves, want) || !slices.Equal(after, []int{1, 4, 8}) {
+	moves, after := Plan(domains, []int{16, 4, 2}, Limits{Moves: 10, PerOwner: 1})
+	if !slices.Equal(moves, want) || !slices.Equal(after, []int{1, 4, 8}) {
 		t.Errorf("Plan = %v, headroom %v; want %v, headroom [1 4 8]", moves, after, want)
 	}
 }
@@ -1421,52 +1518,21 @@ func TestPlanForAStepThatTakesManyChoices(t *testing.T) {
 // seed, that a size whose demand is zero plans as a size the demand does not
 // hold.
 func TestPlanTreatsADemandOfZeroAsNoDemand(t *testing.T) {
-	sizes := []int{16, 8, 4, 2}
-	rng := rand.New(rand.NewSource(17))
 	planned := 0
-	for pool := 0; pool < 300; pool++ {
-		domains := randomDomains(rng, 2+rng.Intn(60))
-		limits := Limits{Moves: rng.Intn(20), PerOwner: 1 + rng.Intn(3), Demand: map[int]int{4: 1 + rng.Intn(2), 2: 1}}
-		want, wantAfter := Plan(domains, sizes, limits)
-		limits.Demand = map[int]int{4: limits.Demand[4], 2: 1, 16: 0, 8: 0}
-		if got, gotAfter := Plan(domains, sizes, limits); !slices.Equal(got, want) || !slices.Equal(gotAfter, wantAfter) {
-			t.Fatalf("pool %d: with zero entries Plan = %v, headroom %v; without them %v, headroom %v", pool, got, gotAfter, want, wantAfter)
+	for p := range randomPools(17, 300, nil) {
+		p.limits.Demand = map[int]int{4: 1 + p.rng.Intn(2), 2: 1}
+		want, wantAfter := Plan(p.domains, defaultSizes, p.limits)
+		p.limits.Demand = map[int]int{4: p.limits.Demand[4], 2: 1, 16: 0, 8: 0}
+		got, gotAfter := Plan(p.domains, defaultSizes, p.limits)
+		if !slices.Equal(got, want) || !slices.Equal(gotAfter, wantAfter) {
+			t.Fatalf("pool %d: with zero entries Plan = %v, headroom %v; without %v, headroom %v",
+				p.index, got, gotAfter, want, wantAfter)
 		}
 		planned += len(want)
 	}
 	if planned == 0 {
 		t.Fatal("no pool planned a move")
 	}
-}
-
-// narrowDomains draws domains as randomDomains does. Half of the units may
-// move only to one or two domains. At times their own domain is among them,
-// and at times a domain is listed as barred.
-func narrowDomains(rng *rand.Rand, count int) []Domain {
-	name := func(d int) string { return fmt.Sprintf("d%03d", d) }
-	domains := make([]Domain, 0, count)
-	for d := 0; d < count; d++ {
-		domain := Domain{Name: name(d), Free: 16 + rng.Intn(3)}
-		for u := 0; domain.Free > 0 && rng.Intn(4) > 0; u++ {
-			unit := Unit{
-				Key: fmt.Sprintf("%s-u%d", domain.Name, u), Owner: fmt.Sprintf("svc%d", rng.Intn(8)),
-				Size: min([]int{1, 1, 2, 4}[rng.Intn(4)], domain.Free),
-			}
-			if rng.Intn(2) == 0 {
-				unit.Only = map[string]bool{name(rng.Intn(count)): true, name(rng.Intn(count)): true}
-				if rng.Intn(2) == 0 {
-					unit.Only[domain.Name] = true
-				}
-				if rng.Intn(2) == 0 {
-					unit.Only[name(rng.Intn(count))] = false
-				}
-			}
-			domain.Free -= unit.Size
-			domain.Units = append(domain.Units, unit)
-		}
-		domains = append(domains, domain)
-	}
-	return domains
 }
 
 // padded returns the domains with every restricted unit also allowed to
@@ -1498,23 +1564,25 @@ func padded(domains []Domain, full []string) []Domain {
 // short list, and free room lists for a list longer than shortList. The two
 // must pick the same destinations, so the plans are equal move for move.
 func TestPlanIsTheSameHoweverManyDomainsAUnitLists(t *testing.T) {
-	sizes := []int{16, 8, 4, 2}
-	rng := rand.New(rand.NewSource(11))
 	full, names := fullDomains(shortList + 1)
-	restricted := 0
-	for pool := 0; pool < 400; pool++ {
-		domains := append(narrowDomains(rng, 10+rng.Intn(50)), full...)
+	draw := func(rng *rand.Rand, pool int) []Domain {
+		count := 10 + rng.Intn(50)
 		if pool%2 == 1 {
-			domains = append(randomDomains(rng, 10+rng.Intn(50)), full...)
+			return append(randomDomains(rng, count), full...)
 		}
-		limits := Limits{Moves: 1 + rng.Intn(20), PerOwner: 1 + rng.Intn(3)}
-		want, wantAfter := Plan(domains, sizes, limits)
-		got, gotAfter := Plan(padded(domains, names), sizes, limits)
+		return append(narrowDomains(rng, count), full...)
+	}
+	restricted := 0
+	for p := range randomPools(11, 400, draw) {
+		p.limits.Moves = max(p.limits.Moves, 1)
+		want, wantAfter := Plan(p.domains, defaultSizes, p.limits)
+		got, gotAfter := Plan(padded(p.domains, names), defaultSizes, p.limits)
 		if !slices.Equal(got, want) || !slices.Equal(gotAfter, wantAfter) {
-			t.Fatalf("pool %d: with long lists Plan = %v, headroom %v; with short lists %v, headroom %v", pool, got, gotAfter, want, wantAfter)
+			t.Fatalf("pool %d: long lists Plan = %v, headroom %v; short lists %v, headroom %v",
+				p.index, got, gotAfter, want, wantAfter)
 		}
 		units := map[string]Unit{}
-		for _, domain := range domains {
+		for _, domain := range p.domains {
 			for _, unit := range domain.Units {
 				units[unit.Key] = unit
 			}

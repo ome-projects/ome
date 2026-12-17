@@ -100,7 +100,7 @@ func build(snap *snapshot.ClusterSnapshot, cfg *config.Config) map[string]*poolP
 	if executing(snap, cfg) {
 		for _, pool := range slices.Sorted(maps.Keys(plans)) {
 			p := plans[pool]
-			p.requests, p.gangs = p.layout.requests(snap, cfg, pool, p.sizes, p.sites, claimed)
+			p.requests, p.gangs = p.requestsFor(pool, snap, &cfg.Policies.DomainDefragmentation, claimed)
 		}
 	}
 	return plans
@@ -140,15 +140,12 @@ func (p *Policy) Evaluate(snap *snapshot.ClusterSnapshot, cfg *config.Config) []
 			c.PlacementTimeout = time.Duration(d.PlacementTimeoutSeconds) * time.Second
 			c.Beneficiary = r.beneficiary.String()
 			c.Nodes = r.Size
-			c.HintTargetNodes = c.HintTargetNodes[:min(len(c.HintTargetNodes), policy.MaxHintTargets)]
 			out = append(out, c)
 			asked[r.Unit] = true
 		}
 		for _, move := range pool.moves {
 			if !asked[move.Unit] {
-				c := pool.layout.candidate(move)
-				c.HintTargetNodes = c.HintTargetNodes[:min(len(c.HintTargetNodes), policy.MaxHintTargets)]
-				out = append(out, c)
+				out = append(out, pool.layout.candidate(move))
 			}
 		}
 	}
@@ -156,9 +153,9 @@ func (p *Policy) Evaluate(snap *snapshot.ClusterSnapshot, cfg *config.Config) []
 }
 
 // candidate describes the move as an advisory, which its caller may make a
-// request: the Instance, the node it leaves and, as hints, free nodes of the
-// planned domain, as many as the Instance needs. It takes those nodes, so no
-// other move of the evaluation gets them.
+// request: the Instance, the node it leaves and, as hints, up to MaxHintTargets
+// free nodes of the planned domain. It takes the full footprint from the domain
+// before capping hints, so later moves do not reuse unnamed nodes.
 func (l *layout) candidate(move plan.Move) policy.Candidate {
 	target := l.instances[move.Unit]
 	nodes := l.take(move.To, move.Size)
@@ -169,8 +166,8 @@ func (l *layout) candidate(move plan.Move) policy.Candidate {
 		Instance:        target.inst.Index,
 		Mode:            target.component.DeploymentMode,
 		Reason:          policy.ReasonDomainFragmentation,
-		FromNode:        target.nodes[0],
-		HintTargetNodes: nodes,
+		FromNode:        target.fromNode,
+		HintTargetNodes: nodes[:min(len(nodes), policy.MaxHintTargets)],
 		AdvisoryReason:  policy.AdvisoryDomainMovePlanned,
 		SurgeShaped:     true,
 		FootprintGPUs:   target.inst.TotalGPUs,

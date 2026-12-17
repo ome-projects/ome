@@ -139,10 +139,14 @@ func Plan(domains []Domain, sizes []int, limits Limits) ([]Move, []int) {
 	first := newPlanner(domains, sizes, limits)
 	var before []*planner
 	for {
-		before = append(before, first.clone())
-		if !first.step() {
+		moves := first.nextStep()
+		if len(moves) == 0 {
 			break
 		}
+		if len(first.moves) < maxRetries {
+			before = append(before, first.clone())
+		}
+		first.commitStep(moves)
 	}
 	best := first
 	for _, move := range first.moves[:min(len(first.moves), maxRetries)] {
@@ -169,10 +173,9 @@ type planner struct {
 	sizes  []int
 	limits Limits
 	names  []string
-	// worth is, for each domain, the index of the most important size it
-	// could gain a gang of by giving work within the per-owner limit, or
-	// len(sizes), and away the fewest moves that gain takes.
-	worth, away map[string]int
+	// gain holds, for each domain, the highest-priority size it could gain a
+	// gang of by giving work within PerOwner, and how many moves that takes.
+	gain map[string]donorGain
 	// held is a unit the plan leaves in place, when holding.
 	held    string
 	holding bool
@@ -189,10 +192,10 @@ type planner struct {
 	// that may take work by the room they have left. Class 0 has them, and
 	// every named class whose list is longer than shortList. listedIn names,
 	// for each domain, the classes other than 0 that list it.
-	open         []rooms
-	listedIn     map[string][]int
-	gives, takes map[string]bool
-	perOwner     map[string]int
+	open     []rooms
+	listedIn map[string][]int
+	role     map[string]role
+	perOwner map[string]int
 	// quota holds what the planned moves draw on each quota.
 	quota map[string]spend
 	// wanted counts the steps Limits.Demand still wants for each size.
@@ -224,20 +227,50 @@ func classOf(unit Unit) classKey {
 // with that much room, ordered by byWorth.
 type rooms [][]string
 
-// mover is a unit as the search reads it: its class, and the unit itself
-// when it draws on a quota.
+// mover pairs an input Unit with its planner class index.
 type mover struct {
-	Key, Owner string
-	Size       int
-	class      int
-	quota      *Unit
+	*Unit
+	class int
+}
+
+func (p *planner) classID(u Unit, ids map[classKey]int) int {
+	if u.Only == nil {
+		return 0
+	}
+	key := classOf(u)
+	if id, ok := ids[key]; ok {
+		return id
+	}
+	id := len(p.classes)
+	ids[key] = id
+	p.classes = append(p.classes, class{
+		only: u.Only, allowed: p.allowed(u.Only), named: u.Class != "",
+	})
+	return id
+}
+
+// role marks a domain's direction within one plan; giving and taking are
+// mutually exclusive. Zero means untouched.
+type role uint8
+
+const (
+	donor role = iota + 1
+	receiver
+)
+
+// donorGain is the highest-priority gang gain a domain could achieve by
+// donating work within PerOwner. sizeRank == len(sizes) means no gain;
+// otherwise moves is positive.
+type donorGain struct {
+	sizeRank int
+	moves    int
 }
 
 func newPlanner(domains []Domain, sizes []int, limits Limits) *planner {
 	p := &planner{
-		sizes: sizes, limits: limits, worth: map[string]int{}, away: map[string]int{},
+		sizes: sizes, limits: limits, gain: map[string]donorGain{},
 		free: map[string]int{}, units: map[string][]mover{}, classes: []class{{}}, listedIn: map[string][]int{},
-		gives: map[string]bool{}, takes: map[string]bool{}, perOwner: map[string]int{},
+		role: map[string]role{}, perOwner: map[string]int{},
 		quota: map[string]spend{}, wanted: maps.Clone(limits.Demand),
 	}
 	for _, domain := range domains {
@@ -248,31 +281,13 @@ func newPlanner(domains []Domain, sizes []int, limits Limits) *planner {
 	ids := map[classKey]int{}
 	for _, domain := range domains {
 		units := make([]mover, len(domain.Units))
-		for i, unit := range domain.Units {
-			units[i] = mover{Key: unit.Key, Owner: unit.Owner, Size: unit.Size}
-			if unit.Only != nil {
-				id, ok := ids[classOf(unit)]
-				if !ok {
-					id = len(p.classes)
-					ids[classOf(unit)] = id
-					p.classes = append(p.classes, class{only: unit.Only, allowed: p.allowed(unit.Only), named: unit.Class != ""})
-				}
-				units[i].class = id
-			}
-			if len(unit.Draws) > 0 {
-				units[i].quota = &domain.Units[i]
-			}
+		for i := range domain.Units {
+			u := &domain.Units[i]
+			units[i] = mover{Unit: u, class: p.classID(*u, ids)}
 		}
 		slices.SortFunc(units, func(a, b mover) int { return cmp.Or(cmp.Compare(b.Size, a.Size), cmp.Compare(a.Key, b.Key)) })
 		p.units[domain.Name] = units
-		p.worth[domain.Name] = len(sizes)
-		left := func(string) int { return limits.PerOwner }
-		for i, size := range sizes {
-			if k := fewestWithin(units, size-domain.Free%size, left); domain.Free/size < reachable(domain)/size && k <= len(units) {
-				p.worth[domain.Name], p.away[domain.Name] = i, k
-				break
-			}
-		}
+		p.gain[domain.Name] = p.initialGain(domain.Free, units)
 	}
 	p.open = make([]rooms, len(p.classes))
 	p.open[0] = p.roomsOf(p.names)
@@ -285,6 +300,20 @@ func newPlanner(domains []Domain, sizes []int, limits Limits) *planner {
 		}
 	}
 	return p
+}
+
+// initialGain returns the highest-priority gang a domain with free nodes and
+// units could gain by donating work within PerOwner.
+func (p *planner) initialGain(free int, units []mover) donorGain {
+	left := func(string) int { return p.limits.PerOwner }
+	for rank, size := range p.sizes {
+		need := size - free%size
+		moves := fewestWithin(units, need, left)
+		if moves <= len(units) {
+			return donorGain{sizeRank: rank, moves: moves}
+		}
+	}
+	return donorGain{sizeRank: len(p.sizes)}
 }
 
 // roomsOf lists the domains by the room they have.
@@ -330,8 +359,11 @@ func (p *planner) mayTake(class int, name string) bool {
 // clone returns a copy of the plan that grows apart from it.
 func (p *planner) clone() *planner {
 	c := *p
+	// units is copy-on-write: only the map is cloned here, and its slices are
+	// shared until apply clones a domain's slice before deleting.
 	c.free, c.units, c.wanted = maps.Clone(p.free), maps.Clone(p.units), maps.Clone(p.wanted)
-	c.gives, c.takes, c.perOwner, c.quota = maps.Clone(p.gives), maps.Clone(p.takes), maps.Clone(p.perOwner), maps.Clone(p.quota)
+	c.role, c.perOwner, c.quota = maps.Clone(p.role), maps.Clone(p.perOwner), maps.Clone(p.quota)
+	// open buckets are mutated in place by enter/leave and need a deep copy.
 	c.open = slices.Clone(p.open)
 	for i, r := range p.open {
 		if r != nil {
@@ -352,12 +384,16 @@ func (p *planner) step() bool {
 	if len(moves) == 0 {
 		return false
 	}
+	p.commitStep(moves)
+	return true
+}
+
+func (p *planner) commitStep(moves []Move) {
 	for i := range moves {
 		moves[i].Step = p.steps
 	}
 	p.apply(moves)
 	p.steps++
-	return true
 }
 
 // spend is what moves draw on one quota, Limits.Spent included, and the
@@ -382,21 +418,20 @@ func (p *planner) spendOn(quota string) spend {
 	return spend{drawn: p.limits.Spent[quota], ceiling: math.MaxInt64}
 }
 
-// worthOf is the domain's worth and how many moves away its gain is. Once
-// the domain takes work it can give none, and its worth is len(sizes).
-func (p *planner) worthOf(name string) (worth, away int) {
-	if p.takes[name] {
-		return len(p.sizes), 0
+// gainOf is the domain's donor gain. Once the domain takes work it can give
+// none, so its sizeRank is len(sizes).
+func (p *planner) gainOf(name string) donorGain {
+	if p.role[name] == receiver {
+		return donorGain{sizeRank: len(p.sizes)}
 	}
-	return p.worth[name], p.away[name]
+	return p.gain[name]
 }
 
 // byWorth orders a list of domains with the same free room: the domain
 // whose own gain is worth least first, then by name.
 func (p *planner) byWorth(a, b string) int {
-	worthA, awayA := p.worthOf(a)
-	worthB, awayB := p.worthOf(b)
-	return cmp.Or(cmp.Compare(worthB, worthA), cmp.Compare(awayB, awayA), cmp.Compare(a, b))
+	gainA, gainB := p.gainOf(a), p.gainOf(b)
+	return cmp.Or(cmp.Compare(gainB.sizeRank, gainA.sizeRank), cmp.Compare(gainB.moves, gainA.moves), cmp.Compare(a, b))
 }
 
 func (p *planner) headroom() []int {
@@ -409,22 +444,14 @@ func (p *planner) headroom() []int {
 	return headroom
 }
 
-// nodes is the number of nodes the plan moves.
-func (p *planner) nodes() int {
-	nodes := 0
-	for _, move := range p.moves {
-		nodes += move.Size
-	}
-	return nodes
-}
-
 // better reports whether the plan beats the other: more headroom, the most
 // important size first, then fewer moves, then fewer nodes moved. Under
 // Limits.Demand the headroom for the sizes it wants counts first, then fewer
 // moves and nodes, then the headroom for the other sizes.
 func (p *planner) better(other *planner) bool {
 	mine, theirs := p.headroom(), other.headroom()
-	fewer := cmp.Or(cmp.Compare(len(other.moves), len(p.moves)), cmp.Compare(other.nodes(), p.nodes()))
+	myCost, theirCost := costOf(p.moves), costOf(other.moves)
+	fewer := cmp.Or(cmp.Compare(theirCost.moves, myCost.moves), cmp.Compare(theirCost.nodes, myCost.nodes))
 	if p.limits.Demand != nil {
 		demanded := func(headroom []int) []int {
 			var out []int
@@ -451,9 +478,13 @@ func (p *planner) nextStep() []Move {
 			continue
 		}
 		var best []Move
+		// Exclusive upper bound: a step must beat limit strictly, so earlier
+		// domains in p.names win equal-cost ties.
+		limit := cost{moves: p.limits.Moves - len(p.moves) + 1}
 		for _, name := range p.names {
-			if step := p.vacate(name, p.sizes[:i+1], best); step != nil {
+			if step := p.vacate(name, p.sizes[:i+1], limit); step != nil {
 				best = step
+				limit = costOf(step)
 			}
 		}
 		if best != nil {
@@ -471,28 +502,25 @@ func (c cost) less(d cost) bool {
 }
 
 // vacate plans the moves out of the domain that free room there for one more
-// gang of the last of the sizes. The sizes before it are more important. It
-// returns the cheapest such step if it is cheaper than the step than, and nil
-// otherwise.
-func (p *planner) vacate(from string, sizes []int, than []Move) []Move {
-	if p.takes[from] {
+// gang of the last of protected. The sizes before it are more important. It
+// returns the cheapest such step costing strictly less than limit, or nil.
+func (p *planner) vacate(from string, protected []int, limit cost) []Move {
+	if p.role[from] == receiver {
 		return nil
 	}
-	size := sizes[len(sizes)-1]
+	size := protected[len(protected)-1]
 	need := size - p.free[from]%size
-	limit := cost{moves: p.limits.Moves - len(p.moves) + 1}
-	if than != nil {
-		limit = cost{moves: len(than)}
-		for _, move := range than {
-			limit.nodes += move.Size
-		}
-	}
-	if k := fewest(p.units[from], need); k > len(p.units[from]) || !(cost{k, need}).less(limit) {
+	units := p.units[from]
+	k := fewest(units, need)
+	bound := cost{moves: k, nodes: need}
+	if k > len(units) || !bound.less(limit) {
 		return nil
 	}
-	s := p.newSearch(from, sizes, limit)
+	s := p.newSearch(from, protected, limit)
 	left := func(owner string) int { return p.limits.PerOwner - p.perOwner[owner] }
-	if k := fewestWithin(s.units, need, left); k > len(s.units) || !(cost{k, need}).less(limit) || s.roomFor() < need {
+	k = fewestWithin(s.units, need, left)
+	ownerBound := cost{moves: k, nodes: need}
+	if k > len(s.units) || !ownerBound.less(limit) || s.roomFor() < need {
 		return nil
 	}
 	s.pick(0, need, 0)
@@ -506,15 +534,15 @@ func (p *planner) vacate(from string, sizes []int, than []Move) []Move {
 
 // newSearch readies the planner's search for a step out of the domain. The
 // search keeps its buffers from one step to the next.
-func (p *planner) newSearch(from string, sizes []int, limit cost) *search {
+func (p *planner) newSearch(from string, protected []int, limit cost) *search {
 	s := &p.search
 	if s.p == nil {
 		*s = search{p: p, owners: map[string]int{}, room: map[string]int{}}
 	}
-	s.from, s.sizes, s.best, s.step, s.visits = from, sizes, limit, nil, 0
+	s.from, s.protected, s.best, s.step, s.visits = from, protected, limit, nil, 0
 	s.units, s.chosen = s.units[:0], s.chosen[:0]
 	for _, unit := range p.units[from] {
-		if (!p.holding || unit.Key != p.held) && p.perOwner[unit.Owner] < p.limits.PerOwner && s.mayDraw(&unit) {
+		if (!p.holding || unit.Key != p.held) && p.perOwner[unit.Owner] < p.limits.PerOwner && s.fits(unit.Draws) {
 			s.units = append(s.units, unit)
 		}
 	}
@@ -528,7 +556,8 @@ func (p *planner) newSearch(from string, sizes []int, limit cost) *search {
 // or one more than there are units when all of them free fewer.
 func fewest(units []mover, need int) int {
 	for i := range units {
-		if need -= units[i].Size; need <= 0 {
+		need -= units[i].Size
+		if need <= 0 {
 			return i + 1
 		}
 	}
@@ -540,14 +569,16 @@ func fewest(units []mover, need int) int {
 func fewestWithin(units []mover, need int, left func(owner string) int) int {
 	counted, n := map[string]int{}, 0
 	for i := range units {
-		if counted[units[i].Owner] >= left(units[i].Owner) {
+		owner := units[i].Owner
+		if counted[owner] >= left(owner) {
 			continue
 		}
-		counted[units[i].Owner]++
-		if n++; need-units[i].Size <= 0 {
+		counted[owner]++
+		n++
+		need -= units[i].Size
+		if need <= 0 {
 			return n
 		}
-		need -= units[i].Size
 	}
 	return len(units) + 1
 }
@@ -569,11 +600,12 @@ const maxVisits = 512
 type search struct {
 	p    *planner
 	from string
-	// sizes are the sizes the step protects. It works for the last.
-	sizes  []int
-	units  []mover
-	chosen []int
-	owners map[string]int
+	// protected is the priority prefix of planner.sizes that this step must not
+	// cost a gang of; the last element is goal().
+	protected []int
+	units     []mover
+	chosen    []int
+	owners    map[string]int
 	// room holds the nodes the chosen units take in each domain, and to the
 	// domain each chosen unit lands in.
 	room   map[string]int
@@ -582,6 +614,16 @@ type search struct {
 	step   []Move
 	visits int
 	order  []int
+}
+
+// goal is the gang size this step works to gain.
+func (s *search) goal() int { return s.protected[len(s.protected)-1] }
+
+// compareRoom orders two free-room amounts by smallest remainder for goal, then
+// least total free room.
+func (s *search) compareRoom(a, b int) int {
+	goal := s.goal()
+	return cmp.Or(cmp.Compare(a%goal, b%goal), cmp.Compare(a, b))
 }
 
 // roomFor bounds the room the units could take in the domains they may move
@@ -602,7 +644,7 @@ func (s *search) roomFor() int {
 			continue
 		}
 		for _, name := range s.p.classes[c].allowed {
-			if name != s.from && !s.p.gives[name] {
+			if name != s.from && s.p.role[name] != donor {
 				room += s.spare(s.p.free[name])
 			}
 		}
@@ -617,10 +659,24 @@ func (s *search) listed(class int) int {
 	for free, names := range s.p.open[class] {
 		room += s.spare(free) * len(names)
 	}
-	if !s.p.gives[s.from] && s.p.mayTake(class, s.from) {
+	if s.p.role[s.from] != donor && s.p.mayTake(class, s.from) {
 		room -= s.spare(s.p.free[s.from])
 	}
 	return room
+}
+
+// visit charges one unit of the shared backtracking budget and reports whether
+// the search may continue.
+func (s *search) visit() bool {
+	s.visits++
+	return s.visits <= maxVisits
+}
+
+// canChoose reports whether u still fits its owner's move limit and quotas
+// beside the units already chosen.
+func (s *search) canChoose(u *mover) bool {
+	used := s.p.perOwner[u.Owner] + s.owners[u.Owner]
+	return used < s.p.limits.PerOwner && s.fits(u.Draws)
 }
 
 // pick decides whether the i-th unit and those after it leave, until the
@@ -630,37 +686,37 @@ func (s *search) pick(i, need, nodes int) {
 		s.record(nodes)
 		return
 	}
-	k := fewest(s.units[i:], need)
-	if s.visits++; s.visits > maxVisits || k > len(s.units)-i || !(cost{len(s.chosen) + k, nodes + need}).less(s.best) {
+	if !s.visit() {
 		return
 	}
-	unit := &s.units[i]
-	if s.p.perOwner[unit.Owner]+s.owners[unit.Owner] < s.p.limits.PerOwner && s.mayDraw(unit) {
+	remaining := s.units[i:]
+	k := fewest(remaining, need)
+	lowerBound := cost{moves: len(s.chosen) + k, nodes: nodes + need}
+	if k > len(remaining) || !lowerBound.less(s.best) {
+		return
+	}
+
+	u := &s.units[i]
+	if s.canChoose(u) {
 		s.chosen = append(s.chosen, i)
-		s.owners[unit.Owner]++
-		if s.placeable() {
-			s.pick(i+1, need-unit.Size, nodes+unit.Size)
+		s.owners[u.Owner]++
+		if s.assignDestinations() {
+			s.pick(i+1, need-u.Size, nodes+u.Size)
 		}
-		s.owners[unit.Owner]--
+		s.owners[u.Owner]--
 		s.chosen = s.chosen[:len(s.chosen)-1]
 	}
 	s.pick(i+1, need, nodes)
 }
 
-// mayDraw reports whether the unit may move with the chosen units: on each
-// quota the unit draws on, what it, they and the planned moves draw stays
+// fits reports whether a unit with these draws may move with the chosen units:
+// on each quota it draws on, what it, they and the planned moves draw stays
 // within the Ceiling of each of those draws.
-func (s *search) mayDraw(unit *mover) bool {
-	return unit.quota == nil || s.fits(unit.quota.Draws)
-}
-
 func (s *search) fits(draws []Draw) bool {
 	for _, d := range draws {
 		use := s.p.spendOn(d.Quota).add(draws, d.Quota)
 		for _, i := range s.chosen {
-			if other := s.units[i].quota; other != nil {
-				use = use.add(other.Draws, d.Quota)
-			}
+			use = use.add(s.units[i].Draws, d.Quota)
 		}
 		if use.drawn > use.ceiling {
 			return false
@@ -672,10 +728,11 @@ func (s *search) fits(draws []Draw) bool {
 // record keeps the chosen units as the step, if they cost less than the best
 // step so far.
 func (s *search) record(nodes int) {
-	if !(cost{len(s.chosen), nodes}).less(s.best) {
+	c := cost{moves: len(s.chosen), nodes: nodes}
+	if !c.less(s.best) {
 		return
 	}
-	s.best = cost{len(s.chosen), nodes}
+	s.best = c
 	s.step = s.moves()
 }
 
@@ -684,23 +741,25 @@ func (s *search) moves() []Move {
 	step := make([]Move, 0, len(s.chosen))
 	for _, i := range s.chosen {
 		unit := &s.units[i]
-		step = append(step, Move{Unit: unit.Key, Owner: unit.Owner, Size: unit.Size, From: s.from, To: s.to[i], Gains: s.sizes[len(s.sizes)-1]})
+		step = append(step, Move{Unit: unit.Key, Owner: unit.Owner, Size: unit.Size, From: s.from, To: s.to[i], Gains: s.goal()})
 	}
 	return step
 }
 
-// placeable reports whether the chosen units can all land somewhere at once.
-// It places the unit that may move to the fewest domains first, and tries the
-// next destination of a unit when a unit after it finds none.
-func (s *search) placeable() bool {
+// assignDestinations tries to place all chosen units at once, writing their
+// destinations into s.to and s.room for record to read. It places the unit
+// that may move to the fewest domains first, and tries the next destination of
+// a unit when a unit after it finds none.
+func (s *search) assignDestinations() bool {
 	s.order = append(s.order[:0], s.chosen...)
-	slices.SortStableFunc(s.order, func(a, b int) int { return cmp.Compare(s.choices(a), s.choices(b)) })
+	slices.SortStableFunc(s.order, func(a, b int) int { return cmp.Compare(s.placementRank(a), s.placementRank(b)) })
 	clear(s.room)
 	return s.place(s.order)
 }
 
-// choices is the number of domains the i-th unit may move to.
-func (s *search) choices(i int) int {
+// placementRank orders chosen units for placement: restricted units by their
+// allowed-domain count, unrestricted units last.
+func (s *search) placementRank(i int) int {
 	if c := s.units[i].class; c != 0 {
 		return len(s.p.classes[c].allowed)
 	}
@@ -716,7 +775,7 @@ func (s *search) place(order []int) bool {
 	i := order[0]
 	size := s.units[i].Size
 	for _, to := range s.destinations(&s.units[i], order[1:]) {
-		if s.visits++; s.visits > maxVisits {
+		if !s.visit() {
 			return false
 		}
 		s.room[to] += size
@@ -724,45 +783,69 @@ func (s *search) place(order []int) bool {
 		if s.place(order[1:]) {
 			return true
 		}
-		if s.room[to] -= size; s.room[to] == 0 {
+		s.room[to] -= size
+		if s.room[to] == 0 {
 			delete(s.room, to)
 		}
 	}
 	return false
 }
 
-// destinations lists where the unit may land, the best first by rank. Of the
-// domains of one free room list that hold none of the step's units, it lists
-// the first one, or, while a restricted unit is still to place, one more
-// than there are units still to place: the others then land in at most that
-// many domains, so one of those listed is left for this unit if any is. When
-// no restricted unit is still to place, only the room a domain has left
-// tells it apart, so only the best domain with each amount of room left is
-// listed.
-func (s *search) destinations(unit *mover, rest []int) []string {
+// destinations lists where u may land, best first by rank. When no restricted
+// unit remains in rest, domains with the same protected spare capacity are
+// interchangeable for the rest of the step, so only the best-ranked domain per
+// spare capacity is kept.
+func (s *search) destinations(u *mover, rest []int) []string {
+	restricted := slices.ContainsFunc(rest, func(i int) bool {
+		return s.units[i].class != 0
+	})
+	// While any restricted unit remains in rest, sample len(rest)+1 untouched
+	// domains per free-node bucket: the remaining units land in at most
+	// len(rest) of them, leaving at least one for u if any fits.
+	perBucket := 1
+	if restricted {
+		perBucket = len(rest) + 1
+	}
+	spots := s.candidateSpots(u, perBucket)
+	slices.SortFunc(spots, func(a, b spot) int { return s.rank(a, b, u.Size) })
+
+	seenSpare := make([]bool, len(s.p.open[0]))
+	names := make([]string, 0, len(spots))
+	for _, at := range spots {
+		spare := s.spare(at.left)
+		if !restricted && seenSpare[spare] {
+			continue
+		}
+		seenSpare[spare] = true
+		names = append(names, at.name)
+	}
+	return names
+}
+
+// candidateSpots collects the domains that can take u without costing a
+// protected gang: up to perBucket untouched domains per free-node bucket from
+// indexed room lists (or every untouched allowed domain for a short list),
+// plus any domain already holding a tentatively placed unit of this step.
+func (s *search) candidateSpots(u *mover, perBucket int) []spot {
 	var spots []spot
 	add := func(name string) {
-		if name == s.from || s.p.gives[name] {
+		if name == s.from || s.p.role[name] == donor {
 			return
 		}
-		at := spot{name: name, left: s.left(name)}
-		if at.worth, at.away = s.p.worthOf(name); s.room[name] > 0 {
-			at.worth = len(s.p.sizes)
+		gain := s.p.gainOf(name)
+		if s.room[name] > 0 {
+			gain = donorGain{sizeRank: len(s.p.sizes)}
 		}
-		if s.spare(at.left) >= unit.Size {
+		at := spot{name: name, left: s.left(name), gain: gain}
+		if s.spare(at.left) >= u.Size {
 			spots = append(spots, at)
 		}
 	}
-	restricted := slices.ContainsFunc(rest, func(i int) bool { return s.units[i].class != 0 })
-	if lists := s.p.open[unit.class]; lists != nil {
-		each := 1
-		if restricted {
-			each = len(rest) + 1
-		}
+	if lists := s.p.open[u.class]; lists != nil {
 		for _, names := range lists {
 			n := 0
 			for _, name := range names {
-				if n == each {
+				if n == perBucket {
 					break
 				}
 				if name != s.from && s.room[name] == 0 {
@@ -772,35 +855,26 @@ func (s *search) destinations(unit *mover, rest []int) []string {
 			}
 		}
 	} else {
-		for _, name := range s.p.classes[unit.class].allowed {
+		for _, name := range s.p.classes[u.class].allowed {
 			if s.room[name] == 0 {
 				add(name)
 			}
 		}
 	}
 	for name := range s.room {
-		if s.p.mayTake(unit.class, name) {
+		if s.p.mayTake(u.class, name) {
 			add(name)
 		}
 	}
-	slices.SortFunc(spots, func(a, b spot) int { return s.rank(a, b, unit.Size) })
-	listed := make([]bool, len(s.p.open[0]))
-	names := make([]string, 0, len(spots))
-	for _, at := range spots {
-		if spare := s.spare(at.left); restricted || !listed[spare] {
-			listed[spare] = true
-			names = append(names, at.name)
-		}
-	}
-	return names
+	return spots
 }
 
 // spot is a domain a unit may land in: its free room once the chosen units
-// land, its worth, and how many moves away the gain its worth counts is.
-// Its worth is len(sizes) when it takes work already or in this step.
+// land, and the donor gain it loses by taking work.
 type spot struct {
-	name              string
-	left, worth, away int
+	name string
+	left int
+	gain donorGain
 }
 
 // rank orders two destinations for a unit of the size: the least damage
@@ -817,18 +891,18 @@ func (s *search) rank(a, b spot, size int) int {
 			return c
 		}
 	}
-	goal := s.sizes[len(s.sizes)-1]
-	return cmp.Or(cmp.Compare(a.left%goal, b.left%goal), cmp.Compare(a.left, b.left), cmp.Compare(a.name, b.name))
+	return cmp.Or(s.compareRoom(a.left, b.left), cmp.Compare(a.name, b.name))
 }
 
-// damage is the spot's damage for the j-th size, a gang of the size, as the
+// damage is the spot's damage for the rank-th size, a gang of the size, as the
 // fraction gangs/moves.
-func (at spot) damage(j, gang, size int) (gangs, moves int) {
+func (at spot) damage(rank, gang, size int) (gangs, moves int) {
 	lost := at.left/gang - (at.left-size)/gang
-	if j == at.worth {
-		return lost*at.away + 1, at.away
+	if rank != at.gain.sizeRank {
+		return lost, 1
 	}
-	return lost, 1
+	moves = at.gain.moves
+	return lost*moves + 1, moves
 }
 
 // left is the free room the domain has once the chosen units land.
@@ -841,47 +915,40 @@ func (s *search) left(name string) int {
 // remainder, the free room left over after whole gangs of a size.
 func (s *search) spare(left int) int {
 	spare := left
-	for _, size := range s.sizes {
+	for _, size := range s.protected {
 		spare = min(spare, left%size)
 	}
 	return spare
 }
 
-// largestFirst is a second step search, for a search that runs out of
-// choices. In random pools of up to 5,000 domains no search needs more than
-// 44 choices. A donor whose restricted units outnumber the room they may
-// use, such as seven singles that may use six one-node domains, uses up 512
-// before the search reaches the unit that may move anywhere. Here units
-// leave largest first, each landing where tightestFit puts it, until the
-// room is free, and vacate takes the cheaper of this step and the search's.
-// No unit that frees the room alone is tried: the search finds those before
-// it can run out.
+// largestFirst is a fallback step search when the backtracking search exhausts
+// maxVisits: placement backtracking can spend the shared budget before a later
+// unit is considered, as when a donor holds seven restricted singles sharing
+// six one-node domains ahead of an unrestricted single. Here units leave
+// largest first, each landing where tightestFit puts it, until the room is
+// free, and vacate takes the cheaper of this step and the search's.
 func (s *search) largestFirst(need int) []Move {
 	s.chosen = s.chosen[:0]
 	clear(s.owners)
 	clear(s.room)
-	try := func(i int) bool {
-		unit := &s.units[i]
-		if len(s.chosen) >= s.p.limits.Moves-len(s.p.moves) || s.p.perOwner[unit.Owner]+s.owners[unit.Owner] >= s.p.limits.PerOwner || !s.mayDraw(unit) {
-			return false
-		}
-		to, ok := s.tightestFit(unit)
-		if !ok {
-			return false
-		}
-		s.room[to] += unit.Size
-		s.to[i] = to
-		s.owners[unit.Owner]++
-		s.chosen = append(s.chosen, i)
-		return true
-	}
+	maxMoves := s.p.limits.Moves - len(s.p.moves)
 	for i := range s.units {
-		if need <= 0 {
+		if need <= 0 || len(s.chosen) >= maxMoves {
 			break
 		}
-		if try(i) {
-			need -= s.units[i].Size
+		u := &s.units[i]
+		if !s.canChoose(u) {
+			continue
 		}
+		to, ok := s.tightestFit(u)
+		if !ok {
+			continue
+		}
+		s.room[to] += u.Size
+		s.to[i] = to
+		s.owners[u.Owner]++
+		s.chosen = append(s.chosen, i)
+		need -= u.Size
 	}
 	if need > 0 {
 		return nil
@@ -893,19 +960,18 @@ func (s *search) largestFirst(need int) []Move {
 // to, the one with the smallest remainder for the size the step works for,
 // then the least free room, then the first by name.
 func (s *search) tightestFit(unit *mover) (string, bool) {
-	goal := s.sizes[len(s.sizes)-1]
 	best, bestLeft := "", 0
 	consider := func(name string, left int) {
-		if name == s.from || s.p.gives[name] || s.spare(left) < unit.Size {
+		if name == s.from || s.p.role[name] == donor || s.spare(left) < unit.Size {
 			return
 		}
-		if best == "" || cmp.Or(cmp.Compare(left%goal, bestLeft%goal), cmp.Compare(left, bestLeft), cmp.Compare(name, best)) < 0 {
+		if best == "" || cmp.Or(s.compareRoom(left, bestLeft), cmp.Compare(name, best)) < 0 {
 			best, bestLeft = name, left
 		}
 	}
 	if lists := s.p.open[unit.class]; lists != nil {
 		for free, names := range lists {
-			if s.spare(free) < unit.Size || best != "" && cmp.Or(cmp.Compare(free%goal, bestLeft%goal), cmp.Compare(free, bestLeft)) > 0 {
+			if s.spare(free) < unit.Size || best != "" && s.compareRoom(free, bestLeft) > 0 {
 				continue
 			}
 			for _, name := range names {
@@ -931,19 +997,11 @@ func (s *search) tightestFit(unit *mover) (string, bool) {
 
 func (p *planner) apply(step []Move) {
 	for _, move := range step {
-		if !p.gives[move.From] {
-			p.leave(move.From)
-			p.gives[move.From] = true
-		}
-		p.free[move.From] += move.Size
-		p.leave(move.To)
-		p.free[move.To] -= move.Size
-		p.takes[move.To] = true
-		p.enter(move.To)
+		p.transfer(move)
 		p.perOwner[move.Owner]++
 		units := p.units[move.From]
-		if i := slices.IndexFunc(units, func(u mover) bool { return u.Key == move.Unit }); i >= 0 && units[i].quota != nil {
-			for _, d := range units[i].quota.Draws {
+		if i := slices.IndexFunc(units, func(u mover) bool { return u.Key == move.Unit }); i >= 0 {
+			for _, d := range units[i].Draws {
 				p.quota[d.Quota] = p.spendOn(d.Quota).add([]Draw{d}, d.Quota)
 			}
 		}
@@ -953,6 +1011,24 @@ func (p *planner) apply(step []Move) {
 		p.wanted[step[0].Gains]--
 	}
 	p.moves = append(p.moves, step...)
+}
+
+// transfer updates domain roles, free counts, and the sorted room indexes for
+// one move. A donor leaves the room indexes on its first departure and stays
+// off them; a receiver leaves under its old room and sort key before
+// re-entering under its new ones.
+func (p *planner) transfer(m Move) {
+	if p.role[m.From] != donor {
+		p.leave(m.From)
+		p.role[m.From] = donor
+	}
+	p.free[m.From] += m.Size
+
+	// Remove using the old bucket and sort key before updating either.
+	p.leave(m.To)
+	p.free[m.To] -= m.Size
+	p.role[m.To] = receiver
+	p.enter(m.To)
 }
 
 // leave takes the domain off the free room lists that list it.

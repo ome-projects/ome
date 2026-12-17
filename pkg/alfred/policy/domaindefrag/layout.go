@@ -19,14 +19,13 @@ import (
 	"sigs.k8s.io/ome/pkg/alfred/snapshot"
 )
 
-// instance is an Instance the plan may move, with the nodes its GPU pods run
-// on, by name.
+// instance is an Instance the plan may move, with the first sorted node its
+// GPU pods run on.
 type instance struct {
 	workload  *snapshot.Workload
 	component *snapshot.Component
 	inst      *snapshot.Instance
-	nodes     []string
-	limit     restriction
+	fromNode  string
 }
 
 // layout is one hardware pool as the planner reads it.
@@ -37,10 +36,10 @@ type layout struct {
 	free map[string][]string
 	// instances maps each unit's key to the Instance it stands for.
 	instances map[string]instance
-	// only caches the answers of reachableDomains.
-	only map[restriction]map[string]bool
-	// classes names the restrictions that limit some unit, for the plan.
-	classes map[restriction]string
+	// reach caches the class and allowed domains of reachableDomains.
+	reach map[restriction]reachability
+	// nextClass numbers restricted classes from 1.
+	nextClass int
 	// taints are the distinct hard taints of the free nodes.
 	taints []corev1.Taint
 	// leaving counts, per domain, the nodes that are about to be free: an
@@ -57,6 +56,13 @@ type layout struct {
 	// narrow caches, per node selector or affinity, whether a node of the
 	// pool does not match it.
 	narrow map[string]bool
+}
+
+// reachability caches the planner class and allowed domains for one
+// restriction. Unrestricted instances cache an empty class and nil only.
+type reachability struct {
+	class string
+	only  map[string]bool
 }
 
 // restriction is what limits the nodes a workload's Instances may run on.
@@ -96,6 +102,7 @@ func buildLayouts(snap *snapshot.ClusterSnapshot, cfg *config.Config) map[string
 // nodes, and the taints of the free ones. It also returns the nodes that
 // are about to be free because every accelerator pod on them is terminating.
 func nodeLayouts(snap *snapshot.ClusterSnapshot, cfg *config.Config, key string, pools map[string]poolInfo) (map[string]*layout, map[string]bool) {
+	below := cfg.Policies.DomainDefragmentation.ReclaimableBelowPriority
 	layouts := map[string]*layout{}
 	// reclaimable holds the free nodes that hold pods below the reclaim
 	// priority: they are named after the empty ones.
@@ -110,8 +117,7 @@ func nodeLayouts(snap *snapshot.ClusterSnapshot, cfg *config.Config, key string,
 		if l == nil {
 			l = &layout{
 				domains: map[string]*plan.Domain{}, free: map[string][]string{},
-				instances: map[string]instance{}, only: map[restriction]map[string]bool{},
-				classes: map[restriction]string{},
+				instances: map[string]instance{}, reach: map[restriction]reachability{},
 				leaving: map[string]int{}, sources: map[string]bool{}, landing: map[string]int{},
 				nodes: map[string][]string{}, narrow: map[string]bool{},
 			}
@@ -127,33 +133,43 @@ func nodeLayouts(snap *snapshot.ClusterSnapshot, cfg *config.Config, key string,
 			continue
 		}
 		l.nodes[domain.Name] = append(l.nodes[domain.Name], name)
-		switch {
-		case nodeFree(node, cfg, pools[node.GPUPool]) && len(node.OtherOccupants) == 0:
-			domain.Free++
-			l.free[domain.Name] = append(l.free[domain.Name], name)
-		case nodeFree(node, cfg, pools[node.GPUPool]):
-			domain.Free++
-			reclaimable[l][domain.Name] = append(reclaimable[l][domain.Name], name)
-		case emptying(node):
+		if freeForGang(node, below) {
+			if len(node.OtherOccupants) == 0 {
+				l.free[domain.Name] = append(l.free[domain.Name], name)
+			} else {
+				reclaimable[l][domain.Name] = append(reclaimable[l][domain.Name], name)
+			}
+		} else if emptying(node) {
 			l.leaving[domain.Name]++
 			departing[name] = true
 		}
 	}
 	for l, domains := range reclaimable {
-		for domain, nodes := range domains {
-			l.free[domain] = append(l.free[domain], nodes...)
+		for name, nodes := range domains {
+			l.free[name] = append(l.free[name], nodes...)
 		}
-		seen := map[corev1.Taint]bool{}
-		for _, nodes := range l.free {
-			for _, name := range nodes {
-				for _, taint := range snap.Nodes[name].HardTaints {
-					seen[taint] = true
-				}
-			}
+		for name, domain := range l.domains {
+			domain.Free = len(l.free[name])
 		}
-		l.taints = slices.SortedFunc(maps.Keys(seen), func(a, b corev1.Taint) int { return strings.Compare(a.ToString(), b.ToString()) })
+		l.taints = freeNodeTaints(snap, l.free)
 	}
 	return layouts, departing
+}
+
+// freeNodeTaints returns the distinct hard taints carried by free nodes, in
+// canonical string order.
+func freeNodeTaints(snap *snapshot.ClusterSnapshot, free map[string][]string) []corev1.Taint {
+	seen := map[corev1.Taint]bool{}
+	for _, nodes := range free {
+		for _, name := range nodes {
+			for _, taint := range snap.Nodes[name].HardTaints {
+				seen[taint] = true
+			}
+		}
+	}
+	return slices.SortedFunc(maps.Keys(seen), func(a, b corev1.Taint) int {
+		return strings.Compare(a.ToString(), b.ToString())
+	})
 }
 
 // addUnits reads the Instances: the nodes that a move in flight is about to
@@ -162,45 +178,44 @@ func addUnits(layouts map[string]*layout, snap *snapshot.ClusterSnapshot, cfg *c
 	for _, w := range snap.Workloads {
 		for _, comp := range w.Components {
 			for _, inst := range comp.Instances {
-				pool, domain, nodes, ok := home(snap, cfg, pools, w, comp, inst)
-				if !ok {
-					continue
-				}
-				// A node with no topology label is in no domain.
+				pool, name, nodes, ok := home(snap, cfg, pools, w, comp, inst)
 				l := layouts[pool]
-				if l == nil || l.domains[domain] == nil {
+				// A node with no topology label is in no domain.
+				if !ok || l == nil || l.domains[name] == nil {
 					continue
 				}
 				if m := migration(w, comp, inst); m != nil && makesRoom(m, cfg, snap.Timestamp) {
-					for _, node := range nodes {
-						if !departing[node] {
-							departing[node] = true
-							l.leaving[domain]++
-						}
-					}
+					l.markDeparting(name, nodes, departing)
 				}
-				if !movable(snap, cfg, w, comp, inst) {
-					continue
+				if movable(snap, cfg, w, comp, inst) {
+					src := instance{workload: w, component: comp, inst: inst, fromNode: nodes[0]}
+					l.addUnit(snap, l.domains[name], src, len(nodes))
 				}
-				limit, only := l.reachableDomains(snap, w, comp, inst)
-				unit := plan.Unit{
-					Key:   fmt.Sprintf("%s/%s/%d", w.NamespacedName, comp.Type, inst.Index),
-					Owner: w.NamespacedName.String(),
-					Size:  len(nodes),
-					Only:  only,
-				}
-				// Units with one restriction may move to the same domains.
-				if only != nil {
-					if l.classes[limit] == "" {
-						l.classes[limit] = strconv.Itoa(len(l.classes) + 1)
-					}
-					unit.Class = l.classes[limit]
-				}
-				l.domains[domain].Units = append(l.domains[domain].Units, unit)
-				l.instances[unit.Key] = instance{workload: w, component: comp, inst: inst, nodes: nodes, limit: limit}
 			}
 		}
 	}
+}
+
+func (l *layout) markDeparting(domain string, nodes []string, seen map[string]bool) {
+	for _, name := range nodes {
+		if !seen[name] {
+			seen[name] = true
+			l.leaving[domain]++
+		}
+	}
+}
+
+func (l *layout) addUnit(snap *snapshot.ClusterSnapshot, domain *plan.Domain, src instance, size int) {
+	reach := l.reachableDomains(snap, src.workload, src.component, src.inst)
+	unit := plan.Unit{
+		Key:   fmt.Sprintf("%s/%s/%d", src.workload.NamespacedName, src.component.Type, src.inst.Index),
+		Owner: src.workload.NamespacedName.String(),
+		Size:  size,
+		Only:  reach.only,
+		Class: reach.class,
+	}
+	domain.Units = append(domain.Units, unit)
+	l.instances[unit.Key] = src
 }
 
 // emptying reports whether every accelerator pod on the node is terminating.
@@ -275,42 +290,56 @@ func moving(layouts map[string]*layout, snap *snapshot.ClusterSnapshot, key stri
 	source, surge := ends(comp, m)
 	size := snap.PinnedRequests[m.UUID].Nodes
 	if source != nil {
-		nodes, bound := map[string]bool{}, 0
-		for _, pod := range source.Pods {
-			if pod.GPUs == 0 || pod.Node == "" {
-				continue
-			}
-			bound++
-			nodes[pod.Node] = true
-			node := snap.Nodes[pod.Node]
-			if node == nil {
-				continue
-			}
-			if l := layouts[node.GPUPool]; l != nil && node.Labels[key] != "" {
-				l.sources[node.Labels[key]] = true
-			}
-		}
-		size = max(size, len(nodes))
-		// Pods of the Instance are gone: it had one for each it asks for.
-		if bound < int(source.DesiredPods) {
-			size = max(size, int(source.DesiredPods))
-		}
+		size = max(size, markSourceNodes(layouts, snap, key, source))
 	} else if surge != nil {
 		size = max(size, int(surge.DesiredPods))
 	}
-	t := m.RequiredTarget
-	if t == nil {
+	if m.RequiredTarget == nil {
 		return
 	}
-	landed := map[string]bool{}
-	if surge != nil {
-		for _, pod := range surge.Pods {
-			if node := snap.Nodes[pod.Node]; pod.GPUs > 0 && node != nil && slices.Contains(t.Values, node.Labels[t.TopologyKey]) {
-				landed[pod.Node] = true
-			}
+	landed := landedNodes(snap, surge, *m.RequiredTarget)
+	land(layouts, snap, key, *m.RequiredTarget, max(size, 1)-landed)
+}
+
+// markSourceNodes records each domain holding a bound GPU pod of source and
+// returns the node-count estimate for the moving Instance.
+func markSourceNodes(layouts map[string]*layout, snap *snapshot.ClusterSnapshot, key string, source *snapshot.Instance) int {
+	nodes, boundPods := map[string]bool{}, 0
+	for _, pod := range source.Pods {
+		if pod.GPUs == 0 || pod.Node == "" {
+			continue
+		}
+		boundPods++
+		nodes[pod.Node] = true
+		node := snap.Nodes[pod.Node]
+		if node == nil {
+			continue
+		}
+		if l := layouts[node.GPUPool]; l != nil && node.Labels[key] != "" {
+			l.sources[node.Labels[key]] = true
 		}
 	}
-	land(layouts, snap, key, *t, max(size, 1)-len(landed))
+	size := len(nodes)
+	// Pods of the Instance are gone: it had one for each it asks for.
+	if boundPods < int(source.DesiredPods) {
+		size = max(size, int(source.DesiredPods))
+	}
+	return size
+}
+
+// landedNodes counts distinct nodes inside target that already hold a GPU pod
+// of surge.
+func landedNodes(snap *snapshot.ClusterSnapshot, surge *snapshot.Instance, target snapshot.MigrationTarget) int {
+	if surge == nil {
+		return 0
+	}
+	landed := map[string]bool{}
+	for _, pod := range surge.Pods {
+		if node := snap.Nodes[pod.Node]; pod.GPUs > 0 && node != nil && slices.Contains(target.Values, node.Labels[target.TopologyKey]) {
+			landed[pod.Node] = true
+		}
+	}
+	return len(landed)
 }
 
 // land counts the nodes that a replacement must still take in its target.
@@ -399,14 +428,12 @@ func usable(node *snapshot.Node, cfg *config.Config, p poolInfo) bool {
 		})
 }
 
-// nodeFree reports whether a gang could take the whole node now: the node is
-// usable, and it holds no accelerator pod or only pods below the reclaim
-// priority.
-func nodeFree(node *snapshot.Node, cfg *config.Config, p poolInfo) bool {
-	if !usable(node, cfg, p) || len(node.OMEPods) > 0 {
+// freeForGang reports whether a usable node can be taken now: it holds no OME
+// pod and only other occupants below the reclaim priority.
+func freeForGang(node *snapshot.Node, below *int32) bool {
+	if len(node.OMEPods) > 0 {
 		return false
 	}
-	below := cfg.Policies.DomainDefragmentation.ReclaimableBelowPriority
 	return !slices.ContainsFunc(node.OtherOccupants, func(pod snapshot.PodInfo) bool {
 		return below == nil || pod.Priority >= *below
 	})
@@ -474,15 +501,33 @@ func holdsAlone(node *snapshot.Node, w *snapshot.Workload, comp *snapshot.Compon
 	})
 }
 
-// reachableDomains returns what limits the nodes the Instance may run on, and the
-// domains it may move to, or nil when it may move to any. The scheduler picks
-// the nodes of a replacement. So a domain is out when one of its free nodes
-// lacks the workload's model, is preemptible while the workload avoids such
-// nodes, has a taint a pod of the Instance does not tolerate, or does not
-// match a pod's node selector or the required node affinity of a runner's
-// template. A replacement is made from the template: the affinity of a pod
-// may also carry the rules of the move that placed it.
-func (l *layout) reachableDomains(snap *snapshot.ClusterSnapshot, w *snapshot.Workload, comp *snapshot.Component, inst *snapshot.Instance) (restriction, map[string]bool) {
+// reachableDomains returns the planner class and allowed domains for the
+// Instance, or empty class and nil domains when it may move to any. The
+// scheduler picks the nodes of a replacement. So a domain is out when one of
+// its free nodes lacks the workload's model, is preemptible while the workload
+// avoids such nodes, has a taint a pod of the Instance does not tolerate, or
+// does not match a pod's node selector or the required node affinity of a
+// runner's template. A replacement is made from the template: the affinity of
+// a pod may also carry the rules of the move that placed it.
+func (l *layout) reachableDomains(snap *snapshot.ClusterSnapshot, w *snapshot.Workload, comp *snapshot.Component, inst *snapshot.Instance) reachability {
+	limit, untolerated, rules := l.buildRestriction(snap, w, comp, inst)
+	if got, ok := l.reach[limit]; ok {
+		return got
+	}
+	only := l.domainsMatching(snap, w, limit, untolerated, rules)
+	var got reachability
+	if only != nil {
+		l.nextClass++
+		got = reachability{class: strconv.Itoa(l.nextClass), only: only}
+	}
+	l.reach[limit] = got
+	return got
+}
+
+// buildRestriction collects the untolerated free-node taints, narrowing pod
+// node selectors, and runner template required node affinities into a
+// canonical cache key and its compiled rules.
+func (l *layout) buildRestriction(snap *snapshot.ClusterSnapshot, w *snapshot.Workload, comp *snapshot.Component, inst *snapshot.Instance) (restriction, []string, []nodeaffinity.RequiredNodeAffinity) {
 	var untolerated []string
 	for _, taint := range l.taints {
 		if slices.ContainsFunc(inst.Pods, func(pod snapshot.PodInfo) bool { return pod.GPUs > 0 && !pod.Tolerates(taint) }) {
@@ -515,27 +560,42 @@ func (l *layout) reachableDomains(snap *snapshot.ClusterSnapshot, w *snapshot.Wo
 		model: w.ModelKey, noSpot: w.SpotPolicy == "avoid",
 		untolerated: strings.Join(untolerated, " "), selectors: strings.Join(selectors, ";"),
 	}
-	if only, ok := l.only[limit]; ok {
-		return limit, only
+	return limit, untolerated, rules
+}
+
+// domainsMatching returns the domains whose every free node satisfies the
+// workload's model, spot policy, placement rules and tolerations, or nil when
+// nothing constrains placement.
+func (l *layout) domainsMatching(snap *snapshot.ClusterSnapshot, w *snapshot.Workload, limit restriction, untolerated []string, rules []nodeaffinity.RequiredNodeAffinity) map[string]bool {
+	allowed, constrained := policy.ModelTargetNodes(snap, w)
+	if !constrained && !limit.noSpot && len(untolerated) == 0 && len(rules) == 0 {
+		return nil
 	}
-	var only map[string]bool
-	if allowed, constrained := policy.ModelTargetNodes(snap, w); constrained || limit.noSpot || len(untolerated) > 0 || len(rules) > 0 {
-		only = map[string]bool{}
-		for domain, nodes := range l.free {
-			if !slices.ContainsFunc(nodes, func(name string) bool {
-				node := snap.Nodes[name]
-				_, hasModel := allowed[name]
-				return (constrained && !hasModel) || (limit.noSpot && node.Preemptible) || !admits(rules, name, node) ||
-					slices.ContainsFunc(node.HardTaints, func(taint corev1.Taint) bool {
-						return slices.Contains(untolerated, taint.ToString())
-					})
-			}) {
-				only[domain] = true
+	rejects := func(name string) bool {
+		node := snap.Nodes[name]
+		if _, ok := allowed[name]; constrained && !ok {
+			return true
+		}
+		if limit.noSpot && node.Preemptible {
+			return true
+		}
+		if !admits(rules, name, node) {
+			return true
+		}
+		for _, taint := range node.HardTaints {
+			if slices.Contains(untolerated, taint.ToString()) {
+				return true
 			}
 		}
+		return false
 	}
-	l.only[limit] = only
-	return limit, only
+	only := map[string]bool{}
+	for domain, nodes := range l.free {
+		if !slices.ContainsFunc(nodes, rejects) {
+			only[domain] = true
+		}
+	}
+	return only
 }
 
 // narrows reports whether some node of the pool does not match the rule,

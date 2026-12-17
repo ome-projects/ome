@@ -9,51 +9,42 @@ import (
 	"sigs.k8s.io/ome/pkg/alfred/metrics"
 )
 
-func TestPublishHeadroom(t *testing.T) {
+func TestPublishHeadroomCountsGangsNowPlannedAndPacked(t *testing.T) {
 	// Two Instances of one workload each keep a domain from taking a gang of
 	// 4. The plan moves one Instance of a workload, so it frees one domain.
 	snap := newCluster().domain("a", 4).domain("b", 4).domain("c", 4).
 		instance("prod/svc", "a-0").
 		instance("prod/svc", "b-0").
-		occupant("c-0", 0).occupant("c-1", 0).
+		occupant("c-0").occupant("c-1").
 		build()
-	cfg := testConfig()
-	cfg.Policies.DomainDefragmentation.GangSizes = []int{4}
+	cfg := testConfig(4)
 	m := metrics.New(prometheus.NewRegistry())
-	gauges := map[string]*prometheus.GaugeVec{
-		"gangs of 4 that fit now":               m.DomainGangHeadroom,
-		"gangs of 4 once the plan is done":      m.DomainGangHeadroomPlanned,
-		"gangs of 4 with the free nodes packed": m.DomainGangPackingBound,
-	}
-
 	PublishHeadroom(snap, cfg, m)
-	for name, want := range map[string]float64{
-		"gangs of 4 that fit now":               0,
-		"gangs of 4 once the plan is done":      1,
-		"gangs of 4 with the free nodes packed": 2,
+	for _, tc := range []struct {
+		name  string
+		gauge *prometheus.GaugeVec
+		want  float64
+	}{
+		{"gangs of 4 that fit now", m.DomainGangHeadroom, 0},
+		{"gangs of 4 once the plan is done", m.DomainGangHeadroomPlanned, 1},
+		{"gangs of 4 with the free nodes packed", m.DomainGangPackingBound, 2},
 	} {
-		if got := promtestutil.ToFloat64(gauges[name].WithLabelValues(testPool, "4")); got != want {
-			t.Errorf("%s = %v, want %v", name, got, want)
-		}
-	}
-
-	off := false
-	cfg.Policies.DomainDefragmentation.Enabled = &off
-	PublishHeadroom(snap, cfg, m)
-	for name, gauge := range gauges {
-		if got := promtestutil.CollectAndCount(gauge); got != 0 {
-			t.Errorf("%s: a disabled policy left %d series, want none", name, got)
+		if got := promtestutil.ToFloat64(tc.gauge.WithLabelValues(testPool, "4")); got != tc.want {
+			t.Errorf("%s = %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
 
 func TestPublishHeadroomLeavesNoSeriesOfWhatIsNoLongerPlanned(t *testing.T) {
-	snap := blockedPool()
+	snap := blocked().build()
 	cfg := testConfig() // gangs of 2 and of 4
 	m := metrics.New(prometheus.NewRegistry())
 	series := func(want int, when string) {
 		t.Helper()
-		for _, gauge := range []*prometheus.GaugeVec{m.DomainGangHeadroom, m.DomainGangHeadroomPlanned, m.DomainGangPackingBound} {
+		gauges := []*prometheus.GaugeVec{
+			m.DomainGangHeadroom, m.DomainGangHeadroomPlanned, m.DomainGangPackingBound,
+		}
+		for _, gauge := range gauges {
 			if got := promtestutil.CollectAndCount(gauge); got != want {
 				t.Errorf("%s: %d series, want %d", when, got, want)
 			}
@@ -69,21 +60,29 @@ func TestPublishHeadroomLeavesNoSeriesOfWhatIsNoLongerPlanned(t *testing.T) {
 
 	PublishHeadroom(nil, cfg, m)
 	series(0, "no snapshot")
+
+	PublishHeadroom(snap, cfg, m)
+	series(1, "republished before disabling")
+
+	off := false
+	cfg.Policies.DomainDefragmentation.Enabled = &off
+	PublishHeadroom(snap, cfg, m)
+	series(0, "disabled policy")
 }
 
 func TestEvaluateCountsWaitingGangsByWhatIsDoneForThem(t *testing.T) {
-	cfg := requestConfig()
-	cfg.Policies.DomainDefragmentation.GangSizes = []int{4}
+	cfg := requestConfig(4)
 	// a has room for a gang of 4 and c for the gang of 2. b is one move,
 	// into d, away from room for another gang of 4.
-	c := newCluster().domain("a", 4).domain("b", 4).domain("c", 4).domain("d", 4).
+	snap := newCluster().domain("a", 4).domain("b", 4).domain("c", 4).domain("d", 4).
 		instance("prod/s2", "b-0").
-		occupant("c-0", 0).occupant("c-1", 0).
-		occupant("d-0", 0).occupant("d-1", 0).occupant("d-2", 0).
-		v2().waiting("g0", 4).waiting("g1", 4).waiting("g2", 4).waiting("g3", 4).waiting("pair", 2)
+		occupant("c-0").occupant("c-1").
+		occupant("d-0").occupant("d-1").occupant("d-2").
+		requestable().waiting("g0", 4).waiting("g1", 4).waiting("g2", 4).waiting("g3", 4).waiting("pair", 2).
+		build()
 	m := metrics.New(prometheus.NewRegistry())
 	p := &Policy{Metrics: m}
-	p.Evaluate(c.build(), cfg)
+	p.Evaluate(snap, cfg)
 	for labels, want := range map[[2]string]float64{
 		{"4", gangHasRoom}: 1, {"4", gangRequested}: 1, {"4", gangNoPlan}: 2, {"2", gangHasRoom}: 1,
 	} {
@@ -97,14 +96,14 @@ func TestEvaluateCountsWaitingGangsByWhatIsDoneForThem(t *testing.T) {
 
 	// A policy that only reports says nothing about waiting gangs, and
 	// leaves no series from before. Nor does a disabled one.
-	p.Evaluate(c.build(), testConfig())
+	p.Evaluate(snap, testConfig())
 	if got := promtestutil.CollectAndCount(m.DomainWaitingGangs); got != 0 {
 		t.Errorf("a policy that only reports left %d series, want none", got)
 	}
-	p.Evaluate(c.build(), cfg)
+	p.Evaluate(snap, cfg)
 	off := false
 	cfg.Policies.DomainDefragmentation.Enabled = &off
-	p.Evaluate(c.build(), cfg)
+	p.Evaluate(snap, cfg)
 	if got := promtestutil.CollectAndCount(m.DomainWaitingGangs); got != 0 {
 		t.Errorf("a disabled policy left %d series, want none", got)
 	}
