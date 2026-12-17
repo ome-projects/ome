@@ -10554,7 +10554,7 @@ func schema_pkg_apis_ome_v1beta1_MigrationStatus(ref common.ReferenceCallback) c
 					},
 					"placementTimeoutSeconds": {
 						SchemaProps: spec.SchemaProps{
-							Description: "PlacementTimeoutSeconds fails the move when its surge replacement is not on nodes this long after its first pod was created, never counted from before the allocation, or, while no replacement is allocated, this long after the request was accepted; a replacement with no pod yet is left to the deadline. 0 sets no limit.",
+							Description: "PlacementTimeoutSeconds is how long the surge replacement has to be placed on nodes; zero sets no limit. The time counts from the request's acceptance while no replacement is allocated, and then from the allocation or the creation of the replacement's first pod, whichever is later. A replacement with no pod yet is left to Deadline.",
 							Type:        []string{"integer"},
 							Format:      "int32",
 						},
