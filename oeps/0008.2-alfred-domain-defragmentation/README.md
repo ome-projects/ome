@@ -379,11 +379,13 @@ A migration request of version 2 adds two fields to version 1:
   whose label `topology_key` has one of `values` (1 to 16 values). Hints stay
   preferences inside it.
 - `placement_timeout_seconds` (30 to 7200): the consumer fails the move when
-  the replacement's pods are not all bound this long after it was created.
+  the replacement's pods are not all bound this long after it was created,
+  or when it has created no replacement this long after the request.
 
 The consumer records both on the migration's status (`requiredTarget`,
 `placementTimeoutSeconds`), and sets `failureReason: PlacementTimeout` when
-the timeout ended the move. A consumer that knows only version 1 rejects a
+the timeout ended the move; the status has `allocatedAt` only if a
+replacement was created. A consumer that knows only version 1 rejects a
 version 2 request; it never runs one without its target.
 
 Alfred sends version 2 only when started with `--migration-api-version=v2`.
@@ -412,7 +414,9 @@ opt-outs, the breaker, and a fresh read of the Instance and its owner.
   Its room and its quota stay claimed while the caches lag behind its status,
   and for a minute after it completes.
 - **After a placement timeout.** The move's target is held off for an hour.
-  The workload is not held off: the timeout says nothing about it.
+  The workload is not held off: the timeout says nothing about it. A timeout
+  with no replacement created says nothing about the target: it counts as a
+  failed move of the workload.
 - **Journal.** The journal stays readable by a release that knows only
   version 1. What that release does not know is kept beside it. A gauge
   counts the unresolved requests by version; a rollback to such a release
