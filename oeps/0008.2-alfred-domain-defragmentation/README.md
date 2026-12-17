@@ -256,7 +256,7 @@ version 2, and a consumer that knows only version 1 rejects them.
 | A requested replacement lands in another domain and costs a larger gang | The request has a required target. The consumer confines the replacement to it or fails the move. |
 | A replacement that cannot be placed holds quota and nodes | The placement timeout fails the move and removes the replacement. Alfred holds that target off for an hour. |
 | Requested moves starve an evacuation | Evacuations go first in every pass and have their own budget. While one is held up by a replacement Alfred started, no further domain move is written. |
-| Alfred moves work for a gang that no longer waits | The gang is read again, directly, before every write. A gang that is gone, bound, gated or not tried by the scheduler gets no request. |
+| Alfred moves work for a gang that no longer waits | The gang is read again, directly, before a request is journaled and before a journaled request is retried. A gang that is gone, bound, gated or not tried by the scheduler gets no request. |
 | Two moves are promised the same room or quota | Room and quota of a requested move stay claimed from the request until its replacement is seen placed and admitted, also while caches lag. A claim that cannot be sized stops every move that needs quota. |
 | One service takes every move | `maxMovesPerWorkload`, 1 by default. |
 | A gang that can never be satisfied takes moves all day | `maxDomainsPerGang` and `maxMoves` bound the domains and the moves per domain a gang gets in a day. |
@@ -349,7 +349,11 @@ is not served: no move makes it room.
 
 The gang's pods say where it may run: their node selectors, required node
 affinity and tolerations rule out every domain with a usable node they do not
-allow.
+allow. No step frees such a domain for the gang. It still counts as room for
+the gang when enough of its free nodes suit it.
+
+A gang whose component names a topology label other than `topologyKey` is
+not served: the scheduler places it by that other label.
 
 With `reclaimableBelowPriority` set, free nodes may hold pods that only a
 preempting pod at or above that priority can take. A gang that never
@@ -401,8 +405,8 @@ opt-outs, the breaker, and a fresh read of the Instance and its owner.
   or fails within its placement timeout.
 - **For whom.** A request records the gang and the domain it frees for it.
   Alfred counts the moves and the domains a gang got in the last day from
-  that record. Before every write the gang is read again on a lossless
-  reader.
+  that record. The gang is read again on a lossless reader before a request
+  is journaled, and before a journaled request is retried.
 - **Claims.** Every request with a required target that may be running is
   given back to the policy from the journal, with its target and its size.
   Its room and its quota stay claimed while the caches lag behind its status,
